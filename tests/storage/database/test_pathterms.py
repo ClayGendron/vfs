@@ -12,6 +12,7 @@ literal paths that name no row return honestly empty sets.
 
 from __future__ import annotations
 
+import string
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -20,7 +21,7 @@ from sqlalchemy import select
 from tests.support.database_helpers import _url
 from vfs.deadline import Deadline
 from vfs.models import Entry
-from vfs.paths import Path
+from vfs.paths import Path, resolve_path
 from vfs.pattern_matching import compile_gates, glob_defect
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.pathterms import (
@@ -103,6 +104,13 @@ GLOBS = (
     "/.hidden/config",
     "/{src,docs}/main.py",
     "/src/ghost",
+)
+
+# Every printable ASCII character and a few beyond it (an accented letter,
+# sharp s, sigma, dotless i, a ligature, an emoji, a no-break space), each
+# tried as the middle of one literal component.
+COMPONENT_CHARS = tuple(
+    dict.fromkeys(string.printable + "".join(map(chr, (0xE9, 0xDF, 0x3A3, 0x131, 0xFB01, 0x1F600, 0xA0))))
 )
 
 
@@ -254,6 +262,30 @@ class TestSupersetLaw:
         for arm in literal:
             for path in PATHS:
                 assert _admits(arm.pattern, path) is (str(path) == arm.literal_path), f"{arm.pattern!r} against {path}"
+
+    def test_a_literal_component_of_any_printable_character_matches_itself_alone(self) -> None:
+        # Which characters make a component literal decides exactness: one the
+        # pattern language reads as syntax would admit a path the arm never named.
+        reached = 0
+        for char in COMPONENT_CHARS:
+            pattern = f"/d/x{char}y"
+            if glob_defect(pattern) is not None or resolve_path(pattern).path is None:
+                continue
+            arms = compile_terms(pattern)
+            text = arms[0].literal_path if len(arms) == 1 else None
+            if text is None:
+                continue
+            arm = arms[0]
+            reached += 1
+            literal = resolve_path(text).path
+            assert literal is not None and _admits(arm.pattern, literal), repr(char)
+            for decoy in ("/d/xy", f"/d/x{char}{char}y", "/d/xzy", pattern.upper()):
+                path = resolve_path(decoy).path
+                # A decoy the path type refuses, or reads as the literal's own path, judges nothing.
+                if path is None or path == literal:
+                    continue
+                assert not _admits(arm.pattern, path), (repr(char), decoy)
+        assert reached >= 97  # measured: printable ASCII less "*?[{}" and five whitespace, and seven beyond
 
     def test_directory_positions_nominate_ancestors_not_order(self) -> None:
         # Order and position stay the authority's job: the terms
@@ -494,7 +526,7 @@ class TestAllowListSeam:
     ) -> None:
         # Literal arms share one path lookup and take no part in the term
         # count, so a call's statements do not grow with its named paths.
-        literals = ("/src/main.py", "/docs/readme.md", "/src/app", "/a/a/a.txt")
+        literals = ("/src/main.py", "/docs/readme.md", "/src/app", "/src/app/main.py")
         ids, shapes = await _recorded(storage, literals, monkeypatch)
         assert ids is not None and len(ids) == 4
         assert shapes == ["lookup"]

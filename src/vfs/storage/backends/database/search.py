@@ -17,8 +17,8 @@ else as OR arms each a full primary-key prefix
 runs on any dialect; every statement is a key fetch.
 
 The ladder has two rungs. The channel's allow-list (grep's nomination
-pruning: a path lookup for each literal path beneath a directory, the
-segment postings for every other arm) prices the scope, so a small
+pruning: one path lookup for every literal path beneath a directory,
+the segment postings for every other arm) prices the scope, so a small
 scope under a wide parent is priced at its own size. When the list
 holds at most :data:`SCOPE_ID_BUDGET` entries their chunk ids become the
 scorer's candidate set (**filter, then fetch** — exact); a wider or
