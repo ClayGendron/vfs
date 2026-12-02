@@ -76,7 +76,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1. fixed in `cceaca41`: `test_every_literal_arm_resolves_in_one_statement` names `/src/app/main.py` in place of `/a/a/a.txt`, so one of its four literals has two segment terms. With the count made to read `channel.arms`, the test failed on `['count', 'lookup'] == ['lookup']`; `pathterms.py` was restored from a copy and shown unchanged.
+- L2. fixed in `cceaca41`: the ladder paragraph of `search.py` reads "one path lookup for every literal path beneath a directory, the segment postings for every other arm".
+- Beside the findings, the Ownership note on `_PATTERN_CHARS` is answered by a test in `cceaca41`: `TestSupersetLaw::test_a_literal_component_of_any_printable_character_matches_itself_alone` builds `/d/x{c}y` for every printable ASCII character and seven beyond it, and for each arm that compiles with a `literal_path` asserts the compiled glob admits that path and none of four decoys. 97 characters reach the literal branch, and the test holds that count as its floor. With `?` removed from `_PATTERN_CHARS` it failed on `_admits('/d/x?y', '/d/xzy')`. With `[` removed it passes, because a lone unclosed `[` is plain text in the language and a literal reading of it is still exact; a drift on a closed class is not reachable from one character and is not pinned.
 
 ## Verdict
 
