@@ -46,6 +46,7 @@ from vfs.storage.backends.database.dialects import (
     op_execution_options,
     topology_execution_options,
 )
+from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
 from vfs.storage.backends.database.engine import EngineHost
@@ -86,6 +87,7 @@ from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -98,10 +100,11 @@ if TYPE_CHECKING:
     from vfs.models.vector import NativeEmbeddingConfig
     from vfs.ops import CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
-    from vfs.storage import ResolvedPair
+    from vfs.storage import RecordPlace, ResolvedPair
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.vid import Vid
 
 T = TypeVar("T")
 
@@ -196,6 +199,24 @@ class DatabaseStorage:
         on it. On an in-memory storage, one opened beside a call costs the database. ``close()`` disposes the engine.
         """
         return self._host.engine
+
+    @property
+    def record_place(self) -> RecordPlace | None:
+        """Where a file system whose root is this storage keeps its records: this storage's own database.
+
+        It is read once, when the file system is made, and does no I/O. On a
+        SQLite file the place is the same file, labelled by its path, and the
+        kernel's own tables, which this storage never reads or writes, sit
+        beside the mount's. On Postgres it is the same database and schema,
+        labelled by the schema's name. The kernel reaches either through an
+        engine of its own, built from this storage's URL and its
+        ``engine_arguments`` without ``pool``, so a listener on ``engine`` does
+        not reach it. A database in memory names a second one in memory, whose
+        records end with the process. The generic floor, and a ``file::memory:``
+        or ``memdb`` URI that SQLAlchemy reads as a file, name none. The URL is SQLAlchemy's
+        ``URL``, which masks its password when it is printed.
+        """
+        return record_place_of(self._host.engine.url, self._host.engine_arguments, self._host.tables.entry.schema)
 
     @property
     def mount_identity(self) -> str | None:
@@ -701,7 +722,7 @@ class DatabaseStorage:
         self,
         *,
         entries: list[Entry],
-        if_versions: Mapping[Path, int] | None = None,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
@@ -714,9 +735,16 @@ class DatabaseStorage:
         if append and (len(entries) != 1 or entries[0].kind == "directory"):
             refusal = classified(ErrorKind.invalid, detail="an append takes one file")
             return Result(ops=("write",), errors=[refusal])
-        # A write that only creates or only appends replaces no stored byte, so
-        # an occupied target is judged at the rung of a creation.
-        needs = ADDITIVE_WRITE if if_absent or append else VERB_RUNGS["write"]
+        if append and (if_vids or {}).get(entries[0].path) == ABSENT:
+            refusal = classified(
+                ErrorKind.invalid, detail="an append takes no ABSENT: an append to an absent path already creates it"
+            )
+            return Result(ops=("write",), errors=[refusal])
+        # A write that only creates or only appends replaces no stored byte, so an occupied target is judged at
+        # the rung of a creation; so is a call whose every file carries the mark, whose rung is the call's own.
+        required = if_vids or {}
+        marked = [required.get(e.path) == ABSENT for e in entries if e.kind != "directory"]
+        needs = ADDITIVE_WRITE if if_absent or append or (marked and all(marked)) else VERB_RUNGS["write"]
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, needs)
@@ -733,7 +761,7 @@ class DatabaseStorage:
                     host.parameter_budget,
                     host.membership_budget,
                     entry=tail,
-                    expected=(if_versions or {}).get(tail.path),
+                    expected=required.get(tail.path),
                     parents=parents,
                     authority=self._named(authority),
                     executor=offload_pool(),
@@ -750,7 +778,7 @@ class DatabaseStorage:
                 overwrite=not if_absent,
                 parents=parents,
                 authority=self._named(authority),
-                if_versions=if_versions,
+                if_vids=if_vids,
                 mint=host.mint,
             )
 
@@ -762,6 +790,7 @@ class DatabaseStorage:
         edits: list[EditOperation],
         path: Path | None = None,
         observations: list[Observation] | None = None,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
@@ -783,6 +812,7 @@ class DatabaseStorage:
                 targets=targets,
                 authority=self._named(authority),
                 executor=offload_pool(),
+                if_vids=if_vids,
                 mint=host.mint,
             )
 
@@ -794,6 +824,7 @@ class DatabaseStorage:
         path: Path | None = None,
         observations: list[Observation] | None = None,
         cascade: bool = True,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
@@ -818,6 +849,7 @@ class DatabaseStorage:
                 cascade=cascade,
                 authority=authority,
                 gate=gate,
+                if_vids=if_vids,
                 mint=self._host.mint,
             ),
         )
@@ -827,6 +859,7 @@ class DatabaseStorage:
         *,
         path: Path | None = None,
         observations: list[Observation] | None = None,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
@@ -884,6 +917,7 @@ class DatabaseStorage:
                 authority=authority,
                 gate=gate,
                 permit=permit,
+                if_vids=if_vids,
                 mint=self._host.mint,
             ),
         )
@@ -957,9 +991,10 @@ class DatabaseStorage:
         self,
         *,
         operations: list[ResolvedPair],
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return await self._execute_transfer("move", operations, authority=authority)
+        return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority)
 
     async def copy(
         self,
@@ -1422,7 +1457,12 @@ class DatabaseStorage:
         return await self._mutate(op, fn, topology_execution_options(self._host.profile))
 
     async def _execute_transfer(
-        self, op: Literal["move", "copy"], operations: list[ResolvedPair], *, authority: Authority | None
+        self,
+        op: Literal["move", "copy"],
+        operations: list[ResolvedPair],
+        *,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        authority: Authority | None,
     ) -> Result:
         """Move or copy under the gate: a moved source is modified and a copied one read, whole
         subtrees included; every destination is a creation."""
@@ -1453,6 +1493,7 @@ class DatabaseStorage:
                 operations=operations,
                 authority=authority,
                 gate=gate,
+                if_vids=if_vids,
                 mint=self._host.mint,
             ),
         )

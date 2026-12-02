@@ -20,7 +20,7 @@ from vfs.permissions import PermissionMap, PermissionsPayload
 from vfs.results import ErrorKind, Result, ResultError, RetryClass, Severity
 from vfs.session import AsyncSession
 from vfs.shell import LineResult
-from vfs.storage import ResolvedPair, StorageBackend, ranking
+from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
@@ -28,12 +28,13 @@ from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
-from vfs.vid import Vid, VidMint
+from vfs.vid import ABSENT, Vid, VidMint
 
 # The one copy of the number is pyproject.toml; the installed metadata carries it here.
 __version__ = version("vfs-py")
 
 __all__ = [
+    "ABSENT",
     "AsyncSession",
     "AsyncVirtualFileSystem",
     "Authority",
@@ -67,6 +68,7 @@ __all__ = [
     "Principal",
     "PrincipalKind",
     "Provenance",
+    "RecordPlace",
     "RenderStatus",
     "ResolvedPair",
     "Result",

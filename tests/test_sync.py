@@ -20,6 +20,7 @@ import vfs
 import vfs.sync as sync_module
 from tests.base.test_authority import ALICE, CALLS, seen
 from tests.support.base_doubles import CannedStorage, RecorderStorage
+from tests.support.kernel_store import PROBE_TABLE, file_rows, files_in, probe_kind, probe_rows, probe_table
 from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
 from vfs.base import AsyncVirtualFileSystem
@@ -31,6 +32,7 @@ from vfs.results import ErrorKind, Result
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.sync import FOREIGN_LOOP_WARNING, LOOP_THREAD_NAME, Session, VirtualFileSystem
 
 REPO = FsPath(__file__).resolve().parents[1]
@@ -174,6 +176,67 @@ def test_write_then_read_through_the_facade() -> None:
     assert written.success is True
     assert read.success is True
     assert read.one().content == "x"
+
+
+def test_the_facade_forwards_a_required_vid() -> None:
+    """Mutation guarded: a twin that drops ``if_vid`` and writes over the file unguarded."""
+    fs = vfs.VirtualFileSystem()
+    try:
+        assert fs.write(path="/a.txt", content="one").success is True
+        seen = fs.stat(path="/a.txt").one().vid
+        assert fs.write(path="/a.txt", content="two").success is True
+        stale = fs.write(path="/a.txt", content="three", if_vid=seen)
+        assert [error.kind for error in stale.errors] == [vfs.ErrorKind.conflict]
+        assert fs.read(path="/a.txt").one().content == "two"
+    finally:
+        fs.close()
+
+
+def test_the_facade_forwards_an_edits_required_vids() -> None:
+    """Mutation guarded: an ``edit`` twin that drops ``if_vid`` or ``if_vids`` and edits the file unguarded."""
+    fs = vfs.VirtualFileSystem()
+    try:
+        assert fs.write(path="/a.txt", content="alpha").success is True
+        stale = "0" * 20
+        single = fs.edit("/a.txt", old="alpha", new="beta", if_vid=stale)
+        rows = [vfs.Observation(path=vfs.Path("/a.txt"))]
+        batch = fs.edit(observations=rows, old="alpha", new="beta", if_vids={"/a.txt": stale})
+        assert [error.kind for error in (*single.errors, *batch.errors)] == [vfs.ErrorKind.conflict] * 2
+        assert fs.read(path="/a.txt").one().content == "alpha"
+    finally:
+        fs.close()
+
+
+@pytest.mark.parametrize("verb", ["delete", "move", "restore"])
+def test_the_facade_forwards_each_verbs_required_vid(verb: str) -> None:
+    """Mutation guarded: a twin that drops ``if_vid`` or ``if_vids`` on a verb, which then changes the row unguarded."""
+    fs = vfs.VirtualFileSystem()
+    try:
+        assert fs.write(path="/a.txt", content="alpha").success is True
+        if verb == "restore":
+            assert fs.delete(path="/a.txt").success is True
+        stale = "0" * 20
+        rows = [vfs.Observation(path=vfs.Path("/a.txt"))]
+        keyed = {"/a.txt": stale}
+        calls = {
+            "delete": (
+                lambda: fs.delete("/a.txt", if_vid=stale),
+                lambda: fs.delete(observations=rows, if_vids=keyed),
+            ),
+            "move": (
+                lambda: fs.move("/a.txt", "/b.txt", if_vid=stale),
+                lambda: fs.move(moves=[("/a.txt", "/b.txt")], if_vids=keyed),
+            ),
+            "restore": (
+                lambda: fs.restore("/a.txt", if_vid=stale),
+                lambda: fs.restore(observations=rows, if_vids=keyed),
+            ),
+        }
+        for call in calls[verb]:
+            assert [error.kind for error in call().errors] == [vfs.ErrorKind.conflict]
+        assert fs.stat(path="/a.txt").success is (verb != "restore")
+    finally:
+        fs.close()
 
 
 def test_a_plain_interpreter_with_no_loop_writes_and_reads() -> None:
@@ -331,6 +394,23 @@ def test_close_stops_the_loop_thread_and_is_idempotent() -> None:
         assert len(_loop_threads()) == 1
     assert other.closed is True
     assert _loop_threads() == []
+
+
+def test_the_facade_closes_the_kernel_store(tmp_path: FsPath) -> None:
+    """Guards a facade whose close leaves rows written behind unwritten, the store's engine open, or its thread."""
+    facade = VirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db")))
+    store = facade._fs._kernel_store
+
+    async def put() -> None:
+        table = await probe_table(store)
+        kind = probe_kind(table)
+        store.register_behind(kind)
+        store.put_behind(kind, probe_rows(3))
+
+    asyncio.run_coroutine_threadsafe(put(), facade._loop).result(timeout=60)
+    facade.close()
+    written = file_rows(tmp_path / "knowledge.db", PROBE_TABLE)
+    assert (written, files_in(tmp_path), _loop_threads()) == (3, ["knowledge.db"], [])
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))

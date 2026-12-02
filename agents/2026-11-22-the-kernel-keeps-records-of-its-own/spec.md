@@ -59,7 +59,7 @@ Read on 2026-11-22 at `6dae6a1d`. A probe is a script that was run. The scripts 
 | A storage declares verbs through `capabilities()`, a set of `Op`. What is not a verb is an optional protocol: `SupportsHolds`, `SupportsTraits`, `SupportsRebuild`, `SupportsClose`. | Read, `src/vfs/storage/protocol.py:469-577`. Run: the default root satisfies all four, and its 24 capabilities are verb names. |
 | One class serves every storage. `SQLiteStorage` and `PostgresStorage` construct `DatabaseStorage`, and `InMemoryStorage` is a `SQLiteStorage` whose path is `:memory:`. | Read, `src/vfs/storage/backends/sqlite.py:77-85`, `memory.py:36-77`. |
 | A storage builds one `EngineHost`. The host builds the engine, the mount's tables, the session factory, and runs first touch. | Read, `src/vfs/storage/backends/database/backend.py:166-173`, `engine.py:161-242`. |
-| `EngineHost` holds two things in one class. One is what any database needs: the engine (`:195`), the profile (`:198`), the listeners that refuse a cancelled attempt (`:203-208`), the turns of a one-connection database (`:211-213`), SQLite's transaction control (`:215-216`, `:955-985`), the retry (`:336-371`), the classifier (`:373-399`), the file settings (`:575-582`) and the dispose (`:547`). The other is what only a mount needs: the mount's tables (`:182`), the vector probe, the root row and the posture (`:625-696`), the planner statistics. | Read. The module is held at 1,008 lines, `tests/lint/allowlist.py:32`. |
+| `EngineHost` holds two things in one class. One is what any database needs: the engine (`:195`), the profile (`:198`), the listeners that refuse a cancelled attempt (`:203-208`), the turns of a one-connection database (`:211-213`), SQLite's transaction control (`:215-216`, `:955-985`), the retry (`:336-371`), the classifier (`:373-399`), the file settings (`:575-582`) and the dispose (`:547`). The other is what only a mount needs: the mount's tables (`:182`), the vector probe, the root row and the posture (`:625-696`), the planner statistics. | Read. The module is held at 1,008 lines, `tests/lint/allowlist.py:32` (1,017 at `b00ab57`, where the landings were cut). |
 | First touch makes the tables when the meta table is missing, under a serialization point, and writes `SCHEMA_FORMAT_VERSION`, which is 28. A database of another version is refused with `vfs.unavailable.schema` and the words "re-provision the mount". Nothing migrates a schema. | Read, `engine.py:625-663`, `:698-703`, `:913-930`, `src/vfs/models/rows.py:135`. Pinned by `test_version_mismatch_refuses_loudly`, `tests/storage/database/test_engine.py:254`. |
 | SQLite's connections carry `busy_timeout = 5000` and `synchronous = FULL`, and the file is put in WAL. A busy writer is retried four times. | Read, `dialects.py:368-381`, `engine.py:170-171`. |
 | On Postgres a verb runs at REPEATABLE READ and a topology verb at READ COMMITTED. | Read, `dialects.py:420-421`, `:476-504`. |
@@ -406,7 +406,7 @@ Reason: a short outage should cost no row, as it cost none in the study (`resear
 async def drain(self, scope: Hashable | None = None) -> None
 ```
 
-It returns when every row put behind before the call, under that scope, has been written or dropped. With no scope it waits for every row. When nothing of the scope is waiting it returns at once and sends nothing. When the flush that carries one of those rows fails, it raises `KernelStoreUnavailable`. A caller that is cancelled while it waits loses no row: the flush goes on.
+It returns when every row put behind before the call, under that scope, has been written or dropped. With no scope it waits for every row. When nothing of the scope is waiting it returns at once and sends nothing. When the flush that carries one of those rows fails, it raises `KernelStoreUnavailable`. So it does when a flush held for a retry stands ahead of those rows in the buffer: rows go to a flush from the head, and the task tries again only at the next put, drain, sweep chunk or `close` (decision 15), so nothing else would carry them. This was ruled on 2026-11-24, in the fourth landing's code review, where a drain behind a failed first batch of 1,024 rows was seen never to end. A caller that is cancelled while it waits loses no row: the flush goes on.
 
 A change that must read what its own session wrote behind calls `drain` with the session's scope first, or reads those rows where they wait with decision 24's `waiting_behind`. Either is allowed to a change. A read does neither.
 
@@ -762,7 +762,7 @@ Landing 1, `tests/storage/database/test_core.py`:
 
 - `test_a_core_opens_no_connection_when_it_is_built`: 0 `connect` events, and 0 files in the directory.
 - `test_a_core_without_the_vector_function_loads_no_extension`: 0 probes for the vector function in a checkout.
-- `test_the_engine_host_is_an_engine_core`: the members of decision 7 are the host's own. The suite of `tests/storage/database/test_engine.py` passes with no edit.
+- `test_the_engine_host_is_an_engine_core`: the members of decision 7 are the host's own. The suite of `tests/storage/database/test_engine.py` passes with its patches of `profile_for` and `random` moved to the core module, where those names are read.
 
 Landing 2, `tests/storage/test_record_place.py`:
 

@@ -55,12 +55,15 @@ reaching storage at all.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
 from vfs.ops import GRANT_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from sqlalchemy.engine import URL
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
@@ -70,6 +73,7 @@ if TYPE_CHECKING:
     from vfs.results import Result
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.vid import VidOrAbsent
 
 
 # Declared operating-quality traits — how a backend serves its verbs, not
@@ -196,7 +200,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         entries: list[Entry],
-        if_versions: Mapping[Path, int] | None = None,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
@@ -209,6 +213,7 @@ class SupportsMutation(Protocol):
         edits: list[EditOperation],
         path: Path | None = None,
         observations: list[Observation] | None = None,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -218,6 +223,7 @@ class SupportsMutation(Protocol):
         path: Path | None = None,
         observations: list[Observation] | None = None,
         cascade: bool = True,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -226,6 +232,7 @@ class SupportsMutation(Protocol):
         *,
         path: Path | None = None,
         observations: list[Observation] | None = None,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -249,6 +256,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         operations: list[ResolvedPair],
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -524,13 +532,16 @@ class SupportsTraits(Protocol):
     discovery: staleness and durability are contracts a caller must be
     able to read, not surprises to probe for.
 
-    ``vid``, declared as ``entry_version``, is three promises: every row
+    ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
     (:func:`vfs.vid.is_vid`); two of its rows carry equal vids when, and
     only when, they are the same entry at the same version; and no vid of
-    another storage equals one of its own, short of a digest collision. A
-    backend that does not declare it fills no vid, and its rows carry a
-    version alone. A backend that wants to declare it may mint with
+    another storage equals one of its own, short of a digest collision.
+    And it honours ``if_vids``, the mark ``ABSENT`` included, inside the
+    transaction that changes the row. A backend that does not declare it
+    fills no vid, its rows carry a version alone, and the kernel refuses
+    a change that requires a vid there with ``unsupported`` before the
+    backend is called. A backend that wants to declare it may mint with
     :class:`vfs.vid.VidMint` over any identity that is its own.
     """
 
@@ -586,6 +597,53 @@ class SupportsClose(Protocol):
     """
 
     async def close(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RecordPlace:
+    """The database the kernel keeps its records in: sessions, turns, jobs, and what they saw.
+
+    A file system keeps its records in the place its root storage names
+    through ``record_place``. ``url`` is a SQLAlchemy URL of SQLite or of
+    Postgres, as text or as SQLAlchemy's ``URL``, and the kernel builds an
+    engine of its own on it, beside the storage's, with
+    ``engine_arguments`` and in ``schema``. ``label`` is how a message
+    names the place, a file's path or a schema's name, and never a URL,
+    which can hold a password. ``durable`` is false for a database in
+    memory, whose records end with the process.
+
+    A place is printed with its label, its schema and ``durable``, and
+    never with its URL or its arguments, so a log or a traceback shows
+    no password.
+    """
+
+    url: str | URL = field(repr=False)
+    label: str
+    engine_arguments: Mapping[str, Any] | None = field(default=None, repr=False, hash=False)
+    schema: str | None = None
+    durable: bool = True
+
+    @classmethod
+    def in_memory(cls) -> RecordPlace:
+        """A private SQLite database in memory, which no other process sees and which ends with this one."""
+        return cls(url="sqlite+aiosqlite://", label="memory", durable=False)
+
+
+@runtime_checkable
+class SupportsRecordPlace(Protocol):
+    """Optional: the database where the kernel keeps its records, when this storage is the root.
+
+    ``record_place`` is read once, when the file system is made, and does
+    no I/O. A storage that has no such attribute, or returns ``None``,
+    has its file system keep its records in memory. A storage that
+    returns a :class:`RecordPlace` names a SQLite file or a Postgres
+    database, and writes no table and no statement for it: the kernel
+    makes and writes its own tables there. It is not a capability,
+    because no verb reaches a record.
+    """
+
+    @property
+    def record_place(self) -> RecordPlace | None: ...
 
 
 # ---------------------------------------------------------------------------
