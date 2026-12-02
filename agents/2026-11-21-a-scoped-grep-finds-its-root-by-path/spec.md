@@ -1,6 +1,6 @@
 # A scoped grep finds its root by path
 
-A draft, written on 2026-11-21 from `agents/2026-11-21-grep-query-planner/research.md` section R1 and round 1 of its review, revised on 2026-12-01 with decisions 2 to 6, and amended that day to answer every finding of [its review](reviews/2026-12-01-spec-review.md), which stands at fit to build, re-read at `9d0453f2`. Every fact about the code was read on `dev` at `f115f05a`. It serves no roadmap story: the ranked backlog of 2026-11-26 lists it as item 11, unplaced. Nothing is built.
+A draft, written on 2026-11-21 from `agents/2026-11-21-grep-query-planner/research.md` section R1 and round 1 of its review, revised on 2026-12-01 with decisions 2 to 6, and amended that day to answer every finding of [its review](reviews/2026-12-01-spec-review.md), which stands at fit to build, re-read at `9d0453f2`. Every fact about the code was read on `dev` at `f115f05a`. It serves no roadmap story: the ranked backlog of 2026-11-26 lists it as item 11, unplaced. It is built, and [its code review](reviews/2026-12-01-code-review.md) stands at lands. What it leaves as it is has a draft of its own, [a directory scope is bounded by its path range](../2026-12-01-a-directory-scope-is-bounded-by-its-path-range/spec.md).
 
 ## The outcome wanted
 
