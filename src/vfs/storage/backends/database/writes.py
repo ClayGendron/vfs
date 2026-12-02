@@ -43,8 +43,6 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from sqlalchemy import Boolean, DateTime, Integer, bindparam, column, delete, insert, select, update, values
 from sqlalchemy import cast as sql_cast
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
 from vfs.authority import owner_for
@@ -61,7 +59,7 @@ from vfs.models import (
 )
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import call_offloaded
-from vfs.results import ErrorKind, Result, ResultError, already_exists, classified, wrong_kind
+from vfs.results import ErrorKind, Result, ResultError, already_exists, classified, stale_vid, wrong_kind
 from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
 from vfs.storage.backends.database.descent import (
     miss_errors,
@@ -78,13 +76,14 @@ from vfs.storage.backends.database.dialects import (
     rows_per_statement,
     statement_budget,
     supports_values_update,
+    upsert_constructor,
 )
 from vfs.storage.backends.database.edges import insert_fs_rows
 from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, stale_version
+from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, required_refusal
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.editing import appended, edited_entry
 
@@ -93,8 +92,6 @@ if TYPE_CHECKING:
     from concurrent.futures import Executor
 
     from sqlalchemy import Column, ColumnElement, FromClause, Select, Table, Update
-    from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
-    from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
     from sqlalchemy.engine import CursorResult, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,7 +101,7 @@ if TYPE_CHECKING:
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.replace import EditOperation
-    from vfs.vid import Vid, VidMint
+    from vfs.vid import Vid, VidMint, VidOrAbsent
 
 # The refusal of a content-kind write that carries no body to measure.
 BODILESS_DETAIL: Final = "a file write needs a body: content or data"
@@ -180,7 +177,7 @@ async def write_rows(
     overwrite: bool,
     parents: bool,
     authority: Authority | None,
-    if_versions: Mapping[Path, int] | None = None,
+    if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
 ) -> Result:
     """Adjudicate and apply a batch of entry writes as a set.
@@ -199,14 +196,15 @@ async def write_rows(
     entries are already measured by :func:`measured_entries`; it stores
     the metrics it is handed.
 
-    *if_versions* maps a file's path to the version its caller expects
-    to replace. A file at another version is ``conflict``, judged from
-    the snapshot at no statement, and a path with no key is replaced
-    whatever its version.
+    *if_vids* maps a file's path to the vid its caller requires there,
+    or to the mark ``ABSENT``. A file with another vid is ``conflict``,
+    judged from the snapshot at no statement; a marked file only
+    creates; and a path with no key is replaced as a plain write
+    replaces it.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {entry.path for entry in entries})
     plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
-    expected = if_versions or {}
+    expected = if_vids or {}
     for entry in entries:
         if entry.kind == "directory":
             status = plan.put_dir(entry.path, parents=parents, exclusive=not overwrite)
@@ -291,6 +289,7 @@ async def edit_rows(
     targets: Sequence[Path],
     authority: Authority | None,
     executor: Executor,
+    if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
 ) -> Result:
     """Apply the same edit sequence to every target's content.
@@ -305,13 +304,19 @@ async def edit_rows(
     clobber, so a concurrent rival surfaces as ``conflict``. The
     per-target matching awaits nothing, so it runs whole in one hop on
     *executor* and the event loop stays free while it matches.
+
+    *if_vids* maps a target to the vid its caller requires, or to the
+    mark ``ABSENT``. A live row whose vid is not the one required, or
+    any live row under the mark, is ``conflict`` before its body is
+    looked at; a target with no live row answers as it would without one.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     live = {path: row for path, row in committed.items() if row["deleted_at"] is None}
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
     plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
-    await call_offloaded(executor, lambda: _stage_edits(plan, live, missing, targets, edits))
+    required = if_vids or {}
+    await call_offloaded(executor, lambda: _stage_edits(plan, live, missing, targets, edits, required))
     return await _finish(session, tables, profile, parameter_budget, membership_budget, plan, op="edit", overwrite=True)
 
 
@@ -323,7 +328,7 @@ async def append_rows(
     membership_budget: int,
     *,
     entry: Entry,
-    expected: int | None,
+    expected: VidOrAbsent | None,
     parents: bool,
     authority: Authority | None,
     executor: Executor,
@@ -616,8 +621,10 @@ async def _upsert_layer(
 ) -> list[ResultError]:
     """``ON CONFLICT`` arbitration on the ``(parent_id, name)`` index.
 
-    Directory creates never clobber (``DO NOTHING``); file creates clobber
-    a non-directory rival under ``overwrite`` — and only a rival whose
+    Directory creates never clobber (``DO NOTHING``), and neither does a
+    file that only creates, under ``if_absent`` or the mark ``ABSENT``;
+    the files of a depth are inserted in at most those two groups. Every
+    other file create clobbers a non-directory rival under ``overwrite`` — and only a rival whose
     stored path equals the requested path: an incoherent row (a legacy
     torn ghost squatting the address) is never adopted. RETURNING
     carries the surviving identity and final version: a clobber lands on
@@ -629,12 +636,14 @@ async def _upsert_layer(
     rolls back to the chunk's savepoint and re-drives row-by-row for
     exact, classified blame.
     """
-    constructor = _upsert_constructor(profile)
+    constructor = upsert_constructor(profile)
     pairs = list(zip(layer, rows, strict=True))
     directories = [(s, r) for s, r in pairs if s.kind == "directory"]
     files = [(s, r) for s, r in pairs if s.kind != "directory"]
+    exclusive = [(s, r) for s, r in files if s.exclusive]
+    plain = [(s, r) for s, r in files if not s.exclusive]
     errors: list[ResultError] = []
-    for group, clobber in ((directories, False), (files, overwrite)):
+    for group, clobber in ((directories, False), (exclusive, False), (plain, overwrite)):
         for chunk in chunked(group, per_statement):
             stmt = constructor(entry).values([r for _, r in chunk])
             if clobber:
@@ -790,11 +799,11 @@ async def _resolve_rows(
             errors.append(_incoherent_row(staged.path))
         elif staged.kind == "directory" and occupant.kind == "directory":
             staged.adopt(occupant.entry_id, occupant.version)
-        elif staged.kind != "directory" and overwrite and occupant.kind != "directory":
+        elif staged.kind != "directory" and overwrite and not staged.exclusive and occupant.kind != "directory":
             # The rival's row absorbs our write: a clobbering update that
             # still proves its address (relocations must miss it).
             staged.absorb(occupant.entry_id)
-        elif staged.kind != "directory" and overwrite:
+        elif staged.kind != "directory" and overwrite and not staged.exclusive:
             errors.append(wrong_kind("directory", staged.path, target=staged.path))
         else:
             vid = vid_at(mint, occupant.entry_id, occupant.version)
@@ -1111,7 +1120,8 @@ async def _classify_guard_misses(
         elif current.path == str(staged.path) and current.content_hash == staged.content_hash:
             raise StaleSnapshot(f"a rival wrote the body staged for {staged.path}")
         else:
-            errors.append(_conflict(staged, current.version, vid_at(mint, staged.entry_id, current.version)))
+            standing = (current.version, vid_at(mint, staged.entry_id, current.version))
+            errors.append(_conflict(staged, standing if current.path == str(staged.path) else None))
     return errors
 
 
@@ -1139,15 +1149,20 @@ def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
     return _update_params(staged, now) | guard
 
 
-def _conflict(staged: StagedEntry, current: int, vid: Vid) -> ResultError:
-    """The ``conflict`` of a row that lost its guard to a rival, naming the version and the vid the row is at now."""
-    if staged.expected_version is not None:
-        return stale_version(staged.path, current, vid)
-    # Retryable where the caller expected no version: an identical retry
+def _conflict(staged: StagedEntry, standing: tuple[int, Vid] | None) -> ResultError:
+    """The ``conflict`` of a row that lost its guard to a rival, naming its version and vid while it stands at its path.
+
+    A row the rival moved away is named by nothing: the row now at the
+    path was never read, so a version or a vid would name the wrong one.
+    """
+    if staged.expected is not None and standing is not None:
+        return stale_vid(staged.path, *standing)
+    if staged.expected is not None:
+        return stale_vid(staged.path, None, None)
+    # Retryable where the caller required no vid: an identical retry
     # is judged against the rival's committed state and resolves honestly.
-    detail = "concurrent modification"
-    data = {"version": current, "vid": vid}
-    return classified(ErrorKind.conflict, staged.path, retryable=True, detail=detail, data=data)
+    data = None if standing is None else {"version": standing[0], "vid": standing[1]}
+    return classified(ErrorKind.conflict, staged.path, retryable=True, detail="concurrent modification", data=data)
 
 
 async def _replace_bodies(
@@ -1333,11 +1348,6 @@ async def _bump_by_rowcount(
             raise StaleSnapshot(f"{len(params) - matched} parent(s) were relocated or destroyed mid-batch")
 
 
-def _upsert_constructor(profile: DialectProfile) -> Callable[[Table], SQLiteInsert | PostgresInsert]:
-    """The dialect's ``ON CONFLICT`` insert — only upsert-arbitration engines get here."""
-    return sqlite_insert if profile.name == "sqlite" else pg_insert
-
-
 def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
     """The clobber-column values for *staged* — never the owner, which a row keeps from its creation.
 
@@ -1420,12 +1430,17 @@ def _stage_edits(
     missing: Mapping[Path, ResultError],
     targets: Sequence[Path],
     edits: list[EditOperation],
+    required: Mapping[Path, VidOrAbsent],
 ) -> None:
     """Match and stage every target's edit on *plan*: the CPU of an edit, with no statement."""
     for target in targets:
         row = live.get(str(target))
         if row is None:
             plan.errors.append(missing[target])
+            continue
+        # A required vid is judged against the row before the call, and before anything else about it.
+        if (refused := required_refusal(plan.mint, target, row, required.get(target))) is not None:
+            plan.errors.append(refused)
             continue
         if row["source"] == "bytes":
             plan.errors.append(_binary_target(target))

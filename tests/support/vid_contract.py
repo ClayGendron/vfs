@@ -9,12 +9,13 @@ the version and nothing else.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Protocol
 
 import pytest
 
 from vfs.authority import Authority
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind
 from vfs.storage import (
@@ -28,8 +29,9 @@ from vfs.storage import (
     SupportsTraits,
     SupportsTraversal,
 )
+from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
-from vfs.vid import is_vid
+from vfs.vid import ABSENT, is_vid
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -101,9 +103,11 @@ async def _deleted_then(storage: VidBackend, path: str, then: Callable[[Path], A
     return await then(Path(path))
 
 
-async def _vid(storage: VidBackend, path: str) -> str | None:
-    """The vid a ``stat`` of *path* returns now."""
-    return (await storage.stat(path=Path(path))).one().vid
+async def _vid(storage: VidBackend, path: str) -> str:
+    """The vid a ``stat`` of *path* returns now; a row with a version always has one."""
+    vid = (await storage.stat(path=Path(path))).one().vid
+    assert vid is not None
+    return vid
 
 
 class VidContract:
@@ -208,6 +212,316 @@ class VidContract:
             {"version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid},
         )
 
+    @pytest.mark.parametrize("case", ["a new file", "another file moved in", "a copy", "the parent replaced"])
+    async def test_a_path_freed_by_a_move_is_refused(self, storage: VidBackend, case: str) -> None:
+        """Mutation guarded: a precondition judged on the version alone, which each of the four cases passes."""
+        files = {"/x/p": "the file that was read", "/x/q": "another file", "/w/r": "one more"}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        seen = await _vid(storage, "/x/p")
+        assert seen is not None
+        await _FREED[case](storage)
+        standing = (await storage.read(path=Path("/x/p"))).one()
+        refused = await storage.write(entries=[Entry(path=Path("/x/p"), content="mine")], if_vids={Path("/x/p"): seen})
+        now = {"version": standing.version, "vid": standing.vid}
+        assert [(error.kind, error.data) for error in refused.errors] == [(ErrorKind.conflict, now)]
+        assert (await storage.read(path=Path("/x/p"))).one().content == standing.content
+
+    async def test_a_vid_minted_by_another_storage_is_conflict(self, storage: VidBackend) -> None:
+        other = InMemoryStorage()
+        for each in (storage, other):
+            assert (await each.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        foreign = await _vid(other, "/a.txt")
+        await other.close()
+        refused = await storage.write(
+            entries=[Entry(path=Path("/a.txt"), content="y")], if_vids={Path("/a.txt"): foreign}
+        )
+        assert [error.kind for error in refused.errors] == [ErrorKind.conflict]
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "x"
+
+    async def test_twenty_writers_that_require_one_vid_land_once(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="seed")])).success is True
+        seen = {Path("/a.txt"): await _vid(storage, "/a.txt")}
+        writes = [
+            storage.write(entries=[Entry(path=Path("/a.txt"), content=f"body {n}")], if_vids=seen) for n in range(20)
+        ]
+        results = await asyncio.gather(*writes)
+        assert sum(result.success for result in results) == 1
+        assert sorted(error.kind for result in results for error in result.errors) == [ErrorKind.conflict] * 19
+
+    async def test_a_required_vid_over_a_directory_is_conflict(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        seen = await _vid(storage, "/a.txt")
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        assert (await storage.sweep(path=Path("/a.txt"))).success is True
+        assert (await storage.mkdir(path=Path("/a.txt"))).success is True
+        required = await storage.write(
+            entries=[Entry(path=Path("/a.txt"), content="y")], if_vids={Path("/a.txt"): seen}
+        )
+        directory = (await storage.stat(path=Path("/a.txt"))).one()
+        now = {"version": directory.version, "vid": directory.vid}
+        assert [(error.kind, error.data) for error in required.errors] == [(ErrorKind.conflict, now)]
+        plain = await storage.write(entries=[Entry(path=Path("/a.txt"), content="y")])
+        assert [error.kind for error in plain.errors] == [ErrorKind.wrong_kind]
+
+    async def test_a_required_vid_over_a_tombstoned_directory_is_not_found(self, storage: VidBackend) -> None:
+        assert (await storage.mkdir(path=Path("/d"))).success is True
+        seen = await _vid(storage, "/d")
+        assert (await storage.delete(path=Path("/d"))).success is True
+        required = await storage.write(entries=[Entry(path=Path("/d"), content="y")], if_vids={Path("/d"): seen})
+        assert [(e.kind, (e.data or {}).get("vfs.trashed")) for e in required.errors] == [(ErrorKind.not_found, True)]
+
+    async def test_the_mark_creates_and_never_replaces(self, storage: VidBackend) -> None:
+        """Mutation guarded: the mark read as a plain write, which replaces the occupant and reports success."""
+        assert (await storage.write(entries=[Entry(path=Path("/keyed.txt"), content="old")])).success is True
+        keyed = await _vid(storage, "/keyed.txt")
+        batch = [Entry(path=Path(path), content="new") for path in ("/keyed.txt", "/marked.txt", "/plain.txt")]
+        marks = {Path("/keyed.txt"): keyed, Path("/marked.txt"): ABSENT}
+        landed = await storage.write(entries=batch, if_vids=marks)
+        assert [(row.path, row.status) for row in landed.observations] == [
+            ("/keyed.txt", "updated"),
+            ("/marked.txt", "created"),
+            ("/plain.txt", "created"),
+        ]
+        occupant = (await storage.stat(path=Path("/marked.txt"))).one()
+        again = [Entry(path=Path(path), content="newer") for path in ("/marked.txt", "/plain.txt")]
+        refused = await storage.write(entries=again, if_vids={Path("/marked.txt"): ABSENT})
+        named = {"version": occupant.version, "content_hash": occupant.content_hash, "vid": occupant.vid}
+        assert refused.observations == []
+        assert [(error.kind, error.path, error.data) for error in refused.errors] == [
+            (ErrorKind.exists, "/marked.txt", named)
+        ]
+        assert (await storage.read(path=Path("/plain.txt"))).one().content == "new"
+        assert (await storage.delete(path=Path("/marked.txt"))).success is True
+        revived = await storage.write(
+            entries=[Entry(path=Path("/marked.txt"), content="back")], if_vids={Path("/marked.txt"): ABSENT}
+        )
+        assert [row.status for row in revived.observations] == ["updated"]
+
+    async def test_the_mark_over_a_live_directory_is_exists_and_a_tombstoned_one_wrong_kind(
+        self, storage: VidBackend
+    ) -> None:
+        assert (await storage.mkdir(path=Path("/live"))).success is True
+        assert (await storage.mkdir(path=Path("/gone"))).success is True
+        assert (await storage.delete(path=Path("/gone"))).success is True
+        live = (await storage.stat(path=Path("/live"))).one()
+        over_live = await storage.write(
+            entries=[Entry(path=Path("/live"), content="x")], if_vids={Path("/live"): ABSENT}
+        )
+        assert [(e.kind, e.data) for e in over_live.errors] == [
+            (ErrorKind.exists, {"version": live.version, "vid": live.vid})
+        ]
+        over_gone = await storage.write(
+            entries=[Entry(path=Path("/gone"), content="x")], if_vids={Path("/gone"): ABSENT}
+        )
+        assert [(e.kind, (e.data or {}).get("vfs.trashed")) for e in over_gone.errors] == [(ErrorKind.wrong_kind, True)]
+
+    async def test_twenty_marked_creates_of_one_path_land_once(self, storage: VidBackend) -> None:
+        own = [Entry(path=Path(f"/own{n}.txt"), content="seed") for n in range(20)]
+        assert (await storage.write(entries=own)).success is True
+
+        def batch(n: int) -> Awaitable[Result]:
+            entries = [
+                Entry(path=Path("/lock"), content=f"holder {n}"),
+                Entry(path=Path(f"/own{n}.txt"), content="mine"),
+            ]
+            return storage.write(entries=entries, if_vids={Path("/lock"): ABSENT})
+
+        results = await asyncio.gather(*(batch(n) for n in range(20)))
+        assert sum(result.success for result in results) == 1
+        assert sorted(error.kind for result in results for error in result.errors) == [ErrorKind.exists] * 19
+
+    async def test_an_edit_with_a_matching_vid_updates(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        seen = await _vid(storage, "/a.txt")
+        edited = await storage.edit(
+            path=Path("/a.txt"), edits=[EditOperation("alpha", "beta")], if_vids={Path("/a.txt"): seen}
+        )
+        assert edited.success is True, edited.errors
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "beta"
+        assert edited.observations[0].vid == await _vid(storage, "/a.txt") != seen
+
+    async def test_an_edit_with_a_stale_vid_is_conflict_before_any_text_is_matched(self, storage: VidBackend) -> None:
+        """Mutation guarded: the vid judged after the edits run, so a missing text answers in its place."""
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        seen = {Path("/a.txt"): await _vid(storage, "/a.txt")}
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="gamma")])).success is True
+        missing = await storage.edit(path=Path("/a.txt"), edits=[EditOperation("no such text", "x")], if_vids=seen)
+        now = {"version": 2, "vid": await _vid(storage, "/a.txt")}
+        assert [(error.kind, error.data, error.retryable) for error in missing.errors] == [
+            (ErrorKind.conflict, now, False)
+        ]
+        # An edit that landed and is sent again with the same vid meets the vid it moved.
+        current = {Path("/a.txt"): await _vid(storage, "/a.txt")}
+        once = await storage.edit(path=Path("/a.txt"), edits=[EditOperation("gamma", "delta")], if_vids=current)
+        assert once.success is True, once.errors
+        twice = await storage.edit(path=Path("/a.txt"), edits=[EditOperation("gamma", "delta")], if_vids=current)
+        assert [error.kind for error in twice.errors] == [ErrorKind.conflict]
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "delta"
+
+    async def test_an_edit_over_a_directory_that_required_a_file_is_conflict(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        seen = await _vid(storage, "/a.txt")
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        assert (await storage.sweep(path=Path("/a.txt"))).success is True
+        assert (await storage.mkdir(path=Path("/a.txt"))).success is True
+        required = await storage.edit(
+            path=Path("/a.txt"), edits=[EditOperation("x", "y")], if_vids={Path("/a.txt"): seen}
+        )
+        directory = (await storage.stat(path=Path("/a.txt"))).one()
+        now = {"version": directory.version, "vid": directory.vid}
+        assert [(error.kind, error.data) for error in required.errors] == [(ErrorKind.conflict, now)]
+
+    async def test_a_batch_edit_with_one_stale_key_edits_nothing(self, storage: VidBackend) -> None:
+        entries = [Entry(path=Path(path), content="alpha") for path in ("/a.txt", "/b.txt")]
+        assert (await storage.write(entries=entries)).success is True
+        seen = {Path(path): await _vid(storage, path) for path in ("/a.txt", "/b.txt")}
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="alpha again")])).success is True
+        rows = [Observation(path=Path("/a.txt")), Observation(path=Path("/b.txt"))]
+        edited = await storage.edit(observations=rows, edits=[EditOperation("alpha", "beta")], if_vids=seen)
+        assert [(error.kind, error.path) for error in edited.errors] == [(ErrorKind.conflict, "/b.txt")]
+        bodies = [(await storage.read(path=Path(path))).one().content for path in ("/a.txt", "/b.txt")]
+        assert bodies == ["alpha", "alpha again"]
+
+    async def test_the_mark_on_an_edit_of_what_is_there(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        there = (await storage.stat(path=Path("/a.txt"))).one()
+        live = await storage.edit(
+            path=Path("/a.txt"), edits=[EditOperation("alpha", "x")], if_vids={Path("/a.txt"): ABSENT}
+        )
+        assert [(error.kind, error.data) for error in live.errors] == [
+            (ErrorKind.conflict, {"version": there.version, "vid": there.vid})
+        ]
+        empty = await storage.edit(
+            path=Path("/none.txt"), edits=[EditOperation("a", "b")], if_vids={Path("/none.txt"): ABSENT}
+        )
+        assert [error.kind for error in empty.errors] == [ErrorKind.not_found]
+
+    async def test_a_delete_requires_what_it_was_shown(self, storage: VidBackend) -> None:
+        """Mutation guarded: a delete that judges the key after ``not_empty``, or not at all on a directory."""
+        files = {"/f.txt": "x", "/d/a.txt": "x", "/g/sub/a.txt": "x", "/e/a.txt": "x"}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        seen = {path: await _vid(storage, path) for path in ("/f.txt", "/d", "/g", "/e")}
+        assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="y")])).success is True
+        stale = await storage.delete(path=Path("/f.txt"), if_vids={Path("/f.txt"): seen["/f.txt"]})
+        assert [error.kind for error in stale.errors] == [ErrorKind.conflict]
+        current = {Path("/f.txt"): await _vid(storage, "/f.txt")}
+        assert (await storage.delete(path=Path("/f.txt"), if_vids=current)).success is True
+        gone = await storage.delete(path=Path("/f.txt"), if_vids=current)
+        assert [error.kind for error in gone.errors] == [ErrorKind.not_found]
+        # A child made since moves the directory's vid; a grandchild does not.
+        assert (await storage.write(entries=[Entry(path=Path("/d/b.txt"), content="x")])).success is True
+        child = await storage.delete(path=Path("/d"), if_vids={Path("/d"): seen["/d"]})
+        assert [error.kind for error in child.errors] == [ErrorKind.conflict]
+        assert len((await storage.ls(path=Path("/d"))).observations) == 2
+        assert (await storage.write(entries=[Entry(path=Path("/g/sub/b.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/g"), if_vids={Path("/g"): seen["/g"]})).success is True
+        # An empty directory with a child removed since is the directory changed, and only a plain delete lands.
+        assert (await storage.delete(path=Path("/e/a.txt"))).success is True
+        emptied = await storage.delete(path=Path("/e"), cascade=False, if_vids={Path("/e"): seen["/e"]})
+        assert [error.kind for error in emptied.errors] == [ErrorKind.conflict]
+        assert (await storage.delete(path=Path("/e"), cascade=False)).success is True
+        # A stale key on a directory that still has a child is judged before ``not_empty``.
+        occupied = await storage.delete(path=Path("/d"), cascade=False, if_vids={Path("/d"): seen["/d"]})
+        assert [error.kind for error in occupied.errors] == [ErrorKind.conflict]
+
+    async def test_a_batch_delete_with_one_stale_key_deletes_nothing(self, storage: VidBackend) -> None:
+        paths = ["/a.txt", "/b.txt", "/d/c.txt"]
+        assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
+        seen = {Path(p): await _vid(storage, p) for p in paths}
+        assert (await storage.write(entries=[Entry(path=Path("/d/c.txt"), content="y")])).success is True
+        rows = [Observation(path=Path(p)) for p in ("/a.txt", "/b.txt", "/d", "/d/c.txt")]
+        # /d/c.txt is covered by /d's cascade, and its key is judged all the same.
+        deleted = await storage.delete(observations=rows, if_vids=seen)
+        assert [(error.kind, error.path) for error in deleted.errors] == [(ErrorKind.conflict, "/d/c.txt")]
+        assert len((await storage.glob(patterns=("/**/*.txt",))).observations) == 3
+
+    async def test_a_move_requires_its_source(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        seen = await _vid(storage, "/a.txt")
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="y")])).success is True
+        pair = [ResolvedPair(Path("/a.txt"), Path("/b.txt"))]
+        stale = await storage.move(operations=pair, if_vids={Path("/a.txt"): seen})
+        now = {"version": 2, "vid": await _vid(storage, "/a.txt")}
+        assert [(error.kind, error.data) for error in stale.errors] == [(ErrorKind.conflict, now)]
+        assert (await storage.stat(path=Path("/b.txt"))).success is False
+        current = await _vid(storage, "/a.txt")
+        moved = await storage.move(operations=pair, if_vids={Path("/a.txt"): current})
+        assert moved.success is True, moved.errors
+        assert moved.observations[0].vid not in (None, current)
+        assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="z")])).success is True
+        onto = [ResolvedPair(Path("/c.txt"), Path("/b.txt"))]
+        for required in ({Path("/c.txt"): await _vid(storage, "/c.txt")}, None):
+            occupied = await storage.move(operations=onto, if_vids=required)
+            assert [error.kind for error in occupied.errors] == [ErrorKind.exists]
+
+    async def test_a_rename_onto_itself_requires_its_source(self, storage: VidBackend) -> None:
+        """Mutation guarded: a move that answers a rename onto itself before it judges the key."""
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        seen = await _vid(storage, "/a.txt")
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="y")])).success is True
+        itself = [ResolvedPair(Path("/a.txt"), Path("/a.txt"))]
+        stale = await storage.move(operations=itself, if_vids={Path("/a.txt"): seen})
+        assert [error.kind for error in stale.errors] == [ErrorKind.conflict]
+
+    async def test_a_restore_requires_its_tombstone(self, storage: VidBackend) -> None:
+        """Mutation guarded: a restore that judges the vid the delete returned, not the tombstone's own."""
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        deleted = await storage.delete(path=Path("/a.txt"))
+        before = deleted.observations[0].vid
+        assert before is not None
+        tombstone = await _vid(storage, "/.vfs/trash/a.txt")
+        refused = await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): before})
+        trashed = (await storage.stat(path=Path("/.vfs/trash/a.txt"))).one()
+        assert [(error.kind, error.data) for error in refused.errors] == [
+            (ErrorKind.conflict, {"version": trashed.version, "vid": trashed.vid})
+        ]
+        assert (await storage.stat(path=Path("/a.txt"))).success is False
+        assert (await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): tombstone})).success is True
+        # Another caller restores, edits and deletes again: the first tombstone's vid is stale.
+        assert (await storage.edit(path=Path("/a.txt"), edits=[EditOperation("x", "y")])).success is True
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        again = await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): tombstone})
+        assert [error.kind for error in again.errors] == [ErrorKind.conflict]
+        assert (await storage.restore(path=Path("/a.txt"))).success is True
+        live = await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): tombstone})
+        assert [error.kind for error in live.errors] == [ErrorKind.exists]
+        missing = await storage.restore(path=Path("/none.txt"), if_vids={Path("/none.txt"): tombstone})
+        assert [error.kind for error in missing.errors] == [ErrorKind.not_found]
+
+    async def test_a_batch_restore_with_one_stale_key_restores_nothing(self, storage: VidBackend) -> None:
+        paths = ["/a.txt", "/b.txt"]
+        assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths])).success is True
+        for path in paths:
+            assert (await storage.delete(path=Path(path))).success is True
+        keys = {Path("/a.txt"): await _vid(storage, "/.vfs/trash/a.txt"), Path("/b.txt"): "0" * 20}
+        rows = [Observation(path=Path(p)) for p in paths]
+        restored = await storage.restore(observations=rows, if_vids=keys)
+        assert [(error.kind, error.path) for error in restored.errors] == [(ErrorKind.conflict, "/b.txt")]
+        assert (await storage.stat(path=Path("/a.txt"))).success is False
+
+    async def test_the_mark_on_a_delete_or_a_move_of_what_is_there(self, storage: VidBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        there = (await storage.stat(path=Path("/a.txt"))).one()
+        named = {"version": there.version, "vid": there.vid}
+        marked = {Path("/a.txt"): ABSENT}
+        deleted = await storage.delete(path=Path("/a.txt"), if_vids=marked)
+        moved = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], if_vids=marked)
+        assert [(e.kind, e.data) for e in (*deleted.errors, *moved.errors)] == [(ErrorKind.conflict, named)] * 2
+        empty = {Path("/none.txt"): ABSENT}
+        none_deleted = await storage.delete(path=Path("/none.txt"), if_vids=empty)
+        none_moved = await storage.move(operations=[ResolvedPair(Path("/none.txt"), Path("/b.txt"))], if_vids=empty)
+        assert [e.kind for e in (*none_deleted.errors, *none_moved.errors)] == [ErrorKind.not_found] * 2
+
+    async def test_the_mark_on_a_restore_adds_nothing(self, storage: VidBackend) -> None:
+        """Mutation guarded: a restore that refuses the mark where it should pass it by."""
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        restored = await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): ABSENT})
+        assert restored.success is True, restored.errors
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "x"
+
     async def test_the_storage_declares_the_vid_trait(self, storage: VidBackend) -> None:
         assert storage.traits()["vid"] == "entry_version"
 
@@ -250,6 +564,26 @@ async def _copy(storage: VidBackend) -> str:
     assert copied.success is True
     return "/d/sub/copy.txt"
 
+
+async def _free_by_moving(storage: VidBackend, then: Callable[[], Awaitable[Result]]) -> None:
+    """Move ``/x/p`` away, then let *then* put another file at the path."""
+    assert (await storage.move(operations=[ResolvedPair(Path("/x/p"), Path("/w/p"))])).success is True
+    assert (await then()).success is True
+
+
+async def _replace_the_parent(storage: VidBackend) -> None:
+    assert (await storage.move(operations=[ResolvedPair(Path("/x"), Path("/y"))])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/x/p"), content="a new file")], parents=True)).success
+
+
+_FREED: dict[str, Callable[[VidBackend], Awaitable[None]]] = {
+    "a new file": lambda s: _free_by_moving(s, lambda: s.write(entries=[Entry(path=Path("/x/p"), content="new")])),
+    "another file moved in": lambda s: _free_by_moving(
+        s, lambda: s.move(operations=[ResolvedPair(Path("/x/q"), Path("/x/p"))])
+    ),
+    "a copy": lambda s: _free_by_moving(s, lambda: s.copy(operations=[ResolvedPair(Path("/w/r"), Path("/x/p"))])),
+    "the parent replaced": _replace_the_parent,
+}
 
 _CHANGES: dict[str, Callable[[VidBackend], Awaitable[str]]] = {
     "a new body": lambda s: _rewrite(s, "another body"),
