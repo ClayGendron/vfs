@@ -91,7 +91,17 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+- M1. fixed: The outcome wanted now says every call returns today's rows wherever today's call is not cut by a budget, and that a scoped `search` whose list falls to 5,000 ids or fewer moves to the exact rung. Decision 6, decided 2026-12-01, accepts and names the change of answer. The problem gains the run as its sixth bullet. Decision 4 says the law holds under the budgets alone, that the parity corpus is held under `SCAN_TIER_BUDGET` candidates and inside the `FUSION_K` window, and that a `search` is compared by paths, order and scores. Tests names `test_search.py::TestScope::test_a_small_scope_under_a_wide_parent_takes_the_exact_rung`. Not checked drops the line on `search` and says the `grep` shape is read and not run.
+- M2. fixed: Tests names `tests/support/storage_contract.py::StorageContract::test_a_literal_glob_beneath_a_directory_finds_its_row`, with the three cases the finding lists, and says it is the one test on the Postgres leg that reaches the lookup. The last line of Tests says the landing reads the plan of the membership on `path` on Postgres and its code review cites it. Not checked says no Postgres plan was read.
+- L1. fixed: the second bullet of What the code does today carries the fix text, citing `scope.py:181-183` for the measured plan and `scope.py:184` for the plan past 200 pairs.
+- L2. fixed: Left as it is gains the fifth bullet as written, the outcome's first sentence gains "and whose path holds no pattern character", and Scope lists such a root as out.
+- L3. fixed: decision 2 and the first bullet of Cost carry the two fix texts.
+- L4. fixed: decision 1 names `ArmTerms.literal_path` and says which fields keep their meaning; decision 3 gives the order of the statements and where the deadline is read. Tests gains `TestAllowListSeam::test_an_expired_deadline_voids_a_literal_channel_whole`.
+- L5. fixed: the spec gains "What the docs must say" with the paragraph as written, and Scope admits `scope.py` and `search.py` for those docstrings alone.
+- L6. fixed: the first paragraph carries the sentence as written.
+- L7. fixed: the three tests are named with their classes, `TestScopedNomination` and `TestScope`.
+- L8. fixed: Tests gains `TestAllowListSeam::test_a_literal_arm_returns_a_deleted_row_at_its_path`, and decision 5's last sentence carries the fix text, citing `trash.py:486-498` as the lines stand on `dev` at `f115f05a`.
+- Beside the findings: `src/vfs/base.py` moved under the merge of `dev` at `f115f05a`, and the spec now cites `base.py:2353-2356` where it cited `base.py:2229-2232`. No other cited line moved.
 
 ## Verdict
 
