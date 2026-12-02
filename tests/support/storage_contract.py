@@ -2142,6 +2142,32 @@ class StorageContract:
         found = await storage.search(query="buried", globs=("/.vfs/trash/gone.txt",))
         assert [str(o.path) for o in found.observations] == ["/gone.txt"]
 
+    @needs("write", "grep", "search", "delete")
+    async def test_a_literal_glob_beneath_a_directory_finds_its_row(self, storage: ConformanceBackend) -> None:
+        # A path beneath a directory is nominated by its path: a file's own,
+        # a directory's beside its subtree, and a deleted file's in the trash view.
+        rebuilder = _rebuilder_of(storage)
+        files = ("/lit/dir/a.txt", "/lit/dir/b.txt", "/lit/other.txt", "/lit/dir2/a.txt")
+        await storage.write(entries=[Entry(path=Path(path), content="buried needle") for path in files], parents=True)
+        assert (await rebuilder.rebuild()).success is True
+        cases = (
+            (("/lit/dir/a.txt",), ["/lit/dir/a.txt"]),
+            (("/lit/dir", "/lit/dir/**"), ["/lit/dir/a.txt", "/lit/dir/b.txt"]),
+        )
+        for globs, rows in cases:
+            grepped = await storage.grep(pattern="buried", globs=globs)
+            assert sorted(str(o.path) for o in grepped.observations) == rows, globs
+            searched = await storage.search(query="buried", globs=globs)
+            assert sorted(str(o.path) for o in searched.observations) == rows, globs
+        assert (await storage.delete(path=Path("/lit/dir/a.txt"))).success is True
+        assert (await rebuilder.rebuild()).success is True
+        assert (await storage.grep(pattern="buried", globs=("/lit/dir/a.txt",))).observations == []
+        trashed = ("/.vfs/trash/lit/dir/a.txt",)
+        grepped = await storage.grep(pattern="buried", globs=trashed)
+        assert [str(o.path) for o in grepped.observations] == ["/lit/dir/a.txt"]
+        searched = await storage.search(query="buried", globs=trashed)
+        assert [str(o.path) for o in searched.observations] == ["/lit/dir/a.txt"]
+
     @needs("write", "search")
     async def test_search_accepts_an_authority_and_applies_no_grant(self, storage: ConformanceBackend) -> None:
         # Row-level grants are a later concern of their own; today every

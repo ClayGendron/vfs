@@ -5,8 +5,9 @@ over-approximates the glob authority — every path the compiled
 ``GlobFilter`` matches is nominated by the term evaluation, for every
 (path, glob) pair in the generated cross — and exclusions never enter
 the seam at all. The DB half proves the same law through the posting
-table: the allow-list ids always cover the authority's matches, void
-channels return ``None``, dead terms return honestly empty sets.
+table and the path lookup: the allow-list ids always cover the
+authority's matches, void channels return ``None``, dead terms and
+literal paths that name no row return honestly empty sets.
 """
 
 from __future__ import annotations
@@ -93,6 +94,15 @@ GLOBS = (
     ".hidden/**",
     "/deep/er/**",
     "src/{app,app.tests}/**",
+    "/Makefile",
+    "/src/app",
+    "src/app/main.py",
+    "/docs/readme.md",
+    "/Docs/Readme.MD",
+    "/src/.py",
+    "/.hidden/config",
+    "/{src,docs}/main.py",
+    "/src/ghost",
 )
 
 
@@ -107,6 +117,8 @@ def _admits(pattern: str, path: Path) -> bool:
 
 def _nominated(arm: ArmTerms, path: Path) -> bool:
     """The pure mirror of the arm's nomination terms, exactly as SQL would apply them."""
+    if arm.literal_path is not None:
+        return str(path) == arm.literal_path
     if not (arm.segments <= path_segments(str(path))):
         return False
     if arm.ext is not None and path.ext != arm.ext.ext and path.name != arm.ext.dot_suffix:
@@ -189,6 +201,18 @@ class TestCompileTerms:
         assert arm.segments == frozenset()
         assert arm.name == NameFact(text="Makefile", prefix=False)
 
+    def test_a_literal_arm_beneath_a_directory_names_its_one_path(self) -> None:
+        for pattern, path in (("a/b/f.txt", "/a/b/f.txt"), ("/src/app", "/src/app")):
+            (arm,) = compile_terms(pattern)
+            assert arm.literal_path == path
+            assert arm.segment_bounded is True
+
+    def test_a_wildcard_a_class_a_floating_name_or_a_top_level_literal_names_no_path(self) -> None:
+        patterns = ("src/**", "src/*.py", "a/?/f.txt", "docs/img[0-9]/x.png", "src/[*]/x.py", "Makefile", "/Makefile")
+        for pattern in patterns:
+            (arm,) = compile_terms(pattern)
+            assert arm.literal_path is None, pattern
+
 
 class TestCompileChannel:
     def test_channel_dedupes_patterns_and_arms(self) -> None:
@@ -199,6 +223,12 @@ class TestCompileChannel:
         assert compile_channel(("src/**", "docs/**")).prunable is True
         assert compile_channel(("src/**", "*.py")).prunable is False
         assert compile_channel(()).prunable is False
+
+    def test_a_top_level_literal_still_voids_the_channel(self) -> None:
+        # A top-level path has no directory above it, so no segment term:
+        # it stays unbounded, and the channel that holds it builds no list.
+        assert compile_channel(("/Makefile",)).prunable is False
+        assert compile_channel(("/Makefile", "src/**")).prunable is False
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +244,16 @@ class TestSupersetLaw:
         for path in PATHS:
             if _admits(pattern, path):
                 assert any(_nominated(arm, path) for arm in arms), f"{pattern!r} matches {path} but no arm nominates it"
+
+    def test_a_literal_arm_matches_its_own_path_and_no_other(self) -> None:
+        # Path equality is exact both ways, a change of case included: the
+        # authority admits the arm's own path and no other corpus path.
+        literal = [arm for pattern in GLOBS for arm in compile_terms(pattern) if arm.literal_path is not None]
+        corpus = {str(path) for path in PATHS}
+        assert sum(arm.literal_path in corpus for arm in literal) >= 6  # the pin is non-vacuous
+        for arm in literal:
+            for path in PATHS:
+                assert _admits(arm.pattern, path) is (str(path) == arm.literal_path), f"{arm.pattern!r} against {path}"
 
     def test_directory_positions_nominate_ancestors_not_order(self) -> None:
         # Order and position stay the authority's job: the terms
@@ -254,6 +294,43 @@ async def _allow_list(
             fan_arms=fan_arms,
             deadline=horizon,
         )
+
+
+async def _recorded(
+    storage: DatabaseStorage, patterns: tuple[str, ...], monkeypatch: pytest.MonkeyPatch, *, budget: int | None = None
+) -> tuple[list[int] | None, list[str]]:
+    """One allow-list build and the shape of every statement it issued, in order."""
+    shapes: list[str] = []
+    async with storage._host.session_factory() as session:
+        real = session.execute
+
+        async def spying(stmt, *args, **kwargs):
+            shapes.append(_shape(stmt))
+            return await real(stmt, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", spying)
+        ids = await allow_list_ids(
+            session,
+            storage._host.tables,
+            storage._host.profile,
+            storage._host.membership_budget if budget is None else budget,
+            compile_channel(patterns),
+            fan_arms=200,
+            deadline=Deadline.after(60),
+        )
+    return ids, shapes
+
+
+def _shape(stmt: Any) -> str:
+    """Which of the seam's statements *stmt* is: the term count, the path lookup or an arm's join."""
+    sql = str(stmt)
+    if "JOIN" in sql:
+        return "join"
+    if "GROUP BY" in sql:
+        return "count"
+    if "vfs_entries.path IN" in sql:
+        return "lookup"
+    return sql
 
 
 class TestAllowListSeam:
@@ -374,6 +451,70 @@ class TestAllowListSeam:
         ids = await _allow_list(storage, ("src/**", "src/app/**"))
         assert ids is not None
         assert ids == sorted(set(ids))
+
+    async def test_a_literal_arm_admits_only_rows_at_its_path(self, storage: DatabaseStorage) -> None:
+        by_id = await _paths_by_id(storage)
+        for literal in ("/src/app", "/src/app/main.py"):
+            ids = await _allow_list(storage, (literal,))
+            assert ids
+            assert {by_id[doc_id] for doc_id in ids} == {literal}
+
+    async def test_a_literal_arm_returns_a_deleted_row_at_its_path(self, storage: DatabaseStorage) -> None:
+        # The lookup names no side: the fetch keeps the side the call
+        # searches, so a deleted row at the path is never dropped here.
+        assert (await storage.delete(path=Path("/src/app/main.py"))).success is True
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            query = select(entry.c.id, entry.c.deleted_at).where(entry.c.path == "/src/app/main.py")
+            [row] = (await session.execute(query)).all()
+        assert row.deleted_at is not None
+        assert await _allow_list(storage, ("/src/app/main.py",)) == [row.id]
+
+    async def test_a_root_beside_its_subtree_admits_the_scope_and_the_root_alone(
+        self, storage: DatabaseStorage
+    ) -> None:
+        # The shape a scoped call sends: the root's own path beside its
+        # subtree arm. The parent's other children are never admitted.
+        ids = await _allow_list(storage, ("/src/app", "/src/app/**"))
+        assert ids is not None
+        by_id = await _paths_by_id(storage)
+        scope = {path for path in by_id.values() if path == "/src/app" or path.startswith("/src/app/")}
+        assert scope == {"/src/app", "/src/app/main.py", "/src/app/util", "/src/app/util/helpers.py"}
+        assert len(ids) == len(scope)
+        assert {by_id[doc_id] for doc_id in ids} == scope
+
+    async def test_a_literal_that_names_no_row_is_an_honest_empty_set(self, storage: DatabaseStorage) -> None:
+        assert await _allow_list(storage, ("/src/ghost",)) == []
+        union = await _allow_list(storage, ("/src/ghost", "docs/**"))
+        assert union is not None
+        assert union == await _allow_list(storage, ("docs/**",))
+
+    async def test_every_literal_arm_resolves_in_one_statement(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Literal arms share one path lookup and take no part in the term
+        # count, so a call's statements do not grow with its named paths.
+        literals = ("/src/main.py", "/docs/readme.md", "/src/app", "/a/a/a.txt")
+        ids, shapes = await _recorded(storage, literals, monkeypatch)
+        assert ids is not None and len(ids) == 4
+        assert shapes == ["lookup"]
+        ids, shapes = await _recorded(storage, ("/src/app", "/src/app/**"), monkeypatch)
+        assert ids is not None
+        assert shapes == ["count", "lookup", "join"]
+
+    async def test_literal_arms_past_the_membership_budget_chunk_and_merge(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        literals = ("/src/main.py", "/docs/readme.md", "/src/app")
+        ids, shapes = await _recorded(storage, literals, monkeypatch, budget=2)
+        assert ids is not None
+        by_id = await _paths_by_id(storage)
+        assert sorted(by_id[doc_id] for doc_id in ids) == sorted(literals)
+        assert shapes == ["lookup", "lookup"]
+
+    async def test_an_expired_deadline_voids_a_literal_channel_whole(self, storage: DatabaseStorage) -> None:
+        # Never a partial union: the lookup reads the deadline before each chunk.
+        assert await _allow_list(storage, ("/src/app", "/src/main.py"), deadline=Deadline(at=-1.0)) is None
 
     async def test_exclusions_never_shrink_the_allow_list(self, storage: DatabaseStorage) -> None:
         # The seam takes no exclusion channel at all: rows an exclusion

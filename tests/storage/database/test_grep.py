@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
-from tests.support.database_helpers import _url, begin_as_writer, writer_engine
+from tests.support.database_helpers import AllowListSpy, _url, begin_as_writer, writer_engine
 from tests.support.partial_callers import BOB, SYSTEM, RecordingSession, partial_store
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
@@ -57,6 +57,35 @@ GREP_MODES: dict[str, dict[str, Any]] = {
     "invert_match": {"pattern": "zebra", "invert_match": True},
 }
 
+# The parity corpus: a project two directories deep beside a sibling tree
+# no scope reaches, held far under every candidate budget.
+PARITY_FILES = {
+    "/proj/src/alpha.c": "int alpha(void) {\n    return 0;\n}\n/* Zephyr wind */\n",
+    "/proj/src/beta.c": "int beta(void) {\n    return 1;\n}\n",
+    "/proj/src/deep/gamma.c": "static int gamma = 0;\nint omega(void) {\n    return gamma;\n}\n",
+    "/proj/src/deep/notes.txt": "a zephyr in lower case\nthe return trip\n",
+    "/proj/docs/guide.md": "Return to the start.\nalpha and omega\nZEPHYR shouted\n",
+    "/proj/Makefile": "all:\n\treturn\n",
+    "/other/src/alpha.c": "int alpha(void) {\n    return 0;\n}\nZephyr\n",
+}
+# Scopes as a caller names them: a directory, a file, two roots, and a root beneath another.
+PARITY_ROOTS = (("/proj/src",), ("/proj/src/alpha.c",), ("/proj/src", "/proj/docs"), ("/proj/src", "/proj/src/deep"))
+# Rare, common, anchored, alternated and case-insensitive patterns.
+PARITY_CALLS: tuple[dict[str, Any], ...] = (
+    {"pattern": "Zephyr"},
+    {"pattern": "return"},
+    {"pattern": "^int "},
+    {"pattern": "alpha|omega"},
+    {"pattern": "zephyr", "case_mode": "insensitive"},
+)
+
+# A small scope under a wide parent: twenty matching files beside one
+# directory that holds one matching file and one that does not match.
+WIDE_PARENT = {f"/big/n{i:02}.txt": "needle here\n" for i in range(20)} | {
+    "/big/small/s.txt": "needle too\n",
+    "/big/small/t.txt": "nothing\n",
+}
+
 
 async def _fresh(tmp_path, files: dict[str, str]) -> DatabaseStorage:
     storage = DatabaseStorage(url=_url(tmp_path))
@@ -71,6 +100,12 @@ _VARINT_MAX = bytes([0xFF] * 8 + [0x7F])
 
 def _paths(result: Result) -> list[str]:
     return [str(o.path) for o in result.observations]
+
+
+def _spans(result: Result) -> tuple[Any, ...]:
+    """What a grep answers line by line: each row's path with its matches' spans and text, and every error."""
+    rows = [(str(o.path), [(m.start, m.end, m.match, m.content) for m in o.matches or ()]) for o in result.observations]
+    return rows, [(e.kind, e.severity, e.data, e.message) for e in result.errors]
 
 
 def _seen(result: Result) -> tuple[Any, ...]:
@@ -613,6 +648,57 @@ class TestScopedNomination:
         gone = await storage.grep(pattern="needle", globs=("old/**",))
         assert gone.observations == []
         await storage.close()
+
+    async def test_a_scoped_call_answers_the_same_with_the_allow_list_void(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: an allow-list that leaves out a row the scope admits, so a
+        scoped grep answers fewer rows, lines or matches than the same call
+        with no list. The corpus sits far under the candidate budget."""
+        storage = await _fresh(tmp_path, PARITY_FILES)
+        assert (await storage.rebuild()).success is True
+        fs = AsyncVirtualFileSystem(storage=storage)
+        spy = AllowListSpy(grep_module, monkeypatch)
+        answered = 0
+        for roots in PARITY_ROOTS:
+            for call in PARITY_CALLS:
+                spy.void, spy.sizes = False, []
+                built = await fs.grep(paths=roots, **call)
+                assert spy.sizes and None not in spy.sizes, (roots, call)  # the pin is non-vacuous
+                spy.void = True
+                void = await fs.grep(paths=roots, **call)
+                assert _spans(built) == _spans(void), (roots, call)
+                answered += len(built.observations)
+        assert answered >= 20
+        await fs.close()
+
+    async def test_a_scoped_grep_builds_a_list_of_its_scope_and_its_root(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a root's own path bounded by its parent's segments, so a
+        small scope's allow-list holds every entry beneath the parent."""
+        storage = await _fresh(tmp_path, WIDE_PARENT)
+        assert (await storage.rebuild()).success is True
+        fs = AsyncVirtualFileSystem(storage=storage)
+        spy = AllowListSpy(grep_module, monkeypatch)
+        result = await fs.grep("needle", paths=("/big/small",))
+        assert _paths(result) == ["/big/small/s.txt"]
+        assert spy.sizes == [3]  # the root and its two files, none of the parent's other children
+        await fs.close()
+
+    async def test_a_small_scope_under_a_wide_parent_is_not_cut_at_the_candidate_budget(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a scope cut by a budget its own size never reaches,
+        because its list holds its parent's entries."""
+        monkeypatch.setattr(grep_module, "SCAN_TIER_BUDGET", 5)
+        storage = await _fresh(tmp_path, WIDE_PARENT)
+        assert (await storage.rebuild()).success is True
+        fs = AsyncVirtualFileSystem(storage=storage)
+        result = await fs.grep("needle", paths=("/big/small",))
+        assert _paths(result) == ["/big/small/s.txt"]
+        assert result.errors == []
+        await fs.close()
 
 
 class TestOutputModes:

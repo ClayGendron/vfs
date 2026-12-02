@@ -144,10 +144,12 @@ class SearchChannels(NamedTuple):
 
     A scope prefilters by one of two plans, and the fields hold
     whichever the call chose. Under the root plan, ``allowed`` feeds the
-    segment allow-list the ``globs`` plus one ``root/**`` arm per scope
-    root, a superset of every admitted row, linear in the roots, and
-    void past the channel fan like any channel; the arms' own segment
-    terms are relative to the roots, so they never join it. ``facts``
+    allow-list the ``globs`` plus one ``root/**`` arm per scope root, a
+    superset of every admitted row, linear in the roots, and void past
+    the channel fan like any channel; the arms' own segment terms are
+    relative to the roots, so they never join it. The allow-list finds a
+    glob that is a path beneath a directory, as a root's own path is, by
+    that path, and every other arm by its segment postings. ``facts``
     feeds the pushdown the ``globs`` and the scope's arms together,
     sound because every admitted row matches a glob or an arm's leaf.
     ``roots`` and ``arms`` are the scope's on the search's side, for the
