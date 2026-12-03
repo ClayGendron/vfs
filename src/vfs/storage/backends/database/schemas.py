@@ -27,6 +27,7 @@ failure keeps the engine core's classification.
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import inspect
@@ -51,6 +52,12 @@ if TYPE_CHECKING:
 
 # The privilege both refused statements need, the schema's and the tables'.
 _CREATE = "CREATE"
+
+
+class SchemaStep(Enum):
+    """A provisioning pass's answer when it found its meta table absent with the step due: it left its transaction."""
+
+    DUE = "due"
 
 
 # ---------------------------------------------------------------------------

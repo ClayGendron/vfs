@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
-from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
+from tests.support.database_helpers import asyncpg_error
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.schemas import (
@@ -33,21 +33,6 @@ if TYPE_CHECKING:
     from sqlalchemy import Connection
     from sqlalchemy.engine import Dialect
     from sqlalchemy.ext.asyncio import AsyncSession
-
-
-def driver_error(code: str, statement: str = "CREATE SCHEMA") -> DBAPIError:
-    """A driver error for SQLSTATE *code* in the class the asyncpg adapter raises for it, wrapped by SQLAlchemy."""
-    if code.startswith("42"):
-        origin: Exception = AsyncAdapt_asyncpg_dbapi.ProgrammingError(f"error {code}")
-        wrapper: type[DBAPIError] = ProgrammingError
-    elif code.startswith("23"):
-        origin = AsyncAdapt_asyncpg_dbapi.IntegrityError(f"error {code}")
-        wrapper = IntegrityError
-    else:
-        origin = AsyncAdapt_asyncpg_dbapi.Error(f"error {code}")
-        wrapper = DBAPIError
-    origin.pgcode = origin.sqlstate = code  # ty: ignore[unresolved-attribute]
-    return wrapper(statement, None, origin)
 
 
 class _Connection:
@@ -157,16 +142,16 @@ async def test_an_absent_schema_gets_one_quoted_statement_and_one_commit(sync: C
 
 async def test_a_rival_that_made_the_schema_first_is_benign(sync: Connection) -> None:
     """Guards: a rival's committed schema failing this first touch, or any integrity failure swallowed with it."""
-    sessions = _Sessions(sync, raises=driver_error("23505"))
+    sessions = _Sessions(sync, raises=asyncpg_error("23505", "CREATE SCHEMA"))
     assert await ensure_schema(sessions, POSTGRESQL, "Mixed Case") is None
     assert sessions.opened[0].commits == 0
     with pytest.raises(IntegrityError):
-        await ensure_schema(_Sessions(sync, raises=driver_error("23503")), POSTGRESQL, "Mixed Case")
+        await ensure_schema(_Sessions(sync, raises=asyncpg_error("23503", "CREATE SCHEMA")), POSTGRESQL, "Mixed Case")
 
 
 async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_create(sync: Connection) -> None:
     """Guards: a refused ``CREATE SCHEMA`` read as an internal defect, as retryable, or naming no schema."""
-    sessions = _Sessions(sync, raises=driver_error("42501"))
+    sessions = _Sessions(sync, raises=asyncpg_error("42501", "CREATE SCHEMA"))
     refusal = await ensure_schema(sessions, POSTGRESQL, "Mixed Case")
     assert refusal is not None
     assert (refusal.kind, refusal.retryable) == (ErrorKind.unavailable, False)
@@ -178,7 +163,7 @@ async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_crea
 async def test_any_other_failure_of_the_statement_propagates(sync: Connection) -> None:
     """Guards: a statement defect swallowed by the step instead of reaching the classifier."""
     with pytest.raises(ProgrammingError):
-        await ensure_schema(_Sessions(sync, raises=driver_error("42601")), POSTGRESQL, "Mixed Case")
+        await ensure_schema(_Sessions(sync, raises=asyncpg_error("42601", "CREATE SCHEMA")), POSTGRESQL, "Mixed Case")
 
 
 # ---------------------------------------------------------------------------
@@ -189,21 +174,21 @@ async def test_any_other_failure_of_the_statement_propagates(sync: Connection) -
 def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:
     """Guards: a privilege or missing-schema refusal read as internal or retryable, a guessed privilege, or an
     empty mapping where no key is written."""
-    denied = first_touch_refusal(driver_error("42501", "SELECT"), "vfs")
+    denied = first_touch_refusal(asyncpg_error("42501", "SELECT"), "vfs")
     assert denied is not None
     assert (denied.kind, denied.retryable, denied.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
-    missing = first_touch_refusal(driver_error("3F000", "SELECT"), "vfs")
+    missing = first_touch_refusal(asyncpg_error("3F000", "SELECT"), "vfs")
     assert missing is not None
     assert (missing.kind, missing.retryable, missing.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
-    unnamed = first_touch_refusal(driver_error("3F000", "CREATE TABLE"), None)
+    unnamed = first_touch_refusal(asyncpg_error("3F000", "CREATE TABLE"), None)
     assert unnamed is not None
     assert (unnamed.kind, unnamed.retryable, unnamed.data) == (ErrorKind.unavailable, False, None)
-    assert [first_touch_refusal(driver_error(code, "SELECT"), "vfs") for code in ("42601", "40001")] == [None] * 2
-    tables = table_refusal(driver_error("42501", "CREATE TABLE"), "vfs")
+    assert [first_touch_refusal(asyncpg_error(code, "SELECT"), "vfs") for code in ("42601", "40001")] == [None] * 2
+    tables = table_refusal(asyncpg_error("42501", "CREATE TABLE"), "vfs")
     assert (tables.kind, tables.retryable) == (ErrorKind.unavailable, False)
     assert tables.data == {"schema": "vfs", "privilege": "CREATE"}
     assert "grant it CREATE on that schema" in tables.message
-    assert table_refusal(driver_error("42501", "CREATE TABLE"), None).data == {"privilege": "CREATE"}
+    assert table_refusal(asyncpg_error("42501", "CREATE TABLE"), None).data == {"privilege": "CREATE"}
 
 
 def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:

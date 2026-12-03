@@ -14,22 +14,42 @@ import asyncio
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import create_engine, event, insert, select, update
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import Select, create_engine, event, insert, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool, QueuePool
 from ulid import ULID
 
-from tests.support.database_helpers import _fresh_url, _waits_out_every_lock, writer_engine
-from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.database_helpers import (
+    COMMIT,
+    STEP,
+    _fresh_url,
+    _url,
+    _waits_out_every_lock,
+    asyncpg_error,
+    ended_after,
+    spy_on_the_schema_step,
+    starting,
+    trace_of,
+    writer_engine,
+)
+from tests.support.server_schemas import (
+    ENGINE_LEGS,
+    absent_schema,
+    run_as_owner,
+    server_role,
+    server_storage,
+    tables_in,
+)
+from vfs import PostgresStorage
 from vfs.authority import EVERYONE_NAME
 from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, ULID_LENGTH, build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Result, ResultError, classified
 from vfs.storage import TRAIT_KEYS, TRAIT_VALUES, StorageBackend, SupportsClose, SupportsTraits
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
@@ -41,8 +61,10 @@ from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
+    import pathlib
+
     from sqlalchemy import Engine
-    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +384,260 @@ class TestFirstTouch:
         assert len(conn.statements) == 1
         assert "pg_advisory_xact_lock" in str(conn.statements[0])
         await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# The schema at first touch — made in a step of its own, refused by name
+# ---------------------------------------------------------------------------
+
+POSTGRES_URL = "VFS_TEST_POSTGRES_URL"
+
+
+def _raising_at_the_meta_read(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """Every connection raises *error* for the read of the mount's meta row and serves everything else."""
+    real = AsyncConnection.execute
+
+    async def execute(self: AsyncConnection, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(statement, Select) and "schema_format_version" in str(statement):
+            raise error
+        return await real(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncConnection, "execute", execute)
+
+
+def _refusing_the_tables_once(monkeypatch: pytest.MonkeyPatch, storage: DatabaseStorage) -> None:
+    """The mount's ``create_all`` raises 42501 the first time it is called, then makes the tables."""
+    metadata = storage._host.tables.metadata
+    real = metadata.create_all
+    calls: list[object] = []
+
+    def create_all(*args: Any, **kwargs: Any) -> None:
+        calls.append(args)
+        if len(calls) == 1:
+            raise asyncpg_error("42501", "CREATE TABLE")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(metadata, "create_all", create_all)
+
+
+def _refusals(result: Result) -> list[tuple[object, bool, object]]:
+    return [(error.kind, error.retryable, error.data) for error in result.errors]
+
+
+def _a_file() -> list[Entry]:
+    return [Entry(path=Path("/a.txt"), content="a")]
+
+
+class TestSchemaAtFirstTouch:
+    async def test_the_schema_step_runs_between_two_passes_and_never_on_a_reopen(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the step run inside the provisioning transaction or while it holds a connection, the step on a
+        reopened mount, or a refused call that marks the step as run so the next call skips it."""
+        monkeypatch.setattr(engine_module, "schema_step_due", lambda _profile, _schema: True)
+        url = _fresh_url(tmp_path)
+        storage = DatabaseStorage(url=url)
+        trace = trace_of(storage.engine)
+        calls = spy_on_the_schema_step(monkeypatch, engine_module, storage.engine, trace)
+        assert (await storage.first_touch()).success is True
+        ((checked_out, before),) = calls
+        assert (checked_out, len(starting(before, "BEGIN IMMEDIATE")), starting(before, "CREATE TABLE")) == (0, 1, [])
+        assert ended_after(before, "BEGIN IMMEDIATE") is True
+        assert starting(trace[trace.index(STEP) :], "CREATE TABLE") != []
+        reopened = DatabaseStorage(url=url)
+        assert (await reopened.first_touch()).success is True
+        assert len(calls) == 1
+        (tmp_path / "refused").mkdir()
+        refused = DatabaseStorage(url=_fresh_url(tmp_path / "refused"))
+        refused_trace = trace_of(refused.engine)
+        refusal = classified(ErrorKind.unavailable, detail="a stand-in for the step's refusal")
+
+        async def refuse(*_args: Any) -> ResultError:
+            return refusal
+
+        monkeypatch.setattr(engine_module, "ensure_schema", refuse)
+        assert (await refused.first_touch()).errors == [refusal]
+        assert starting(refused_trace, "CREATE TABLE") == []
+        again = spy_on_the_schema_step(monkeypatch, engine_module, refused.engine, refused_trace)
+        assert (await refused.first_touch()).success is True
+        assert len(again) == 1
+        for each in (storage, reopened, refused):
+            await each.close()
+
+    async def test_a_role_that_may_not_create_the_tables_is_refused_naming_the_schema_and_create(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a refused ``CREATE TABLE`` read as an internal defect, as retryable, or naming no schema."""
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        _refusing_the_tables_once(monkeypatch, storage)
+        refused = _refusals(await storage.first_touch())
+        assert refused == [(ErrorKind.unavailable, False, {"schema": "main", "privilege": "CREATE"})]
+        await storage.close()
+
+    async def test_a_privilege_refusal_outside_provisioning_names_the_schema_only(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a privilege refused on a provisioned mount read as internal, or naming a privilege vfs guessed."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        _raising_at_the_meta_read(monkeypatch, asyncpg_error("42501", "SELECT"))
+        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "main"})]
+        await storage.close()
+
+    async def test_a_missing_schema_at_first_touch_is_never_retryable(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a missing schema answered as retryable, which no wait makes."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        _raising_at_the_meta_read(monkeypatch, asyncpg_error("3F000", "SELECT"))
+        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "main"})]
+        await storage.close()
+
+    async def test_a_verbs_privilege_refusal_is_still_internal(self, tmp_path: pathlib.Path) -> None:
+        """Guards: the first-touch reading of 42501 leaking into the classifier every verb's failure goes through."""
+        host = EngineHost(url=_url(tmp_path))
+        assert host.classify_failure(asyncpg_error("42501", "UPDATE"), context="write").kind is ErrorKind.internal
+        await host.close()
+
+    async def test_first_touch_on_sqlite_sends_no_schema_statement(self, tmp_path: pathlib.Path) -> None:
+        """Guards: a schema statement or a second provisioning pass on SQLite, with or without an attached schema."""
+        (tmp_path / "plain").mkdir()
+        (tmp_path / "tenant").mkdir()
+        plain = DatabaseStorage(url=_fresh_url(tmp_path / "plain"))
+        tenant = DatabaseStorage(url=_fresh_url(tmp_path / "tenant"), schema="tenant")
+
+        def attach(dbapi_connection: Any, _record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute(f"ATTACH DATABASE '{tmp_path}/tenant/tenant.sqlite' AS tenant")
+            cursor.close()
+
+        event.listen(tenant.engine.sync_engine, "connect", attach)
+        for storage in (plain, tenant):
+            trace = trace_of(storage.engine)
+            assert (await storage.first_touch()).success is True
+            assert len(starting(trace, "BEGIN IMMEDIATE")) == 1
+            assert (await storage.write(entries=_a_file())).success is True
+            assert starting(trace, "CREATE SCHEMA") == []
+            await storage.close()
+
+    @pytest.mark.postgres
+    async def test_first_touch_makes_an_absent_schema_and_commits_it_before_the_tables(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: an absent schema left to fail first touch, or made inside the provisioning transaction, holding
+        its catalog row through every table statement."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            storage = PostgresStorage(url=url, schema=name)
+            trace = trace_of(storage.engine)
+            calls = spy_on_the_schema_step(monkeypatch, engine_module, storage.engine, trace)
+            try:
+                assert (await storage.write(entries=_a_file())).success is True
+            finally:
+                await storage.close()
+            assert await tables_in(url, name) is not None
+        made = [index for index, sql in enumerate(trace) if sql.startswith("CREATE SCHEMA")]
+        first_table = next(index for index, sql in enumerate(trace) if sql.startswith("CREATE TABLE"))
+        assert len(made) == 1
+        assert COMMIT in trace[made[0] : first_table]
+        ((checked_out, before),) = calls
+        assert (checked_out, ended_after(before, "SELECT PG_ADVISORY_XACT_LOCK")) == (0, True)
+
+    @pytest.mark.postgres
+    async def test_a_pre_made_schema_gets_no_schema_statement(self) -> None:
+        """Guards: a schema statement sent for a schema that is there."""
+        async with server_storage(POSTGRES_URL) as storage:
+            trace = trace_of(storage.engine)
+            assert (await storage.first_touch()).success is True
+        assert starting(trace, "CREATE SCHEMA") == []
+
+    @pytest.mark.postgres
+    async def test_a_role_without_create_is_refused_naming_the_schema_and_the_privilege(self) -> None:
+        """Guards: a role that may not make the schema told "Internal error", or told to retry, or left a schema."""
+        async with absent_schema(POSTGRES_URL) as (url, name), server_role(POSTGRES_URL) as role_url:
+            storage = PostgresStorage(url=role_url, schema=name)
+            try:
+                refused = _refusals(await storage.write(entries=_a_file()))
+            finally:
+                await storage.close()
+            assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+            assert await tables_in(url, name) is None
+
+    @pytest.mark.postgres
+    async def test_a_least_privilege_role_is_served_on_a_pre_made_schema(self) -> None:
+        """Guards: an unconditional ``CREATE SCHEMA``, which refuses a role without database ``CREATE``."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            await run_as_owner(url, f"CREATE SCHEMA {name}")
+            async with server_role(POSTGRES_URL, f"GRANT USAGE, CREATE ON SCHEMA {name} TO {{role}}") as role_url:
+                storage = PostgresStorage(url=role_url, schema=name)
+                trace = trace_of(storage.engine)
+                try:
+                    assert (await storage.write(entries=_a_file())).success is True
+                finally:
+                    await storage.close()
+        assert starting(trace, "CREATE SCHEMA") == []
+
+    @pytest.mark.postgres
+    async def test_a_role_that_may_not_create_tables_is_refused_naming_create(self) -> None:
+        """Guards: a role with ``USAGE`` alone told "Internal error" at its first ``CREATE TABLE``."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            await run_as_owner(url, f"CREATE SCHEMA {name}")
+            async with server_role(POSTGRES_URL, f"GRANT USAGE ON SCHEMA {name} TO {{role}}") as role_url:
+                storage = PostgresStorage(url=role_url, schema=name)
+                try:
+                    refused = _refusals(await storage.write(entries=_a_file()))
+                finally:
+                    await storage.close()
+        assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+
+    @pytest.mark.postgres
+    async def test_a_role_that_may_not_use_a_provisioned_mount_names_the_schema_only(self) -> None:
+        """Guards: a role without ``USAGE`` on a provisioned mount told "Internal error", or a guessed privilege."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            owner = PostgresStorage(url=url, schema=name)
+            try:
+                assert (await owner.first_touch()).success is True
+            finally:
+                await owner.close()
+            async with server_role(POSTGRES_URL) as role_url:
+                storage = PostgresStorage(url=role_url, schema=name)
+                try:
+                    refused = _refusals(await storage.write(entries=_a_file()))
+                finally:
+                    await storage.close()
+        assert refused == [(ErrorKind.unavailable, False, {"schema": name})]
+
+    @pytest.mark.postgres
+    async def test_two_first_touches_of_one_absent_schema_make_it_once_and_the_tables_once(self) -> None:
+        """Guards: the loser of the schema race refused, or the tables made twice."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            storages = [PostgresStorage(url=url, schema=name) for _ in range(2)]
+            traces = [trace_of(storage.engine) for storage in storages]
+            try:
+                touched = await asyncio.gather(*(storage.first_touch() for storage in storages))
+            finally:
+                for storage in storages:
+                    await storage.close()
+            assert [result.success for result in touched] == [True, True]
+            assert await tables_in(url, name) is not None
+        assert sum(len(starting(trace, "CREATE SCHEMA")) for trace in traces) in {1, 2}
+        assert sorted(bool(starting(trace, "CREATE TABLE")) for trace in traces) == [False, True]
+
+    @pytest.mark.postgres
+    async def test_a_failed_first_touch_after_the_step_leaves_the_schema_and_the_next_one_uses_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a schema the step committed rolled back with the tables, or made again by the next first touch."""
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            storage = PostgresStorage(url=url, schema=name)
+            _refusing_the_tables_once(monkeypatch, storage)
+            try:
+                refused = _refusals(await storage.write(entries=_a_file()))
+                left = await tables_in(url, name)
+                trace = trace_of(storage.engine)
+                served = await storage.write(entries=_a_file())
+            finally:
+                await storage.close()
+        assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+        assert (left, served.success, starting(trace, "CREATE SCHEMA")) == (0, True, [])
 
 
 # ---------------------------------------------------------------------------
