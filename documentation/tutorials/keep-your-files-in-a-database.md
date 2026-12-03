@@ -104,7 +104,7 @@ You gave a file system a database, wrote a file, and read it back after closing 
 
 SQLite is a good fit for a laptop or a local application. A SQLite URL that carries options in its query goes to `DatabaseStorage(url=...)`, which serves it on the same tuned SQLite profile.
 
-A shared deployment runs on Postgres. `PostgresStorage` takes the URL of the server, and `schema` names the Postgres schema its tables live in:
+A shared deployment runs on Postgres. `PostgresStorage` takes the URL of the server, and `schema` names the Postgres schema its tables live in. When that schema does not exist yet, VFS makes it:
 
 ```python
 from vfs import PostgresStorage
