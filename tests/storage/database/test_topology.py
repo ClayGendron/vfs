@@ -480,11 +480,10 @@ class TestDestinationsAreJudged:
 
     @pytest.mark.parametrize("verb", ["copy", "move"])
     async def test_a_closed_region_holding_only_a_deleted_source_row(self, monkeypatch, verb: str) -> None:
-        """A copy leaves a deleted row where it is and succeeds; a move carries it and is refused at the gate.
+        """A copy and a move each leave a deleted row where it is, and each succeeds.
 
-        Guards the probe's tombstone term per verb: flipped for copy, a row it
-        does not copy refuses it; flipped for move, the gate passes and the
-        rewrite redrives into a retryable conflict.
+        Guards the probe's live term: dropped, a row neither verb carries
+        refuses the transfer at the gate.
         """
         storage = InMemoryStorage()
         await dest_world(storage)
@@ -493,12 +492,9 @@ class TestDestinationsAreJudged:
         sessions = attempts(monkeypatch, storage)
         result = await _transfer(storage, verb, _pair("/src", "/dst/c"), EVE)
         assert len(sessions) == 1
-        if verb == "copy":
-            assert result.success is True, result.errors
-            assert await paths_under(storage, "/dst/c") == {"/dst/c", "/dst/c/ok.txt"}
-        else:
-            refused = [(error.kind, error.path) for error in result.errors]
-            assert refused == [(ErrorKind.permission_denied, "/dst/c/sub")]
+        assert result.success is True, result.errors
+        assert await paths_under(storage, "/dst/c") == {"/dst/c", "/dst/c/ok.txt"}
+        assert "/src/sub" in await paths_under(storage, "/src")
 
     async def test_the_same_grown_call_succeeds_where_the_region_is_open(self, monkeypatch) -> None:
         """The grown call's control: with the region open, the same two pairs succeed in one attempt."""

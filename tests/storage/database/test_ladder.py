@@ -151,14 +151,15 @@ async def test_a_list_grant_adds_exactly_the_bare_rows_it_names(storage: InMemor
     assert _paths(await storage.grep(pattern="secret", allow_scan=True, authority=ANN)) == []
 
 
-async def test_a_tombstoned_list_row_is_a_plain_not_found_on_the_live_side(storage: InMemoryStorage) -> None:
+async def test_a_deleted_list_row_carries_the_hint_on_the_live_side(storage: InMemoryStorage) -> None:
     await _seed(storage, BASELINE)
     await _grant(storage, "/projects/beta", "ann", "list")
     await _grant(storage, "/pub", "ann", "read")
     assert (await storage.delete(path=Path("/projects/beta/secret.md"), authority=SYSTEM)).success is True
     assert (await storage.delete(path=Path("/pub/readme.md"), authority=SYSTEM)).success is True
-    plain = await storage.stat(path=Path("/projects/beta/secret.md"), authority=ANN)
-    assert _kind(plain) == ErrorKind.not_found and not plain.errors[0].data
+    # The hint is judged at list: a caller who may name the deleted row hears that it lies there.
+    listed = await storage.stat(path=Path("/projects/beta/secret.md"), authority=ANN)
+    assert _kind(listed) == ErrorKind.not_found and "vfs.deleted_at" in (listed.errors[0].data or {})
     hinted = await storage.stat(path=Path("/pub/readme.md"), authority=ANN)
     assert _kind(hinted) == ErrorKind.not_found and "vfs.deleted_at" in (hinted.errors[0].data or {})
     # In the trash view the list tombstone shows bare: no deleted_at.
@@ -216,9 +217,10 @@ async def test_add_hears_exists_from_a_create_only_write_over_anothers_row(
     named = {"version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
     assert (error.kind, error.data) == (ErrorKind.exists, named)
     assert _kind(await _write(storage, "/inbox/carol.md", who)) == ErrorKind.permission_denied
-    # Another's tombstone: a write at it is a restore, which add lacks, create-only or not.
+    # Another's deleted row holds no name: a create-only write there makes a new file, judged at add.
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
-    assert _kind(await _write(storage, "/inbox/carol.md", who, if_absent=True)) == ErrorKind.permission_denied
+    made = await _write(storage, "/inbox/carol.md", who, if_absent=True)
+    assert [row.status for row in made.observations] == ["created"]
 
 
 @pytest.mark.parametrize("who", [BOB, PAIR], ids=["user", "set"])
@@ -246,9 +248,10 @@ async def test_add_appends_to_anothers_row_and_replaces_none(storage: InMemorySt
     assert (await storage.read(path=Path("/inbox/carol.md"), authority=CAROL)).observations[0].content == "x and more"
     # Adding to the end removes nothing. Replacing the body still needs contribute.
     assert _kind(await _write(storage, "/inbox/carol.md", who)) == ErrorKind.permission_denied
-    # Another's tombstone: an append at it is a restore, which add lacks.
+    # Another's deleted row holds no name: an append there makes a new file of the tail.
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
-    assert _kind(await _write(storage, "/inbox/carol.md", who, append=True)) == ErrorKind.permission_denied
+    made = await _write(storage, "/inbox/carol.md", who, append=True)
+    assert [row.status for row in made.observations] == ["created"]
 
 
 async def test_a_list_holder_cannot_append(storage: InMemoryStorage) -> None:
@@ -276,10 +279,9 @@ async def test_contribute_edits_anyones_row_and_trashes_only_its_own(storage: In
     moved = [ResolvedPair(Path("/inbox/carol.md"), Path("/inbox/moved.md"))]
     assert _kind(await storage.move(operations=moved, authority=who)) == ErrorKind.permission_denied
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
-    # Another's tombstone: a write at it is a restore, which contribute lacks.
-    assert _kind(await _write(storage, "/inbox/carol.md", who)) == ErrorKind.permission_denied
+    # Another's deleted row: restoring it needs read_write, which contribute lacks; a write beside it is a create.
     assert _kind(await storage.restore(path=Path("/inbox/carol.md"), authority=who)) == ErrorKind.permission_denied
-    assert (await _write(storage, "/inbox/carol.md", CAROL)).success is True
+    assert [row.status for row in (await _write(storage, "/inbox/carol.md", who)).observations] == ["created"]
     # Its own rows a lone subject trashes and restores by the floor; a set owns none.
     assert (await _write(storage, "/inbox/mine.md", who)).success is True
     trashed = await storage.delete(path=Path("/inbox/mine.md"), authority=who)
@@ -288,7 +290,7 @@ async def test_contribute_edits_anyones_row_and_trashes_only_its_own(storage: In
         assert (await storage.restore(path=Path("/inbox/mine.md"), authority=who)).success is True
 
 
-async def test_read_write_revives_anothers_tombstone_by_writing_at_it(storage: InMemoryStorage) -> None:
+async def test_read_write_writes_a_new_file_beside_anothers_deleted_row(storage: InMemoryStorage) -> None:
     await _inbox(storage, "read_write", "bob")
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
     assert (await _write(storage, "/inbox/carol.md", BOB)).success is True
@@ -530,20 +532,16 @@ async def test_rmedge_passes_a_road_directory_as_a_target(storage: InMemoryStora
     assert removed.success is True and [row.status for row in removed.observations] == ["deleted"]
 
 
-async def test_mkdir_at_a_tombstone_answers_by_what_the_caller_may_read(storage: InMemoryStorage) -> None:
+async def test_mkdir_at_a_deleted_name_is_judged_as_a_create(storage: InMemoryStorage) -> None:
     await _seed(storage, {"/team/gone.md": "x", "/pub/gone.md": "x"})
     await _grant(storage, "/team", "bob", "add")
-    await _grant(storage, "/pub", "bob", "read_write")
     await _grant(storage, "/pub/gone.md", "bob", "list")
     assert (await storage.delete(path=Path("/team/gone.md"), authority=SYSTEM)).success is True
     assert (await storage.delete(path=Path("/pub/gone.md"), authority=SYSTEM)).success is True
-    hinted = await storage.mkdir(path=Path("/team/gone.md"), authority=BOB)
-    assert _kind(hinted) == ErrorKind.not_found and "vfs.deleted_at" in (hinted.errors[0].data or {})
-    # A tombstone held only at list: the row stays judged, the hint never rides.
-    assert (await storage.set_posture(path=Path("/pub"), posture="list", authority=SYSTEM)).success is True
-    await storage.revoke(path=Path("/pub"), principal="bob", authority=SYSTEM)
-    plain = await storage.mkdir(path=Path("/pub/gone.md"), authority=BOB)
-    assert _kind(plain) == ErrorKind.not_found and not plain.errors[0].data
+    made = await storage.mkdir(path=Path("/team/gone.md"), authority=BOB)
+    assert [row.status for row in made.observations] == ["created"]
+    # A caller who may only name the deleted row may not create there: the deleted row grants nothing.
+    assert _kind(await storage.mkdir(path=Path("/pub/gone.md"), authority=BOB)) == ErrorKind.permission_denied
 
 
 GATED_CALLS = {

@@ -878,32 +878,40 @@ class DatabaseStorage:
         ) -> ResultError | None:
             """The caller's verdict on one target, worded from the path it sent.
 
-            The tombstoned row is judged at its own path with the label
-            it kept, and a restore never mints an owner, so its owner may
-            put back what it deleted. A row the caller cannot see is
-            answered as the gate answers any target it cannot act on —
-            absent, or denied when it is a directory on the road through
-            the trash view. The ladder's own verdict stands only once the
-            caller may see the row it names.
+            The deleted row is judged at its own path with the label it
+            kept, and a restore never mints an owner, so its owner may put
+            back what it deleted. A row the caller cannot see is answered
+            as the gate answers any target it cannot act on — absent, or
+            denied when it is a directory on the road through the trash
+            view; a trash path the caller cannot see is absent there. The
+            ladder's own verdict stands only once the caller may see the
+            row it names.
             """
             assert checks is not None
             if checks.whole:
                 return None
+            trashed = address_of(str(target)).trashed
             if row is None or not checks.view.shows(row):
                 road = (
                     row is not None
                     and row["kind"] == "directory"
                     and await checks.view.road(session, [row["path"]], trashed=row["deleted_at"] is not None)
                 )
-                return denied(target) if road else await checks.missing(session, target)
+                if road:
+                    return denied(target)
+                return classified(ErrorKind.not_found, target) if trashed else await checks.missing(session, target)
             refused = checks.row(target, row["path"], row["owner_id"], row["everyone_level"], checks.needs.primary)
             if refused is None and row["kind"] == "directory":
                 beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)
                 refused = denied(target) if beneath else None
-            if refused is None and verdict is not None and verdict.path != target:
+            if refused is None and verdict is not None and verdict.path != target and not trashed:
                 # The ladder named an ancestor: it is worded over what the caller may see.
                 return await checks.missing(session, target)
             return refused
+
+        def reach(row: Mapping[Any, Any]) -> bool:
+            """Whether the caller may restore *row*: restore's rung on it, the owner floor riding."""
+            return checks is None or checks.whole or checks.view.holds(row, checks.needs.primary)
 
         return await self._execute_topology(
             "restore",
@@ -917,6 +925,7 @@ class DatabaseStorage:
                 authority=authority,
                 gate=gate,
                 permit=permit,
+                reach=reach,
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
@@ -1293,6 +1302,7 @@ class DatabaseStorage:
                 host.membership_budget,
                 host.parameter_budget,
                 road=not who.is_anonymous,
+                owner=None if who.is_system else who.owner_subject,
             )
             await view.prepare(session)
             return await build(session, view)

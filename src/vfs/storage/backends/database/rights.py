@@ -88,6 +88,8 @@ from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
     descendant_filter,
+    hinted,
+    newest_deleted,
     rows_by_path,
     targets_with_ancestors,
     tombstone_side,
@@ -527,7 +529,8 @@ class Visibility:
     :meth:`shows` is named, one it :meth:`reads` is shown whole, and
     :meth:`admits` answers the rung it holds. :meth:`road` names the
     hidden directories that lead to a row the caller may name; it runs
-    at the ``list`` compile and is never derived for anonymous.
+    at the ``list`` compile and is never derived for anonymous. *owner*
+    is the named caller whose own deleted rows a refused lookup reaches.
     """
 
     def __init__(
@@ -540,8 +543,10 @@ class Visibility:
         parameter_budget: int,
         *,
         road: bool = True,
+        owner: str | None = None,
     ) -> None:
         self.resolution = resolution
+        self.owner = owner
         self.need: Rung = need
         self.rights = resolution.at(need)
         self._listing = resolution.at("list")
@@ -550,7 +555,7 @@ class Visibility:
         self._membership_budget = membership_budget
         self._parameter_budget = parameter_budget
         self._road = road
-        self._roots: set[str] | None = None
+        self._roots: dict[bool, set[str]] = {}
 
     @property
     def derives_road(self) -> bool:
@@ -575,6 +580,11 @@ class Visibility:
     def reads(self, mapping: Mapping[Any, Any]) -> bool:
         """Whether the row may be shown whole: every field, its body included."""
         return self.holds(mapping, "read")
+
+    async def hint(self, session: AsyncSession, errors: Sequence[ResultError]) -> list[ResultError]:
+        """*errors*, each ``not_found`` at a path where the caller may list a deleted row carrying the hint."""
+        entry, profile, budget = self._tables.entry, self._profile, self._membership_budget
+        return await hinted(session, entry, errors, profile, budget, admits=self.shows, owner=self.owner)
 
     async def prepare(self, session: AsyncSession) -> None:
         """Issue the dialect's range-join settings in *session*'s transaction, before the first read."""
@@ -629,7 +639,7 @@ class Visibility:
         if not wanted or not self._road:
             return found
         entry, budget, listing = self._tables.entry, self._membership_budget, self._listing
-        for root in await self._existing_roots(session):
+        for root in await self._existing_roots(session, trashed=trashed):
             found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in wanted)
         rest = wanted - found
         for owner, held in listing.ranges().owners:
@@ -670,13 +680,16 @@ class Visibility:
             if row["deleted_at"] is not None and self.holds(row, need)
         }
 
-    async def _existing_roots(self, session: AsyncSession) -> set[str]:
-        if self._roots is None:
+    async def _existing_roots(self, session: AsyncSession, *, trashed: bool) -> set[str]:
+        """The caller's root prefixes that hold a row on the side the road is read on, read once a side."""
+        if trashed not in self._roots:
             entry = self._tables.entry
             roots = [prefix for prefix in self._listing.roots if prefix != ROOT]
-            found = await rows_by_path(session, entry, roots, [entry.c.path], self._profile, self._membership_budget)
-            self._roots = set(found)
-        return self._roots
+            side = "newest_deleted" if trashed else "live"
+            budget = self._membership_budget
+            found = await rows_by_path(session, entry, roots, [entry.c.path], self._profile, budget, side=side)
+            self._roots[trashed] = set(found)
+        return self._roots[trashed]
 
 
 # ---------------------------------------------------------------------------
@@ -721,8 +734,10 @@ class WriteGate:
         self._profile = profile
         self._membership_budget = membership_budget
         self._parameter_budget = parameter_budget
+        owner = None if authority.is_system else authority.owner_subject
+        road = not authority.is_anonymous
         self.view = Visibility(
-            resolution, "list", tables, profile, membership_budget, parameter_budget, road=not authority.is_anonymous
+            resolution, "list", tables, profile, membership_budget, parameter_budget, road=road, owner=owner
         )
         # Rows the target checks fetched, so a subtree check skips known files.
         self._known: dict[str, RowMapping] = {}
@@ -730,6 +745,15 @@ class WriteGate:
     @property
     def whole(self) -> bool:
         return self.resolution.whole
+
+    @property
+    def owner(self) -> str | None:
+        """The caller whose own deleted rows a refused lookup reaches: a named caller alone."""
+        return self.view.owner
+
+    async def hint(self, session: AsyncSession, errors: Sequence[ResultError]) -> list[ResultError]:
+        """*errors*, each ``not_found`` at a path where the caller may list a deleted row carrying the hint."""
+        return await self.view.hint(session, errors)
 
     async def targets(
         self, session: AsyncSession, targets: Sequence[Path], mode: GateMode, *, parents: bool = False
@@ -739,17 +763,18 @@ class WriteGate:
             return []
         entry, tables, profile, budget = self._tables.entry, self._tables, self._profile, self._membership_budget
         prefixes = targets_with_ancestors(targets)
-        rows = await rows_by_path(session, entry, prefixes, judged_columns(entry), profile, budget)
+        rows = await rows_by_path(session, entry, prefixes, judged_columns(entry), profile, budget, side="live")
         self._known.update(rows)
         seen = await self.view.seen_kinds(session, rows)
-        judged = self.view.tombstones(rows, "list")
-        hinted = self.view.tombstones(rows, "read")
-        # A hidden directory, live or deleted, is on the road when a deleted
-        # row the caller names lies beneath it — the trash view shows it so.
-        hidden = [p for p, r in rows.items() if r["kind"] == "directory" and p not in seen and p not in judged]
+        # A change at a path with no live row is judged on the deleted row the caller reaches there.
+        bare = [str(target) for target in targets if str(target) not in rows] if mode == "modify" else []
+        judged, unseen = await self._reached(session, bare)
+        # A hidden directory is on the road when a deleted row the caller names lies beneath it.
+        hidden = [p for p, r in rows.items() if r["kind"] == "directory" and p not in seen]
+        hidden += [p for p, r in unseen.items() if r["kind"] == "directory"]
         for path in await self.view.road(session, hidden, trashed=True) if hidden else ():
             seen[path] = "directory"
-        road = {path for path in seen if path in rows and not self.view.shows(rows[path])}
+        road = {path for path in seen if (path in rows and not self.view.shows(rows[path])) or path in unseen}
         # A creation has no row to read the level from, and anonymous is
         # judged at the path it addresses: the posture rows on its chain decide.
         wants_postures = mode != "read" or self.authority.is_anonymous
@@ -757,10 +782,30 @@ class WriteGate:
         batch = {str(target) for target in targets}
         errors: list[ResultError] = []
         for target in dict.fromkeys(targets):
-            refusal = self._decide(target, rows, seen, judged, hinted, road, postures, batch, mode, parents=parents)
+            refusal = self._decide(target, rows, seen, judged, road, postures, batch, mode, parents=parents)
             if refusal is not None:
                 errors.append(refusal)
-        return errors
+        return await self.hint(session, errors) if errors else errors
+
+    async def _reached(
+        self, session: AsyncSession, paths: Sequence[str]
+    ) -> tuple[dict[str, RowMapping], dict[str, RowMapping]]:
+        """The deleted row the caller reaches at each of *paths*, and the newest it may not name where it reaches none.
+
+        Two seeks a path at most: the newest, then for a named caller its
+        own newest where the newest is hidden from it. No path, no statement.
+        """
+        if not paths:
+            return {}, {}
+        entry, profile, budget = self._tables.entry, self._profile, self._membership_budget
+        columns = judged_columns(entry)
+        newest = await newest_deleted(session, entry, paths, columns, profile, budget)
+        reached = {path: row for path, row in newest.items() if self.view.shows(row)}
+        refused = [path for path in newest if path not in reached]
+        if refused and self.owner is not None:
+            owned = await newest_deleted(session, entry, refused, columns, profile, budget, owner=self.owner)
+            reached.update({path: row for path, row in owned.items() if self.view.shows(row)})
+        return reached, {path: newest[path] for path in refused if path not in reached}
 
     async def anonymous(self, session: AsyncSession, targets: Sequence[Path]) -> list[ResultError]:
         """The anonymous refusals for *targets* at the verb's primary rung — for a verb with a ladder of its own."""
@@ -781,8 +826,7 @@ class WriteGate:
         wanted = {str(target) for target in targets}
         if self.whole:
             return wanted
-        rows = await rows_by_path(session, entry, wanted, judged_columns(entry), profile, budget)
-        live = {path: row for path, row in rows.items() if row["deleted_at"] is None}
+        live = await rows_by_path(session, entry, wanted, judged_columns(entry), profile, budget, side="live")
         found = {path for path, row in live.items() if self.view.shows(row)}
         doors = [path for path, row in live.items() if path not in found and row["kind"] == "directory"]
         if doors:
@@ -860,13 +904,13 @@ class WriteGate:
         The descent ladder runs over what the view names — a hidden
         ancestor is a missing one — so the payload names only a prefix
         of the path the caller sent, and never what hides at it; a
-        tombstone the caller may read carries its hint.
+        deleted row the caller may list there carries its hint.
         """
         entry, profile, budget = self._tables.entry, self._profile, self._membership_budget
-        rows = await rows_by_path(
-            session, entry, targets_with_ancestors([target]), judged_columns(entry), profile, budget
-        )
-        return classify_miss(target, await self.view.seen_kinds(session, rows), self.view.tombstones(rows, "read"))
+        paths = targets_with_ancestors([target])
+        rows = await rows_by_path(session, entry, paths, judged_columns(entry), profile, budget, side="live")
+        miss = classify_miss(target, await self.view.seen_kinds(session, rows), {})
+        return (await self.hint(session, [miss]))[0]
 
     def _slot(self, mode: GateMode) -> Rung:
         """The rung this leg needs on a row it has seen: the verb's slot for *mode*."""
@@ -891,8 +935,7 @@ class WriteGate:
         target: Path,
         rows: Mapping[str, RowMapping],
         seen: Mapping[str, str],
-        judged: Mapping[str, datetime],
-        hinted: Mapping[str, datetime],
+        judged: Mapping[str, RowMapping],
         road: set[str],
         postures: PostureRows,
         batch: set[str],
@@ -902,13 +945,13 @@ class WriteGate:
     ) -> ResultError | None:
         """One target's verdict; a missing ancestor the batch itself supplies is judged as its own target.
 
-        A tombstoned ancestor is absent — never minted, with or without
-        *parents*. A tombstoned target the caller may name is absent to a
-        read, with the trashed hint when it may read it; a mutation at it
-        is judged as a restore of the row — ``read_write`` or own — so a
-        caller who may name but not revive a deleted row is denied, never
-        told it is absent; a creation at it answers as the verb's own
-        ladder does. An occupied, named target is judged at the leg's
+        *rows* are the live rows. A path that holds only deleted rows is
+        free: a creation there is judged as at a path that holds nothing,
+        and with *parents* an ancestor there is made again. A change at
+        such a target is judged on the deleted row the caller reaches,
+        *judged*, as a restore of it — ``read_write`` or own — so a caller
+        who may name but not change a deleted row is denied, never told
+        it is absent. An occupied, named target is judged at the leg's
         slot: a read leg at the passing rung, a creation at the create
         rung, a change at the primary rung with the owner floor riding.
         A road directory passes only a leg whose slot is ``list``.
@@ -922,12 +965,12 @@ class WriteGate:
         for ancestor in ancestor_chain(target):
             if str(ancestor) in seen:
                 continue
-            minted = minting is not None and (parents or str(ancestor) in batch) and str(ancestor) not in judged
+            minted = minting is not None and (parents or str(ancestor) in batch)
             if minted and minting is not None and minting.reaches(str(ancestor), label_of(postures, str(ancestor))):
                 continue
             if minted:
                 return denied(ancestor, target=target)
-            return classify_miss(target, seen, hinted)
+            return classify_miss(target, seen, {})
         slot = self._slot(mode)
         if key in road:
             # A road directory shows only its name: a leg wanting more may not act on it.
@@ -935,13 +978,10 @@ class WriteGate:
         if key in seen:
             held = self.needs.primary if mode in ("modify", "upsert") else slot
             return None if self.view.holds(rows[key], held) else denied(target)
-        if key in judged and mode != "read":
-            if mode == "create":
-                return None if key in hinted else classify_miss(target, seen, hinted)
-            revive = VERB_RUNGS["restore"].primary
-            return None if self.view.holds(rows[key], revive) else denied(target)
-        if mode in ("modify", "read") or key in judged:
-            return classify_miss(target, seen, hinted)
+        if key in judged:
+            return None if self.view.holds(judged[key], VERB_RUNGS["restore"].primary) else denied(target)
+        if mode in ("modify", "read"):
+            return classify_miss(target, seen, {})
         assert minting is not None
         if str(target.parent_dir) in road or not minting.reaches(key, label_of(postures, key)):
             return denied(target)

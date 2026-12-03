@@ -1170,15 +1170,15 @@ class TestWriteVsTopologyCoherence:
         dialect = postgresql.dialect()
         width = len(_CLOBBER_COLUMNS) + 4
         now = datetime.now(UTC)
-        # The eight render-state columns ride between the flags and the stamps; the generation rides last.
+        # The eight render-state columns ride between the flags and the stamp.
         render = ("text", None, None, None, None, None, None, None)
         full = (
             *(str(ULID()), 1, 2, "/full.txt", "file", "h" * 64, "text/plain", "txt", 1, 4),
-            *(False, False, False, *render, now, None, None, 0),
+            *(False, False, False, *render, now),
         )
         sparse = (
             *(str(ULID()), 1, 2, "/sparse", "file", None, None, None, 0, 0, False, False, False),
-            *(*render, now, None, None, 0),
+            *(*render, now),
         )
 
         def budget(row: tuple[object, ...]) -> int:

@@ -73,7 +73,6 @@ from vfs.mounts import (
     Mount,
     MountJudgement,
     Removals,
-    is_tombstoned_site,
     mount_point_owner,
     mount_table_refusal,
     normalize_mount_path,
@@ -352,7 +351,8 @@ class AsyncVirtualFileSystem:
         absent, it is made by the caller's own ``mkdir``, so a caller who may not make the directory may
         not mount there. Its parents must exist unless ``parents`` is true. If it exists and is empty, it
         is used as it is, which is how a mount is added again after a restart. If a removed mount deleted
-        it, it is restored. The mount itself lives only in the kernel's table, and nothing about it is stored.
+        it, a new directory is made there, as ``mkdir`` makes one at any deleted name. The mount itself
+        lives only in the kernel's table, and nothing about it is stored.
 
         If ``path`` is omitted, the storage's ``name`` names the mount point, so
         ``add_mount(InMemoryStorage(name="data"))`` mounts at ``/data``. ``permissions`` sets rules
@@ -410,8 +410,6 @@ class AsyncVirtualFileSystem:
         judge = await self._require_mount_rights("mount at", mount_path, authority)
 
         made = await self.mkdir(str(mount_path), parents=parents, exist_ok=True, authority=authority)
-        if not made.success and is_tombstoned_site(made, mount_path):
-            made = await self.restore(str(mount_path), authority=authority)
         if not made.success:
             detail = made.error_message or "storage refused the mount-point directory"
             msg = f"Cannot mount at {mount_path}: {detail}"

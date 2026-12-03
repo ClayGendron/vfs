@@ -88,6 +88,21 @@ async def _rows(storage: DatabaseStorage) -> dict[str, Row]:
         return {row.path: Row(row.entry_id, row.deleted_at, row.trash_root_id, row.version) for row in rows}
 
 
+def _trashed(path: str) -> str:
+    """The trash path a deleted row at *path* reports."""
+    return "/.vfs/trash" + path
+
+
+async def _sides(storage: DatabaseStorage, path: str) -> tuple[int, int]:
+    """The live and the deleted rows stored at *path*."""
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session:
+        flags = list(
+            (await session.execute(select(entry.c.deleted_at.is_(None)).where(entry.c.path == path))).scalars()
+        )
+    return sum(flags), len(flags) - sum(flags)
+
+
 async def _count(storage: DatabaseStorage, table_name: str) -> int:
     table = getattr(storage._host.tables, table_name)
     async with storage._host.session_factory() as session:
@@ -166,7 +181,6 @@ class TestTombstone:
         _hinted(await storage.read(path=target))
         _hinted(await storage.stat(path=target))
         _hinted(await storage.edit(path=target, edits=[EditOperation(old="alpha", new="omega")]))
-        _hinted(await storage.mkdir(path=target))
         _hinted(await storage.move(operations=[ResolvedPair(src=target, dest=Path("/moved.txt"))]))
         _hinted(await storage.copy(operations=[ResolvedPair(src=target, dest=Path("/copied.txt"))]))
         edge = Edge(source=Path("/keep.txt"), target=target, edge_type="ref")
@@ -184,48 +198,40 @@ class TestTombstone:
         batch = await storage.read(observations=[Observation(path=target), Observation(path=Path("/keep.txt"))])
         assert [str(o.path) for o in batch.observations] == ["/keep.txt"]
         assert _hinted(batch)[TRASHED_KEY] is True
+        # The name is free: a directory is made there, beside the deleted file.
+        assert [o.status for o in (await storage.mkdir(path=target)).observations] == ["created"]
         await storage.close()
 
-    async def test_a_tombstoned_ancestor_is_not_found_for_every_parent_gate(self, tmp_path) -> None:
+    async def test_a_deleted_ancestor_is_not_found_unless_parents_makes_it_again(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
-        for parents in (False, True):
-            refused = await storage.write(entries=[Entry(path=Path("/d/new.md"), content="x")], parents=parents)
-            assert _hinted(refused) and refused.errors[0].path == "/d"
-            assert (refused.errors[0].data or {}).get("vfs.target") == "/d/new.md"
-            refused = await storage.mkdir(path=Path("/d/x"), parents=parents)
-            assert _hinted(refused) and refused.errors[0].path == "/d"
+        refused = await storage.write(entries=[Entry(path=Path("/d/new.md"), content="x")])
+        assert _hinted(refused) and refused.errors[0].path == "/d"
+        assert (refused.errors[0].data or {}).get("vfs.target") == "/d/new.md"
+        refused = await storage.mkdir(path=Path("/d/x"))
+        assert _hinted(refused) and refused.errors[0].path == "/d"
         moved = await storage.move(operations=[ResolvedPair(src=Path("/keep.txt"), dest=Path("/d/k.txt"))])
         assert _hinted(moved) and moved.errors[0].path == "/d"
         copied = await storage.copy(operations=[ResolvedPair(src=Path("/keep.txt"), dest=Path("/d/sub/k.txt"))])
         assert _hinted(copied) and copied.errors[0].path == "/d"
-        # Nothing was minted or revived under the tombstone.
         rows = await _rows(storage)
         assert "/d/new.md" not in rows and "/d/x" not in rows and rows["/d"].deleted_at is not None
+        # With parents the missing directory is made again, a new row beside the deleted one.
+        made = await storage.write(entries=[Entry(path=Path("/d/new.md"), content="x")], parents=True)
+        assert [(str(o.path), o.status) for o in made.observations] == [("/d/new.md", "created")]
+        assert await _sides(storage, "/d") == (1, 1)
         await storage.close()
 
-    async def test_a_directory_at_a_tombstoned_path_is_absent_and_a_file_there_is_wrong_kind(self, tmp_path) -> None:
+    async def test_a_directory_and_a_file_are_each_made_at_a_deleted_directorys_path(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
-        _hinted(await storage.mkdir(path=Path("/d")))
-        _hinted(await storage.write(entries=[Entry(path=Path("/d"), kind="directory")]))
+        assert [o.status for o in (await storage.mkdir(path=Path("/d"))).observations] == ["created"]
+        assert (await storage.delete(path=Path("/d"))).success is True
         file_here = await storage.write(entries=[Entry(path=Path("/d"), content="a file now")])
-        data = _hinted(file_here, ErrorKind.wrong_kind)
-        assert data["kind"] == "directory"
-        assert (await _rows(storage))["/d"].deleted_at is not None
-        await storage.close()
-
-    async def test_a_transfer_onto_a_tombstoned_occupant_is_exists_with_the_hint(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await _tree(storage)
-        assert (await storage.delete(path=Path("/d/a.txt"))).success is True
-        pair = ResolvedPair(src=Path("/keep.txt"), dest=Path("/d/a.txt"))
-        for verb in (storage.move, storage.copy):
-            refused = await verb(operations=[pair])
-            data = _hinted(refused, ErrorKind.exists)
-            assert refused.errors[0].path == "/d/a.txt" and data.get("vfs.target") == "/keep.txt"
+        assert [(o.status, o.kind) for o in file_here.observations] == [("created", "file")]
+        assert await _sides(storage, "/d") == (1, 2)
         await storage.close()
 
     async def test_without_cascade_occupancy_is_judged_in_request_order(self, tmp_path) -> None:
@@ -261,16 +267,18 @@ class TestTombstone:
         assert (await _rows(storage))["/d"].deleted_at is None
         await storage.close()
 
-    async def test_a_move_carries_a_tombstoned_descendant_and_a_copy_leaves_it(self, tmp_path) -> None:
+    async def test_a_move_and_a_copy_each_leave_a_deleted_descendant_where_it_was_deleted(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         assert (await storage.copy(operations=[ResolvedPair(src=Path("/d"), dest=Path("/c"))])).success is True
         assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/m"))])).success is True
         rows = await _rows(storage)
-        assert rows["/m/a.txt"].deleted_at is not None and "/c/a.txt" not in rows and "/c/sub/b.txt" in rows
-        assert (await storage.restore(path=Path("/m/a.txt"))).success is True
-        assert (await storage.read(path=Path("/m/a.txt"))).observations[0].content == "alpha needle"
+        assert rows["/d/a.txt"].deleted_at is not None and "/m/a.txt" not in rows and "/c/a.txt" not in rows
+        assert "/c/sub/b.txt" in rows and "/m/sub/b.txt" in rows
+        assert (await storage.mkdir(path=Path("/d"))).success is True
+        assert (await storage.restore(path=Path("/d/a.txt"))).success is True
+        assert (await storage.read(path=Path("/d/a.txt"))).observations[0].content == "alpha needle"
         await storage.close()
 
     async def test_a_deleted_directory_keeps_encoded_and_a_deleted_file_loses_it(self, tmp_path) -> None:
@@ -377,10 +385,12 @@ class TestRestore:
 
 
 async def _versions(storage: DatabaseStorage, path: str) -> list[dict[str, Any]]:
+    """The kept versions of the live row at *path*, with their subjects."""
     tables = storage._host.tables
     entry, versions, subjects = tables.entry, tables.versions, tables.version_subjects
     async with storage._host.session_factory() as session:
-        entry_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == path))).scalar_one()
+        live = select(entry.c.entry_id).where(entry.c.path == path, entry.c.deleted_at.is_(None))
+        entry_id = (await session.execute(live)).scalar_one()
         rows = (
             await session.execute(
                 select(versions).where(versions.c.entry_id == entry_id).order_by(versions.c.version_number)
@@ -396,26 +406,18 @@ async def _versions(storage: DatabaseStorage, path: str) -> list[dict[str, Any]]
 
 
 class TestRevive:
-    async def test_a_write_at_a_tombstoned_file_revives_it_and_keeps_the_replaced_body(self, tmp_path) -> None:
+    async def test_a_write_at_a_deleted_path_mints_no_version_and_leaves_the_deleted_body(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])).success is True
-        before = (await _rows(storage))["/f.md"]
         assert (await storage.delete(path=Path("/f.md"))).success is True
         parent = (await storage.stat(path=Path("/"))).observations[0].version
-        # A create-only write admits the revive: no live row occupies the path.
         result = await storage.write(entries=[Entry(path=Path("/f.md"), content="two")], if_absent=True, authority=ANN)
-        assert result.success is True
-        [observed] = result.observations
-        assert observed.status == "updated"
-        after = (await _rows(storage))["/f.md"]
-        assert after.id == before.id and after.deleted_at is None and after.root is None
+        assert [(o.status, o.version) for o in result.observations] == [("created", 1)]
+        assert await _sides(storage, "/f.md") == (1, 1)
         assert (await storage.read(path=Path("/f.md"))).observations[0].content == "two"
+        assert (await storage.read(path=Path("/.vfs/trash/f.md"))).observations[0].content == "one"
         assert (await storage.stat(path=Path("/"))).observations[0].version == (parent or 0) + 1
-        [version] = await _versions(storage, "/f.md")
-        assert version["content"] == "one" and version["data"] is None and version["is_snapshot"] is True
-        assert version["version_number"] == before.version + 1  # the delete's bump is the replaced version
-        assert version["actor"] == "ann" and version["subjects"] == ["ann"] and version["lines"] == 1
-        assert version["size_bytes"] == 3 and len(version["content_hash"]) == 64
+        assert await _versions(storage, "/f.md") == []
         await storage.close()
 
     async def test_every_overwrite_keeps_the_body_it_replaced(self, tmp_path) -> None:
@@ -542,7 +544,7 @@ class TestRevive:
         assert await _count(storage, "versions") == len(paths)
         await storage.close()
 
-    async def test_the_revive_holds_with_asserts_stripped(self, tmp_path) -> None:
+    async def test_a_new_file_at_a_deleted_path_holds_with_asserts_stripped(self, tmp_path) -> None:
         # Asserts narrow, never validate: the whole arc runs the same with them stripped.
         script = """
 import asyncio
@@ -554,18 +556,17 @@ async def main():
     storage = InMemoryStorage()
     written = await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])
     deleted = await storage.delete(path=Path("/f.md"))
-    refused = await storage.mkdir(path=Path("/f.md"))
-    revived = await storage.write(entries=[Entry(path=Path("/f.md"), content="two")])
+    made = await storage.write(entries=[Entry(path=Path("/f.md"), content="two")])
     listing = await storage.ls(path=Path("/.vfs/trash"))
-    status = revived.observations[0].status if revived.observations else revived.errors
-    print(written.success, deleted.success, refused.success, revived.success, status, len(listing.observations))
+    status = made.observations[0].status if made.observations else made.errors
+    print(written.success, deleted.success, made.success, status, len(listing.observations))
     await storage.close()
 
 asyncio.run(main())
 """
         done = subprocess.run([sys.executable, "-O", "-c", script], capture_output=True, text=True, check=False)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.strip() == "True True False True updated 0"
+        assert done.stdout.strip() == "True True True created 1"
 
 
 # ---------------------------------------------------------------------------
@@ -663,40 +664,23 @@ class TestStaleSnapshotGuards:
         assert set(await _rows(storage)) == {"/"}
         await storage.close()
 
-    def test_only_the_live_side_carries_a_tombstone_term(self) -> None:
-        # A revive is staged only at a set's root, and every clearing of a
-        # root's tombstone bumps its version: the version term already refuses.
+    def test_every_guarded_update_carries_the_live_term(self) -> None:
+        # No staged row lands on a deleted one, so the one guarded statement proves the row live.
         entry = build_vfs_tables().entry
-        live, revive = (str(_guarded_stmt(entry, revive=flag)).split(" WHERE ")[1] for flag in (False, True))
-        assert "deleted_at IS NULL" in live and "deleted_at" not in revive
-        assert "version = :b_base" in live and "version = :b_base" in revive
+        where = str(_guarded_stmt(entry)).split(" WHERE ")[1]
+        assert "deleted_at IS NULL" in where and "version = :b_base" in where
 
-    async def test_a_revive_whose_snapshot_predates_a_rival_restore_refuses(self, tmp_path) -> None:
-        # The restore bumped the row's version, so the revive's version term
-        # misses; a fresh ladder judges the live row. No tombstone term is needed.
-        storage = DatabaseStorage(url=_url(tmp_path))
-        assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])).success is True
-        assert (await storage.delete(path=Path("/f.md"))).success is True
-        plan = await _stale_plan(storage, Entry(path=Path("/f.md"), content="two"), overwrite=False)
-        assert plan.staged[Path("/f.md")].revive is True
-        assert (await storage.restore(path=Path("/f.md"))).success is True
-        assert await _apply_stale(storage, plan) is True
-        assert (await storage.read(path=Path("/f.md"))).observations[0].content == "one"
-        assert await _count(storage, "versions") == 0
-        await storage.close()
-
-    async def test_a_live_overwrite_and_a_revive_each_pass_their_own_guard(self, tmp_path) -> None:
-        # The two sides run as two groups in one batch; neither term refuses the other's rows.
+    async def test_a_live_overwrite_and_a_create_beside_a_deleted_row_land_in_one_batch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         files = [Entry(path=Path("/live.md"), content="one"), Entry(path=Path("/gone.md"), content="one")]
         assert (await storage.write(entries=files)).success is True
         assert (await storage.delete(path=Path("/gone.md"))).success is True
         both = [Entry(path=Path("/live.md"), content="two"), Entry(path=Path("/gone.md"), content="two")]
         result = await storage.write(entries=both)
-        assert result.success is True and [o.status for o in result.observations] == ["updated", "updated"]
-        rows = await _rows(storage)
-        assert rows["/gone.md"].deleted_at is None and rows["/live.md"].deleted_at is None
-        assert [v["content"] for v in await _versions(storage, "/gone.md")] == ["one"]
+        assert result.success is True and [o.status for o in result.observations] == ["updated", "created"]
+        assert await _sides(storage, "/gone.md") == (1, 1)
+        assert await _versions(storage, "/gone.md") == []
+        assert [v["content"] for v in await _versions(storage, "/live.md")] == ["one"]
         await storage.close()
 
 
@@ -858,10 +842,10 @@ class TestTrashView:
         assert (await storage.delete(path=Path("/x/y.txt"))).success is True
         roots = await storage.ls(path=Path("/.vfs/trash"))
         assert roots.success is True
-        assert [str(o.path) for o in roots.observations] == ["/d", "/x/y.txt"]
+        assert [str(o.path) for o in roots.observations] == ["/.vfs/trash/d", "/.vfs/trash/x/y.txt"]
         assert all(o.deleted_at is not None and "deleted_at" in o.populated for o in roots.observations)
         children = await storage.ls(path=Path("/.vfs/trash/d"))
-        assert [str(o.path) for o in children.observations] == ["/d/a.txt", "/d/sub"]
+        assert [str(o.path) for o in children.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub"]
         head = await storage.stat(path=Path("/.vfs/trash"))
         assert head.observations[0].kind == "directory"
         assert (await storage.read(path=Path("/.vfs/trash"))).errors[0].kind == ErrorKind.wrong_kind
@@ -878,18 +862,20 @@ class TestTrashView:
         assert (await storage.delete(path=Path("/d"))).success is True
         assert (await storage.rebuild()).success is True
         walked = await storage.tree(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in walked.observations] == ["/d", "/d/a.txt", "/d/sub", "/d/sub/b.txt"]
+        assert [str(o.path) for o in walked.observations] == [
+            _trashed(p) for p in ("/d", "/d/a.txt", "/d/sub", "/d/sub/b.txt")
+        ]
         shallow = await storage.tree(path=Path("/.vfs/trash/d"), max_depth=1)
-        assert [str(o.path) for o in shallow.observations] == ["/d/a.txt", "/d/sub"]
+        assert [str(o.path) for o in shallow.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub"]
         globbed = await storage.glob(patterns=("/.vfs/trash/**/*.txt",))
-        assert [str(o.path) for o in globbed.observations] == ["/d/a.txt", "/d/sub/b.txt"]
+        assert [str(o.path) for o in globbed.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub/b.txt"]
         both = await storage.glob(patterns=("/**/*.txt", "/.vfs/trash/d/*.txt"))
-        assert [str(o.path) for o in both.observations] == ["/d/a.txt", "/keep.txt"]
+        assert [str(o.path) for o in both.observations] == ["/.vfs/trash/d/a.txt", "/keep.txt"]
         grepped = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",))
-        assert [str(o.path) for o in grepped.observations] == ["/d/a.txt", "/d/sub/b.txt"]
+        assert [str(o.path) for o in grepped.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub/b.txt"]
         assert (await storage.grep(pattern="needle")).observations == []
         searched = await storage.search(query="needle", globs=("/.vfs/trash/**",))
-        assert {str(o.path) for o in searched.observations} == {"/d/a.txt", "/d/sub/b.txt"}
+        assert {str(o.path) for o in searched.observations} == {"/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub/b.txt"}
         assert (await storage.search(query="needle")).observations == []
         await storage.close()
 
@@ -899,7 +885,7 @@ class TestTrashView:
         assert (await storage.delete(path=Path("/d"))).success is True
         read = await storage.read(path=Path("/.vfs/trash/d/a.txt"))
         assert read.observations[0].content == "alpha needle" and read.observations[0].deleted_at is not None
-        assert str(read.observations[0].path) == "/d/a.txt"
+        assert str(read.observations[0].path) == "/.vfs/trash/d/a.txt"
         stat = await storage.stat(path=Path("/.vfs/trash/d"))
         assert stat.observations[0].kind == "directory"
         # A live row has no trash-view address, and the view names no ghosts.
@@ -975,19 +961,19 @@ class TestTrashView:
         live = await storage.glob(patterns=("/**/*.txt",), globs_not=("/.vfs/trash/d/**",))
         assert [str(o.path) for o in live.observations] == ["/keep.txt", "/notes/c.txt"]
         trashed = await storage.glob(patterns=("/.vfs/trash/**/*.txt",), globs_not=("/d/**",))
-        assert [str(o.path) for o in trashed.observations] == ["/d/a.txt", "/d/sub/b.txt"]
+        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub/b.txt"]
         both = await storage.glob(patterns=("/**/*.txt", "/.vfs/trash/**/*.txt"), globs_not=("/.vfs/trash/d/sub/**",))
-        assert [str(o.path) for o in both.observations] == ["/d/a.txt", "/keep.txt", "/notes/c.txt"]
+        assert [str(o.path) for o in both.observations] == ["/.vfs/trash/d/a.txt", "/keep.txt", "/notes/c.txt"]
         grepped = await storage.grep(pattern="needle", globs_not=("/.vfs/trash/notes/**",))
         assert [str(o.path) for o in grepped.observations] == ["/notes/c.txt"]
         grepped = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",), globs_not=("/d/sub/**",))
-        assert [str(o.path) for o in grepped.observations] == ["/d/a.txt", "/d/sub/b.txt"]
+        assert [str(o.path) for o in grepped.observations] == ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/sub/b.txt"]
         grepped = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",), globs_not=("/.vfs/trash/d/sub/**",))
-        assert [str(o.path) for o in grepped.observations] == ["/d/a.txt"]
+        assert [str(o.path) for o in grepped.observations] == ["/.vfs/trash/d/a.txt"]
         searched = await storage.search(query="needle", globs_not=("/.vfs/trash/notes/**",))
         assert {str(o.path) for o in searched.observations} == {"/notes/c.txt"}
         searched = await storage.search(query="needle", globs=("/.vfs/trash/**",), globs_not=("/.vfs/trash/d/sub/**",))
-        assert {str(o.path) for o in searched.observations} == {"/d/a.txt"}
+        assert {str(o.path) for o in searched.observations} == {"/.vfs/trash/d/a.txt"}
         await storage.close()
 
     async def test_a_miss_inside_a_deleted_tree_names_the_deleted_boundary_for_every_verb(self, tmp_path) -> None:
@@ -1034,9 +1020,9 @@ class TestTrashView:
                 assert set(error.data or {}) <= {"vfs.target"}, (target, error)
                 answers.append((error.kind, error.path))
         assert set(answers) == {(ErrorKind.not_found, "/.vfs/trash/ann")}, answers
-        # The owner sees her row at its own path and the same ladder for a ghost beside it.
+        # The owner sees her row at its trash path and the same ladder for a ghost beside it.
         shown = await storage.stat(path=Path("/.vfs/trash/ann/secret.md"), authority=ANN)
-        assert shown.success is True and str(shown.observations[0].path) == "/ann/secret.md"
+        assert shown.success is True and str(shown.observations[0].path) == "/.vfs/trash/ann/secret.md"
         ghost = await storage.stat(path=Path("/.vfs/trash/ann/nope.md"), authority=ANN)
         assert ghost.errors[0].kind == ErrorKind.not_found and ghost.errors[0].path == "/.vfs/trash/ann"
         await storage.close()
@@ -1083,13 +1069,14 @@ class TestEdges:
         assert (await storage.restore(path=Path("/d/a.txt"))).success is True
         assert await graph_edges() == 1
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
-        assert (await storage.write(entries=[Entry(path=Path("/d/a.txt"), content="revived")])).success is True
-        assert await graph_edges() == 1
-        # The rebuild reclaims nothing: a tombstoned endpoint is an entry like any other.
+        # A write at the path is a new file: the edge stays with the deleted row it named.
+        assert (await storage.write(entries=[Entry(path=Path("/d/a.txt"), content="new")])).success is True
+        assert await graph_edges() == 0
+        # The rebuild reclaims nothing: a deleted endpoint is an entry like any other.
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         rebuilt = await storage.rebuild()
         assert rebuilt.success is True and all("edge" not in e.message for e in rebuilt.errors)
-        assert await _count(storage, "edges") == 6
+        assert await _count(storage, "edges") == 7
         await storage.close()
 
 
@@ -1136,8 +1123,11 @@ class TestScale:
         assert len(rows) == count + 2 and all(r.deleted_at is None for r in rows.values())
         await storage.close()
 
-    async def test_the_first_landing_changes_no_statement_count(self) -> None:
-        """Guards: the generation costing a statement anywhere a verb already writes or reads its row.
+    async def test_the_trash_cycle_issues_a_pinned_statement_count(self) -> None:
+        """Guards: a statement added anywhere a verb writes or reads its row, the write at a deleted name included.
+
+        A write at a deleted name issues what a write at a fresh one does, and a restore reads the two sides
+        apart, one statement more than when one lookup read both.
 
         The counts are the verbs' own, the statistics step's left out: a mutation's fingerprint read of the
         planner statistics rides each commit, and the pass it may start is pinned by its own counts.
@@ -1162,15 +1152,15 @@ class TestScale:
         assert (await fs.write(path="/proj/warm.txt", content="warm\n", authority=ANN)).success is True
         fresh = await counted(lambda: fs.write(path="/proj/a.txt", content="one\n", authority=ANN))
         first_delete = await counted(lambda: fs.delete("/proj/a.txt", authority=ANN))
-        await counted(lambda: fs.write(path="/proj/a.txt", content="two\n", authority=ANN))
-        await counted(lambda: fs.delete("/proj/a.txt", authority=ANN))
+        again = await counted(lambda: fs.write(path="/proj/a.txt", content="two\n", authority=ANN))
+        second_delete = await counted(lambda: fs.delete("/proj/a.txt", authority=ANN))
         restore = await counted(lambda: fs.restore("/proj/a.txt", authority=ANN))
         made = await counted(lambda: fs.mkdir("/proj/dir", authority=ANN))
         assert (await fs.mkdir("/m0", authority=system)).success is True
         files = [Entry(path=Path(f"/m0/f{i:04d}.txt"), content="x\n") for i in range(100)]
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
-        assert (fresh, first_delete, restore, made, moved) == (15, 10, 10, 14, 18)
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 10, 15, 10, 11, 14, 18)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1238,7 +1228,7 @@ class TestScale:
         await storage.close()
 
     @pytest.mark.slow
-    async def test_a_read_of_tombstoned_paths_issues_the_same_statements_as_one_of_live(self, tmp_path) -> None:
+    async def test_a_read_of_deleted_paths_issues_one_hint_statement_more_than_one_of_live(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         count = 10_000
         paths = [Path(f"/d/f{i:05}.txt") for i in range(count)]
@@ -1258,7 +1248,8 @@ class TestScale:
         live = await statements_for(paths)
         half = [Observation(path=p) for p in paths[::2]]
         assert (await storage.delete(observations=half)).success is True
-        assert await statements_for(paths) == live
+        # The misses ask the deleted side for their hint: one driven statement for 5,000 of them.
+        assert await statements_for(paths) == live + 1
         await storage.close()
 
     async def test_the_live_visible_read_seeks_an_index(self, tmp_path) -> None:
@@ -1745,7 +1736,8 @@ class TestRequiredVid:
         keyed = {Path("/k.txt"): tombstone}
         assert (await storage.restore(path=Path("/k.txt"), if_vids=keyed)).success is True
         assert statements.verbs() == without
-        assert len(without) == 6
+        # The live side and the deleted side are read apart: one statement each.
+        assert len(without) == 7
         assert (await storage.delete(path=Path("/k.txt"))).success
         statements.clear()
         refused = await storage.restore(path=Path("/k.txt"), if_vids=keyed)

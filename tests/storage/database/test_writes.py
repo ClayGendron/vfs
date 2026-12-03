@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
@@ -1869,11 +1869,11 @@ class TestStagedRowsAreJudged:
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None and row["owner_id"] == "bob"
 
-    async def test_a_revive_the_plan_stages_is_judged_at_the_restore_rung(self, monkeypatch) -> None:
-        """A tombstoned row landed after the gate is revived only at ``read_write``, restore's rung.
+    async def test_a_create_beside_a_deleted_row_landed_after_the_gate_is_judged_as_a_create(self, monkeypatch) -> None:
+        """A deleted row landed after the gate holds no name: carol's write makes a new row in one attempt.
 
-        Guards the revive's rung in ``admit_staged``: judged at the
-        verb's ``contribute``, carol revives alice's deleted row in one attempt.
+        Guards the live snapshot: a plan that read the deleted row would land
+        on it, judged at another rung, or redrive.
         """
         storage = InMemoryStorage()
         await drop_world(storage)
@@ -1886,11 +1886,16 @@ class TestStagedRowsAreJudged:
 
         with installed("write:before-snapshot", clearing("write:before-snapshot", act)):
             result = await storage.write(entries=[Entry(path=Path("/drop/y.txt"), content="carol")], authority=CAROL)
-        assert result.success is True, result.errors
-        assert len(sessions) == 2
+        assert [(o.status, o.version) for o in result.observations] == [("created", 1)], result.errors
+        assert len(sessions) == 1
         row = await row_at(storage, "/drop/y.txt")
         assert row is not None
         assert (row["owner_id"], row["deleted_at"], row["version"]) == ("carol", None, 1)
+
+
+def test_a_staged_entry_carries_no_revive() -> None:
+    """No staged row lands on a deleted one, so the plan holds no field that marks one."""
+    assert [f.name for f in fields(StagedEntry) if "revive" in f.name] == []
 
 
 # ---------------------------------------------------------------------------

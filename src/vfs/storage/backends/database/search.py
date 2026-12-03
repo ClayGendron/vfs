@@ -115,6 +115,7 @@ from vfs.storage.backends.database.reads import (
     effective_columns,
     kind_membership,
     meta_scoped,
+    reported_rows,
     scope_facts,
     side_scope,
     vid_of,
@@ -499,6 +500,7 @@ async def search_rows(
         "fused": "client",
         "signals": signals.explain,
     }
+    observed = reported_rows(observed, trashed=trashed)
     return Result(ops=("search",), observations=observed, errors=errors, lexical_stats=export, legs=legs)
 
 

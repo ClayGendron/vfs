@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.paths import Path
+from vfs.paths import Path, address_of, trash_path_of
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.paging import FOREIGN_KEY, PAGE_BESIDE_MAX_COUNT, frontier_page, resumes
 
@@ -81,6 +81,7 @@ async def filled(
     with no row and no frontier, and the caller's warning says the
     listing was cut short.
     """
+    after = None if after is None else stored_order(after)
     positions: list[str | None] = [after] * len(streams)
     unfinished = list(range(len(streams)))
     shown: dict[str, Observation] = {}
@@ -98,7 +99,8 @@ async def filled(
             if (unjudged := cut()) is not None:
                 # The stream stands before the first row its batch left unjudged; the next page reads on from there.
                 halted = True
-                positions[index] = max((row.path for row in got if row.path < unjudged), default=positions[index])
+                before = (stored_order(row.path) for row in got if stored_order(row.path) < unjudged)
+                positions[index] = max(before, default=positions[index])
             elif batch is None or len(rows) < batch:
                 unfinished.remove(index)
             else:
@@ -106,12 +108,13 @@ async def filled(
         if halted:
             return _held(shown, positions, unfinished, after)
         frontier = min((position for index in unfinished if (position := positions[index]) is not None), default=None)
-        if wanted is None or batch is None or frontier is None or sum(path <= frontier for path in shown) >= wanted:
+        within = sum(stored_order(path) <= frontier for path in shown) if frontier is not None else 0
+        if wanted is None or batch is None or frontier is None or within >= wanted:
             break
         batch = min(2 * batch, LISTING_FILL_CEILING)
         # Only the streams at the frontier hold it back; one further ahead has nothing to add yet.
         due = [index for index in unfinished if positions[index] == frontier]
-    return Filled([shown[path] for path in sorted(shown)], frontier if unfinished else None)
+    return Filled([shown[path] for path in sorted(shown, key=stored_order)], frontier if unfinished else None)
 
 
 def _held(
@@ -126,7 +129,8 @@ def _held(
     frontier = None if None in bounds else min(bound for bound in bounds if bound is not None)
     if frontier is None or (after is not None and frontier <= after):
         return Filled([], None)
-    return Filled([shown[path] for path in sorted(shown) if path <= frontier], frontier)
+    held = [path for path in sorted(shown, key=stored_order) if stored_order(path) <= frontier]
+    return Filled([shown[path] for path in held], frontier)
 
 
 def first_unjudged(cut: str | None, rows: Sequence[RowMapping], verdicts: Sequence[int | None]) -> str | None:
@@ -140,11 +144,29 @@ def first_unjudged(cut: str | None, rows: Sequence[RowMapping], verdicts: Sequen
 
 
 def keyed(
-    rows: Iterable[Observation], frontier: str | None, *, after: str | None, limit: int | None
+    rows: Iterable[Observation],
+    frontier: str | None,
+    *,
+    after: str | None,
+    limit: int | None,
+    trashed: bool = False,
 ) -> tuple[list[Observation], Path | None]:
-    """Return the page of ``rows`` under ``frontier`` and its key, by the frontier rule of :mod:`vfs.results.paging`."""
+    """Return the page of ``rows`` under ``frontier`` and its key, by the frontier rule of :mod:`vfs.results.paging`.
+
+    Rows are ordered and the page cut by their stored paths, a deleted
+    row's trash path read beneath the head. A listing of the trash view
+    (*trashed*) hands back its key as a trash path, as its rows report.
+    """
+    after = None if after is None else stored_order(after)
     page, key = frontier_page(rows, [frontier], after=after, limit=limit, path_of=_path)
-    return page, None if key is None else Path._brand(key)
+    if key is None:
+        return page, None
+    return page, Path._brand(trash_path_of(key) if trashed else key)
+
+
+def stored_order(path: str) -> str:
+    """The stored path a shown row's *path* sorts by: a trash path read beneath the head."""
+    return address_of(path).stored
 
 
 # ---------------------------------------------------------------------------
@@ -193,5 +215,5 @@ def page_refused(
 
 
 def _path(row: Observation) -> str:
-    """Return the path of a shown row."""
-    return row.path
+    """Return the stored path a shown row sorts by."""
+    return stored_order(row.path)

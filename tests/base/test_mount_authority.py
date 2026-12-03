@@ -164,13 +164,13 @@ class RestoreRecorder(InMemoryStorage):
         return await super().restore(authority=authority, **kwargs)
 
 
-async def test_a_mount_added_again_restores_its_directory_as_the_caller() -> None:
+async def test_a_mount_added_again_makes_its_directory_again_and_restores_nothing() -> None:
     root = RestoreRecorder()
     fs = AsyncVirtualFileSystem(storage=root)
     await fs.add_mount(InMemoryStorage(), "/data", authority=ADA)
     await fs.remove_mount("/data", authority=ADA)
     await fs.add_mount(InMemoryStorage(), "/data", authority=ADA)
-    assert root.restored_as == [ADA]
+    assert root.restored_as == []
     assert paths(fs) == ["/", "/data"]
 
 

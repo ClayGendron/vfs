@@ -25,7 +25,7 @@ from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
 from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Result, classified
-from vfs.results.kinds import TRASHED_KEY, kind_family
+from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
 
 if TYPE_CHECKING:
@@ -373,15 +373,6 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Resu
         detail = "the storage that holds the mount point keeps grants and cannot say what the caller holds"
         return Result(ops=(HOLDS,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
     return None
-
-
-def is_tombstoned_site(result: Result, path: Path) -> bool:
-    """Return whether ``result`` was refused because ``path`` itself holds a deleted row.
-
-    That is the one refusal that a ``restore`` can put right.
-    """
-    error = result.errors[0]
-    return error.kind is ErrorKind.not_found and error.path == path and bool((error.data or {}).get(TRASHED_KEY))
 
 
 def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Result | None:

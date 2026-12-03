@@ -224,10 +224,16 @@ def clearing(name: str, act: Callable[[], Awaitable[object]]) -> Callable[[], Aw
 
 
 async def row_at(storage: DatabaseStorage, path: str) -> dict[str, Any] | None:
-    """The entry row at *path*, live or tombstoned, with its text body, read on a session of its own."""
+    """The live row at *path*, else its newest deleted row, with its text body, read on a session of its own."""
     tables = storage._host.tables
     entry, content = tables.entry, tables.content
-    stmt = select(entry, content.c.content).select_from(tables.content_joined()).where(entry.c.path == path)
+    stmt = (
+        select(entry, content.c.content)
+        .select_from(tables.content_joined())
+        .where(entry.c.path == path)
+        .order_by(entry.c.deleted_at.is_not(None), entry.c.deleted_at.desc(), entry.c.id.desc())
+        .limit(1)
+    )
     async with storage._host.session_factory() as session:
         found = (await session.execute(stmt)).mappings().one_or_none()
     return None if found is None else dict(found)

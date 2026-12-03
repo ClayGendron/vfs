@@ -171,8 +171,8 @@ async def admit_destinations(
     rows at and beneath the destination (two statements) give the closed
     region, and with one, the region shifted onto the source is probed
     for its least row, one ordered seek per piece joined by ``UNION ALL``
-    in chunks under the arm budget. A copy's arms read live rows only; a
-    move carries its tombstoned descendants too. The least row over
+    in chunks under the arm budget. The arms read live rows only, the
+    only rows a move or a copy carries. The least row over
     every chunk has no ancestor inside the region, so its mapped path is
     the component a direct write of it is refused at.
     """
@@ -190,7 +190,7 @@ async def admit_destinations(
         if not closed:
             continue
         shifted = RangeSet(tuple((src + lo[len(dest) :], src + hi[len(dest) :]) for lo, hi in closed))
-        least = await _least_inside(session, host, shifted, live=op == "copy")
+        least = await _least_inside(session, host.tables.entry, host.profile, host.parameter_budget, shifted)
         if least is not None:
             mapped = dest + least[len(src) :]
             refused = unauthenticated_at(gate.authority, postures, mapped, rung)
@@ -311,18 +311,14 @@ def admit_targets(session: AsyncSession, op: str, live: Mapping[str, Any], targe
 
 
 def admit_staged(session: AsyncSession, op: str, plan: WritePlan, primary: Rung | None = None) -> None:
-    """Judge every update or revive the plan staged, by the row its own read returned for it.
+    """Judge every update the plan staged, by the row its own read returned for it.
 
-    A revive at restore's primary rung, every other update at the
-    verb's, the owner floor riding: the rule the gate gives a tombstoned
-    and an occupied target. The undisturbed plan judges the rows the
-    gate judged and passes. *primary* names the rung of an update whose
-    gate judged it below the verb's own, as an append's did.
+    Each at the verb's primary rung, the owner floor riding: the rule the
+    gate gives an occupied target. The undisturbed plan judges the rows
+    the gate judged and passes. *primary* names the rung of an update
+    whose gate judged it below the verb's own, as an append's did.
     """
-    staged = [entry for entry in plan.staged.values() if entry.persistence == "update"]
-    revived = [plan.committed[str(entry.path)] for entry in staged if entry.revive]
-    changed = [plan.committed[str(entry.path)] for entry in staged if not entry.revive]
-    admit(judging(session, VERB_RUNGS["restore"].primary), revived)
+    changed = [plan.committed[str(entry.path)] for entry in plan.staged.values() if entry.persistence == "update"]
     admit(judging(session, primary or VERB_RUNGS[cast("Op", op)].primary), changed)
 
 
@@ -348,6 +344,20 @@ async def admit_landed(
     for chunk in chunked(landed, membership_budget):
         found = await session.execute(select(*columns).where(membership(entry.c.entry_id, chunk, profile)))
         admit(rights, found.mappings())
+
+
+async def live_beneath(
+    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, directories: Sequence[str]
+) -> str | None:
+    """The least path of a live row strictly beneath any of *directories*, or ``None``.
+
+    One ordered, limited seek a directory, chunked under the arm budget;
+    no directory, no statement.
+    """
+    if not directories:
+        return None
+    region = normalise([(path + "/", path + "0") for path in directories])
+    return await _least_inside(session, entry, profile, parameter_budget, region)
 
 
 async def admit_beneath(session: AsyncSession, roots: Sequence[Path]) -> None:
@@ -406,16 +416,17 @@ def _closed_region(postures: PostureRows, rights: Rights, dest: str) -> RangeSet
     return subtract(normalise([(dest + "/", dest + "0")]), opened)
 
 
-async def _least_inside(session: AsyncSession, host: EngineHost, region: RangeSet, *, live: bool) -> str | None:
-    """The least path of a row inside *region*: one ordered, limited seek per piece, chunked under the arm budget."""
-    entry = host.tables.entry
+async def _least_inside(
+    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, region: RangeSet
+) -> str | None:
+    """The least path of a live row inside *region*: one ordered, limited seek per piece, under the arm budget."""
     found = pieces(region)
     terms: list[ColumnElement[bool]] = [entry.c.path == point for point in found.points]
     terms += [and_(entry.c.path > lo, entry.c.path < hi) for lo, hi in found.opens]
     # A liveness term no index serves: bare, a planner with no statistics seeks the tombstone index instead.
-    alive = [case((entry.c.deleted_at.is_(None), 1), else_=0) == 1] if live else []
+    alive = [case((entry.c.deleted_at.is_(None), 1), else_=0) == 1]
     least: str | None = None
-    for chunk in chunked(terms, arm_budget(host.profile, host.parameter_budget, _PROBE_ARM_BINDS)):
+    for chunk in chunked(terms, arm_budget(profile, parameter_budget, _PROBE_ARM_BINDS)):
         arms = [
             select(entry.c.path).where(term, *alive).order_by(entry.c.path).limit(1).subquery().select()
             for term in chunk

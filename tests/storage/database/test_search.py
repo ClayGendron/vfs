@@ -1771,6 +1771,7 @@ class TestLiveSet:
         assert (await storage.delete(path=Path("/b.txt"))).success is True
         assert (await storage.restore(path=Path("/b.txt"))).success is True
         assert (await storage.delete(path=Path("/c.txt"))).success is True
+        assert (await storage.restore(path=Path("/c.txt"))).success is True
         await _refreshed(storage, {"/c.txt": "cloudberry body\n"})
         entry = storage._host.tables.entry
         async with storage._host.engine.connect() as conn:

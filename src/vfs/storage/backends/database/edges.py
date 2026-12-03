@@ -115,6 +115,24 @@ async def repoint_fs_row(session: AsyncSession, edges: Table, entry_id: str, new
     await session.execute(stmt)
 
 
+async def rehome_fs_rows(
+    session: AsyncSession, edges: Table, profile: DialectProfile, pairs: Sequence[tuple[str, str]]
+) -> None:
+    """Write the fs mirror row of each ``(parent_id, entry_id)`` in *pairs* afresh, whatever stood before.
+
+    A restored root's stored parent may be gone, so its in-edge is not
+    re-sourced but replaced: one delete of the entries' fs in-edges and
+    one insert, for a chunk the caller bounds.
+    """
+    if not pairs:
+        return
+    targets = [entry_id for _, entry_id in pairs]
+    await session.execute(
+        delete(edges).where(membership(edges.c.target_id, targets, profile), edges.c.edge_type == RESERVED_EDGE_TYPE)
+    )
+    await insert_fs_rows(session, edges, pairs)
+
+
 # ---------------------------------------------------------------------------
 # The caller pair — mkedge touch/upsert, rmedge removal by triple
 # ---------------------------------------------------------------------------

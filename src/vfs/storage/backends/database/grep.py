@@ -91,6 +91,7 @@ from vfs.storage.backends.database.reads import (
     effective_columns,
     kind_membership,
     meta_scoped,
+    reported_rows,
     scope_facts,
     side_scope,
     vid_of,
@@ -409,7 +410,7 @@ async def grep_rows(
         else:
             detail = f"at the {reason}; {_REFINE_GUIDANCE}"
             errors.append(classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=took))
-    return Result(ops=("grep",), observations=rows, errors=errors)
+    return Result(ops=("grep",), observations=reported_rows(rows, trashed=trashed), errors=errors)
 
 
 # ---------------------------------------------------------------------------

@@ -181,8 +181,8 @@ The listing verbs name rows at ``list`` and show each row's fields by
 the rung the caller holds on it; ``grep`` and ``search`` search only what
 the caller reads; a walk passes nodes at ``list`` and returns contents
 at ``read``. A mutation judges a fresh name at ``create`` and an
-occupied row at ``primary`` or by the owner floor; a tombstoned row a
-write lands on is judged as a restore. ``grants`` lists at ``read``; the
+occupied row at ``primary`` or by the owner floor; a name that holds
+only deleted rows is a fresh name. ``grants`` lists at ``read``; the
 developer-plane verbs sit at ``read_write``; ``run`` waits for its own
 axis.
 """

@@ -293,12 +293,12 @@ class VidContract:
         ]
         assert (await storage.read(path=Path("/plain.txt"))).one().content == "new"
         assert (await storage.delete(path=Path("/marked.txt"))).success is True
-        revived = await storage.write(
+        made = await storage.write(
             entries=[Entry(path=Path("/marked.txt"), content="back")], if_vids={Path("/marked.txt"): ABSENT}
         )
-        assert [row.status for row in revived.observations] == ["updated"]
+        assert [(row.status, row.version) for row in made.observations] == [("created", 1)]
 
-    async def test_the_mark_over_a_live_directory_is_exists_and_a_tombstoned_one_wrong_kind(
+    async def test_the_mark_over_a_live_directory_is_exists_and_over_a_deleted_one_makes_a_file(
         self, storage: VidBackend
     ) -> None:
         assert (await storage.mkdir(path=Path("/live"))).success is True
@@ -314,7 +314,9 @@ class VidContract:
         over_gone = await storage.write(
             entries=[Entry(path=Path("/gone"), content="x")], if_vids={Path("/gone"): ABSENT}
         )
-        assert [(e.kind, (e.data or {}).get("vfs.trashed")) for e in over_gone.errors] == [(ErrorKind.wrong_kind, True)]
+        assert over_gone.errors == []
+        assert [(row.status, row.kind != "directory") for row in over_gone.observations] == [("created", True)]
+        assert len((await storage.ls(path=Path("/.vfs/trash"))).observations) == 1
 
     async def test_twenty_marked_creates_of_one_path_land_once(self, storage: VidBackend) -> None:
         own = [Entry(path=Path(f"/own{n}.txt"), content="seed") for n in range(20)]

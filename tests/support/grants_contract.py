@@ -696,18 +696,19 @@ class GrantsContract:
         seen = await storage.restore(path=deleted, authority=ANN)
         assert _kind(seen) == ErrorKind.not_found and seen.errors[0].data == whole.errors[0].data
         assert (await storage.revoke(path=Path("/hr"), principal="ann", authority=SYSTEM)).success is True
-        # With the parent back and moved, her row moved with it: she owns it, so she may restore it there.
+        # With the parent back and moved, her row stays where it was deleted: she owns it, so she restores
+        # it there once a directory stands at its parent path again.
         assert (await storage.restore(path=parent, authority=SYSTEM)).success is True
         assert (await storage.move(operations=[ResolvedPair(Path("/hr"), Path("/people"))], authority=SYSTEM)).success
-        restored = await storage.restore(path=Path("/people/case.md"), authority=ANN)
-        assert restored.success is True and str(restored.one().path) == "/people/case.md"
-        assert (await storage.read(path=Path("/people/case.md"), authority=ANN)).success is True
+        assert (await storage.mkdir(path=Path("/hr"), authority=SYSTEM)).success is True
+        restored = await storage.restore(path=deleted, authority=ANN)
+        assert restored.success is True and str(restored.one().path) == str(deleted)
+        assert (await storage.read(path=deleted, authority=ANN)).success is True
 
     @needs("grant", "delete", "restore", "mkdir", "write", "move", "stat")
-    async def test_a_restore_the_caller_may_not_write_is_denied(self, storage: GrantsBackend) -> None:
-        # ann owns the folder (so she sees it wherever it moves) but not the
-        # row; once the folder sits under the private /hr the row is one she
-        # may see through the road but not write, and the restore is denied.
+    async def test_a_deleted_row_stays_behind_when_its_folder_moves(self, storage: GrantsBackend) -> None:
+        # ann owns the folder but not the row. The folder moves under the
+        # private /hr, and the deleted row stays at the path it was deleted at.
         await _world(storage)
         assert (await storage.mkdir(path=Path("/eng/box"), authority=ANN)).success is True
         assert (
@@ -721,8 +722,10 @@ class GrantsContract:
         refused = await storage.restore(path=Path("/hr/box/doc.md"), authority=ANN)
         assert _kind(refused) == ErrorKind.not_found
         assert (refused.errors[0].message, refused.errors[0].path) == ("Not found", "/hr/box/doc.md")
-        assert (await storage.stat(path=Path("/.vfs/trash/hr/box/doc.md"), authority=SYSTEM)).success is True
-        assert (await storage.restore(path=Path("/hr/box/doc.md"), authority=SYSTEM)).success is True
+        assert (await storage.stat(path=Path("/.vfs/trash/hr/box/doc.md"), authority=SYSTEM)).success is False
+        assert (await storage.stat(path=_in_view(deleted), authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/eng/box"), authority=SYSTEM)).success is True
+        assert (await storage.restore(path=deleted, authority=SYSTEM)).success is True
 
     # ------------------------------------------------------------------
     # The everyone level on the row
@@ -1178,8 +1181,9 @@ class GrantsContract:
         assert _kind(await storage.move(operations=moved, authority=DAVE)) == ErrorKind.permission_denied
         assert (await storage.delete(path=Path("/pub/readme.md"), authority=SYSTEM)).success is True
         assert _kind(await storage.restore(path=Path("/pub/readme.md"), authority=DAVE)) == ErrorKind.permission_denied
-        revive = await storage.write(entries=[Entry(path=Path("/pub/readme.md"), content="z")], authority=DAVE)
-        assert _kind(revive) == ErrorKind.permission_denied
+        # The name is free: a write there is a create, which contribute holds.
+        made = await storage.write(entries=[Entry(path=Path("/pub/readme.md"), content="z")], authority=DAVE)
+        assert [row.status for row in made.observations] == ["created"]
         assert (await storage.write(entries=[Entry(path=Path("/pub/dave.md"), content="x")], authority=DAVE)).success
         assert (await storage.delete(path=Path("/pub/dave.md"), authority=DAVE)).success is True
 

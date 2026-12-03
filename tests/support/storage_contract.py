@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime
 from functools import partial
 from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 import pytest
+from sqlalchemy import select
 
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
 from tests.support.oracles import graph_walk, meeting_subgraph
@@ -71,6 +73,7 @@ from vfs.storage import (
 )
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.replace import EditOperation
+from vfs.vid import ABSENT
 
 needs = pytest.mark.needs
 """Ops a test requires; the gate fixture skips when capabilities lack any."""
@@ -122,6 +125,16 @@ def _rebuilder_of(storage: ConformanceBackend) -> SupportsRebuild:
     if not isinstance(storage, SupportsRebuild):
         pytest.skip("backend does not expose rebuild")
     return storage
+
+
+async def _rows_at(storage: ConformanceBackend, path: str) -> tuple[int, int]:
+    """The live and the deleted rows stored at *path*, counted in the entry table."""
+    host = cast("Any", storage)._host
+    entry = host.tables.entry
+    stmt = select(entry.c.deleted_at.is_(None)).where(entry.c.path == path)
+    async with host.session_factory() as session:
+        flags = list((await session.execute(stmt)).scalars())
+    return sum(flags), len(flags) - sum(flags)
 
 
 def _file(path: str, body: str | bytes) -> Entry:
@@ -939,12 +952,15 @@ class StorageContract:
     ) -> None:
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         assert (await storage.delete(path=Path("/d"))).success is True
-        for parents in (False, True):
-            refused = await storage.write(entries=[Entry(path=Path("/d/new.txt"), content="x")], parents=parents)
-            assert refused.success is False
-            assert refused.errors[0].kind == ErrorKind.not_found and refused.errors[0].path == "/d"
-            assert (refused.errors[0].data or {}).get("vfs.trashed") is True
+        refused = await storage.write(entries=[Entry(path=Path("/d/new.txt"), content="x")])
+        assert refused.success is False
+        assert refused.errors[0].kind == ErrorKind.not_found and refused.errors[0].path == "/d"
+        assert (refused.errors[0].data or {}).get("vfs.trashed") is True
         assert (await storage.stat(path=Path("/d/new.txt"))).success is False
+        # With parents the directory is made again beside the deleted one.
+        made = await storage.write(entries=[Entry(path=Path("/d/new.txt"), content="x")], parents=True)
+        assert made.success is True
+        assert (await storage.stat(path=Path("/d/f.txt"))).success is False
 
     # ------------------------------------------------------------------
     # restore — the trash contract
@@ -961,21 +977,105 @@ class StorageContract:
         assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "body"
         assert (await storage.ls(path=Path("/.vfs/trash"))).observations == []
 
-    @needs("write", "delete", "read")
-    async def test_a_write_at_a_deleted_path_revives_the_row_and_keeps_its_body(
-        self, storage: ConformanceBackend
-    ) -> None:
+    @needs("write", "delete", "read", "restore", "ls")
+    async def test_a_write_at_a_deleted_path_makes_a_new_file(self, storage: ConformanceBackend) -> None:
+        """Mutation guarded: a write that lands on the deleted row reports ``updated`` and leaves one row."""
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])
-        first = (await storage.stat(path=Path("/a.txt"))).observations[0].version
         assert (await storage.delete(path=Path("/a.txt"))).success is True
-        revived = await storage.write(entries=[Entry(path=Path("/a.txt"), content="two")], if_absent=True)
-        assert revived.success is True and revived.observations[0].status == "updated"
+        made = await storage.write(entries=[Entry(path=Path("/a.txt"), content="two")], if_absent=True)
+        assert [(o.status, o.version) for o in made.observations] == [("created", 1)]
+        assert await _rows_at(storage, "/a.txt") == (1, 1)
         assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "two"
-        later = (await storage.stat(path=Path("/a.txt"))).observations[0].version
-        assert first is not None and later is not None and later > first
-        # Live again: a restore has nothing to clear.
+        listed = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        assert [str(o.path) for o in listed] == ["/.vfs/trash/a.txt"]
         held = await storage.restore(path=Path("/a.txt"))
         assert held.success is False and held.errors[0].kind == ErrorKind.exists
+
+    @pytest.mark.parametrize("form", ["plain", "if_absent", "mark", "append", "vid", "vid_append"])
+    @needs("write", "delete", "read", "ls")
+    async def test_no_write_brings_a_deleted_row_back(self, storage: ConformanceBackend, form: str) -> None:
+        """Four forms make a new row beside the deleted one; a required vid makes nothing and hears the hint."""
+        await storage.write(entries=[Entry(path=Path("/a.txt"), content="old")])
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        listed = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        trashed_vid = listed[0].vid
+        assert trashed_vid is not None
+        entry = [Entry(path=Path("/a.txt"), content="new")]
+        keyed = {Path("/a.txt"): trashed_vid}
+        calls = {
+            "plain": lambda: storage.write(entries=entry),
+            "if_absent": lambda: storage.write(entries=entry, if_absent=True),
+            "mark": lambda: storage.write(entries=entry, if_vids={Path("/a.txt"): ABSENT}),
+            "append": lambda: storage.write(entries=entry, append=True),
+            "vid": lambda: storage.write(entries=entry, if_vids=keyed),
+            "vid_append": lambda: storage.write(entries=entry, if_vids=keyed, append=True),
+        }
+        result = await calls[form]()
+        if form.startswith("vid"):
+            assert [(e.kind, (e.data or {}).get("vfs.trashed")) for e in result.errors] == [(ErrorKind.not_found, True)]
+            assert await _rows_at(storage, "/a.txt") == (0, 1)
+            return
+        assert [(o.status, o.version) for o in result.observations] == [("created", 1)]
+        assert await _rows_at(storage, "/a.txt") == (1, 1)
+        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "new"
+
+    @needs("write", "mkdir", "delete", "stat")
+    async def test_a_directory_is_made_again_at_a_deleted_name(self, storage: ConformanceBackend) -> None:
+        assert (await storage.mkdir(path=Path("/d"))).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        again = await storage.mkdir(path=Path("/d"))
+        assert [o.status for o in again.observations] == ["created"]
+        assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        beneath = await storage.write(entries=[Entry(path=Path("/d/g.txt"), content="y")], parents=True)
+        assert beneath.success is True
+        assert await _rows_at(storage, "/d") == (1, 2)
+        assert await _rows_at(storage, "/d/g.txt") == (1, 0)
+        assert (await storage.mkdir(path=Path("/e"))).success is True
+        assert (await storage.delete(path=Path("/e"))).success is True
+        file = await storage.write(entries=[Entry(path=Path("/e"), content="z")])
+        assert [o.status for o in file.observations] == ["created"]
+
+    @needs("write", "delete", "move", "copy", "read")
+    async def test_a_transfer_lands_on_a_deleted_name(self, storage: ConformanceBackend) -> None:
+        await storage.write(entries=[_file("/a.txt", "old"), _file("/b.txt", "moved"), _file("/c.txt", "copied")])
+        assert (await storage.delete(path=Path("/a.txt"))).success is True
+        moved = await storage.move(operations=[ResolvedPair(src=Path("/b.txt"), dest=Path("/a.txt"))])
+        assert moved.success is True
+        assert await _rows_at(storage, "/a.txt") == (1, 1)
+        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "moved"
+        assert (await storage.delete(path=Path("/b.txt"))).success is False
+        await storage.write(entries=[_file("/x.txt", "gone")])
+        assert (await storage.delete(path=Path("/x.txt"))).success is True
+        copied = await storage.copy(operations=[ResolvedPair(src=Path("/c.txt"), dest=Path("/x.txt"))])
+        assert copied.success is True
+        assert await _rows_at(storage, "/x.txt") == (1, 1)
+
+    @needs("write", "delete", "ls")
+    async def test_a_name_written_and_deleted_fifty_times_holds_fifty_deleted_rows(
+        self, storage: ConformanceBackend
+    ) -> None:
+        await storage.mkdir(path=Path("/d"))
+        for n in range(50):
+            assert (await storage.write(entries=[_file("/d/a.txt", f"body {n}")])).success is True
+            assert (await storage.delete(path=Path("/d/a.txt"))).success is True
+        assert await _rows_at(storage, "/d/a.txt") == (0, 50)
+        assert (await storage.ls(path=Path("/d"))).observations == []
+        last = await storage.write(entries=[_file("/d/a.txt", "fifty-first")])
+        assert [(o.status, o.version) for o in last.observations] == [("created", 1)]
+
+    @needs("write", "delete", "stat")
+    async def test_a_miss_carries_the_newest_deleted_row(self, storage: ConformanceBackend) -> None:
+        await storage.write(entries=[_file("/a.txt", "one")])
+        first = (await storage.delete(path=Path("/a.txt"))).observations[0].deleted_at
+        await storage.write(entries=[_file("/a.txt", "two")])
+        second = (await storage.delete(path=Path("/a.txt"))).observations[0].deleted_at
+        assert first is not None and second is not None and second >= first
+        missed = await storage.stat(path=Path("/a.txt"))
+        assert [e.kind for e in missed.errors] == [ErrorKind.not_found]
+        hint = (missed.errors[0].data or {}).get("vfs.deleted_at")
+        assert isinstance(hint, str)
+        assert datetime.fromisoformat(hint).replace(tzinfo=None) == second.replace(tzinfo=None)
 
     @needs("write", "delete", "restore")
     async def test_batch_refusals_onto_one_destination_stay_distinct(self, storage: ConformanceBackend) -> None:
@@ -1026,25 +1126,6 @@ class StorageContract:
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.exists
         assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "live"
-
-    @needs("write", "delete", "move", "read")
-    async def test_a_deleted_row_holds_its_address_against_a_transfer(self, storage: ConformanceBackend) -> None:
-        # One row per path: a transfer onto a deleted row refuses ``exists``
-        # with the trashed hint. The caller restores or writes there, or
-        # purges the row; nothing displaces it.
-        await storage.write(entries=[Entry(path=Path("/a.txt"), content="old")])
-        await storage.write(entries=[Entry(path=Path("/b.txt"), content="incoming")])
-        refused = await storage.move(operations=[ResolvedPair(src=Path("/b.txt"), dest=Path("/a.txt"))])
-        assert refused.success is False
-        assert refused.errors[0].kind == ErrorKind.exists
-        assert (await storage.delete(path=Path("/a.txt"))).success is True
-        held = await storage.move(operations=[ResolvedPair(src=Path("/b.txt"), dest=Path("/a.txt"))])
-        assert held.success is False
-        assert held.errors[0].kind == ErrorKind.exists
-        assert (held.errors[0].data or {}).get("vfs.trashed") is True
-        assert (await storage.read(path=Path("/b.txt"))).observations[0].content == "incoming"
-        assert (await storage.restore(path=Path("/a.txt"))).success is True
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "old"
 
     async def test_restore_with_no_row_is_not_found(self, storage: ConformanceBackend) -> None:
         result = await storage.restore(path=Path("/ghost.txt"))
@@ -2741,15 +2822,6 @@ class StorageContract:
         assert await _revision_of(storage, "/a.txt") == 1
         assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "one two"
 
-    @needs("write", "delete", "stat", "read")
-    async def test_a_revive_with_the_body_the_deleted_row_held_is_updated(self, storage: ConformanceBackend) -> None:
-        assert (await storage.write(entries=[_file("/a.txt", "body")])).success is True
-        assert (await storage.delete(path=Path("/a.txt"))).success is True
-        revived = await storage.write(entries=[_file("/a.txt", "body")])
-        assert revived.success is True
-        assert [o.status for o in revived.observations] == ["updated"]
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "body"
-
     # ------------------------------------------------------------------
     # A write that requires the vid of what it replaces
     # ------------------------------------------------------------------
@@ -2909,11 +2981,11 @@ class StorageContract:
         assert [(e.kind, e.path) for e in onto_directory.errors] == [(ErrorKind.wrong_kind, "/d")]
         orphan = await storage.write(entries=[_file("/no/log.txt", "x")], append=True)
         assert [(e.kind, e.path) for e in orphan.errors] == [(ErrorKind.not_found, "/no")]
-        # A deleted file is absent: the tail is the whole body of the row that comes back.
+        # A deleted file holds no name: the tail is the whole body of a new file.
         assert (await storage.write(entries=[_file("/gone.txt", "old ")])).success is True
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
         back = await storage.write(entries=[_file("/gone.txt", "new")], append=True)
-        assert back.success is True and back.observations[0].status == "updated"
+        assert back.success is True and back.observations[0].status == "created"
         assert (await storage.read(path=Path("/gone.txt"))).observations[0].content == "new"
 
     @needs("write", "read", "stat")

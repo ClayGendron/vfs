@@ -30,8 +30,8 @@ one statement per chunk whatever the batch size. :func:`bump_many` is
 the set form of the bump.
 
 The rest of the kit is the shared shape of such a verb: one bounded
-pre-batch snapshot of the targets and their ancestors
-(:func:`fetch_snapshot`), a point read on either side of the tombstone
+pre-batch snapshot of the live rows at the targets and their ancestors
+(:func:`fetch_snapshot`), a point read on the side it names
 (:func:`point_row`), the live parent gate a destination must pass
 (:func:`dest_parent_id`), the unguarded bump a namespace change owes
 its holder (:func:`bump`), and the observation of each executed target
@@ -48,7 +48,14 @@ from sqlalchemy import Update, bindparam, column, select, update, values
 from vfs.models import Observation
 from vfs.models.rows import vid_at
 from vfs.results import ErrorKind, ResultError, classified
-from vfs.storage.backends.database.descent import ancestor_chain, classify_miss, rows_by_path, targets_with_ancestors
+from vfs.storage.backends.database.descent import (
+    ancestor_chain,
+    classify_miss,
+    hinted,
+    rows_by_path,
+    targets_with_ancestors,
+    tombstone_side,
+)
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     chunked,
@@ -67,6 +74,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.paths import ObjectKind, Path
+    from vfs.storage.backends.database.descent import Admits
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.vid import VidMint
 
@@ -240,14 +248,15 @@ async def bump_many(
 async def fetch_snapshot(
     session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, targets: list[Path]
 ) -> dict[str, RowMapping]:
-    """One bounded fetch: targets, their ancestors, the root — tombstones included, for the caller to judge."""
+    """One bounded fetch of the live rows: targets, their ancestors, the root."""
     columns = snapshot_columns(entry)
-    return await rows_by_path(session, entry, targets_with_ancestors(targets), columns, profile, membership_budget)
+    paths = targets_with_ancestors(targets)
+    return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
 
 
 async def point_row(session: AsyncSession, entry: Table, path: str) -> RowMapping | None:
-    """The row at *path* on either side of the tombstone — the caller judges ``deleted_at``."""
-    stmt = select(*snapshot_columns(entry)).where(entry.c.path == path)
+    """The live row at *path*, which the key holds to one."""
+    stmt = select(*snapshot_columns(entry)).where(entry.c.path == path, tombstone_side(entry, trashed=False))
     return (await session.execute(stmt)).mappings().first()
 
 
@@ -257,23 +266,33 @@ def snapshot_columns(entry: Table, names: Sequence[str] = SNAPSHOT_COLUMNS) -> l
 
 
 async def dest_parent_id(
-    session: AsyncSession, entry: Table, dest: Path, profile: DialectProfile, membership_budget: int
+    session: AsyncSession,
+    entry: Table,
+    dest: Path,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    admits: Admits | None = None,
+    owner: str | None = None,
 ) -> str | ResultError:
     """The destination's parent id after the live POSIX parent gate.
 
-    A missing or tombstoned ancestor is ``not_found`` at that component
-    (the tombstone carries its hint), a non-directory is ``wrong_kind``
-    there — the shared descent ladder, read live so a parent minted by
-    an earlier target in the batch counts.
+    A missing ancestor, or one that holds only deleted rows, is
+    ``not_found`` at that component, with the trashed hint where the
+    caller reaches a deleted row there; a non-directory is ``wrong_kind``
+    there — the shared descent ladder, read live so a parent minted by an
+    earlier target in the batch counts.
     """
     chain = ancestor_chain(dest)
     paths = [*(str(ancestor) for ancestor in chain), "/"]
-    columns = [entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.deleted_at]
-    found = await rows_by_path(session, entry, paths, columns, profile, membership_budget)
-    kinds = {path: row["kind"] for path, row in found.items() if row["deleted_at"] is None}
-    tombstones = {path: row["deleted_at"] for path, row in found.items() if row["deleted_at"] is not None}
+    columns = [entry.c.entry_id, entry.c.path, entry.c.kind]
+    found = await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
+    kinds = {path: row["kind"] for path, row in found.items()}
     if any(kinds.get(ancestor) != "directory" for ancestor in chain):
-        return classify_miss(dest, kinds, tombstones)
+        (refused,) = await hinted(
+            session, entry, [classify_miss(dest, kinds)], profile, membership_budget, admits=admits, owner=owner
+        )
+        return refused
     return found[str(dest.parent_dir)]["entry_id"]
 
 
@@ -285,9 +304,9 @@ async def dest_parent_id(
 async def final_rows(
     session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, paths: list[str]
 ) -> dict[str, RowMapping]:
-    """One bounded re-read of every pending path after the batch."""
+    """One bounded re-read of the live row at every pending path after the batch."""
     columns = [entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version, entry.c.size_bytes]
-    return await rows_by_path(session, entry, paths, columns, profile, membership_budget)
+    return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
 
 
 def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint) -> Observation:

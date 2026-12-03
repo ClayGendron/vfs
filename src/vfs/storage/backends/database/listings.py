@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from sqlalchemy import func, select
 
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
-from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of
+from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import Result
 from vfs.storage.backends.database.descent import (
     descendant_filter,
@@ -36,7 +36,7 @@ from vfs.storage.backends.database.descent import (
     tombstoned_roots,
 )
 from vfs.storage.backends.database.dialects import chunked
-from vfs.storage.backends.database.keyset import filled, keyed
+from vfs.storage.backends.database.keyset import filled, keyed, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,
@@ -44,6 +44,7 @@ from vfs.storage.backends.database.reads import (
     mappings_by_path,
     observe,
     observe_for,
+    reported_path,
     road_observation,
     screen,
 )
@@ -214,7 +215,7 @@ async def tree_rows(
         if ancestor not in visible
     }
     observed = {p: observe_for(view, m, fetched, mint) for p, m in visible.items()}
-    observed |= {p: road_observation(p) for p in bare}
+    observed |= {p: road_observation(trash_path_of(p) if address.trashed else p) for p in bare}
     return Result(ops=("tree",), observations=[observed[p] for p in sorted(observed)])
 
 
@@ -248,11 +249,12 @@ async def _ls_page(
         roots = _trash_roots_statement(entry, profile, wanted)
         streams = _narrowed(session, lambda position, batch: _after(roots, entry, position, batch), view, None)
         found_rows = await filled(streams, _shown_by(view, fetched, mint), after=after, limit=limit)
-        rows, key = keyed(found_rows.rows, found_rows.frontier, after=after, limit=limit)
+        rows, key = keyed(found_rows.rows, found_rows.frontier, after=after, limit=limit, trashed=True)
     elif mapping is None and target not in road:
         return Result(ops=("ls",), errors=[missing[target]])
     elif mapping is not None and mapping["kind"] != "directory":
-        rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit)
+        trashed = address_of(str(target)).trashed
+        rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit, trashed=trashed)
     else:
         address = address_of(str(target))
         parent = found.by_target[str(target)]["entry_id"]
@@ -260,7 +262,9 @@ async def _ls_page(
         emit = _children_shown(session, view, fetched, mint, trashed=address.trashed)
         found_rows = await filled([children], emit, after=after, limit=limit)
         extras = [road_observation(TRASH_ROOT)] if target == METADATA_ROOT else []
-        rows, key = keyed([*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit)
+        rows, key = keyed(
+            [*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit, trashed=address.trashed
+        )
     return Result(ops=("ls",), observations=rows, next_after=key)
 
 
@@ -304,7 +308,7 @@ def _children_shown(
         hidden = [m["path"] for m in mappings if m["kind"] == "directory" and not view.shows(m)]
         road = await view.road(session, hidden, trashed=trashed) if hidden else set()
         return [
-            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(m["path"])
+            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(reported_path(m))
             for m in mappings
             if view.shows(m) or m["path"] in road
         ]
@@ -335,27 +339,29 @@ class _TreePage(NamedTuple):
         view by name, and the key moves back over what it finds until no
         such directory is left. A key with no such prefix costs nothing more.
         """
-        view, stored = self.view, self.address.stored
+        view, stored, trashed = self.view, self.address.stored, self.address.trashed
         streams = _narrowed(self.session, subtree, view, stored)
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
-        rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
+        rows, key = keyed(found.rows, found.frontier, after=after, limit=limit, trashed=trashed)
         if view is None:
             return Result(ops=("tree",), observations=rows, next_after=key)
-        have = {row.path for row in found.rows}
+        since = None if after is None else stored_order(after)
+        have = {stored_order(row.path) for row in found.rows}
         roads = {
             ancestor
             for row in found.rows
-            for ancestor in _ancestors_below(row.path, stored)
-            if ancestor not in have and (after is None or ancestor > after)
+            for ancestor in _ancestors_below(stored_order(row.path), stored)
+            if ancestor not in have and (since is None or ancestor > since)
         }
         asked: set[str] = set()
         while True:
-            everything = [*found.rows, *(road_observation(path) for path in sorted(roads))]
-            rows, key = keyed(everything, found.frontier, after=after, limit=limit)
+            shown_roads = (road_observation(trash_path_of(path) if trashed else path) for path in sorted(roads))
+            everything = [*found.rows, *shown_roads]
+            rows, key = keyed(everything, found.frontier, after=after, limit=limit, trashed=trashed)
             candidates = [
                 prefix
-                for prefix in _doors_before(key, stored)
-                if prefix not in have | roads | asked and (after is None or prefix > after)
+                for prefix in _doors_before(None if key is None else stored_order(key), stored)
+                if prefix not in have | roads | asked and (since is None or prefix > since)
             ]
             if not candidates:
                 return Result(ops=("tree",), observations=rows, next_after=key)
@@ -374,11 +380,11 @@ class _TreePage(NamedTuple):
         entry, view = self.entry, self.view
         assert view is not None
         columns = [entry.c.path, entry.c.kind, entry.c.deleted_at]
-        found = await rows_by_path(self.session, entry, candidates, columns, self.profile, self.membership_budget)
-        trashed = self.address.trashed
-        doors = [
-            p for p, row in found.items() if row["kind"] == "directory" and (row["deleted_at"] is not None) == trashed
-        ]
+        side = "newest_deleted" if self.address.trashed else "live"
+        found = await rows_by_path(
+            self.session, entry, candidates, columns, self.profile, self.membership_budget, side=side
+        )
+        doors = [p for p, row in found.items() if row["kind"] == "directory"]
         roads: set[str] = set()
         for door in doors:
 
@@ -527,7 +533,7 @@ async def _children_by_parent(
                 if view.shows(mapping):
                     children.setdefault(parent, []).append(observe_for(view, mapping, fetched, mint))
                 elif mapping["path"] in road:
-                    children.setdefault(parent, []).append(road_observation(mapping["path"]))
+                    children.setdefault(parent, []).append(road_observation(reported_path(mapping)))
     return children
 
 

@@ -821,6 +821,11 @@ def strip_trash_head(value: str) -> str | None:
     return None
 
 
+def trash_path_of(stored: str) -> str:
+    """The trash path a deleted row stored at *stored* reports: ``/d/f.md`` reports ``/.vfs/trash/d/f.md``."""
+    return TRASH_ROOT if stored == "/" else TRASH_ROOT + stored
+
+
 class Address(NamedTuple):
     """Where a path or pattern's row sits, and which side of the tombstone it addresses.
 

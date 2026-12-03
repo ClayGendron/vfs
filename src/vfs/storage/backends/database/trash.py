@@ -55,20 +55,23 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from sqlalchemy import bindparam, case, delete, false, func, select, true, update
+from sqlalchemy.exc import IntegrityError
 
 from vfs.models import Observation
 from vfs.models.rows import vid_at
 from vfs.ops import VERB_RUNGS
-from vfs.paths import ROOT, TRASH_ROOT, Path
+from vfs.paths import ROOT, TRASH_ROOT, Path, address_of
 from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists, classified
 from vfs.results.kinds import TRASH_ROOT_KEY
-from vfs.storage.backends.database.authorized import admit, admit_beneath, judging
+from vfs.storage.backends.database.authorized import admit, admit_beneath, judging, live_beneath
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
     ancestor_chain,
     classify_miss,
     classify_misses,
     descendant_pattern,
+    hinted,
+    newest_deleted,
     rows_by_path,
     subtree_filter,
     targets_with_ancestors,
@@ -77,6 +80,7 @@ from vfs.storage.backends.database.descent import (
     trashed_hint,
 )
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
+from vfs.storage.backends.database.edges import rehome_fs_rows
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.serialized import (
@@ -93,7 +97,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
-from vfs.storage.backends.database.staging import required_refusal
+from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -105,11 +109,18 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models.rows import VFSTables
+    from vfs.storage.backends.database.descent import Admits
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.vid import VidMint, VidOrAbsent
 
 # A restore target adds its root and what the caller's permit judges it by.
-_TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "trash_root_id", "owner_id", "everyone_level")
+_TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (
+    *SNAPSHOT_COLUMNS,
+    "trash_root_id",
+    "owner_id",
+    "everyone_level",
+    "content_hash",
+)
 
 # How old a content row with no entry must be before the retention sweep
 # reclaims it — the field's standard age fence, sized conservatively.
@@ -138,13 +149,14 @@ async def delete_rows(
     """Adjudicate and apply a batch of deletes as a set.
 
     Misses, covered targets, and repeats are judged against the
-    pre-batch committed snapshot — after an earlier target is tombstoned
-    in-transaction, a live probe would blame the wrong path. The
+    pre-batch committed snapshot of the live rows — after an earlier
+    target is deleted in-transaction, a live probe would blame the wrong
+    path. The
     ``cascade=False`` occupancy check counts each directory target's
     live children once, in one chunked statement, and credits the
     children this batch claims ahead of it, so a target emptied earlier
-    in the batch deletes cleanly. A tombstoned row in the snapshot is
-    absent, and its miss carries the trashed hint. Each deleted row
+    in the batch deletes cleanly. A path with no live row is a miss, and
+    where a deleted row lies there it carries the trashed hint. Each deleted row
     observes its pre-delete snapshot state plus the time of the delete.
     A target with a key in *if_vids*, covered or not, whose live row has
     another vid, or any vid under the mark ``ABSENT``, is ``conflict``:
@@ -167,9 +179,8 @@ async def delete_rows(
         return Result(ops=("delete",), errors=refused)
     snapshot = await fetch_snapshot(session, entry, profile, membership_budget, targets)
     await seam("delete:post-snapshot")
-    live = {path: row for path, row in snapshot.items() if row["deleted_at"] is None}
+    live = snapshot
     kinds = {path: row["kind"] for path, row in live.items()}
-    tombstones = {path: row["deleted_at"] for path, row in snapshot.items() if row["deleted_at"] is not None}
     unique = set(targets)
     occupancy = Counter[str]()
     if not cascade:
@@ -192,7 +203,7 @@ async def delete_rows(
         if covered or target in seen:
             row = live.get(str(target))
             if row is None:
-                errors.append(classify_miss(target, kinds, tombstones))
+                errors.append(classify_miss(target, kinds))
             elif (stale := required_refusal(mint, target, row, required.get(target))) is not None:
                 errors.append(stale)
             else:
@@ -203,7 +214,7 @@ async def delete_rows(
         seen.add(target)
         row = live.get(str(target))
         if row is None:
-            errors.append(classify_miss(target, kinds, tombstones))
+            errors.append(classify_miss(target, kinds))
             continue
         if (stale := required_refusal(mint, target, row, required.get(target))) is not None:
             errors.append(stale)
@@ -215,7 +226,7 @@ async def delete_rows(
         emptied[row["parent_id"]] += 1
         rows.append(_observe_deleted(target, row, mint, deleted_at=now))
     if errors:
-        return Result(ops=("delete",), errors=errors)
+        return Result(ops=("delete",), errors=await hinted(session, entry, errors, profile, membership_budget))
     # The claim window: snapshot read, tombstones not yet set — a rival
     # child committing here bumps its parent and must flip the guard.
     await seam("delete:post-collect")
@@ -239,51 +250,64 @@ async def delete_rows(
 
 
 class _RestoreLadder:
-    """The restore ladder over one pre-batch fetch, carrying the batch's own revivals forward.
+    """The restore ladder over the pre-batch fetches, carrying the batch's own restores forward.
 
-    Every target is judged against the fetched rows plus what earlier
-    targets in the batch revived: a set revived earlier reads live for a
-    later target — its root is ``exists``, its directories are live
-    parents — so request order has exactly the effect a live-state
-    ladder had, from one bounded fetch. Nothing unserialized can change
-    what the ladder reads: a revive through ``write`` reaches only a
-    file, and a file is never a parent.
+    *live* are the live rows at every target's stored path and its
+    ancestors; *gone* the newest deleted rows there. Every target is
+    judged against them plus what earlier targets in the batch restored:
+    a set restored earlier reads live for a later target — its root is
+    ``exists``, its directories are live parents — so request order has
+    the effect a live-state ladder had, from bounded fetches.
     """
 
-    def __init__(self, found: Mapping[str, RowMapping]) -> None:
-        self._kinds = {path: row["kind"] for path, row in found.items() if row["deleted_at"] is None}
-        self._tombstones = {path: row["deleted_at"] for path, row in found.items() if row["deleted_at"] is not None}
+    def __init__(self, live: Mapping[str, RowMapping], gone: Mapping[str, RowMapping], mint: VidMint) -> None:
+        self._live = dict(live)
+        self._kinds = {path: row["kind"] for path, row in live.items()}
         self._sets: dict[str, list[RowMapping]] = defaultdict(list)
-        for row in found.values():
+        for row in gone.values():
             if row["trash_root_id"] is not None:
                 self._sets[row["trash_root_id"]].append(row)
-        self._revived: set[str] = set()
+        self._restored: dict[str, str] = {}
+        self._mint = mint
 
-    def row(self, row: RowMapping | None) -> Mapping[Any, Any] | None:
-        """*row* as the batch now sees it: live once its set was revived by an earlier target."""
-        if row is None or row["trash_root_id"] not in self._revived:
-            return row
-        return {**row, "deleted_at": None, "trash_root_id": None}
+    def occupant(self, stored: str) -> RowMapping | None:
+        """The live row at *stored* before the batch, or ``None``."""
+        return self._live.get(stored)
 
-    def verdict(self, target: Path, row: Mapping[Any, Any] | None) -> ResultError | None:
-        """The ladder's refusal for *target*, or ``None`` when the row at it may be revived."""
-        if row is None:
-            return classify_miss(target, self._kinds, self._tombstones)
-        if row["deleted_at"] is None:
+    def verdict(self, target: Path, stored: Path, row: Mapping[Any, Any] | None) -> ResultError | None:
+        """The ladder's refusal for *target*, whose stored path is *stored*, or ``None`` when *row* may come back.
+
+        *row* is the deleted row the caller reaches there, or ``None``.
+        """
+        if str(stored) in self._restored:
             return already_exists(target)
+        if (live := self._live.get(str(stored))) is not None:
+            return occupant_exists(target, live["version"], live["content_hash"], vid_at(self._mint, *_identity(live)))
+        if row is None:
+            if stored != target:
+                return classified(ErrorKind.not_found, target)
+            return classify_miss(target, self._kinds)
         if row["trash_root_id"] != row["entry_id"]:
             hint = {**trashed_hint(row["deleted_at"]), TRASH_ROOT_KEY: row["trash_root_id"]}
             return classified(ErrorKind.not_found, target, detail="inside a deleted tree; restore its root", data=hint)
-        if any(self._kinds.get(ancestor) != "directory" for ancestor in ancestor_chain(target)):
-            return classify_miss(target, self._kinds, self._tombstones)
+        if any(self._kinds.get(str(ancestor)) != "directory" for ancestor in ancestor_chain(stored)):
+            return classify_miss(stored, self._kinds)
         return None
 
-    def revive(self, root: Mapping[Any, Any]) -> None:
-        """Record that *root*'s set is revived: every fetched member of it now reads live."""
-        self._revived.add(root["entry_id"])
+    def parent_of(self, stored: Path) -> str:
+        """The entry id of the live directory at *stored*'s parent path, one an earlier target restored included."""
+        parent = str(stored.parent_dir)
+        if parent in self._restored:
+            return self._restored[parent]
+        return self._live[parent]["entry_id"]
+
+    def restore(self, root: Mapping[Any, Any]) -> None:
+        """Record that *root*'s set is restored: every fetched member of it now reads live."""
+        self._restored[root["path"]] = root["entry_id"]
+        self._kinds[root["path"]] = root["kind"]
         for member in self._sets[root["entry_id"]]:
             self._kinds[member["path"]] = member["kind"]
-            self._tombstones.pop(member["path"], None)
+            self._restored[member["path"]] = member["entry_id"]
 
 
 async def restore_rows(
@@ -296,78 +320,109 @@ async def restore_rows(
     targets: list[Path],
     authority: Authority | None,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    permit: Callable[[AsyncSession, Path, Mapping[str, Any] | None, ResultError | None], Awaitable[ResultError | None]]
+    permit: Callable[[AsyncSession, Path, Mapping[Any, Any] | None, ResultError | None], Awaitable[ResultError | None]]
     | None = None,
+    reach: Admits | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
 ) -> Result:
-    """Adjudicate and apply a batch of restores as a set, judged in request order.
+    """Put back the newest deleted root at each target's path, at that path, judged in request order.
 
-    One bounded fetch brings every target, its ancestors and the root,
-    tombstones included; the ladder judges each target against it and
-    against what earlier targets in the batch revived. The per-target
-    ladder: the row at the path (no row classifies through the descent
-    ladder; a live row is ``exists``; a tombstone inside another root's
-    set is ``not_found`` naming that root), then the live parent gate (a
-    tombstoned ancestor is ``not_found`` at that component) — no
-    statement runs until every target passes, and a refused row keeps
-    its tombstone, since a failed batch never commits. *authority* is
-    accepted for signature parity; a restore changes no ownership.
-    *gate* runs once, right after the serialization point and before
-    any row is looked up; *permit* then sees each target's row and the
-    ladder's verdict, and its refusal wins — so a caller who may not
-    see the row is answered before the ladder's wording could tell it
-    anything. A key in *if_vids* then names the tombstone the restore
-    would clear: one with another vid is ``conflict``, judged before the
-    row is claimed. The mark ``ABSENT`` adds nothing: the ladder already
-    answers a live row ``exists``.
+    A target is a row's own path or its trash path. The own path names
+    the deleted row the caller reaches there, found in at most two
+    seeks: the newest, or, where *reach* refuses it, the newest the
+    caller (*authority*) owns. The trash path names the newest alone.
+    Bounded fetches bring the live rows and the newest deleted rows at
+    every target's stored path and its ancestors. The ladder for each
+    target: a live row at the path is ``exists``; no row reached
+    classifies through the descent ladder; a row inside another root's
+    set is ``not_found`` naming that root; an ancestor that is no live
+    directory is refused at that component; a directory with a live row
+    beneath it is ``exists`` there. *gate* runs once, right after the
+    serialization point; *permit* then sees each target's row — the live
+    occupant, else the row reached, else the newest — and the ladder's
+    verdict, and its refusal wins. A key in *if_vids*, in the spelling
+    the target was named by, guards the row reached: another vid is
+    ``conflict``, judged before the row is claimed, and the mark
+    ``ABSENT`` adds nothing.
 
     The claims run as one guarded set, each root's members clear once
-    per chunk of roots, and each distinct parent is bumped once.
+    per chunk of roots, a root whose parent path now holds another
+    directory is re-pointed to it, and each distinct parent is bumped.
     """
-    del authority
     entry = tables.entry
     required = if_vids or {}
+    owner = None if authority is None or authority.is_system else authority.owner_subject
     await serialize(session, tables.lock)
     if gate is not None and (refused := await gate(session)):
         return Result(ops=("restore",), errors=refused)
     columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
-    found = await rows_by_path(session, entry, targets_with_ancestors(targets), columns, profile, membership_budget)
-    ladder = _RestoreLadder(found)
+    stored = {target: Path._brand(address_of(str(target)).stored) for target in targets}
+    paths = targets_with_ancestors(stored.values())
+    live = await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
+    gone = await newest_deleted(session, entry, paths - {str(ROOT)}, columns, profile, membership_budget)
+    reached = {path: row for path, row in gone.items() if reach is None or reach(row)}
+    # The second step serves a row's own path alone: a trash path names the newest, and no other row.
+    refused = [str(target) for target in targets if stored[target] == target and str(target) in gone]
+    refused = [path for path in refused if path not in reached]
+    reached_own: dict[str, RowMapping] = {}
+    if reach is not None and owner is not None and refused:
+        mine = await newest_deleted(session, entry, refused, columns, profile, membership_budget, owner=owner)
+        reached_own = {path: row for path, row in mine.items() if reach(row)}
+    ladder = _RestoreLadder(live, gone, mint)
     pending: list[PendingRow] = []
-    claims: list[RowMapping] = []
+    claims: list[tuple[RowMapping, str]] = []
     errors: list[ResultError] = []
+    ladder_answers: set[int] = set()
     for target in targets:
-        fetched = found.get(str(target))
-        row = ladder.row(fetched)
-        verdict = ladder.verdict(target, row)
-        if permit is not None and (refused := await permit(session, target, row, verdict)) is not None:
-            errors.append(refused)
-            continue
+        at = stored[target]
+        row = reached.get(str(at)) or (reached_own.get(str(at)) if at == target else None)
+        verdict = ladder.verdict(target, at, row)
+        if permit is not None:
+            shown = ladder.occupant(str(at)) or row or gone.get(str(at))
+            if (refused := await permit(session, target, shown, verdict)) is not None:
+                errors.append(refused)
+                continue
         if verdict is not None:
+            ladder_answers.add(len(errors))
             errors.append(verdict)
             continue
-        assert fetched is not None
+        assert row is not None
         # The mark adds nothing to a restore: the ladder already answers a live row.
-        if (key := required.get(target)) != ABSENT and (stale := required_refusal(mint, target, fetched, key)):
+        if (key := required.get(target)) != ABSENT and (stale := required_refusal(mint, target, row, key)):
             errors.append(stale)
             continue
-        ladder.revive(fetched)
-        claims.append(fetched)
-        version = fetched["version"] + 1
-        pending.append(
-            PendingRow(target, "created", fetched["kind"], version, fetched["size_bytes"], fetched["entry_id"])
-        )
+        claims.append((row, ladder.parent_of(at)))
+        ladder.restore(row)
+        version = row["version"] + 1
+        pending.append(PendingRow(at, "created", row["kind"], version, row["size_bytes"], row["entry_id"]))
+    if not errors:
+        directories = [row["path"] for row, _ in claims if row["kind"] == "directory"]
+        if beneath := await live_beneath(session, entry, profile, parameter_budget, directories):
+            errors.append(already_exists(Path._brand(beneath)))
     if errors:
+        # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
+        answers = await hinted(session, entry, [errors[n] for n in sorted(ladder_answers)], profile, membership_budget)
+        errors = [*errors]
+        for n, answer in zip(sorted(ladder_answers), answers, strict=True):
+            errors[n] = answer
         return Result(ops=("restore",), errors=errors)
-    # The claim window: ladder passed, tombstones not yet cleared — a
-    # rival revive landing here bumps the row and flips the guard.
+    # The claim window: ladder passed, rows not yet cleared — a rival
+    # create at the name here makes the claim break the name key.
     await seam("restore:post-resolve")
-    refused = await _revive_roots(session, entry, profile, parameter_budget, membership_budget, claims)
+    roots = [row for row, _ in claims]
+    try:
+        async with session.begin_nested():
+            refused = await _revive_roots(session, entry, profile, parameter_budget, membership_budget, roots)
+            if refused is None:
+                await _revive_sets(session, entry, profile, membership_budget, [row["entry_id"] for row in roots])
+    except IntegrityError as exc:
+        raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
     if refused is not None:
         return Result(ops=("restore",), errors=[refused])
-    await _revive_sets(session, entry, profile, membership_budget, [row["entry_id"] for row in claims])
-    await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
+    moved = [(row["entry_id"], parent) for row, parent in claims if row["parent_id"] != parent]
+    await _repoint_roots(session, tables, profile, membership_budget, moved)
+    await bump_many(session, entry, profile, membership_budget, [parent for _, parent in claims])
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
     return Result(ops=("restore",), observations=rows)
@@ -415,6 +470,11 @@ async def sweep_rows(
         return Result(ops=("sweep",), errors=refused)
     if path != TRASH_ROOT:
         row = await point_row(session, entry, str(path))
+        if row is None:
+            columns = snapshot_columns(entry)
+            row = (await newest_deleted(session, entry, [str(path)], columns, profile, membership_budget)).get(
+                str(path)
+            )
         if row is None:
             misses = await classify_misses(session, entry, [path], profile, membership_budget)
             return Result(ops=("sweep",), errors=misses)
@@ -583,6 +643,36 @@ def _encoded_once_deleted(entry: Table) -> ColumnElement[bool]:
     return case((entry.c.kind == "directory", true()), else_=false())
 
 
+def _identity(row: Mapping[Any, Any]) -> tuple[str, int]:
+    """The id and version a live row's vid is minted from."""
+    return row["entry_id"], row["version"]
+
+
+async def _repoint_roots(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    moved: Sequence[tuple[str, str]],
+) -> None:
+    """Point each restored root of *moved* (``entry_id``, new parent id) at the directory now at its parent path.
+
+    One update of ``parent_id`` a chunk of roots, then their fs mirror
+    rows written afresh, since the parent they named may be gone: one
+    delete of the chunk's fs in-edges and one insert. No root moved, no
+    statement.
+    """
+    entry = tables.entry
+    for chunk in chunked(list(moved), max(1, membership_budget // 3)):
+        parents = dict(chunk)
+        await session.execute(
+            update(entry)
+            .where(membership(entry.c.entry_id, list(parents), profile))
+            .values(parent_id=case(parents, value=entry.c.entry_id))
+        )
+        await rehome_fs_rows(session, tables.edges, profile, [(parent, root) for root, parent in chunk])
+
+
 async def _revive_roots(
     session: AsyncSession,
     entry: Table,
@@ -593,13 +683,13 @@ async def _revive_roots(
 ) -> ResultError | None:
     """Clear every claimed root's tombstone, guarded on the version the ladder judged.
 
-    A rival revive through ``write`` bumps the row inside the window and
+    A rival restore of the same root inside the window bumps it and
     flips the guard; the miss raises :class:`StaleSnapshot`, and the
     fresh ladder answers ``exists`` for the row now live.
     """
     claims = [Claim(row["entry_id"], row["version"]) for row in rows]
     assign = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
-    miss = "a rival revived an entry past the restore's snapshot"
+    miss = "a rival restored an entry past the restore's snapshot"
     side = tombstone_side(entry, trashed=True)
     return await claim_rows(
         session, entry, profile, parameter_budget, membership_budget, claims, side=side, assign=assign, miss=miss
