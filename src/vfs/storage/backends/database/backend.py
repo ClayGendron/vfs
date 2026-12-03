@@ -878,10 +878,8 @@ class DatabaseStorage:
         ) -> ResultError | None:
             """The caller's verdict on one target, worded from the path it sent.
 
-            The deleted row is judged at its own path with the label it kept; a restore never mints an
-            owner, so its owner may put back what it deleted. A row the caller cannot see is answered as
-            the gate answers a target it cannot act on: absent, at a trash path absent there, or denied
-            for a directory on the road. The ladder's verdict stands once the caller may see its row.
+            A deleted row is judged at its own path with the label it kept; a live occupant the caller may
+            see is left to the ladder's exists. A row it cannot see is absent, or denied on the road.
             """
             assert checks is not None
             if checks.whole:
@@ -893,6 +891,8 @@ class DatabaseStorage:
                 if door and await checks.view.road(session, [target], trashed=True):
                     return denied(target)
                 return await checks.missing(session, target)
+            if row["deleted_at"] is None:
+                return None
             refused = checks.row(target, row["path"], row["owner_id"], row["everyone_level"], checks.needs.primary)
             if refused is None and row["kind"] == "directory":
                 beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)

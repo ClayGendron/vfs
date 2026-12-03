@@ -539,6 +539,16 @@ class CursorContract:
         assert [error.kind for error in refused.errors] == [ErrorKind.invalid], refused.errors
         assert seen == []
 
+    async def test_a_trash_listing_resumes_by_path_and_repeats_none(self, storage: DatabaseStorage) -> None:
+        for _ in range(3):
+            ok(await storage.write(entries=files("/t", 5), parents=True, authority=SYSTEM))
+            ok(await storage.delete(observations=[Observation(path=e.path) for e in files("/t", 5)], authority=SYSTEM))
+        rows, pages = await drain(storage, storage.ls, 2, path=Path("/.vfs/trash"), authority=SYSTEM)
+        assert rows == [f"/.vfs/trash/t/f{index:05d}.txt" for index in range(5)]
+        assert len(pages) == 3
+        keys = [str(page.result.next_after) for page in pages if page.result.next_after is not None]
+        assert keys and all(key.startswith("/.vfs/trash/") for key in keys)
+
     async def test_the_trash_head_takes_any_key(self, storage: DatabaseStorage) -> None:
         ok(await storage.write(entries=files("/t", 4), parents=True, authority=SYSTEM))
         ok(await storage.delete(path=Path("/t/f00001.txt"), authority=SYSTEM))

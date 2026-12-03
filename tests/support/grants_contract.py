@@ -164,6 +164,33 @@ class GrantsContract:
     # Reads — a hidden row is a missing row
     # ------------------------------------------------------------------
 
+    @needs("write", "delete", "restore", "ls", "move", "read")
+    async def test_each_caller_restores_its_own_deleted_file_at_a_shared_path(self, storage: GrantsBackend) -> None:
+        own, trash = Path("/shared/f.txt"), Path("/.vfs/trash/shared/f.txt")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/shared"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/shared"), posture="add", authority=SYSTEM)).success is True
+        for who, body in ((ANN, "ann"), (BOB, "bob")):
+            assert (await storage.write(entries=[Entry(path=own, content=body)], authority=who)).success is True
+            assert (await storage.delete(path=own, authority=who)).success is True
+        listings = [await storage.ls(path=Path("/.vfs/trash"), authority=who) for who in (ANN, BOB)]
+        assert [[str(o.path) for o in listing.observations] for listing in listings] == [[str(trash)]] * 2
+        [listed] = listings[0].observations
+        handed = await storage.restore(observations=[listed], authority=ANN)
+        assert _kind(handed) == ErrorKind.permission_denied
+        assert listed.vid is not None
+        guarded = await storage.restore(path=own, if_vids={own: listed.vid}, authority=ANN)
+        assert _kind(guarded) == ErrorKind.conflict and (guarded.errors[0].data or {}).get("vid") != listed.vid
+        for target in (own, trash):
+            assert _kind(await storage.restore(path=target, authority=DAVE)) == ErrorKind.permission_denied
+        assert (await storage.restore(path=own, authority=ANN)).success is True
+        assert (await storage.read(path=own, authority=ANN)).one().content == "ann"
+        assert _kind(await storage.restore(path=own, authority=BOB)) == ErrorKind.exists
+        aside = await storage.move(operations=[ResolvedPair(src=own, dest=Path("/shared/ann.txt"))], authority=SYSTEM)
+        assert aside.success is True
+        assert (await storage.restore(path=own, authority=BOB)).success is True
+        assert (await storage.read(path=own, authority=BOB)).one().content == "bob"
+
     @needs("grant", "read")
     async def test_a_group_grant_shows_its_subtree(self, storage: GrantsBackend) -> None:
         await _world(storage)
