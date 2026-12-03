@@ -1764,7 +1764,7 @@ class TestLandingJudgment:
 
 
 class TestStagedRowsAreJudged:
-    """The rows the plan's own read stages an update or a revive over are judged from that read."""
+    """The rows the plan's own read stages an update over are judged from that read."""
 
     async def test_a_row_that_appears_before_the_plan_reads_is_judged(self, monkeypatch) -> None:
         """A row landed after the gate saw the path empty turns bob's create into an update he may not make.

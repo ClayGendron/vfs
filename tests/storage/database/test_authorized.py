@@ -337,7 +337,7 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [],
             lambda: s.write(entries=[Entry(path=Path("/drop/e/x/y/z.txt"), content="z")], parents=True, authority=EVE),
         ),
-        "write-revive": (
+        "write-at-a-deleted-path": (
             [lambda: s.delete(path=f, authority=EVE)],
             lambda: s.write(entries=[Entry(path=f, content="back")], authority=EVE),
         ),
@@ -384,7 +384,7 @@ _AGREEMENT_CASES = [
     "write-overwrite",
     "write-new-no-overwrite",
     "write-parents",
-    "write-revive",
+    "write-at-a-deleted-path",
     "edit",
     "mkdir-parents",
     "mkdir-exist-ok",

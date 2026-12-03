@@ -989,8 +989,8 @@ class TestBuildAgreement:
             bumped = {**tombstone, "version": entry.c.version + 1}
             await session.execute(update(entry).where(entry.c.path == "/d").values(**bumped))
             await session.execute(update(entry).where(entry.c.path == "/d/x.txt").values(**tombstone, encoded=False))
-            revived = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
-            await session.execute(update(entry).where(entry.c.path == "/b.txt").values(**revived))
+            restored = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
+            await session.execute(update(entry).where(entry.c.path == "/b.txt").values(**restored))
             await real_lexical(session, *args, **kwargs)
 
         async def capturing(session: AsyncSession, *args: Any) -> Result:

@@ -413,9 +413,9 @@ async def restore_rows(
     roots = [row for row, _ in claims]
     try:
         async with session.begin_nested():
-            refused = await _revive_roots(session, entry, profile, parameter_budget, membership_budget, roots)
+            refused = await _restore_roots(session, entry, profile, parameter_budget, membership_budget, roots)
             if refused is None:
-                await _revive_sets(session, entry, profile, membership_budget, [row["entry_id"] for row in roots])
+                await _restore_sets(session, entry, profile, membership_budget, [row["entry_id"] for row in roots])
     except IntegrityError as exc:
         raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
     if refused is not None:
@@ -673,7 +673,7 @@ async def _repoint_roots(
         await rehome_fs_rows(session, tables.edges, profile, [(parent, root) for root, parent in chunk])
 
 
-async def _revive_roots(
+async def _restore_roots(
     session: AsyncSession,
     entry: Table,
     profile: DialectProfile,
@@ -696,7 +696,7 @@ async def _revive_roots(
     )
 
 
-async def _revive_sets(
+async def _restore_sets(
     session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, root_ids: Sequence[str]
 ) -> None:
     """Clear the tombstone on every member of the claimed roots' sets — one statement per chunk, no version bump.
