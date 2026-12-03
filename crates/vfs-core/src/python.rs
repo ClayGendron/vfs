@@ -17,7 +17,8 @@ use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
 use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, judge_batch};
 use crate::gram_fold::{
-    GRAM_FOLD_LARGEST_ORBIT, gram_fold as fold, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
+    GRAM_FOLD_LARGEST_ORBIT, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
+    gram_fold_into as fold_into,
 };
 use crate::grams::GramExtractor;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
@@ -43,10 +44,21 @@ fn distinct_gram_count(data: &[u8], cap: usize) -> usize {
 
 /// The gram index's case fold over newline-normalized UTF-8 bytes: every
 /// code point to its case orbit's image, other bytes unchanged.
+///
+/// The fold is written straight into a bytes object the input's size. An
+/// image shorter than its source leaves it short, and only then is the
+/// folded prefix copied into a bytes object of its own length.
 #[pyfunction]
-fn gram_fold<'py>(py: Python<'py>, data: &[u8]) -> Bound<'py, PyBytes> {
-    let folded = py.detach(|| fold(data));
-    PyBytes::new(py, &folded)
+fn gram_fold<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let mut written = 0;
+    let folded = PyBytes::new_with(py, data.len(), |out| {
+        written = py.detach(|| fold_into(data, out));
+        Ok(())
+    })?;
+    if written == data.len() {
+        return Ok(folded);
+    }
+    Ok(PyBytes::new(py, &folded.as_bytes()[..written]))
 }
 
 /// The fold table's digest, which changes exactly when the table does.

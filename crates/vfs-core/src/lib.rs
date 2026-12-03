@@ -35,7 +35,7 @@ mod shell_binding;
 pub use chunk::{GRAMMAR_NAMES, SpanRow, split_batch};
 pub use deadline::{BatchOutcome, CHECK_EVERY, Deadline, par_batch};
 pub use glob::{Atom, GlobProgram, GlobSet, MAX_GROUPS, ProgramError, judge_batch};
-pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries};
+pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into};
 pub use grams::{GRAM_SIZE, GramExtractor};
 pub use links::{MAX_CONTEXT_CHARS, MarkdownRef, RefParser, fold_line, markdown_refs, markdown_refs_batch};
 pub use lexical::{

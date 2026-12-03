@@ -503,10 +503,14 @@ async def live_set(session: AsyncSession, tables: VFSTables, pointer: Epoch | No
     One statement over the built epochs' rows: the live set and the residue of builds that lost their publish."""
     if pointer is None:
         return ()
-    epochs = tables.gram_epochs
-    delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
-    stmt = select(epochs.c.epoch).where(or_(epochs.c.epoch == pointer, delta)).order_by(epochs.c.epoch)
+    stmt = select(tables.gram_epochs.c.epoch).where(is_live(tables, pointer)).order_by(tables.gram_epochs.c.epoch)
     return tuple((await session.execute(stmt)).scalars())
+
+
+def is_live(tables: VFSTables, pointer: Epoch) -> ColumnElement[bool]:
+    """The rows of the live set: the base *pointer* names, and each delta published on it."""
+    epochs = tables.gram_epochs
+    return or_(epochs.c.epoch == pointer, and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None)))
 
 
 async def refresh_refusal(session: AsyncSession, tables: VFSTables) -> ResultError | None:

@@ -18,19 +18,30 @@ pub const GRAM_FOLD_LARGEST_ORBIT: usize = LARGEST_ORBIT;
 
 /// *data* with every code point replaced by its orbit's image.
 pub fn gram_fold(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
+    let mut out = vec![0; data.len()];
+    let written = gram_fold_into(data, &mut out);
+    out.truncate(written);
+    out
+}
+
+/// Fold *data* into the front of *out*, which holds at least `data.len()` bytes, and return the
+/// bytes written: never more than `data.len()`, since no image is longer than its source.
+pub fn gram_fold_into(data: &[u8], out: &mut [u8]) -> usize {
+    let mut at = 0;
     for chunk in data.utf8_chunks() {
         for c in chunk.valid().chars() {
             if c.is_ascii() {
-                out.push(c.to_ascii_lowercase() as u8);
+                out[at] = c.to_ascii_lowercase() as u8;
+                at += 1;
             } else {
-                let mut buffer = [0; 4];
-                out.extend_from_slice(fold_char(c).encode_utf8(&mut buffer).as_bytes());
+                at += fold_char(c).encode_utf8(&mut out[at..]).len();
             }
         }
-        out.extend_from_slice(chunk.invalid());
+        let invalid = chunk.invalid();
+        out[at..at + invalid.len()].copy_from_slice(invalid);
+        at += invalid.len();
     }
-    out
+    at
 }
 
 /// The table's digest, 16 lower-case hexadecimal digits: it changes exactly when the table does.
@@ -106,6 +117,16 @@ mod tests {
             gram_fold("Stra\u{DF}e \u{130} \u{131} \u{FB01}".as_bytes()),
             "stra\u{DF}e \u{130} \u{131} \u{FB01}".as_bytes()
         );
+    }
+
+    #[test]
+    fn folding_into_a_buffer_writes_the_folded_prefix() {
+        let source = "\u{212A}elvin \u{212B}".as_bytes();
+        let mut out = vec![0xAA; source.len() + 2];
+        let written = gram_fold_into(source, &mut out);
+        assert_eq!(&out[..written], "kelvin \u{C5}".as_bytes());
+        assert_eq!(written, source.len() - 3);
+        assert_eq!(out[written..], [0xAA; 5]);
     }
 
     #[test]

@@ -14,10 +14,11 @@ import math
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import delete, event, func, select, update
+from sqlalchemy import and_, delete, event, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import AllowListSpy, _url, begin_as_writer, writer_engine
@@ -1946,6 +1947,19 @@ async def _tamper(storage: DatabaseStorage, **values: Any) -> None:
             await conn.execute(delete(epochs).where(epochs.c.epoch == pointer))
 
 
+async def _stale_delta(storage: DatabaseStorage, options_hash: str) -> None:
+    """Let a refresh publish one delta on the current base, then stamp that delta with *options_hash*."""
+    written = await storage.write(entries=[Entry(path=Path("/u/later.txt"), content="nothing here\n")], parents=True)
+    assert written.success is True and (await storage.refresh()).success is True
+    tables = storage._host.tables
+    epochs, state = tables.gram_epochs, tables.index_state
+    async with writer_engine(storage._host.engine).begin() as conn:
+        pointer = (await conn.execute(select(state.c.current_gram_epoch))).scalar_one()
+        delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
+        stamped = await conn.execute(update(epochs).where(delta).values(options_hash=options_hash))
+        assert stamped.rowcount == 1
+
+
 def _other(digits: str) -> str:
     """As many hexadecimal digits as *digits*, none of them the same."""
     return "".join("1" if digit == "0" else "0" for digit in digits)
@@ -1976,20 +1990,23 @@ async def test_a_letter_pair_the_matcher_equates_is_found_through_the_index(env_
 
 @pytest.mark.parametrize("env_var", BOTH_ENGINES)
 async def test_a_grep_refuses_an_index_built_under_other_gram_options(env_var: str | None, tmp_path: Any) -> None:
-    """A changed gram half, format version or a missing pointer row refuses an index-side grep until a rebuild.
+    """A changed gram half, format version, a missing pointer row or a stale delta refuses an index-side grep.
 
-    Guards a grep that reads an index built under other gram options, whose fold can rule out a matching file.
+    Each refusal lasts until a rebuild. Guards a grep that reads an index built under other gram options, whose
+    fold can rule out a matching file, and a flag read off the pointer's own row alone, which a stale delta passes.
     """
     async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
         stored = indexing_module.index_options_hash()
         half = indexing_module.OPTIONS_HALF
+        stale_gram_half = _other(stored[:half]) + stored[half:]
         refusing = (
-            {"options_hash": _other(stored[:half]) + stored[half:]},
-            {"format_version": indexing_module.INDEX_FORMAT_VERSION + 1},
-            {},
+            partial(_tamper, storage, options_hash=stale_gram_half),
+            partial(_tamper, storage, format_version=indexing_module.INDEX_FORMAT_VERSION + 1),
+            partial(_tamper, storage),
+            partial(_stale_delta, storage, stale_gram_half),
         )
-        for values in refusing:
-            await _tamper(storage, **values)
+        for stale in refusing:
+            await stale()
             for caller in CALLERS:
                 with _issued(storage) as statements:
                     refused = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
@@ -2003,7 +2020,7 @@ async def test_a_grep_refuses_an_index_built_under_other_gram_options(env_var: s
             assert (await storage.rebuild()).success is True
             for caller in CALLERS:
                 served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
-                assert (len(served.observations), served.errors) == (5, []), values
+                assert (len(served.observations), served.errors) == (5, []), stale
         await _tamper(storage, options_hash=stored[:half] + _other(stored[half:]))
         for caller in CALLERS:
             served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)

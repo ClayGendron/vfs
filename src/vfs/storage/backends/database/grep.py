@@ -70,7 +70,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Final, NamedTuple
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
@@ -96,6 +96,7 @@ from vfs.storage.backends.database.indexing import (
     current_generation,
     gram_options_digest,
     index_options_refusal,
+    is_live,
     pointer_with_overlay,
 )
 from vfs.storage.backends.database.membership import live_chunks, membership
@@ -185,10 +186,9 @@ async def live_generations(session: AsyncSession, tables: VFSTables, pointer: Ep
     if pointer is None:
         return LiveGenerations((), True)
     epochs = tables.gram_epochs
-    delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
     gram_half = func.substr(epochs.c.options_hash, 1, OPTIONS_HALF)
     fresh = and_(epochs.c.format_version == INDEX_FORMAT_VERSION, gram_half == gram_options_digest())
-    stmt = select(epochs.c.epoch, case((fresh, 1), else_=0)).where(or_(epochs.c.epoch == pointer, delta))
+    stmt = select(epochs.c.epoch, case((fresh, 1), else_=0)).where(is_live(tables, pointer))
     rows = (await session.execute(stmt.order_by(epochs.c.epoch))).all()
     live = tuple(epoch for epoch, _flag in rows)
     return LiveGenerations(live, pointer in live and all(flag == 1 for _epoch, flag in rows))
