@@ -2107,3 +2107,51 @@ async def test_edit_passes_a_native_edits_list_through() -> None:
     result = await root.edit(path="/m/f.txt", edits=edits)
     assert result.success is True
     assert child.calls == [("edit", {"path": "/f.txt", "edits": edits})]
+
+
+async def test_a_trash_path_key_reaches_the_storage_as_it_was_named() -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage()
+    await root.add_mount(child, "/m")
+    await root.restore("/m/.vfs/trash/f.txt", if_vid=VID)
+    [(op, kwargs)] = child.calls
+    assert (op, kwargs["path"], kwargs["if_vids"]) == ("restore", "/.vfs/trash/f.txt", {"/.vfs/trash/f.txt": VID})
+    listed = Observation(path=Path("/m/.vfs/trash/f.txt"))
+    mixed = await root.restore(observations=[listed], if_vids={"/m/f.txt": VID})
+    assert [error.kind for error in mixed.errors] == [ErrorKind.invalid]
+    keyed = await root.delete(observations=[Observation(path=Path("/m/f.txt"))], if_vids={"/m/.vfs/trash/f.txt": VID})
+    assert [error.kind for error in keyed.errors] == [ErrorKind.invalid]
+    assert len(child.calls) == 1
+
+
+async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
+    for mount in ("", "/m"):
+        root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        if mount:
+            await root.add_mount(InMemoryStorage(), mount)
+        own, trash = f"{mount}/f.txt", f"{mount}/.vfs/trash/f.txt"
+
+        async def alive(path: str = own) -> int:
+            return len((await root.stat(path)).observations)
+
+        assert (await root.write(path=own, content="body")).success is True
+        deleted = await root.delete(own)
+        listed = (await root.stat(trash)).one()
+        vid = vid_in(await root.stat(trash))
+        assert str(listed.path) == trash
+        refused = await root.restore(trash, if_vid=OTHER_VID)
+        assert [error.kind for error in refused.errors] == [ErrorKind.conflict], mount
+        handed = await root.restore(observations=[listed], if_vids={trash: OTHER_VID})
+        assert [error.kind for error in handed.errors] == [ErrorKind.conflict], mount
+        crossed = await root.restore(observations=[listed], if_vids={own: vid})
+        assert [error.kind for error in crossed.errors] == [ErrorKind.invalid], mount
+        assert await alive() == 0
+        both = await root.restore(observations=[deleted.one(), listed])
+        assert [error.kind for error in both.errors] == [ErrorKind.exists], mount
+        assert await alive() == 0
+        assert (await root.restore(trash, if_vid=vid)).success is True, mount
+        assert (await root.delete(own)).success is True
+        vid = vid_in(await root.stat(trash))
+        listed = (await root.stat(trash)).one()
+        assert (await root.restore(observations=[listed], if_vids={trash: vid})).success is True, mount
+        assert await alive() == 1

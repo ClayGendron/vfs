@@ -472,3 +472,34 @@ async def test_a_trash_view_sweep_keeps_the_point_gate() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(InMemoryStorage(), "/m", permissions=read_write(read=["/trash/x"]))
     assert (await fs.sweep("/m/.vfs/trash", authority=BOB)).success is True
+
+
+class _CountedRestores(InMemoryStorage):
+    """An in-memory storage that counts the restores it is asked for."""
+
+    restores = 0
+
+    async def restore(self, *args: Any, **kwargs: Any) -> Result:
+        type(self).restores += 1
+        return await super().restore(*args, **kwargs)
+
+
+async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
+    for mount in ("/", "/m"):
+        store = _CountedRestores()
+        _CountedRestores.restores = 0
+        plain = AsyncVirtualFileSystem(storage=store)
+        assert (await plain.write(path="/ro/f.txt", content="body", parents=True)).success is True
+        assert (await plain.delete("/ro/f.txt")).success is True
+        if mount == "/":
+            fs = AsyncVirtualFileSystem(storage=store, permissions=read_write(read=["/ro"]))
+        else:
+            fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+            await fs.add_mount(store, "/m", permissions=read_write(read=["/ro"]))
+        prefix = "" if mount == "/" else mount
+        for target in (f"{prefix}/ro/f.txt", f"{prefix}/.vfs/trash/ro/f.txt"):
+            refused = await fs.restore(target, authority=BOB)
+            assert refused.errors[0].kind == ErrorKind.read_only, (mount, target, refused)
+        assert _CountedRestores.restores == 0, mount
+        read = await fs.read(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        assert read.one().content == "body", mount

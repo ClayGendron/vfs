@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.paths import Path, address_of, trash_path_of
+from vfs.paths import TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.paging import FOREIGN_KEY, PAGE_BESIDE_MAX_COUNT, frontier_page, resumes
 
@@ -165,8 +165,8 @@ def keyed(
 
 
 def stored_order(path: str) -> str:
-    """The stored path a shown row's *path* sorts by: a trash path read beneath the head."""
-    return address_of(path).stored
+    """The stored path a shown row's *path* sorts by: a trash path read beneath the head, the head as itself."""
+    return path if path == TRASH_ROOT else address_of(path).stored
 
 
 # ---------------------------------------------------------------------------

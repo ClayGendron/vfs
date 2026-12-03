@@ -898,7 +898,7 @@ class TestFlagAlgebra:
         assert (await storage.rebuild()).success is True
         assert (await storage.grep(pattern="needle")).observations == []  # default scope hides the deleted
         found = await storage.grep(pattern="needle", globs=("/.vfs/trash/a.txt",))
-        assert [str(o.path) for o in found.observations] == ["/a.txt"]
+        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/a.txt"]
         await storage.close()
 
     async def test_copy_onto_an_occupant_leaves_its_coverage_intact(self, tmp_path) -> None:

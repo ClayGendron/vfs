@@ -100,7 +100,9 @@ from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
     TRASH_ROOT,
+    TRASH_TARGET_VERBS,
     Path,
+    address_of,
     check_reserved_path,
     is_trash_path,
     resolve_path,
@@ -1949,24 +1951,22 @@ class AsyncVirtualFileSystem:
             )
 
         assert path is not None
-        resolved = resolve_path(path, mutation=op in MUTATING_OPS)
+        resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
         if resolved.path is None:
             return self._invalid_path(resolved, path, op)
         full = resolved.path
-
+        terminal = self._resolve_terminal(full)
         if op in _BUSY_GUARDED_OPS:
-            busy = self._busy_guard(op, full, subtree=True)
+            busy = self._busy_guard(op, _gated(op, terminal.rel).with_mount(terminal.mount.path), subtree=True)
             if busy is not None:
                 return busy
-
-        terminal = self._resolve_terminal(full)
         subtree = _reaches_beneath(op, terminal.rel, kwargs)
         err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)
         if err is not None:
             return err
         if required:
             site = {full: Site(terminal.mount.path, terminal.rel)}
-            keyed = routed_vids(required, site, {terminal.mount.path: terminal.mount}, noun="the path")
+            keyed = routed_vids(required, site, {terminal.mount.path: terminal.mount}, noun="the path", verb=op)
             if isinstance(keyed, ResultError):
                 return Result(ops=(op,), errors=[keyed])
             kwargs["if_vids"] = keyed[terminal.mount.path]
@@ -2011,14 +2011,14 @@ class AsyncVirtualFileSystem:
         groups: dict[Path, tuple[Mount, list[Observation]]] = {}
         sites: dict[Path, Site] = {}
         for obs in rows:
-            resolved = resolve_path(obs.path, mutation=op in MUTATING_OPS)
+            resolved = resolve_path(obs.path, mutation=op in MUTATING_OPS, verb=op)
             if resolved.path is None:
                 return self._invalid_path(resolved, obs.path, op)
-            if op in _BUSY_GUARDED_OPS:
-                busy = self._busy_guard(op, resolved.path, subtree=True)
-                if busy is not None:
-                    return busy
             mount = self._resolve_terminal(resolved.path).mount
+            if op in _BUSY_GUARDED_OPS:
+                gated = _gated(op, resolved.path.without_mount(mount.path)).with_mount(mount.path)
+                if (busy := self._busy_guard(op, gated, subtree=True)) is not None:
+                    return busy
             _b, obs_list = groups.setdefault(mount.path, (mount, []))
             obs_list.append(local := obs.without_mount(mount.path))
             sites[resolved.path] = Site(mount.path, local.path)
@@ -2034,7 +2034,7 @@ class AsyncVirtualFileSystem:
                 return err
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations")
+        keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations", verb=op)
         if isinstance(keyed, ResultError):
             return Result(ops=(op,), errors=[keyed])
         if ranked is not None and len(groups) > 1:
@@ -2874,12 +2874,13 @@ class AsyncVirtualFileSystem:
         for rel, written in gated:
             full = rel.with_mount(mount.path)
             if op in MUTATING_OPS:
-                ok, reason = check_reserved_path(rel, head_ok=op == "sweep")
+                ok, reason = check_reserved_path(rel, head_ok=op == "sweep", verb=op)
                 if not ok:
                     return self._error(ErrorKind.invalid, op=op, path=full, detail=reason)
             if not written:
                 continue
-            err = check_writable_composed(self._permission_layers(full), op, subtree=subtree)
+            layers = self._permission_layers(_gated(op, rel).with_mount(mount.path))
+            err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
                 return err
         return None
@@ -3204,6 +3205,12 @@ class AsyncVirtualFileSystem:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _gated(op: Op, rel: Path) -> Path:
+    """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
+    beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
+    return Path._brand(address_of(str(rel)).stored) if beneath else rel
 
 
 def _reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:

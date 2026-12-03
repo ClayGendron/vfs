@@ -378,7 +378,7 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                 authority = _authority(subjects)
                 globbed = await storage.glob(patterns=("/.vfs/trash/**",), authority=authority)
                 assert globbed.success is True, (subjects, globbed.errors)
-                named = {str(o.path) for o in globbed.observations}
+                named = {address_of(str(o.path)).stored for o in globbed.observations}
                 shown = _expected_trash(world, subjects, subtree, layout)
                 assert named == shown, (world.grants, subjects, root)
                 writable = all(set_rank(world, subjects, t) >= LEVEL_RANK["read_write"] for t in subtree)

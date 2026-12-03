@@ -164,8 +164,8 @@ async def test_a_deleted_list_row_carries_the_hint_on_the_live_side(storage: InM
     assert _kind(hinted) == ErrorKind.not_found and "vfs.deleted_at" in (hinted.errors[0].data or {})
     # In the trash view the list tombstone shows bare: no deleted_at.
     viewed = _shown(await storage.ls(path=Path("/.vfs/trash"), authority=ANN))
-    assert viewed["/projects/beta/secret.md"] == BARE
-    assert "deleted_at" in viewed["/pub/readme.md"]
+    assert viewed["/.vfs/trash/projects/beta/secret.md"] == BARE
+    assert "deleted_at" in viewed["/.vfs/trash/pub/readme.md"]
 
 
 # ---------------------------------------------------------------------------

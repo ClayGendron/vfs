@@ -610,8 +610,8 @@ class GrantsContract:
         assert _kind(await storage.read(path=viewed, authority=DAVE)) == ErrorKind.not_found
         assert _kind(await storage.sweep(path=Path("/.vfs/trash"), authority=DAVE)) == ErrorKind.permission_denied
         assert (await storage.stat(path=viewed, authority=SYSTEM)).success is True
-        # Its owner sees it through the floor, at its own path, with the hint.
-        assert str(deleted) in _paths(await storage.ls(path=Path("/.vfs/trash"), authority=ANN))
+        # Its owner sees it through the floor, at its trash path, with the hint.
+        assert str(viewed) in _paths(await storage.ls(path=Path("/.vfs/trash"), authority=ANN))
         assert (await storage.read(path=viewed, authority=ANN)).one().content == diary.content
         hinted = await storage.read(path=deleted, authority=ANN)
         assert _kind(hinted) == ErrorKind.not_found and (hinted.errors[0].data or {}).get("vfs.trashed") is True
@@ -635,7 +635,7 @@ class GrantsContract:
         assert _kind(await storage.read(path=viewed, authority=BOB)) == ErrorKind.not_found
         assert str(deleted) not in _paths(await storage.tree(path=Path("/"), authority=BOB))
         assert (await storage.stat(path=viewed, authority=ANN)).success is True
-        assert str(deleted) in _paths(await storage.tree(path=Path("/.vfs/trash"), authority=ANN))
+        assert str(viewed) in _paths(await storage.tree(path=Path("/.vfs/trash"), authority=ANN))
         assert (await storage.restore(path=Path("/eng/spec.md"), authority=ANN)).success is True
         assert (await storage.read(path=Path("/eng/spec.md"), authority=ANN)).one().content == FILES["/eng/spec.md"]
 

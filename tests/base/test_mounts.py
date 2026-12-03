@@ -590,7 +590,7 @@ async def test_a_sweep_reclaims_the_deleted_mount_directory() -> None:
     await root.add_mount(RecorderStorage(), "/data")
     await root.remove_mount("/data")
     deleted = (await root.ls("/.vfs/trash")).observations
-    assert [str(o.path) for o in deleted] == ["/data"]
+    assert [str(o.path) for o in deleted] == ["/.vfs/trash/data"]
     reclaimed = await root.sweep()
     assert reclaimed.success is True
     assert [str(o.path) for o in reclaimed.observations] == ["/data"]
@@ -601,7 +601,7 @@ async def test_a_sweep_reclaims_the_deleted_mount_directory() -> None:
 async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> None:
     # The trash-grammar gate runs on the mount-local path: a storage never
     # mounts at /, so only there can it see the view beneath the mount.
-    # Every mutating verb answers invalid at the path the caller sent,
+    # Every mutating verb but restore answers invalid at the path the caller sent,
     # before any storage is asked — never not_found at a path it never sent.
     storage = InMemoryStorage()
     root = AsyncVirtualFileSystem()
@@ -616,7 +616,6 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
         "mkdir": root.mkdir(path=f"{view}/nd"),
         "edit": root.edit(path=f"{view}/d/f.md", old="one", new="two"),
         "delete": root.delete(path=f"{view}/d"),
-        "restore": root.restore(path=f"{view}/d"),
         "sweep": root.sweep(path=f"{view}/d"),
         "move into": root.move(src="/m/live.md", dest=f"{view}/live.md"),
         "copy into": root.copy(src="/m/live.md", dest=f"{view}/c.md"),
@@ -634,6 +633,9 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
         [error] = result.errors
         assert error.kind is ErrorKind.invalid, (label, error)
         assert error.path is not None and error.path.startswith(view), (label, error)
+    # Only restore names a deleted row by its trash path, and it brings the directory back.
+    restored = await root.restore(path=f"{view}/d")
+    assert restored.success is True and (await root.read(path="/m/d/f.md")).one().content == "one"
     # Only sweep addresses the head itself.
     assert (await root.sweep(path=view)).success is True
     # An edge endpoint in the view is refused by the Edge model itself, before routing.
@@ -642,7 +644,8 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
     # The mount-local meta root is reserved too, and the live row is untouched.
     assert (await root.write(path="/m/.vfs", content="x")).errors[0].kind is ErrorKind.invalid
     assert (await root.read(path="/m/live.md")).one().content == "live"
-    assert [str(o.path) for o in (await root.ls(path=view)).observations] == ["/m/d"]
+    assert (await root.delete(path="/m/d")).success is True
+    assert [str(o.path) for o in (await root.ls(path=view)).observations] == ["/m/.vfs/trash/d"]
 
 
 async def test_remove_mount_rejects_missing() -> None:

@@ -944,7 +944,7 @@ class StorageContract:
             assert made.success is False and made.errors[0].kind == ErrorKind.invalid
         # The deleted row is untouched and still listed by the view.
         listed = await storage.ls(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in listed.observations] == ["/keep.txt"]
+        assert [str(o.path) for o in listed.observations] == ["/.vfs/trash/keep.txt"]
 
     @needs("write", "delete", "stat")
     async def test_a_delete_under_a_deleted_directory_is_not_found_at_the_directory(
@@ -1715,7 +1715,7 @@ class StorageContract:
         for name in (*(n for n in METACHAR_DIRS if n != "a%b"), *DECOY_DIRS):
             assert (await storage.stat(path=Path(f"/{name}/inner.txt"))).success is True
         trashed = await storage.tree(path=Path("/.vfs/trash/a%b"))
-        assert [str(o.path) for o in trashed.observations] == ["/a%b/inner.txt"]
+        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a%b/inner.txt"]
 
     @needs("write", "delete", "tree", "stat")
     async def test_cascade_delete_of_a_bracket_directory_leaves_no_orphans(self, storage: ConformanceBackend) -> None:
@@ -1726,7 +1726,7 @@ class StorageContract:
         assert result.success is True
         assert (await storage.stat(path=Path("/a[1]b/inner.txt"))).success is False
         trashed = await storage.tree(path=Path("/.vfs/trash/a[1]b"))
-        assert [str(o.path) for o in trashed.observations] == ["/a[1]b/inner.txt"]
+        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a[1]b/inner.txt"]
         for name in (*(n for n in METACHAR_DIRS if n != "a[1]b"), *DECOY_DIRS):
             assert (await storage.stat(path=Path(f"/{name}/inner.txt"))).success is True
 
@@ -2044,7 +2044,7 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         assert (await storage.grep(pattern="buried")).observations == []  # default scope hides the deleted
         found = await storage.grep(pattern="buried", globs=("/.vfs/trash/gone.txt",))
-        assert [str(o.path) for o in found.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
 
     @needs("write", "grep")
     async def test_a_needle_straddling_the_split_cut_is_served_after_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2221,7 +2221,7 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         assert (await storage.search(query="buried")).observations == []  # default scope hides the deleted
         found = await storage.search(query="buried", globs=("/.vfs/trash/gone.txt",))
-        assert [str(o.path) for o in found.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
 
     @needs("write", "grep", "search", "delete")
     async def test_a_literal_glob_beneath_a_directory_finds_its_row(self, storage: ConformanceBackend) -> None:
@@ -2245,9 +2245,9 @@ class StorageContract:
         assert (await storage.grep(pattern="buried", globs=("/lit/dir/a.txt",))).observations == []
         trashed = ("/.vfs/trash/lit/dir/a.txt",)
         grepped = await storage.grep(pattern="buried", globs=trashed)
-        assert [str(o.path) for o in grepped.observations] == ["/lit/dir/a.txt"]
+        assert [str(o.path) for o in grepped.observations] == ["/.vfs/trash/lit/dir/a.txt"]
         searched = await storage.search(query="buried", globs=trashed)
-        assert [str(o.path) for o in searched.observations] == ["/lit/dir/a.txt"]
+        assert [str(o.path) for o in searched.observations] == ["/.vfs/trash/lit/dir/a.txt"]
 
     @needs("write", "search")
     async def test_search_accepts_an_authority_and_applies_no_grant(self, storage: ConformanceBackend) -> None:

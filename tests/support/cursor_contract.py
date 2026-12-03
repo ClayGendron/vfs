@@ -20,7 +20,7 @@ from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, Observation
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
-from vfs.paths import Path
+from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Result
 from vfs.storage.backends.database import reads as reads_module
@@ -451,7 +451,8 @@ class CursorContract:
 
         monkeypatch.setattr(reads_module, "judge_rows", one_side_cut)
         rows, _pages = await drain(storage, storage.glob, 10, patterns=patterns, authority=SYSTEM)
-        assert rows == sorted(whole)
+        # Both sides page in one order, of stored paths; a trash-view row reports its trash path.
+        assert rows == sorted(whole, key=lambda path: address_of(path).stored)
 
     async def test_a_page_whose_wall_judges_nothing_ends_the_listing_loudly(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
@@ -543,7 +544,7 @@ class CursorContract:
         ok(await storage.delete(path=Path("/t/f00001.txt"), authority=SYSTEM))
         ok(await storage.delete(path=Path("/t/f00003.txt"), authority=SYSTEM))
         page = ok(await storage.ls(path=Path("/.vfs/trash"), after=Path("/t/f00002.txt"), authority=SYSTEM))
-        assert page.paths == ("/t/f00003.txt",)
+        assert page.paths == ("/.vfs/trash/t/f00003.txt",)
 
     async def test_an_ls_page_of_a_file_is_the_file_and_of_a_missing_path_is_not_found(
         self, storage: DatabaseStorage
