@@ -36,7 +36,7 @@ from vfs.storage.backends.database.descent import (
     tombstoned_roots,
 )
 from vfs.storage.backends.database.dialects import chunked
-from vfs.storage.backends.database.keyset import filled, keyed, stored_order
+from vfs.storage.backends.database.keyset import filled, keyed, reported_path, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,
@@ -44,7 +44,6 @@ from vfs.storage.backends.database.reads import (
     mappings_by_path,
     observe,
     observe_for,
-    reported_path,
     road_observation,
     screen,
 )

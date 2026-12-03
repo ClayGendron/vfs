@@ -1166,13 +1166,16 @@ class StorageContract:
         assert (await storage.write(entries=[_file("/a.txt", "first")])).success is True
         assert (await storage.delete(path=own)).success is True
         first = (await storage.stat(path=trash)).observations[0].vid
+        assert first is not None
         assert (await storage.write(entries=[_file("/a.txt", "second")])).success is True
         reported = (await storage.delete(path=own)).observations[0].vid
+        assert reported is not None
         for stale in (first, reported):
             refused = await storage.restore(path=target, if_vids={target: stale})
             assert [error.kind for error in refused.errors] == [ErrorKind.conflict]
             assert await _rows_at(storage, "/a.txt") == (0, 2)
         newest = (await storage.stat(path=trash)).observations[0].vid
+        assert newest is not None
         assert (await storage.restore(path=target, if_vids={target: newest})).success is True
         assert (await storage.read(path=own)).observations[0].content == "second"
         assert await _rows_at(storage, "/a.txt") == (1, 1)
@@ -1201,9 +1204,10 @@ class StorageContract:
     @needs("write", "delete", "rebuild", "stat", "read", "ls", "tree", "glob", "grep")
     async def test_a_trash_view_row_reports_its_trash_path(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[_file("/d/a.txt", "needle")], parents=True)).success is True
-        assert (await storage.rebuild()).success is True
+        rebuilder = _rebuilder_of(storage)
+        assert (await rebuilder.rebuild()).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
-        assert (await storage.rebuild()).success is True
+        assert (await rebuilder.rebuild()).success is True
         calls = (
             storage.stat(path=Path("/.vfs/trash/d/a.txt")),
             storage.read(path=Path("/.vfs/trash/d/a.txt")),
@@ -1240,13 +1244,13 @@ class StorageContract:
             assert (await storage.write(entries=[_file("/a.txt", body)])).success is True
             if body != "needle live":
                 assert (await storage.delete(path=Path("/a.txt"))).success is True
-        assert (await storage.rebuild()).success is True
+        assert (await _rebuilder_of(storage).rebuild()).success is True
         live = await storage.grep(pattern="needle", globs=("/a.txt",), output_mode="lines")
         assert [str(o.path) for o in live.observations] == ["/a.txt"]
-        assert live.observations[0].matches[0].content == "needle live"
+        assert [match.content for match in live.observations[0].matches or []] == ["needle live"]
         trashed = await storage.grep(pattern="needle", globs=("/.vfs/trash/a.txt",), output_mode="lines")
         assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a.txt"]
-        assert trashed.observations[0].matches[0].content == "needle two"
+        assert [match.content for match in trashed.observations[0].matches or []] == ["needle two"]
 
     @needs("write", "delete", "move", "mkdir", "restore", "read")
     async def test_a_move_leaves_deleted_rows_where_they_were_deleted(self, storage: ConformanceBackend) -> None:

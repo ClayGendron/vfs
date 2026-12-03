@@ -488,7 +488,7 @@ async def sweep_rows(
         .order_by(entry.c.path)
     )
     roots = (await session.execute(expired)).mappings().all()
-    # A root revived by a rival write mid-purge is live again: the
+    # A root a rival restore brought back mid-purge is live again: the
     # tombstone proof misses it, and the redrive no longer finds it expired.
     still_tombstoned = tombstone_side(entry, trashed=True)
     for chunk in chunked([root["entry_id"] for root in roots], membership_budget):
@@ -547,7 +547,7 @@ async def _tombstone_roots(
     kinds: the next index build excludes the row, so leaving the flag up
     would make the row invisible to both grep tiers when it comes back.
     Demoted, it is served scan-side immediately — the trash view
-    included — and a restore or revive finds ``chunked & ~encoded``,
+    included — and a restore finds ``chunked & ~encoded``,
     already pending re-coverage. A directory has nothing to re-cover and
     keeps the flag true.
     """
@@ -732,8 +732,8 @@ async def _purge(
     Every entry delete re-proves *proof* beside the collected ids — a
     bind-free predicate, never the id list again — so a row that left
     the scope in the window is missed, not destroyed: the retention arm
-    proves each row is still tombstoned, and a root a rival write
-    revived between the collect and the delete survives. A shortfall
+    proves each row is still tombstoned, and a root a rival restore
+    brought back between the collect and the delete survives. A shortfall
     raises :class:`StaleSnapshot` and the verb redrives. The wholesale
     arm passes no proof: nothing unserialized can move a row out of a
     subtree.

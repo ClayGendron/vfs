@@ -96,6 +96,7 @@ from vfs.results.preview import select_preview
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.distance import cosine_distance
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
+from vfs.storage.backends.database.keyset import reported_rows
 from vfs.storage.backends.database.lexical import (
     ChunkId,
     Lexicon,
@@ -115,7 +116,6 @@ from vfs.storage.backends.database.reads import (
     effective_columns,
     kind_membership,
     meta_scoped,
-    reported_rows,
     scope_facts,
     side_scope,
     vid_of,

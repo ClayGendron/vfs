@@ -164,6 +164,18 @@ def keyed(
     return page, Path._brand(trash_path_of(key) if trashed else key)
 
 
+def reported_path(mapping: RowMapping) -> str:
+    """The path a fetched row reports: its own, or for a deleted row its trash path."""
+    return mapping["path"] if mapping.get("deleted_at") is None else trash_path_of(mapping["path"])
+
+
+def reported_rows(rows: list[Observation], *, trashed: bool) -> list[Observation]:
+    """*rows* of one side as reported: a trash-view row at its trash path, a live row as it is."""
+    if not trashed:
+        return rows
+    return [row.model_copy(update={"path": Path._brand(trash_path_of(row.path))}) for row in rows]
+
+
 def stored_order(path: str) -> str:
     """The stored path a shown row's *path* sorts by: a trash path read beneath the head, the head as itself."""
     return path if path == TRASH_ROOT else address_of(path).stored

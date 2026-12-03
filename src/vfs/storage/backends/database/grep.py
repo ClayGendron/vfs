@@ -82,6 +82,7 @@ from vfs.pattern_matching import (
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
+from vfs.storage.backends.database.keyset import reported_rows
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.pathterms import allow_list_ids
 from vfs.storage.backends.database.reads import (
@@ -91,7 +92,6 @@ from vfs.storage.backends.database.reads import (
     effective_columns,
     kind_membership,
     meta_scoped,
-    reported_rows,
     scope_facts,
     side_scope,
     vid_of,

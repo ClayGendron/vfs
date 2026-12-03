@@ -43,7 +43,6 @@ from vfs.models.media import FAILURE_STATUSES
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
-    METADATA_ROOT,
     ROOT,
     TRASH_ROOT,
     Address,
@@ -69,16 +68,15 @@ from vfs.results import ErrorKind, Result, ResultError, Severity, classified, wr
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
-    classify_miss,
+    classify_unresolved,
     descendant_filter,
     escape_like,
-    hinted,
     liveness_filters,
     rows_by_path,
     targets_with_ancestors,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked
-from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed, stored_order
+from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed, reported_path, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
@@ -129,11 +127,6 @@ ROAD_FIELDS: Final = LIST_FIELDS
 # Glob character classes have no LIKE equivalent; those patterns fall
 # back to a literal-prefix prefilter with the compiled glob as the filter.
 _GLOB_TRANSLATED: Final[frozenset[str]] = frozenset("*?")
-
-# The trash view's heads as the descent ladder sees them: synthesized
-# directories, never stored rows, so neither is ever the missing component.
-_VIEW_HEADS: Final[dict[str, str]] = {METADATA_ROOT: "directory", TRASH_ROOT: "directory"}
-
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -249,21 +242,9 @@ async def mappings_by_path(
     stored = targets_with_ancestors(Path._brand(address.stored) for address in addresses.values())
     entry, budget = tables.entry, membership_budget
     rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
-    trashed = [Path._brand(address.stored) for address in addresses.values() if address.trashed]
-    gone = (
-        await rows_by_path(
-            session,
-            entry,
-            targets_with_ancestors(trashed) - {str(ROOT)},
-            columns,
-            profile,
-            budget,
-            side="newest_deleted",
-            source=source,
-        )
-        if trashed
-        else {}
-    )
+    trashed = targets_with_ancestors(Path._brand(a.stored) for a in addresses.values() if a.trashed) - {str(ROOT)}
+    newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
+    gone = await newest(source=source) if trashed else {}
     by_target = {
         key: side[address.stored]
         for key, address in addresses.items()
@@ -316,7 +297,8 @@ async def screen(
             if doors:
                 road |= {str(stored[path]) for path in await view.road(session, doors, trashed=trashed)}
         unresolved.extend(target for target in hidden if str(target) not in road)
-    misses = await _classify_unresolved(session, tables.entry, profile, membership_budget, found, unresolved, view)
+    entry, budget = tables.entry, membership_budget
+    misses = await classify_unresolved(session, entry, profile, budget, found.rows, found.gone, unresolved, view)
     return shown, road, misses
 
 
@@ -342,18 +324,6 @@ def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Obse
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = fetched
     return Observation.model_validate(values)
-
-
-def reported_path(mapping: RowMapping) -> str:
-    """The path a fetched row reports: its own, or for a deleted row its trash path."""
-    return mapping["path"] if mapping.get("deleted_at") is None else trash_path_of(mapping["path"])
-
-
-def reported_rows(rows: list[Observation], *, trashed: bool) -> list[Observation]:
-    """*rows* of one side as reported: a trash-view row at its trash path, a live row as it is."""
-    if not trashed:
-        return rows
-    return [row.model_copy(update={"path": Path._brand(trash_path_of(row.path))}) for row in rows]
 
 
 def vid_of(mint: VidMint, mapping: RowMapping) -> Vid:
@@ -1062,50 +1032,6 @@ def road_observation(path: str) -> Observation:
 def bare_observation(path: str, kind: str) -> Observation:
     """A row the caller holds ``list`` on: its path and kind, nothing else populated."""
     return Observation.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
-
-
-async def _classify_unresolved(
-    session: AsyncSession,
-    entry: Table,
-    profile: DialectProfile,
-    membership_budget: int,
-    found: Fetched,
-    targets: Sequence[Path],
-    view: Visibility | None,
-) -> dict[Path, ResultError]:
-    """The descent ladder for every target no row answered, walked on the side each addresses.
-
-    *found* is the point fetch — the targets' rows and their ancestors on
-    each side, with what a view judges by. The live side climbs the live
-    rows the view shows, and only its refusals ask the deleted side for
-    the hint, at a row the view lets the caller list. The trash side
-    climbs the deleted rows it shows — admitted, or a directory on the
-    road to one — keyed at their view addresses beneath the synthesized
-    heads, so the first missing component is named in the caller's own
-    coordinates and a hidden row reads as an absent one.
-    """
-    if not targets:
-        return {}
-    gone = found.gone
-    if view is None:
-        kinds = {path: row["kind"] for path, row in found.rows.items()}
-        viewed = {path: row["kind"] for path, row in gone.items()}
-    else:
-        kinds = await view.seen_kinds(session, found.rows)
-        viewed = {path: row["kind"] for path, row in gone.items() if view.shows(row)}
-        doors = [path for path, row in gone.items() if path not in viewed and row["kind"] == "directory"]
-        if doors:
-            viewed |= dict.fromkeys(await view.road(session, doors, trashed=True), "directory")
-    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in viewed.items()}
-    misses = {target: classify_miss(target, trash_kinds) for target in targets if address_of(str(target)).trashed}
-    live = [target for target in targets if target not in misses]
-    plain = [classify_miss(target, kinds) for target in live]
-    if view is None:
-        refusals = await hinted(session, entry, plain, profile, membership_budget)
-    else:
-        refusals = await view.hint(session, plain)
-    misses.update(zip(live, refusals, strict=True))
-    return {target: misses[target] for target in targets}
 
 
 async def _pattern_candidates(

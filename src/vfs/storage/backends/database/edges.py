@@ -14,8 +14,8 @@ wrong.
 A delete moves nothing — the row stays at its path with a tombstone —
 so the fs mirror needs no repoint and authored edges need no cascade:
 an edge whose endpoint is tombstoned is hidden with it by the liveness
-term every edge reader carries, and it returns with ``restore`` or a
-revive. Authored edges (every non-``fs`` row) die in exactly two ways:
+term every edge reader carries, and it returns with ``restore``.
+Authored edges (every non-``fs`` row) die in exactly two ways:
 ``rmedge`` removes them by triple, or the purge destroys an endpoint.
 ``mkedge`` resolves its endpoints among the live rows under row locks,
 so a rival delete serializes behind the insert and no verb lands an
@@ -46,7 +46,7 @@ from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
-from vfs.storage.backends.database.descent import classify_misses
+from vfs.storage.backends.database.descent import classify_misses, tombstone_side
 from vfs.storage.backends.database.dialects import bulk_insert, chunked, statement_budget
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
@@ -375,8 +375,9 @@ async def _endpoint_rows(
 ) -> dict[str, RowMapping]:
     """``path → row`` for every distinct live endpoint in the batch, with what the caller's rights judge it by.
 
-    A tombstoned row at an endpoint's path reads as absent: no verb
-    lands an edge on it, and the one it has waits for the restore. With
+    The lookup reads the live side, so a deleted row at an endpoint's
+    path is never read: no verb lands an edge on it, and the one it has
+    waits for the restore. With
     *lock* the resolve is also the liveness proof: the rows stay locked
     until the caller's transaction commits, so a rival delete cannot
     tombstone an endpoint inside the window — it serializes behind the
@@ -394,8 +395,8 @@ async def _endpoint_rows(
             stmt = locked_lookup(entry.c.path, chunk, columns, profile)
         else:
             stmt = select(*columns).where(membership(entry.c.path, chunk, profile))
-        result = await session.execute(stmt)
-        found.update({row["path"]: row for row in result.mappings() if row["deleted_at"] is None})
+        result = await session.execute(stmt.where(tombstone_side(entry, trashed=False)))
+        found.update({row["path"]: row for row in result.mappings()})
     return found
 
 

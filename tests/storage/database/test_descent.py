@@ -41,7 +41,7 @@ async def test_a_lookup_by_path_must_name_its_side(tmp_path) -> None:
     entry = storage._host.tables.entry
     async with storage._host.session_factory() as session:
         with pytest.raises(TypeError):
-            await rows_by_path(session, entry, ["/a"], [entry.c.path], storage._host.profile, 10)  # type: ignore[call-arg]
+            await rows_by_path(session, entry, ["/a"], [entry.c.path], storage._host.profile, 10)  # ty: ignore[missing-argument]
     await storage.close()
 
 

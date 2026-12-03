@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import column, or_, select, true, values
 
-from vfs.paths import METADATA_ROOT, ROOT, Path
+from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.rights import Visibility
 
     # The judgment a caller passes on a deleted row it would reach: whether it is admitted to the row.
     Admits = Callable[[Mapping[Any, Any]], bool]
@@ -68,6 +69,10 @@ LIKE_ESCAPE: Final = "\\"
 
 Side = Literal["live", "newest_deleted"]
 """The side of a lookup by path: the one live row at a path, or the newest deleted row there."""
+
+# The trash view's heads as the descent ladder sees them: synthesized
+# directories, never stored rows, so neither is ever the missing component.
+_VIEW_HEADS: Final[dict[str, str]] = {METADATA_ROOT: "directory", TRASH_ROOT: "directory"}
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +283,7 @@ async def reached_deleted(
     admits: Admits | None = None,
     owner: str | None = None,
     source: FromClause | None = None,
+    hidden: dict[str, RowMapping] | None = None,
 ) -> dict[str, RowMapping]:
     """The deleted row the caller reaches at each of *paths*: found in at most two steps, a seek a target each.
 
@@ -287,7 +293,8 @@ async def reached_deleted(
     but its own: for those paths alone, and for a named caller *owner*
     alone, a second step reads the newest row it owns, judged the same
     way. *columns* carry what *admits* reads; with no *admits* the newest
-    is reached by every caller.
+    is reached by every caller. *hidden*, where given, gathers the newest
+    row at each path where the caller reaches none.
     """
     found = await newest_deleted(session, entry, paths, columns, profile, membership_budget, source=source)
     if admits is None:
@@ -299,6 +306,8 @@ async def reached_deleted(
             session, entry, refused, columns, profile, membership_budget, owner=owner, source=source
         )
         reached.update({path: row for path, row in owned.items() if admits(row)})
+    if hidden is not None:
+        hidden.update({path: found[path] for path in refused if path not in reached})
     return reached
 
 
@@ -377,6 +386,47 @@ def escape_like(text: str, profile: DialectProfile) -> str:
         .replace("%", LIKE_ESCAPE + "%")
         .replace("_", LIKE_ESCAPE + "_")
     )
+
+
+async def classify_unresolved(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    membership_budget: int,
+    rows: Mapping[str, RowMapping],
+    gone: Mapping[str, RowMapping],
+    targets: Sequence[Path],
+    view: Visibility | None,
+) -> dict[Path, ResultError]:
+    """The descent ladder for every target no row answered, walked on the side each addresses.
+
+    *rows* and *gone* are the point fetch of each side. The live side climbs the
+    live rows the view shows, and only its refusals ask the deleted side
+    for the hint, at a row the view lets the caller list. The trash side
+    climbs the deleted rows it shows — admitted, or a directory on the
+    road to one — keyed at their view addresses beneath the synthesized
+    heads, so the first missing component is named in the caller's own
+    coordinates and a hidden row reads as an absent one.
+    """
+    if not targets:
+        return {}
+    if view is None:
+        kinds = {path: row["kind"] for path, row in rows.items()}
+        viewed = {path: row["kind"] for path, row in gone.items()}
+    else:
+        kinds = await view.seen_kinds(session, rows)
+        viewed = {path: row["kind"] for path, row in gone.items() if view.shows(row)}
+        doors = [path for path, row in gone.items() if path not in viewed and row["kind"] == "directory"]
+        if doors:
+            viewed |= dict.fromkeys(await view.road(session, doors, trashed=True), "directory")
+    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in viewed.items()}
+    misses = {target: classify_miss(target, trash_kinds) for target in targets if address_of(str(target)).trashed}
+    live = [target for target in targets if target not in misses]
+    plain = [classify_miss(target, kinds) for target in live]
+    asked = view.hint(session, plain) if view is not None else hinted(session, entry, plain, profile, membership_budget)
+    refusals = await asked
+    misses.update(zip(live, refusals, strict=True))
+    return {target: misses[target] for target in targets}
 
 
 # ---------------------------------------------------------------------------

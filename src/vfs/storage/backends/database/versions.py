@@ -1,7 +1,7 @@
 """The version mint — the write path's one history writer.
 
 A write that replaces a body keeps the body it replaced: an overwrite
-of a live file, a revive of a tombstoned one, and an arbitration
+of a live file and an arbitration
 clobber of a rival's row all land one ``vfs_versions`` row in the same
 transaction, carrying the replaced body whole (text in ``content``,
 bytes in ``data``; ``is_snapshot`` true, no diff form), the replaced

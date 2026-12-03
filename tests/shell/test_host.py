@@ -239,6 +239,13 @@ async def test_a_command_never_runs_before_its_refused_redirection() -> None:
     assert (await fs.stat("/w/keep.txt", authority=SYSTEM)).success is True
 
 
+async def test_a_folder_removed_is_made_again() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/f.txt", content="f", parents=True, authority=ADA))
+    result = await fs.cli("rm -r /d && mkdir /d; echo status=$?; ls /d", authority=ADA)
+    assert (result.stdout, result.exit_code) == ("status=0\n", 0), result.stderr
+
+
 async def test_two_authorities_see_different_listings() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))

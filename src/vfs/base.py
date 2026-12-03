@@ -353,8 +353,7 @@ class AsyncVirtualFileSystem:
         absent, it is made by the caller's own ``mkdir``, so a caller who may not make the directory may
         not mount there. Its parents must exist unless ``parents`` is true. If it exists and is empty, it
         is used as it is, which is how a mount is added again after a restart. If a removed mount deleted
-        it, a new directory is made there, as ``mkdir`` makes one at any deleted name. The mount itself
-        lives only in the kernel's table, and nothing about it is stored.
+        it, a new one is made. The mount itself lives only in the kernel's table, and nothing is stored.
 
         If ``path`` is omitted, the storage's ``name`` names the mount point, so
         ``add_mount(InMemoryStorage(name="data"))`` mounts at ``/data``. ``permissions`` sets rules
@@ -988,8 +987,8 @@ class AsyncVirtualFileSystem:
         directory is refused with ``exists``. The error carries the ``version`` and ``vid`` of what is there and,
         for a file, the ``content_hash`` of its body, so a caller that never heard the answer to its own
         create can tell that it landed. An entry that meets another entry of the same call is refused
-        with no ``data``. A deleted file counts as absent, and the write brings it back with the new
-        body. ``if_absent`` cannot be given with ``if_vid`` or ``if_vids``, because an absent file has no vid.
+        with no ``data``. A deleted file counts as absent, and the write makes a new file beside it.
+        ``if_absent`` cannot be given with ``if_vid`` or ``if_vids``, because an absent file has no vid.
 
         If ``append`` is true, the body is added to the end of the file and nothing already in it is
         changed. It takes ``path`` with ``content`` or ``data``, and never ``entries``. The file is read
@@ -1118,12 +1117,11 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Delete the :term:`entry` at ``path``, or each row in ``observations``. A delete can be undone.
 
-        A deleted row stays where it is and is marked as deleted. It reads as absent everywhere, and a
-        refusal at its path carries the ``vfs.trashed`` hint. The ``/.vfs/trash`` view lists it at its
-        own path. :meth:`restore` brings it back. A ``write`` at its path revives it and keeps the body
-        it replaced as a version. If ``cascade`` is true, a directory is deleted with everything
-        beneath it, and all of it comes back when the directory is restored. Only :meth:`sweep`
-        destroys, and it is a developer's verb.
+        A deleted row stays where it is and gives up its name. It reads as absent everywhere, a refusal
+        at its path carries the ``vfs.trashed`` hint, and the ``/.vfs/trash`` view lists it at its trash
+        path. :meth:`restore` brings it back, and a ``write`` at its path makes a new file. If
+        ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
+        when the directory is restored. Only :meth:`sweep` destroys, and it is a developer's verb.
 
         The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that
         is a mount point, or that holds one, is refused with ``busy``, and the :term:`mount` must be
@@ -1167,25 +1165,23 @@ class AsyncVirtualFileSystem:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        """Bring back a deleted :term:`entry` at its own path.
+        """Bring back the newest deleted :term:`entry` at a path, at that path.
 
-        ``path`` is the path the delete reported, because a deleted row never moves. Only a row that a
-        delete named can be restored, and everything deleted with it comes back too.
+        ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash
+        view reports, gated as the path beneath it. Only a row that a delete named can be restored, and
+        everything deleted with it comes back too; an older deleted row there comes back next.
 
-        The call returns a :class:`Result`. A row inside a deleted directory is refused with
-        ``not_found``, and the refusal names the directory to restore. A path that now holds a live row
-        is refused with ``exists``. No verb pushes out what is there, so the caller deletes it and
-        restores again. A storage that keeps no trash refuses with ``unsupported``. A path that is a
-        mount point, or that holds one, is refused with ``busy``.
+        A row inside a deleted directory is refused with ``not_found``, naming the directory to
+        restore. A path that holds a live row is refused with ``exists``: move or delete it, and
+        restore again. A storage that keeps no trash refuses with ``unsupported``, and a path that is a
+        mount point, or holds one, with ``busy``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid of the deleted row,
-        which its row in the ``/.vfs/trash`` view carries. A deleted row with another vid is refused
-        with ``conflict``, and nothing is restored on the mount that holds it: it is not the delete
-        the caller saw. The row a ``delete`` returns carries the vid from before the delete, which is
-        not the deleted row's. Each key of ``if_vids`` must be the path of a row in ``observations``,
-        and no two keys may name one path. A mount whose storage issues no vid refuses a call that
-        requires one there with ``unsupported``. The vids of the rows passed as ``observations`` are
-        not read: only ``if_vid`` and ``if_vids`` require anything.
+        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid the trash view reports
+        for the deleted row, and guards the row the path reaches: another is ``conflict``, and nothing
+        is restored on its mount. The vid a ``delete`` reports is from before the delete. Each key of
+        ``if_vids`` is a row's path in the spelling the row was named by, and no two keys may name one
+        path. A storage that issues no vid refuses a required one with ``unsupported``. The vids of the
+        rows passed as ``observations`` are not read.
         """
         refusal = self._gate_params(
             "restore", path=path, observations=observations, if_vid=if_vid, if_vids=if_vids, authority=authority
@@ -1956,10 +1952,9 @@ class AsyncVirtualFileSystem:
             return self._invalid_path(resolved, path, op)
         full = resolved.path
         terminal = self._resolve_terminal(full)
-        if op in _BUSY_GUARDED_OPS:
-            busy = self._busy_guard(op, _gated(op, terminal.rel).with_mount(terminal.mount.path), subtree=True)
-            if busy is not None:
-                return busy
+        gated = _gated(op, terminal.rel).with_mount(terminal.mount.path)
+        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(op, gated, subtree=True)) is not None:
+            return busy
         subtree = _reaches_beneath(op, terminal.rel, kwargs)
         err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)
         if err is not None:

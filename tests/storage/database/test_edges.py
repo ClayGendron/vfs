@@ -34,6 +34,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.edges import (
+    _endpoint_rows,
     _touch_rows,
     mkedge_rows,
 )
@@ -622,3 +623,37 @@ class TestEndpointsAreJudged:
         assert result.success is True, result.errors
         assert len(sessions) == 2
         assert await authored_edges(storage) == [(bobs["entry_id"], target["entry_id"])]
+
+
+async def test_an_edge_made_at_a_path_with_deleted_rows_reads_one_row(tmp_path) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+    host = storage._host
+    entry = host.tables.entry
+    async with host.session_factory() as session:
+        await begin_as_writer(session)
+        live = (await session.execute(select(entry).where(entry.c.path == "/a.txt"))).mappings().one()
+        stamp = {key: live[key] for key in ("parent_id", "path", "name", "kind", "version", "everyone_level")}
+        deleted_at = live["created_at"]
+        gone = [
+            {**stamp, "entry_id": str(ULID()), "deleted_at": deleted_at, "name_generation": n + 1} for n in range(2_000)
+        ]
+        await session.execute(
+            insert(entry), [{**row, "created_at": deleted_at, "updated_at": deleted_at} for row in gone]
+        )
+        await session.commit()
+    returned: list[int] = []
+    async with host.session_factory() as session:
+        real = session.execute
+
+        async def counted(statement: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await real(statement, *args, **kwargs)
+            rows = result.mappings().all()
+            returned.append(len(rows))
+            return SimpleNamespace(mappings=lambda: rows)
+
+        session.execute = counted  # type: ignore[method-assign]
+        edge = Edge(source=Path("/a.txt"), target=Path("/a.txt"), edge_type="ref")
+        found = await _endpoint_rows(session, host.tables, host.profile, host.membership_budget, [edge])
+    assert (list(found), returned) == (["/a.txt"], [1])
+    await storage.close()
