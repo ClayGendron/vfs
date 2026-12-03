@@ -77,7 +77,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import and_, delete, insert, or_, select, text, update
+from sqlalchemy import and_, column, delete, insert, or_, select, text, update, values
 
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, GROUP_NAME_PREFIX, SYSTEM_NAME
 from vfs.deadline import Deadline
@@ -1395,17 +1395,17 @@ async def _beneath(
 
     One ``EXISTS`` per test per chunk of candidates. The byte range
     ``(d/, d0)`` is every path under ``d`` in bytewise order — sargable
-    where a LIKE on a joined column is not.
+    where a LIKE on a joined column is not. The candidates drive the
+    statement as a list of values and no row at a candidate's own path
+    is read, so the deleted rows a path holds cost nothing.
     """
-    directory = entry.alias("d")
     hits: set[str] = set()
     for chunk in chunked(sorted(candidates), per_chunk):
+        directory = values(column("p", entry.c.path.type), name="candidates").data([(path,) for path in chunk])
+        doors = directory.cte("doors")
         for test in tests:
-            beneath = and_(row.c.path > directory.c.path.concat("/"), row.c.path < directory.c.path.concat("0"), test)
-            stmt = select(directory.c.path).where(
-                membership(cast("Column[Any]", directory.c.path), chunk, profile),
-                select(row.c.id).where(beneath).exists(),
-            )
+            beneath = and_(row.c.path > doors.c.p.concat("/"), row.c.path < doors.c.p.concat("0"), test)
+            stmt = select(doors.c.p).where(select(row.c.id).where(beneath).exists())
             hits.update((await session.execute(stmt)).scalars())
     return hits
 

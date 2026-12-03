@@ -597,6 +597,13 @@ def test_the_side_lint_names_an_unlisted_site_a_stale_entry_and_a_wrong_word() -
     assert len(path_side_faults(sites, {"m.py": {"f": ("live",), "g": ("live",)}})) == 1
 
 
+def test_the_side_lint_sees_a_column_through_a_cast(tmp_path: Path) -> None:
+    """Guards a column the lint passes over because ``cast(...)`` wraps it for the type checker."""
+    module = tmp_path / "m.py"
+    module.write_text('def f(t, chunk, p):\n    return membership(cast("Column[Any]", t.c.path), chunk, p)\n')
+    assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, None)]
+
+
 def test_a_listed_module_never_grows_and_an_unlisted_one_stays_under_the_ceiling() -> None:
     """Each module over the ceiling is held at its exact line count, and no other module crosses the ceiling."""
     faults = size_faults(line_counts())
@@ -829,7 +836,9 @@ def _own_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast
 
 
 def _column(node: ast.AST, *names: str) -> bool:
-    """Whether *node* is ``<table>.c.<name>`` for one of *names*."""
+    """Whether *node* is ``<table>.c.<name>`` for one of *names*, or that column inside ``cast(type, column)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cast":
+        return len(node.args) == 2 and _column(node.args[1], *names)
     return (
         isinstance(node, ast.Attribute)
         and node.attr in names
