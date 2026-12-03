@@ -234,7 +234,12 @@ class DialectProfile:
     one transaction per statement, was measured safe on every engine
     vfs has run, and is kept until it is measured on Postgres alone;
     the value is the same on every profile because no engine measured a
-    reason to differ.
+    reason to differ. A chunk is cut at a path, since the relabel's
+    cursor is a path, and deleted rows share a path with each other and
+    with a live row: a chunk holds at most ``relabel_rows`` rows and the
+    deleted rows that share its points and its boundary path. A cut
+    inside a path, which changes the cursor, is the direction where that
+    tail shows in a profile.
 
     ``vector_function`` declares the engine's cosine distance function
     as a precondition first touch proves and never installs on its own:
