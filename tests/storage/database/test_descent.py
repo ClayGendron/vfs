@@ -17,13 +17,15 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import UUID, Text, cast, event, func, insert, literal, literal_column, select, text
+from sqlalchemy import UUID, Text, cast, event, func, insert, literal, literal_column, select, text, true
+from sqlalchemy.dialects import postgresql
 from ulid import ULID
 
 from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.server_schemas import server_storage
 from vfs.storage.backends.database import DatabaseStorage
-from vfs.storage.backends.database.descent import reached_deleted, rows_by_path
+from vfs.storage.backends.database.descent import _newest_statement, reached_deleted, rows_by_path
+from vfs.storage.backends.database.dialects import POSTGRESQL
 
 if TYPE_CHECKING:
     from sqlalchemy import Table
@@ -169,6 +171,24 @@ async def test_a_full_chunk_on_postgres_reads_the_table_by_no_sequential_scan() 
             lines = [row[0] for row in plan]
     assert lines
     assert not any("Seq Scan on vfs_entries" in line for line in lines)
+
+
+async def test_the_lateral_spelling_seeks_the_callers_newest_through_its_source(tmp_path) -> None:
+    """Postgres's spelling names the deleted side, the owner, the newest-first order and the source joined.
+
+    Guards the lateral arm, which the SQLite leg never sends: a dropped term would reach any deleted row.
+    """
+    storage = DatabaseStorage(url=_url(tmp_path))
+    entry = storage._host.tables.entry
+    source = entry.join(storage._host.tables.lock, true())
+    stmt = _newest_statement(entry, ["/a", "/b"], [entry.c.path], POSTGRESQL, owner="ann", source=source)
+    sql = str(stmt.compile(dialect=postgresql.dialect())).replace("\n", " ")
+    assert "LATERAL" in sql
+    assert "vfs_entries.deleted_at IS NOT NULL" in sql
+    assert "vfs_entries.owner_id = " in sql
+    assert "ORDER BY vfs_entries.deleted_at DESC, vfs_entries.name_generation DESC" in sql
+    assert "JOIN vfs_lock" in sql
+    await storage.close()
 
 
 # ---------------------------------------------------------------------------

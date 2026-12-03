@@ -868,7 +868,7 @@ class WriteGate:
         entry, profile, budget = self._tables.entry, self._profile, self._membership_budget
         paths = targets_with_ancestors([target])
         rows = await rows_by_path(session, entry, paths, judged_columns(entry), profile, budget, side="live")
-        miss = classify_miss(target, await self.view.seen_kinds(session, rows), {})
+        miss = classify_miss(target, await self.view.seen_kinds(session, rows))
         return (await self.view.hint(session, [miss]))[0]
 
     def _slot(self, mode: GateMode) -> Rung:
@@ -929,7 +929,7 @@ class WriteGate:
                 continue
             if minted:
                 return denied(ancestor, target=target)
-            return classify_miss(target, seen, {})
+            return classify_miss(target, seen)
         slot = self._slot(mode)
         if key in road:
             # A road directory shows only its name: a leg wanting more may not act on it.
@@ -940,7 +940,7 @@ class WriteGate:
         if key in judged:
             return None if self.view.holds(judged[key], VERB_RUNGS["restore"].primary) else denied(target)
         if mode in ("modify", "read"):
-            return classify_miss(target, seen, {})
+            return classify_miss(target, seen)
         assert minting is not None
         if str(target.parent_dir) in road or not minting.reaches(key, label_of(postures, key)):
             return denied(target)

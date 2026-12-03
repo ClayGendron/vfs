@@ -336,6 +336,20 @@ class TestRestore:
         assert (await _rows(storage))["/d"].deleted_at is not None  # a failed batch never commits
         await storage.close()
 
+    async def test_a_root_deleted_before_its_parent_restores_under_it_in_one_batch(self, tmp_path) -> None:
+        # The child's parent comes back earlier in the batch, and the child lands under that row.
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tree(storage)
+        assert (await storage.delete(path=Path("/d/a.txt"))).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        both = [Observation(path=Path("/d")), Observation(path=Path("/d/a.txt"))]
+        result = await storage.restore(observations=both)
+        assert result.success is True, result.errors
+        assert (await _rows(storage))["/d/a.txt"].deleted_at is None
+        listed = await storage.ls(path=Path("/d"))
+        assert sorted(str(o.path) for o in listed.observations) == ["/d/a.txt", "/d/sub"]
+        await storage.close()
+
     async def test_only_a_root_restores(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)

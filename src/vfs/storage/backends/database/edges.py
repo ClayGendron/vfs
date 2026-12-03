@@ -122,10 +122,8 @@ async def rehome_fs_rows(
 
     A restored root's stored parent may be gone, so its in-edge is not
     re-sourced but replaced: one delete of the entries' fs in-edges and
-    one insert, for a chunk the caller bounds.
+    one insert, for a non-empty chunk the caller bounds.
     """
-    if not pairs:
-        return
     targets = [entry_id for _, entry_id in pairs]
     await session.execute(
         delete(edges).where(membership(edges.c.target_id, targets, profile), edges.c.edge_type == RESERVED_EDGE_TYPE)

@@ -108,32 +108,21 @@ async def classify_misses(
     return await hinted(session, entry, errors, profile, membership_budget, admits=admits, owner=owner)
 
 
-def classify_miss(
-    target: Path, kinds: Mapping[str, str], tombstones: Mapping[str, datetime] | None = None
-) -> ResultError:
+def classify_miss(target: Path, kinds: Mapping[str, str]) -> ResultError:
     """The descent ladder against an already-fetched ``path → kind`` map of live rows.
 
     The pure half of :func:`classify_misses`, for callers that classify
     against a pinned snapshot rather than live state — a first failing
-    boundary in the ancestor chain wins, then the leaf's own miss.
-    *tombstones* names the deleted rows the caller may learn about,
-    ``path → deleted_at``; a miss at one of them carries the hint.
+    boundary in the ancestor chain wins, then the leaf's own miss. The
+    trashed hint is added after, by :func:`hinted`.
     """
-    found = tombstones or {}
     for ancestor in ancestor_chain(target):
         kind = kinds.get(ancestor)
         if kind is None:
-            return tombstone_miss(ancestor, found.get(ancestor), target=target)
+            return classified(ErrorKind.not_found, ancestor, target=target)
         if kind != "directory":
             return wrong_kind(kind, ancestor, target=target)
-    return tombstone_miss(target, found.get(target))
-
-
-def tombstone_miss(path: Path, deleted_at: datetime | None, *, target: Path | None = None) -> ResultError:
-    """``not_found`` at *path* — with the trashed hint when a tombstoned row sits there."""
-    if deleted_at is None:
-        return classified(ErrorKind.not_found, path, target=target)
-    return classified(ErrorKind.not_found, path, target=target, data=trashed_hint(deleted_at))
+    return classified(ErrorKind.not_found, target)
 
 
 def trashed_hint(deleted_at: datetime) -> dict[str, object]:

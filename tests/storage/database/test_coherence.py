@@ -370,6 +370,36 @@ class TestWriteVsTopologyCoherence:
             await session.rollback()
         await storage.close()
 
+    async def test_restore_claim_loses_to_a_rival_create_at_the_name(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
+        assert (await storage.delete(path=Path("/d/f.txt"))).success is True
+        host = storage._host
+        entry = host.tables.entry
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            gone = (await session.execute(select(entry).where(entry.c.path == "/d/f.txt"))).mappings().one()
+
+            async def rival() -> None:
+                # A new file takes the name after the ladder ran: the claim breaks the name key.
+                made = {key: value for key, value in gone.items() if key != "id"}
+                made |= {"entry_id": str(ULID()), "deleted_at": None, "trash_root_id": None}
+                await session.execute(insert(entry).values({**made, "name_generation": 0}))
+
+            with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot, match="took the name"):
+                await restore_rows(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    targets=[Path("/d/f.txt")],
+                    authority=None,
+                    mint=host.mint,
+                )
+            await session.rollback()
+        await storage.close()
+
     async def test_purge_deletes_entries_first_so_a_rival_body_cannot_leak(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
