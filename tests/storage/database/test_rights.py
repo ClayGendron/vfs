@@ -394,8 +394,11 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                     # A deleted root the caller sees, or walks through to a row it sees, is denied; else absent.
                     kind = ErrorKind.permission_denied if root in shown else ErrorKind.not_found
                     assert _kind(restored) == kind, (world.grants, subjects, root)
+                    # A trash path names the row, so a root shown only on the road is absent there.
+                    seen = set_rank(world, subjects, root) >= LEVEL_RANK["list"]
                     destroyed = await storage.destroy(path=Path(f"/.vfs/trash{root}"), authority=authority)
-                    assert _kind(destroyed) == kind, (world.grants, subjects, root, shown, destroyed.errors)
+                    expected = ErrorKind.permission_denied if seen else ErrorKind.not_found
+                    assert _kind(destroyed) == expected, (world.grants, subjects, root, shown, destroyed.errors)
                     assert (await storage.stat(path=Path(f"/.vfs/trash{root}"), authority=SYSTEM)).success is True
                     assert (await storage.restore(path=Path(root), authority=SYSTEM)).success is True
                 await _assert_labels(storage, world)
