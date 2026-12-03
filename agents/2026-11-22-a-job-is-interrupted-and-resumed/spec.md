@@ -28,6 +28,7 @@ Each of the eight other specs is a draft of 2026-11-22, read in the second round
 | A cancelled call leaves its storage whole | Landed, `documentation/maintainers/cancellation.md`. A cancelled write has changed nothing or landed whole, and the caller cannot tell which. |
 | The synchronous face | Landed, `src/vfs/sync.py`. One loop on one thread, and a twin for every public coroutine. |
 | The shell | Landed in the main, `src/vfs/shell/host.py`. `LineResult`, and a host that reads a refused verb at `result.failures[0]`. |
+| 149-1, the door token | [A draft of 2026-11-25](../2026-11-25-a-bare-authority-constructor-is-closed-by-a-door-token/spec.md), not built. The rebuild of the `caller` column is a door of `vfs.authority` and follows that unit's decisions 11 and 12: a `_`-prefixed module function, not exported from `vfs`, that takes the decoded stored record whole, passes `door=_DOOR` once and is listed in `_REBUILD_DOORS`. |
 | Roadmap domain B, stories H1 to H5 | Written, not built. Named under "Earlier decisions this reverses". |
 
 ## Terms
