@@ -4,7 +4,7 @@ Each test runs on a SQLite file and on a store in memory unless it names
 a place, and a test marked for both engines runs on a SQLite file and on
 the Postgres leg behind ``VFS_TEST_POSTGRES_URL``. Time moves only when a
 test steps the store's clock. Every count is of statements the store's
-engine sent, rows read back, or calls of a sweeper, and none reads a clock.
+engine sent, rows read back, or calls of a destroyer, and none reads a clock.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from tests.support.kernel_store import (
 )
 from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage
 from vfs.authority import Authority, Principal
-from vfs.kernel_store import SWEEP_CHUNK, KernelStore, KernelStoreUnavailable, expiry_sweeper
+from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, expiry_destroyer
 from vfs.results import Severity
 from vfs.storage.backends.database import seams
 
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
-    from vfs.kernel_store import Sweeper, Transaction
+    from vfs.kernel_store import Destroyer, Transaction
 
 # The day the expired rows of a test expire, and a clock a day past it.
 EXPIRED = START
@@ -59,14 +59,14 @@ LATER = START + timedelta(days=1)
 
 
 class Spy:
-    """A sweeper that wraps another, and keeps what each call removed."""
+    """A destroyer that wraps another, and keeps what each call removed."""
 
-    def __init__(self, sweeper: Sweeper) -> None:
+    def __init__(self, destroyer: Destroyer) -> None:
         self.removed: list[int] = []
-        self._sweeper = sweeper
+        self._destroyer = destroyer
 
     async def __call__(self, store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
-        removed = await self._sweeper(store, transaction, now, limit)
+        removed = await self._destroyer(store, transaction, now, limit)
         self.removed.append(removed)
         return removed
 
@@ -85,13 +85,13 @@ async def _expiring(store: KernelStore, *, expired: int, live: int = 0, none: in
 
 
 def _named(owner: str, count: int, expires_at: datetime | None) -> list[dict[str, object]]:
-    """*count* probe rows of *owner*, whose names carry the owner: the sweepers here key on the name alone."""
+    """*count* probe rows of *owner*, whose names carry the owner: the destroyers here key on the name alone."""
     rows = probe_rows(count, owner=owner, expires_at=expires_at)
     return [{**row, "name": f"{owner}-{row['name']}"} for row in rows]
 
 
-def _probe_sweeper(table: Table) -> Sweeper:
-    return expiry_sweeper(table, key=table.c.name, expires=table.c.expires_at)
+def _probe_destroyer(table: Table) -> Destroyer:
+    return expiry_destroyer(table, key=table.c.name, expires=table.c.expires_at)
 
 
 def _later_store(stores: Callable[..., KernelStore]) -> KernelStore:
@@ -113,10 +113,10 @@ async def test_a_record_past_its_expiry_is_still_there_until_a_sweep(stores: Cal
     clock = SteppedClock(EXPIRED - timedelta(days=1))
     store = stores(clock=clock)
     table = await _expiring(store, expired=3)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     clock.step(2 * 86_400)
     kept = await count_rows(store, table)
-    assert (kept, await store.sweep(), await count_rows(store, table)) == (3, 3, 0)
+    assert (kept, await store.destroy_expired(), await count_rows(store, table)) == (3, 3, 0)
 
 
 @pytest.mark.slow
@@ -125,12 +125,12 @@ async def test_a_pass_removes_expired_rows_in_chunks_of_five_thousand(stores: Ca
     """Guards a pass that removes everything in one statement, or more than its chunk in one transaction."""
     store = _later_store(stores)
     table = await _expiring(store, expired=12_000, live=100)
-    spy = Spy(_probe_sweeper(table))
-    store.register_sweeper("probe", spy)
+    spy = Spy(_probe_destroyer(table))
+    store.register_destroyer("probe", spy)
     sent = statements_of(store)
-    removed = await store.sweep()
+    removed = await store.destroy_expired()
     assert (removed, len(_deletes(sent)), spy.removed) == (12_000, 4, [5_000, 5_000, 2_000, 0])
-    assert (await count_rows(store, table), SWEEP_CHUNK) == (100, 5_000)
+    assert (await count_rows(store, table), DESTROY_CHUNK) == (100, 5_000)
 
 
 @pytest.mark.slow
@@ -139,10 +139,10 @@ async def test_a_pass_goes_on_until_nothing_expired_is_left(stores: Callable[...
     """Guards a pass that stops at a cap of chunks and leaves expired rows for a later pass."""
     store = _later_store(stores)
     table = await _expiring(store, expired=60_000)
-    spy = Spy(_probe_sweeper(table))
-    store.register_sweeper("probe", spy)
+    spy = Spy(_probe_destroyer(table))
+    store.register_destroyer("probe", spy)
     sent = statements_of(store)
-    assert await store.sweep() == 60_000
+    assert await store.destroy_expired() == 60_000
     assert (len(_deletes(sent)), spy.removed) == (13, [5_000] * 12 + [0])
 
 
@@ -151,8 +151,8 @@ async def test_nothing_is_swept_until_sweep_is_called(stores: Callable[..., Kern
     """Guards a store that sweeps after a count of its writes, a count of flushes, or at close."""
     store = _later_store(stores)
     table = await _expiring(store, expired=3)
-    spy = Spy(_probe_sweeper(table))
-    store.register_sweeper("probe", spy)
+    spy = Spy(_probe_destroyer(table))
+    store.register_destroyer("probe", spy)
     kind = probe_kind(table)
     store.register_behind(kind)
     for index in range(2_000):
@@ -170,10 +170,10 @@ async def test_a_cancelled_pass_has_removed_whole_chunks(stores: Callable[..., K
     """Guards a pass whose cancellation lands a part of a chunk, or undoes a chunk already committed."""
     store = _later_store(stores)
     table = await _expiring(store, expired=12_000)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     gate = Gate(skip=1)
     with seams.installed("kernel-store:before-commit", gate):
-        sweeping = asyncio.ensure_future(store.sweep())
+        sweeping = asyncio.ensure_future(store.destroy_expired())
         await gate.reached.wait()
         sweeping.cancel()
         gate.open()
@@ -188,8 +188,8 @@ async def test_two_passes_at_once_remove_each_row_once(stores: Callable[..., Ker
     first, second = _later_store(stores), _later_store(stores)
     table = await _expiring(first, expired=2_000)
     for store in (first, second):
-        store.register_sweeper("probe", _probe_sweeper(table))
-    removed = await asyncio.gather(first.sweep(), second.sweep())
+        store.register_destroyer("probe", _probe_destroyer(table))
+    removed = await asyncio.gather(first.destroy_expired(), second.destroy_expired())
     assert (sum(removed), await count_rows(first, table)) == (2_000, 0)
 
 
@@ -199,13 +199,13 @@ async def test_a_flush_runs_between_two_chunks(stores: Callable[..., KernelStore
     """Guards a pass that keeps the store's own flush waiting behind every chunk of a pass."""
     store = _later_store(stores)
     table = await _expiring(store, expired=12_000)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     kind = probe_kind(table)
     store.register_behind(kind)
     sent = statements_of(store)
     gate = Gate()
     with seams.installed("kernel-store:before-commit", gate):
-        sweeping = asyncio.ensure_future(store.sweep())
+        sweeping = asyncio.ensure_future(store.destroy_expired())
         await gate.reached.wait()
         counter = 1 if flush == "lands" else None
         store.put_behind(kind, [{**row, "counter": counter} for row in probe_rows(3, owner="behind")])
@@ -227,8 +227,8 @@ async def test_rows_a_failed_flush_holds_are_flushed_between_two_chunks(
     drops the wake between two chunks, and leaves no write between them.
     """
     store = _later_store(stores)
-    table = await _expiring(store, expired=SWEEP_CHUNK + 1)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    table = await _expiring(store, expired=DESTROY_CHUNK + 1)
+    store.register_destroyer("probe", _probe_destroyer(table))
     kind = probe_kind(table)
     store.register_behind(kind)
     without_waiting(store)
@@ -241,11 +241,11 @@ async def test_rows_a_failed_flush_holds_are_flushed_between_two_chunks(
     finally:
         holder.release()
     sent = statements_of(store)
-    removed = await store.sweep()
+    removed = await store.destroy_expired()
     order = [item.sql.split()[0] for item in sent if item.sql.startswith(("INSERT", "DELETE"))]
     verbs = [verb for verb, _ in itertools.groupby(order)]
     stored_now = await count_rows(store, table)
-    assert (removed, verbs[:3], stored_now) == (SWEEP_CHUNK + 1, ["DELETE", "INSERT", "DELETE"], stored)
+    assert (removed, verbs[:3], stored_now) == (DESTROY_CHUNK + 1, ["DELETE", "INSERT", "DELETE"], stored)
 
 
 async def test_a_root_that_masks_sweep_runs_no_pass(tmp_path: pathlib.Path) -> None:
@@ -255,13 +255,13 @@ async def test_a_root_that_masks_sweep_runs_no_pass(tmp_path: pathlib.Path) -> N
     store = masked._kernel_store
     store.clock = SteppedClock(LATER)
     table = await _expiring(store, expired=3)
-    spy = Spy(_probe_sweeper(table))
-    store.register_sweeper("probe", spy)
+    spy = Spy(_probe_destroyer(table))
+    store.register_destroyer("probe", spy)
     refused = await masked.sweep()
     await masked.close()
     unmasked = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path))
     unmasked._kernel_store.clock = SteppedClock(LATER)
-    unmasked._kernel_store.register_sweeper("probe", _probe_sweeper(table))
+    unmasked._kernel_store.register_destroyer("probe", _probe_destroyer(table))
     swept = await unmasked.sweep()
     await unmasked.close()
     assert (refused.success, spy.removed, swept.success, file_rows(tmp_path / "knowledge.db", PROBE_TABLE)) == (
@@ -273,10 +273,10 @@ async def test_a_root_that_masks_sweep_runs_no_pass(tmp_path: pathlib.Path) -> N
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_a_sweeper_with_small_batches_is_called_until_it_finds_nothing(
+async def test_a_destroyer_with_small_batches_is_called_until_it_finds_nothing(
     stores: Callable[..., KernelStore],
 ) -> None:
-    """Guards a pass that ends a sweeper's turn when a call removes less than its limit."""
+    """Guards a pass that ends a destroyer's turn when a call removes less than its limit."""
     store = _later_store(stores)
     table = await _expiring(store, expired=300)
 
@@ -286,22 +286,22 @@ async def test_a_sweeper_with_small_batches_is_called_until_it_finds_nothing(
         )
 
     spy = Spy(by_hundreds)
-    store.register_sweeper("probe", spy)
-    assert (await store.sweep(), spy.removed) == (300, [100, 100, 100, 0])
+    store.register_destroyer("probe", spy)
+    assert (await store.destroy_expired(), spy.removed) == (300, [100, 100, 100, 0])
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_a_sweeper_is_registered_once(stores: Callable[..., KernelStore]) -> None:
-    """Guards two sweepers of one name, of which a pass would run one twice or one never."""
+async def test_a_destroyer_is_registered_once(stores: Callable[..., KernelStore]) -> None:
+    """Guards two destroyers of one name, of which a pass would run one twice or one never."""
     store = stores()
     table = await probe_table(store)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     with pytest.raises(ValueError, match="already"):
-        store.register_sweeper("probe", _probe_sweeper(table))
+        store.register_destroyer("probe", _probe_destroyer(table))
 
 
 # ---------------------------------------------------------------------------
-# expiry_sweeper
+# expiry_destroyer
 # ---------------------------------------------------------------------------
 
 
@@ -351,34 +351,34 @@ async def _families(store: KernelStore, parents: Table, dependents: Table, *, ex
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
-async def test_an_expiry_sweeper_removes_dependents_before_parents(stores: Callable[..., KernelStore]) -> None:
-    """Guards a sweeper that removes a parent before its dependents, or more than its limit in one call."""
+async def test_an_expiry_destroyer_removes_dependents_before_parents(stores: Callable[..., KernelStore]) -> None:
+    """Guards a destroyer that removes a parent before its dependents, or more than its limit in one call."""
     store = _later_store(stores)
     parents, dependents = await _family(store)
     await _families(store, parents, dependents, expired=3, each=4)
-    sweeper = expiry_sweeper(
+    destroyer = expiry_destroyer(
         parents, key=parents.c.id, expires=parents.c.expires_at, dependents=(dependents.c.parent_id,)
     )
     calls: list[tuple[int, int, int]] = []
     for _ in range(4):
-        removed = await store.commit(lambda transaction: sweeper(store, transaction, store.now(), 5))
+        removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 5))
         calls.append((removed, await count_rows(store, parents), await count_rows(store, dependents)))
     assert calls == [(5, 4, 9), (5, 4, 4), (5, 1, 2), (0, 1, 2)]
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_an_expiry_sweeper_binds_the_same_values_at_any_size(stores: Callable[..., KernelStore]) -> None:
-    """Guards a sweeper that binds a list of the keys it found, which grows to an engine's cap."""
+async def test_an_expiry_destroyer_binds_the_same_values_at_any_size(stores: Callable[..., KernelStore]) -> None:
+    """Guards a destroyer that binds a list of the keys it found, which grows to an engine's cap."""
     store = _later_store(stores)
     parents, dependents = await _family(store)
-    sweeper = expiry_sweeper(
+    destroyer = expiry_destroyer(
         parents, key=parents.c.id, expires=parents.c.expires_at, dependents=(dependents.c.parent_id,)
     )
     shapes: list[set[tuple[str, int]]] = []
     for expired in (3, 2_000):
         await _families(store, parents, dependents, expired=expired, each=2)
         sent = statements_of(store)
-        await store.commit(lambda transaction: sweeper(store, transaction, store.now(), SWEEP_CHUNK))
+        await store.commit(lambda transaction: destroyer(store, transaction, store.now(), DESTROY_CHUNK))
         shapes.append({(item.sql, item.binds) for item in _deletes(sent)})
         await store.commit(lambda transaction: transaction.execute(dependents.delete()))
         await store.commit(lambda transaction: transaction.execute(parents.delete()))
@@ -386,19 +386,21 @@ async def test_an_expiry_sweeper_binds_the_same_values_at_any_size(stores: Calla
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_an_expiry_sweeper_that_spends_its_limit_on_dependents_stops(stores: Callable[..., KernelStore]) -> None:
-    """Guards a sweeper that goes on to a second dependent, or to the parents, with nothing of its limit left."""
+async def test_an_expiry_destroyer_that_spends_its_limit_on_dependents_stops(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a destroyer that goes on to a second dependent, or to the parents, with nothing of its limit left."""
     store = _later_store(stores)
     parents, dependents = await _family(store)
     await _families(store, parents, dependents, expired=2, each=3)
-    sweeper = expiry_sweeper(
+    destroyer = expiry_destroyer(
         parents,
         key=parents.c.id,
         expires=parents.c.expires_at,
         dependents=(dependents.c.parent_id, dependents.c.number),
     )
     sent = statements_of(store)
-    removed = await store.commit(lambda transaction: sweeper(store, transaction, store.now(), 4))
+    removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 4))
     assert (removed, len(_deletes(sent))) == (4, 1)
 
 
@@ -408,9 +410,9 @@ async def test_a_row_with_no_expiry_is_never_swept(stores: Callable[..., KernelS
     clock = SteppedClock(LATER)
     store = stores(clock=clock)
     table = await _expiring(store, expired=2, none=3)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     clock.step(365 * 86_400)
-    assert (await store.sweep(), await count_rows(store, table)) == (2, 3)
+    assert (await store.destroy_expired(), await count_rows(store, table)) == (2, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -428,8 +430,8 @@ async def test_the_public_sweep_runs_one_pass(tmp_path: pathlib.Path) -> None:
     store = fs._kernel_store
     store.clock = SteppedClock(LATER)
     table = await _expiring(store, expired=3)
-    spy = Spy(_probe_sweeper(table))
-    store.register_sweeper("probe", spy)
+    spy = Spy(_probe_destroyer(table))
+    store.register_destroyer("probe", spy)
     swept = await fs.sweep()
     found = [removed for removed in spy.removed if removed]
     await fs.add_mount(SQLiteStorage(path=str(tmp_path / "other.db")), "/m")
@@ -456,7 +458,7 @@ async def test_a_public_sweep_makes_no_kernel_table(tmp_path: pathlib.Path) -> N
     assert (await fs.write(path="/a.txt", content="kept")).success
     before = _tables(path)
     store = fs._kernel_store
-    store.register_sweeper("probe", _probe_sweeper(probe_table_shape(store)))
+    store.register_destroyer("probe", _probe_destroyer(probe_table_shape(store)))
     swept = await fs.sweep()
     after = _tables(path)
     await fs.close()
@@ -473,7 +475,7 @@ async def test_a_failed_pass_is_a_warning_on_the_sweep(
     store = fs._kernel_store
     store.clock = SteppedClock(LATER)
     table = await _expiring(store, expired=3)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     without_waiting(store)
     holder = HeldWriter(path)
 
@@ -497,9 +499,9 @@ async def test_a_sweep_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib
     path = tmp_path / "knowledge.db"
     path.write_bytes(b"this file is no database at all, and SQLite says so" * 100)
     store = KernelStore(RecordPlace(url=f"sqlite+aiosqlite:///{path}", label=str(path)))
-    store.register_sweeper("probe", _probe_sweeper(probe_table_shape(store)))
+    store.register_destroyer("probe", _probe_destroyer(probe_table_shape(store)))
     with pytest.raises(KernelStoreUnavailable):
-        await store.sweep()
+        await store.destroy_expired()
     await store.close()
 
 
@@ -508,10 +510,10 @@ async def test_a_closed_store_sweeps_nothing(stores: Callable[..., KernelStore])
     """Guards a pass on a closed store that opens its engine again."""
     store = stores()
     table = await probe_table(store)
-    store.register_sweeper("probe", _probe_sweeper(table))
+    store.register_destroyer("probe", _probe_destroyer(table))
     await store.close()
     with pytest.raises(KernelStoreUnavailable):
-        await store.sweep()
+        await store.destroy_expired()
 
 
 # ---------------------------------------------------------------------------

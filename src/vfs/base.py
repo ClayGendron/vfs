@@ -1222,7 +1222,7 @@ class AsyncVirtualFileSystem:
         result = await self._route_single("sweep", path, None, authority=authority)
         if result.success and self._is_the_roots_trash(path):
             try:
-                await self._kernel_store.sweep()
+                await self._kernel_store.destroy_expired()
             except KernelStoreUnavailable as failure:
                 detail = (
                     f"the trash is swept, and the kernel's expired records were not removed: {failure.error.message}"

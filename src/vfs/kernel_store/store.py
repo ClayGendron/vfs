@@ -41,8 +41,8 @@ to a buffer and returns, sending nothing, and one background task of the
 store's own, ``vfs-kernel-store``, writes it as soon as it is free, in
 transactions of at most ``FLUSH_ROWS`` rows. A change that must read what
 its own session wrote behind drains that session's rows first, or reads
-them where they wait. Expired records leave only when ``sweep`` is
-called, in chunks of ``SWEEP_CHUNK``, and the task's flush goes between
+them where they wait. Expired records leave only when ``destroy`` is
+called, in chunks of ``DESTROY_CHUNK``, and the task's flush goes between
 two chunks.
 
 Every time the store keeps comes from its ``clock``, which a test
@@ -70,7 +70,7 @@ from sqlalchemy.util import greenlet_spawn
 
 from vfs.deadline import Deadline
 from vfs.kernel_store.behind import BEHIND_CAPACITY, BehindWriter, FlushOutcome
-from vfs.kernel_store.sweep import sweep_pass
+from vfs.kernel_store.destroy import destroy_pass
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, build_kernel_tables
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_to_its_end
@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from vfs.kernel_store.behind import BehindKind, Groups
-    from vfs.kernel_store.sweep import Sweeper
+    from vfs.kernel_store.destroy import Destroyer
     from vfs.models.kernel_rows import KernelTables
     from vfs.storage.protocol import StorageBackend
 
@@ -184,7 +184,7 @@ class KernelStore:
             label=place.label,
             capacity=behind_capacity,
         )
-        self._sweepers: dict[str, Sweeper] = {}
+        self._destroyers: dict[str, Destroyer] = {}
 
     # -------------------------------------------------------------------
     # Facts, with no I/O
@@ -439,30 +439,30 @@ class KernelStore:
         await self._writer.drain(scope)
 
     # -------------------------------------------------------------------
-    # The sweep
+    # The destroy pass
     # -------------------------------------------------------------------
 
-    def register_sweeper(self, name: str, sweep: Sweeper) -> None:
-        """Register a sweeper for a table that expires, in the order its parents and dependents need."""
-        if name in self._sweepers:
-            raise ValueError(f"a sweeper named {name!r} is already registered")
-        self._sweepers[name] = sweep
+    def register_destroyer(self, name: str, destroyer: Destroyer) -> None:
+        """Register a destroyer for a table that expires, in the order its parents and dependents need."""
+        if name in self._destroyers:
+            raise ValueError(f"a destroyer named {name!r} is already registered")
+        self._destroyers[name] = destroyer
 
-    async def sweep(self) -> int:
-        """One pass: every sweeper in turn, in chunks of ``SWEEP_CHUNK``, until a call removes no row; the rows removed.
+    async def destroy_expired(self) -> int:
+        """One pass: each destroyer in turn, a ``DESTROY_CHUNK`` at a time, until a call removes nothing; the count.
 
         Each chunk is a ``commit`` of its own, and the task's flush goes
         between two chunks. A store whose place holds no kernel table
         removes nothing and makes none. A pass that fails logs one
         ``WARNING`` and raises :class:`KernelStoreUnavailable`; the next
-        pass starts over. Only the public ``sweep`` of the root's trash
+        pass starts over. Only the public ``destroy`` of the root's trash
         calls it: the task writes and never removes.
         """
-        if not self._sweepers:
+        if not self._destroyers:
             return 0
-        return await sweep_pass(
+        return await destroy_pass(
             self,
-            self._sweepers.values(),
+            self._destroyers.values(),
             label=self._place.label,
             keeps_records=self._keeps_records,
             between=self._writer.let_one_flush,

@@ -672,6 +672,15 @@ def test_the_kernel_store_reads_the_system_clock_once_and_no_other_clock() -> No
     assert "def system_clock" in sources["store.py"]
 
 
+def test_the_kernel_store_holds_no_name_with_sweep() -> None:
+    """The kernel store's permanent act is the destroy pass: no file under it holds the word, in any case."""
+    files = sorted(SRC.glob("kernel_store/**/*.py"))
+    named = [str(path.relative_to(SRC)) for path in files if "sweep" in str(path.relative_to(SRC)).lower()]
+    sources = {str(path.relative_to(SRC / "kernel_store")): path.read_text() for path in files}
+    hits = _line_hits(sources, r"(?i)sweep", "src/vfs/kernel_store", "holds the word sweep")
+    assert (named, hits) == ([], [])
+
+
 def test_the_kernel_and_its_faces_import_no_sqlalchemy() -> None:
     """Every statement about a record is the store's; the storage protocol names SQLAlchemy for its types alone."""
     faults = [
