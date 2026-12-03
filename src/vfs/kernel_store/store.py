@@ -87,6 +87,7 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.drivers import url_of_place
 from vfs.storage.backends.database.engine import advisory_key
+from vfs.storage.backends.database.schemas import SchemaStep, ensure_schema, schema_step_due
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import RecordPlace, SupportsRecordPlace
 
@@ -736,15 +737,36 @@ class KernelStore:
             self._ready = True
 
     async def _verify_or_make(self, at_close: Deadline | None = None) -> int:
-        """One first touch: the file settings, then the tables and the meta row at the serialization point."""
+        """One first touch: the file settings, then the tables and the meta row at the serialization point.
+
+        Where the schema step is due, a first pass that finds the meta table
+        absent leaves its transaction, and the step makes the place's schema
+        in one of its own before a second pass makes the tables, as a mount's
+        first touch does. The mark that it ran is this call's alone, and its
+        refusal is raised as the store's one exception.
+        """
+        core = self._engine_core()
+        await core.apply_file_settings()
+        found = await self._making_pass(at_close, schema_step_ran=False)
+        if found is SchemaStep.DUE:
+            refusal = await ensure_schema(core.session_factory, core.profile, self.tables.meta.schema)
+            if refusal is not None:
+                raise KernelStoreUnavailable(refusal)
+            found = await self._making_pass(at_close, schema_step_ran=True)
+        assert found is not SchemaStep.DUE, "a pass after the step never leaves"
+        return found
+
+    async def _making_pass(self, at_close: Deadline | None, *, schema_step_ran: bool) -> int | SchemaStep:
         core = self._engine_core()
         meta = self.tables.meta
-        await core.apply_file_settings()
         async with core.session_factory() as transaction:
             options = self._options(writer=True, at_close=at_close)
             connection = await transaction.connection(execution_options=options)
             await self._serialization_point(connection)
             if not await connection.run_sync(self._has_meta_table):
+                if not schema_step_ran and schema_step_due(core.profile, meta.schema):
+                    # Leaving rolls the pass back: the schema commits on its own before the tables.
+                    return SchemaStep.DUE
                 await connection.run_sync(self.tables.metadata.create_all, checkfirst=True)
             found = (await connection.execute(select(meta.c.format_version))).scalar_one_or_none()
             if found is None:

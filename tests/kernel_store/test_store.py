@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.lint.shapes import REPO
 from tests.support.cancelled_callers import turns_of_the_loop
+from tests.support.database_helpers import STEP, ended_after, spy_on_the_schema_step, starting, trace_of
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     EVERY_PLACE,
@@ -54,12 +55,13 @@ from tests.support.kernel_store import (
     statements_of,
     without_waiting,
 )
-from tests.support.server_schemas import server_storage
+from tests.support.server_schemas import absent_schema, server_role, server_storage, tables_in
 from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
+from vfs.kernel_store import store as store_module
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
-from vfs.results import ErrorKind, Severity
+from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.engine import advisory_key
@@ -354,6 +356,106 @@ async def test_a_role_that_may_not_create_is_told_the_grant(tables: str) -> None
     assert (errors[0].kind, errors[0].retryable) == (ErrorKind.unavailable, False)
     assert "grant this role SELECT, INSERT, UPDATE and DELETE" in errors[0].message
     assert "vfs_kernel_meta" in errors[0].message
+
+
+@pytest.mark.postgres
+async def test_the_stores_first_use_makes_the_mounts_absent_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards: a store touched before its mount refused the absent schema, or making it inside its provisioning
+    transaction while that transaction holds a connection."""
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, name):
+        place = RecordPlace(url=url, label=name, schema=name)
+        store = KernelStore(place)
+        trace = trace_of(store.engine)
+        calls = spy_on_the_schema_step(monkeypatch, store_module, store.engine, trace)
+        try:
+            await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+            found = await store.query(
+                lambda transaction: _scalar(transaction, select(store.tables.meta.c.format_version))
+            )
+        finally:
+            await store.close()
+        assert await tables_in(url, name) is not None
+    assert found == KERNEL_FORMAT_VERSION
+    ((checked_out, before),) = calls
+    assert (checked_out, ended_after(before, "SELECT PG_ADVISORY_XACT_LOCK")) == (0, True)
+
+
+@pytest.mark.postgres
+async def test_a_store_and_its_mount_touched_together_on_an_absent_schema_both_serve() -> None:
+    """Guards: the loser of the race to make the shared schema refused, the mount's first touch or the store's."""
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, name):
+        storage = PostgresStorage(url=url, schema=name)
+        place = storage.record_place
+        assert place is not None
+        store = KernelStore(place)
+        try:
+            touched, _ = await asyncio.gather(
+                storage.first_touch(), store.commit(lambda transaction: transaction.execute(select(text("1"))))
+            )
+        finally:
+            await store.close()
+            await storage.close()
+        assert (touched.errors, await tables_in(url, name) is not None) == ([], True)
+
+
+@pytest.mark.postgres
+async def test_a_store_whose_role_may_not_make_the_schema_names_it_and_create() -> None:
+    """Guards: the store's refusal of an absent schema told as retryable, as the table grants, or leaving a schema."""
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, name), server_role("VFS_TEST_POSTGRES_URL") as role:
+        store = KernelStore(RecordPlace(url=role, label=name, schema=name))
+        raised: list[KernelStoreUnavailable] = []
+        try:
+            await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+        except KernelStoreUnavailable as refusal:
+            raised.append(refusal)
+        finally:
+            await store.close()
+        left = await tables_in(url, name)
+    errors = [(refusal.error.kind, refusal.error.retryable, refusal.error.data) for refusal in raised]
+    assert errors == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+    assert left is None
+
+
+async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reopen(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the store's step run inside its provisioning transaction or while that holds a connection, the step
+    on a store whose tables exist, or a refusal of the step swallowed or rewritten."""
+    monkeypatch.setattr(store_module, "schema_step_due", lambda _profile, _schema: True)
+    place = SQLiteStorage(path=str(tmp_path / "knowledge.db")).record_place
+    assert place is not None
+    store = KernelStore(place)
+    trace = trace_of(store.engine)
+    calls = spy_on_the_schema_step(monkeypatch, store_module, store._engine_core().engine, trace)
+    await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+    ((checked_out, before),) = calls
+    assert (checked_out, len(starting(before, "BEGIN IMMEDIATE")), starting(before, "CREATE TABLE")) == (0, 1, [])
+    assert ended_after(before, "BEGIN IMMEDIATE") is True
+    assert starting(trace[trace.index(STEP) :], "CREATE TABLE") != []
+    reopened = KernelStore(place)
+    reopened_trace = trace_of(reopened.engine)
+    await reopened.commit(lambda transaction: transaction.execute(select(text("1"))))
+    assert (len(calls), starting(reopened_trace, "CREATE SCHEMA")) == (1, [])
+    refused_place = SQLiteStorage(path=str(tmp_path / "refused.db")).record_place
+    assert refused_place is not None
+    refused = KernelStore(refused_place)
+    refusal = classified(ErrorKind.unavailable, detail="a stand-in for the step's refusal")
+
+    async def refuse(*_args: Any) -> ResultError:
+        return refusal
+
+    monkeypatch.setattr(store_module, "ensure_schema", refuse)
+    with pytest.raises(KernelStoreUnavailable) as raised:
+        await refused.commit(lambda transaction: transaction.execute(select(text("1"))))
+    assert raised.value.error is refusal
+    connection = sqlite3.connect(tmp_path / "refused.db")
+    try:
+        made = connection.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'vfs_kernel%'").fetchone()
+    finally:
+        connection.close()
+    assert made == (0,)
+    for each in (store, reopened, refused):
+        await each.close()
 
 
 async def test_a_place_that_is_not_a_database_is_refused(tmp_path: pathlib.Path) -> None:
