@@ -474,6 +474,19 @@ class TestSchemaAtFirstTouch:
         assert refused == [(ErrorKind.unavailable, False, {"schema": "main", "privilege": "CREATE"})]
         await storage.close()
 
+    async def test_any_other_failure_of_the_tables_reaches_the_classifier(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: every failure of ``CREATE TABLE`` read as a refused privilege, a statement defect among them."""
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+
+        def defect(*_args: Any, **_kwargs: Any) -> None:
+            raise asyncpg_error("42601", "CREATE TABLE")
+
+        monkeypatch.setattr(storage._host.tables.metadata, "create_all", defect)
+        assert _refusals(await storage.first_touch()) == [(ErrorKind.internal, False, None)]
+        await storage.close()
+
     async def test_a_privilege_refusal_outside_provisioning_names_the_schema_only(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
