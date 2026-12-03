@@ -21,12 +21,13 @@ import pytest
 from sqlalchemy import event, func, select, true
 from sqlalchemy.dialects import sqlite
 
-from tests.support.database_helpers import _url, writer_engine
+from tests.support.database_helpers import AllowListSpy, _url, writer_engine
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
+from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
@@ -88,6 +89,26 @@ CORPUS = {
     "/docs/routing.md": "Routing dispatches a request to the mount that owns its path.\n",
     "/notes.txt": "A stream of tokens, tokens, tokens.\n",
 }
+
+# The parity corpus: a project two directories deep beside a sibling tree
+# no scope reaches, held far under the scope budget and the fusion window.
+PARITY_FILES = {
+    "/proj/src/parser.py": "def parse_tokens(stream):\n    return tokens_from(stream)\n",
+    "/proj/src/lexer.py": "def lex(stream):\n    tokens = split(stream)\n    return tokens\n",
+    "/proj/src/deep/router.py": "def route(request):\n    return dispatch(request, tokens)\n",
+    "/proj/src/deep/notes.txt": "tokens and streams, a request in passing\n",
+    "/proj/docs/tokens.md": "Tokens are produced by the lexer and consumed by the parser.\n",
+    "/proj/Makefile": "tokens:\n\tstream request\n",
+    "/other/src/lexer.py": "def lex(stream):\n    return tokens tokens tokens\n",
+}
+# Scopes as a caller names them: a directory, a file, two roots, and a root beneath another.
+PARITY_ROOTS = (
+    ("/proj/src",),
+    ("/proj/src/lexer.py",),
+    ("/proj/src", "/proj/docs"),
+    ("/proj/src", "/proj/src/deep"),
+)
+PARITY_QUERIES = ("tokens", "stream request", "dispatch")
 
 
 async def _fresh(tmp_path: Any, files: dict[str, str] | None = None, **kwargs: Any) -> DatabaseStorage:
@@ -459,6 +480,51 @@ class TestScope:
         assert _paths(await storage.search(query="tokens", scope=scope)) == ["/d00/x.e00"]
         assert answers == [composed, composed, composed]
         await storage.close()
+
+    async def test_a_scoped_call_answers_the_same_with_the_allow_list_void(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: an allow-list that leaves out a row the scope admits, so a
+        scoped search ranks fewer rows, or scores them apart from the same
+        call with no list. The corpus sits under the budgets that pick a rung."""
+        storage = await _indexed(tmp_path, PARITY_FILES)
+        fs = AsyncVirtualFileSystem(storage=storage)
+        spy = AllowListSpy(search_module, monkeypatch)
+        answered = 0
+        for roots in PARITY_ROOTS:
+            for query in PARITY_QUERIES:
+                spy.void, spy.sizes = False, []
+                built = await fs.search(query, paths=roots)
+                assert spy.sizes and None not in spy.sizes, (roots, query)  # the pin is non-vacuous
+                spy.void = True
+                void = await fs.search(query, paths=roots)
+                assert [(str(o.path), o.score) for o in built.observations] == [
+                    (str(o.path), o.score) for o in void.observations
+                ], (roots, query)
+                assert built.errors == void.errors, (roots, query)
+                assert not [e for e in built.errors if e.kind == ErrorKind.truncated], (roots, query)
+                answered += len(built.observations)
+        assert answered >= 15
+        await fs.close()
+
+    async def test_a_small_scope_under_a_wide_parent_takes_the_exact_rung(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a scope moved off the exact rung by a list that holds its
+        parent's entries, and cut at the probe budget its own size never reaches."""
+        # Neither value can be 1: the list holds the root beside its file,
+        # and a window of 1 that fills records a truncation on the exact rung.
+        monkeypatch.setattr(search_module, "SCOPE_ID_BUDGET", 2)
+        monkeypatch.setattr(search_module, "FUSION_K", 2)
+        filler = " ".join(f"word{i}" for i in range(200))
+        files = {f"/big/n{i:02}.txt": "alpha alpha alpha alpha\n" for i in range(12)}
+        files["/big/small/s.txt"] = f"alpha {filler}\n"
+        storage = await _indexed(tmp_path, files)
+        fs = AsyncVirtualFileSystem(storage=storage)
+        result = await fs.search("alpha", paths=("/big/small",))
+        assert _paths(result) == ["/big/small/s.txt"]
+        assert [e for e in result.errors if e.kind == ErrorKind.truncated] == []
+        await fs.close()
 
 
 class TestRounds:

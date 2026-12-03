@@ -7,13 +7,19 @@ components in directory position each contribute one **segment term**
 contributes **column predicates** — the derived-extension fact and a
 basename literal or stem-prefix name fact — for SQL pushdown into the
 candidate fetch. Wildcard and class components contribute nothing.
+An arm literal in every component, with a directory above its leaf,
+also names its one path: ``/src/app`` from a root, or a caller's own
+``/src/app/main.py``.
 
 Soundness is the one law every product obeys: a path matched by the
 glob necessarily has every literal directory component among its
 ancestor segments, its derived extension (or dot-suffix name) where
 the tail pins one, and its leaf name equal to or prefixed by the
 tail's literal — so the term conjunction **over-approximates** the
-glob, position and order staying the compiled authority's job.
+glob, position and order staying the compiled authority's job. A
+literal arm's path is exact rather than a superset: the language has
+no escape and matches case-sensitively, so the arm matches the one
+path equal to its text.
 Nomination built on these terms may over-nominate and never
 under-nominates; every survivor is re-checked by the compiled
 ``GlobFilter``. Exclusion channels never enter this module — pruning
@@ -22,13 +28,19 @@ no exclusion input at all.
 
 The allow-list: the admissions channel is an OR, so the entry-id set
 is the union of per-arm sets, and it exists only while *every* arm
-carries at least one segment term — the only term shape the posting
-table can bound. One arm without segment terms voids pruning for the
-whole call (its ``ext``/``name`` facts remain compiled here for the
-fetch pushdown); a term that posts nothing yields an honestly empty
-arm. Ids are the entries-table surrogate ids — the doc-id space the
-gram postings already speak — via one rarest-first self-join per arm,
-so only each arm's intersection ever leaves the database.
+carries at least one segment term. One arm without segment terms
+voids pruning for the whole call (its ``ext``/``name`` facts remain
+compiled here for the fetch pushdown). A top-level literal such as
+``/Makefile`` is such an arm on purpose: a top-level directory is the
+widest scope there is, and bounding it would hold that scope's ids in
+memory where the call otherwise holds none. Ids are the entries-table
+surrogate ids — the doc-id space the gram postings already speak. A
+literal arm is found by its path: every literal arm of the call shares
+one membership on the entries table's ``path``, so a scoped call pays
+for its root's own row and never for the root's parent. Every other
+arm is found through the segment posting table, one rarest-first
+self-join per arm, so only each arm's intersection ever leaves the
+database; a term that posts nothing yields an honestly empty arm.
 
 Known profile, acknowledged: the union materializes in Python as id
 sets, so its memory is corpus-width when the scope is — measured
@@ -95,12 +107,21 @@ class ArmTerms:
     and ``name`` are the tail's column facts for SQL pushdown.  An arm
     with no segment terms cannot be bounded by the posting table
     (``segment_bounded`` false) and voids the channel's allow-list.
+
+    ``literal_path`` is the arm's canonical text when every component,
+    the leaf included, is literal and a directory stands above the leaf;
+    ``None`` otherwise. Such an arm matches the one path equal to its
+    text, since the language has no escape and matches case-sensitively,
+    so the allow-list finds its rows by that path and not its segments.
+    A top-level literal (``/Makefile``) has no segment term and names no
+    path: it stays unbounded, as every arm without a segment term does.
     """
 
     pattern: str
     segments: frozenset[str]
     ext: DerivedExt | None
     name: NameFact | None
+    literal_path: str | None
 
     @property
     def segment_bounded(self) -> bool:
@@ -166,35 +187,49 @@ async def allow_list_ids(
 
     ``None`` — never an empty list — means the channel cannot bound
     nomination: no admission glob at all, or some arm without a segment
-    term. Otherwise the union over arms of each arm's segment-posting
-    intersection. One grouped count prices every term first (an indexed
-    aggregate, no ids shipped); a zero-count term empties its arm
+    term. Otherwise the union over arms of each arm's ids, returned
+    sorted and deduped in the surrogate doc-id space. The set is a
+    superset by law — ``ext``/``name`` facts and the compiled authority
+    narrow later.
+
+    The statements run in a fixed order: the count, the lookup, the
+    joins. The literal arms (``literal_path`` set) take no part in the
+    count; all of them resolve together as one membership on the
+    entries table's ``path``, chunked by *membership_budget* — every
+    row at each path, deleted rows included, since the fetch keeps the
+    side the call searches. A root's own row so costs one index seek,
+    never its parent's subtree. Every other arm resolves by its segment
+    postings: one grouped count prices their terms first (an indexed
+    aggregate, no ids shipped), a zero-count term empties its arm
     without a fetch, and each surviving arm resolves as **one**
     rarest-first self-join on the segment table — the engine walks the
     rarest term's posting and probes the ``(segment, entry_id)`` key for
-    the rest, so only the intersection ever crosses the wire — joined
-    into the surrogate doc-id space and returned sorted and deduped.
-    The set is a superset by law — ``ext``/``name`` facts and the
-    compiled authority narrow later.
+    the rest, so only the intersection ever crosses the wire.
 
-    The loop is bounded twice: a channel wider than *fan_arms* voids
-    pruning outright — the loop spends one statement per arm, so its
-    statement count would otherwise grow with caller input; the figure
-    is the caller's channel fan, derived once from the dialect's arm
-    budget — and *deadline* is consulted between arms.
-    Both bounds void whole — a partial union would under-nominate, the
-    forbidden false negative.
+    The work is bounded twice: a channel wider than *fan_arms* voids
+    pruning outright — the joins spend one statement per arm, so their
+    count would otherwise grow with caller input; the figure is the
+    caller's channel fan, derived once from the dialect's arm budget —
+    and *deadline* is consulted before each chunk of the lookup and
+    before each join. Both bounds void whole — a partial union would
+    under-nominate, the forbidden false negative.
     """
     if not channel.prunable or len(channel.arms) > fan_arms:
         return None
+    paths = [arm.literal_path for arm in channel.arms if arm.literal_path is not None]
+    joined = [arm for arm in channel.arms if arm.literal_path is None]
     # Single-term arms need no ordering and no count: their join is
     # already minimal, and a dead term comes back honestly empty.
     counts: dict[str, int] | None = None
-    if any(len(arm.segments) > 1 for arm in channel.arms):
-        terms = {term for arm in channel.arms for term in arm.segments}
+    if any(len(arm.segments) > 1 for arm in joined):
+        terms = {term for arm in joined for term in arm.segments}
         counts = await _term_counts(session, tables, profile, membership_budget, terms)
     admitted: set[int] = set()
-    for arm in channel.arms:
+    for chunk in chunked(paths, membership_budget):
+        if deadline.expired():
+            return None
+        admitted |= await _path_ids(session, tables, profile, chunk)
+    for arm in joined:
         if deadline.expired():
             return None
         if counts is not None and not all(counts[term] for term in arm.segments):
@@ -220,7 +255,14 @@ def _arm_terms(arm: str) -> ArmTerms:
         directories = []
         leaf = canonical
     segments = frozenset(component for component in directories if _is_literal(component))
-    return ArmTerms(pattern=canonical, segments=segments, ext=derive_ext(canonical), name=_name_fact(leaf))
+    literal = bool(directories) and all(_is_literal(component) for component in (*directories, leaf))
+    return ArmTerms(
+        pattern=canonical,
+        segments=segments,
+        ext=derive_ext(canonical),
+        name=_name_fact(leaf),
+        literal_path=canonical if literal else None,
+    )
 
 
 def _is_literal(component: str) -> bool:
@@ -266,14 +308,28 @@ async def _term_counts(
     return counts
 
 
+async def _path_ids(
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, paths: Sequence[str]
+) -> set[int]:
+    """The doc ids of every row at one of *paths*, whatever its side: one membership on the indexed ``path``.
+
+    No liveness term: a lookup with none cannot drop a row, and the
+    candidate fetch keeps the side the call searches, as it does for the
+    deleted rows a segment join returns.
+    """
+    entry = tables.entry
+    stmt = select(entry.c.id).where(membership(entry.c.path, paths, profile))
+    return {row.id for row in await session.execute(stmt)}
+
+
 async def _arm_ids(session: AsyncSession, tables: VFSTables, arm: ArmTerms, counts: dict[str, int] | None) -> set[int]:
     """One arm's doc ids: a single rarest-first self-join on the segment table.
 
     Term order seeds the engines that plan joins in written order with
     the rarest posting as the driving side; width is capped at the
     rarest ``_INTERSECT_TERMS`` — dropped terms only widen the superset.
-    *counts* is ``None`` only when every arm is single-term: nothing to
-    order, nothing to cap.
+    *counts* is ``None`` only when every joined arm is single-term:
+    nothing to order, nothing to cap.
     """
     segments, entry = tables.segments, tables.entry
     ranked = sorted(arm.segments) if counts is None else sorted(arm.segments, key=lambda term: counts[term])

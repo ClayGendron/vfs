@@ -27,7 +27,9 @@ from vfs.storage.backends.database.staging import StagedEntry
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from types import ModuleType
 
+    import pytest
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
     from vfs.storage.backends.database.staging import PersistenceState
@@ -124,6 +126,31 @@ def _waits_out_every_lock(storage: DatabaseStorage) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute(f"PRAGMA busy_timeout = {UNBOUNDED_BUSY_MILLISECONDS}")
         cursor.close()
+
+
+# ---------------------------------------------------------------------------
+# The allow-list seam, as a verb module calls it
+# ---------------------------------------------------------------------------
+
+
+class AllowListSpy:
+    """Stands in for a verb module's ``allow_list_ids``: records each list's size, and voids the list on demand.
+
+    ``sizes`` holds one entry a call, ``None`` where the seam built no
+    list. With ``void`` set the verb is handed ``None`` whatever the seam
+    built, the call the allow-list must answer the same as.
+    """
+
+    def __init__(self, module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._real = module.allow_list_ids
+        self.sizes: list[int | None] = []
+        self.void = False
+        monkeypatch.setattr(module, "allow_list_ids", self)
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> list[int] | None:
+        allow = await self._real(*args, **kwargs)
+        self.sizes.append(None if allow is None else len(allow))
+        return None if self.void else allow
 
 
 # ---------------------------------------------------------------------------
