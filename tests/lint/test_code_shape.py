@@ -633,6 +633,22 @@ def test_no_gram_stream_is_folded_by_the_interpreter() -> None:
     assert callers == {"src/vfs/models/lexical.py"}
 
 
+def test_the_gram_plan_has_one_parser() -> None:
+    """The gram module imports nothing from ``re``: the plan is read off the parse the matcher compiles.
+
+    Guards a second parser of a grep pattern beside the matcher's, which can read a pattern otherwise and rule out
+    a file the matcher returns.
+    """
+    tree = ast.parse((SRC / "models" / "code_grams.py").read_text())
+    imported = [
+        node
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.Import) and any(alias.name.split(".")[0] == "re" for alias in node.names))
+        or (isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "re")
+    ]
+    assert imported == []
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

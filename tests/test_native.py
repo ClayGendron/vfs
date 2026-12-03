@@ -272,7 +272,7 @@ class TestSeamGate:
 
     def test_the_protocol_version_is_16(self) -> None:
         """Guards: a new binding surface (the gram fold and its table) added without bumping the seam."""
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 16
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 17
         assert callable(_native.gram_fold) and callable(_native.gram_fold_digest)
         assert callable(_native.gram_fold_entries) and _native.GRAM_FOLD_LARGEST_ORBIT == 4
         assert callable(_native.overlay_postings)

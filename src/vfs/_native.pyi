@@ -11,6 +11,8 @@ LEXICAL_UNICODE_VERSION: str
 LEXICAL_PYTHON_VERSION: str
 SHELL_PROGRAMS: list[str]
 GRAM_FOLD_LARGEST_ORBIT: int
+GRAM_MAX_CLASS_MEMBERS: int
+GRAM_MAX_VARIANT_WIDTH: int
 
 def distinct_gram_count(data: bytes, cap: int) -> int: ...
 def gram_fold(data: bytes) -> bytes: ...
@@ -75,6 +77,7 @@ class ContentMatcher:
     def hit_lines(
         self, bodies: list[bytes], *, before: int, after: int, cap: int | None, invert: bool, budget: float | None
     ) -> tuple[list[list[tuple[int, int, int, bytes]]], bool]: ...
+    def gram_plan(self) -> list[list[int]] | None: ...
 
 class ShellMachine:
     def __init__(

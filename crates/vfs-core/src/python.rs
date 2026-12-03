@@ -20,6 +20,7 @@ use crate::gram_fold::{
     GRAM_FOLD_LARGEST_ORBIT, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
     gram_fold_into as fold_into,
 };
+use crate::gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH};
 use crate::grams::GramExtractor;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::links::markdown_refs_batch;
@@ -30,7 +31,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 16;
+const PROTOCOL_VERSION: u32 = 17;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -143,6 +144,12 @@ impl ContentMatcher {
         Matcher::new(pattern, case_insensitive)
             .map(|matcher| Self { matcher })
             .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    /// The gram plan read off the parse this matcher compiles: `None` when a body need hold no
+    /// gram, else branches of packed grams in ascending order, every gram of one branch required.
+    fn gram_plan(&self) -> Option<Vec<Vec<u32>>> {
+        self.matcher.gram_plan().map(<[Vec<u32>]>::to_vec)
     }
 
     /// Matched-line counts per body (non-matching lines when `invert`),
@@ -678,6 +685,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
     m.add("GRAM_FOLD_LARGEST_ORBIT", GRAM_FOLD_LARGEST_ORBIT)?;
+    m.add("GRAM_MAX_CLASS_MEMBERS", MAX_CLASS_MEMBERS)?;
+    m.add("GRAM_MAX_VARIANT_WIDTH", MAX_VARIANT_WIDTH)?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;

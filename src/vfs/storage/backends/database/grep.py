@@ -2,7 +2,9 @@
 
 The read side of content search, one coherent epoch per call: compile
 the caller's pattern (outside the grep pattern language classifies
-invalid), plan folded grams unconditionally, refuse a pattern with no
+invalid), read the folded gram plan off the parse the compiled matcher
+keeps, so the index is asked for what the matcher requires and no more,
+refuse a pattern with no
 gram predicate unless ``allow_scan=True`` opts into the scan tier,
 intersect the rarest posting lists into candidate entries — one call
 into the engine's candidate kernel, which decodes, intersects, unions,
@@ -75,7 +77,7 @@ from sqlalchemy import and_, case, func, select
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.models import Match, Observation
-from vfs.models.code_grams import GramOr, build_code_gram_query
+from vfs.models.code_grams import GramOr, gram_query
 from vfs.models.postings import PostingCorruptionError
 from vfs.native import extension
 from vfs.offload import CONTENT_BYTE_BUDGET, VerifyOffload, judge_rows, wall_truncation
@@ -252,7 +254,7 @@ async def grep_rows(
     except PatternError as exc:
         error = classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}")
         return Result(ops=("grep",), errors=[error])
-    plan = build_code_gram_query(pattern, fixed_strings=fixed_strings)
+    plan = gram_query(verifier.gram_plan())
     if plan.is_any() and not invert_match and not allow_scan:
         detail = (
             f"grep pattern {pattern!r} yields no indexable literal; "

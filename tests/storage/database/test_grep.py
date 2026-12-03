@@ -1895,6 +1895,15 @@ CASE_PATTERNS = (
     ("\ua7cbabc", "insensitive"),
 )
 
+# Patterns Python's parser reads otherwise than the matcher's, each with the one file it matches.
+SYNTAX_FILES = {
+    "/u/inode.c": "x = inode->i_count;\n",
+    "/u/kmalloc.c": "p = kmalloc(1);\n",
+    "/u/xby.txt": "xby\n",
+    "/u/plain.txt": "nothing here\n",
+}
+SYNTAX_PATTERNS = ("[[:alpha:]]_count", r"\<i_count", r"\<kmalloc", r"i_count\>", r"\b{start}i_count", "x[a[bc]]y")
+
 # Five files every index-side grep for kmalloc returns.
 KMALLOC_FILES = {f"/u/f{i}.c": f"p{i} = kmalloc({i});\n" for i in range(5)}
 CALLERS = (SYSTEM, BOB, Authority.anonymous())
@@ -1986,6 +1995,26 @@ async def test_a_letter_pair_the_matcher_equates_is_found_through_the_index(env_
         ("\U00010d70\U00010d71\U00010d72", []),
         ("\ua7cbabc", []),
     ]
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_a_pattern_the_two_parsers_read_apart_is_found_through_the_index(
+    env_var: str | None, tmp_path: Any
+) -> None:
+    """Each syntax pattern returns from the index the file its matcher returns in hand.
+
+    Guards a gram plan read off a second parse of the pattern, which can require grams the matcher's reading does not.
+    """
+    lost: list[tuple[str, list[str]]] = []
+    async with _engine_store(env_var, tmp_path, SYNTAX_FILES) as storage:
+        for pattern in SYNTAX_PATTERNS:
+            matcher = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="sensitive")
+            counts, _ = matcher.count_lines(list(SYNTAX_FILES.values()), cap=1, invert=False, budget=None)
+            in_hand = [path for path, count in zip(SYNTAX_FILES, counts, strict=True) if count]
+            result = await storage.grep(pattern=pattern, case_mode="sensitive", output_mode="files")
+            assert result.errors == [] and len(in_hand) == 1, (pattern, result.errors, in_hand)
+            lost += [(pattern, sorted(set(in_hand) - set(_paths(result))))]
+    assert lost == [(pattern, []) for pattern in SYNTAX_PATTERNS]
 
 
 @pytest.mark.parametrize("env_var", BOTH_ENGINES)
