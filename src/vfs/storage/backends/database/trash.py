@@ -54,7 +54,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from sqlalchemy import bindparam, case, delete, false, func, select, true, update
+from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from vfs.models import Observation
@@ -664,11 +664,11 @@ async def _repoint_roots(
     """
     entry = tables.entry
     for chunk in chunked(list(moved), max(1, membership_budget // 3)):
-        parents = dict(chunk)
+        pointed = case(*((entry.c.entry_id == root, literal(parent, entry.c.parent_id.type)) for root, parent in chunk))
         await session.execute(
             update(entry)
-            .where(membership(entry.c.entry_id, list(parents), profile))
-            .values(parent_id=case(parents, value=entry.c.entry_id))
+            .where(membership(entry.c.entry_id, [root for root, _ in chunk], profile))
+            .values(parent_id=pointed)
         )
         await rehome_fs_rows(session, tables.edges, profile, [(parent, root) for root, parent in chunk])
 

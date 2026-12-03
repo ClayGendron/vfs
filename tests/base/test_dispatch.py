@@ -2131,8 +2131,8 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
             await root.add_mount(InMemoryStorage(), mount)
         own, trash = f"{mount}/f.txt", f"{mount}/.vfs/trash/f.txt"
 
-        async def alive(path: str = own) -> int:
-            return len((await root.stat(path)).observations)
+        async def alive(path: str = own, face: AsyncVirtualFileSystem = root) -> int:
+            return len((await face.stat(path)).observations)
 
         assert (await root.write(path=own, content="body")).success is True
         deleted = await root.delete(own)
