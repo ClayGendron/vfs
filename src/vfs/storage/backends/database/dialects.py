@@ -313,6 +313,11 @@ class DialectProfile:
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
+
+    ``creates_schema`` declares that first touch makes a mount's absent
+    ``schema`` with ``CREATE SCHEMA``, a position SQLAlchemy does not
+    take: it declares ``supports_schemas`` on SQLite too, where a schema
+    is a database the application attaches. Postgres alone declares it.
     """
 
     name: str
@@ -349,6 +354,7 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    creates_schema: bool = False
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -446,6 +452,7 @@ POSTGRESQL: Final = DialectProfile(
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
     stored_length="octet_length",
+    creates_schema=True,
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs
@@ -851,6 +858,16 @@ def is_insufficient_privilege(exc: BaseException) -> bool:
     return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INSUFFICIENT_PRIVILEGE
 
 
+def is_missing_schema(exc: BaseException) -> bool:
+    """Whether *exc* reports that the schema a statement names, or the one its search path should give, is absent.
+
+    SQLSTATE 3F000, invalid schema name: no wait makes the schema, so it
+    is never a transient condition. Takes the wrapper or the driver
+    exception alike.
+    """
+    return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INVALID_SCHEMA
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -875,6 +892,7 @@ def _indexed_by(element: Table, compiler: SQLCompiler, **kw: Any) -> str:
 _SQLSTATE_DEFECT_CLASSES: Final = frozenset({"42", "07"})
 _SQLSTATE_LIMIT_CLASS: Final = "54"
 _SQLSTATE_INSUFFICIENT_PRIVILEGE: Final = "42501"
+_SQLSTATE_INVALID_SCHEMA: Final = "3F000"
 
 
 # SQLSTATE codes are exactly five characters (ISO/IEC 9075).
