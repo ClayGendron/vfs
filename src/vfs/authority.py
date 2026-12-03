@@ -15,11 +15,14 @@ gives everyone.
     Authority.system()                                 # the marked exception
     Authority.anonymous()                              # nobody in particular, by name
 
-Four construction doors exist — the classmethods above — plus the edge
-factory that turns a verified token into an authority. Nothing else in
-``src/`` builds one, and the invariants below are checked at
-construction: a violation is a ``ValueError`` because it can only come
-from vfs's own code, never from a caller.
+Four construction doors exist, the classmethods above, and nothing else
+builds one. The constructor demands the module's own token, which only
+the doors pass: called without it, or through ``dataclasses.replace``, it
+raises ``TypeError`` naming the doors. The class takes no subclass.
+``copy`` and ``pickle`` keep working, since a restore calls no
+constructor. The six invariants below are checked at construction: a
+violation is a ``ValueError`` because it can only come from vfs's own
+code, never from a caller.
 """
 
 from __future__ import annotations
@@ -127,6 +130,12 @@ class Authority:
     Frozen and hashable: an authority is a value the funnel carries, never
     a session that caches a decision. Rights are re-derived from it on
     every call.
+
+    The constructor is not for callers: an authority is built through
+    :meth:`of`, :meth:`on_behalf_of`, :meth:`system` or :meth:`anonymous`,
+    and a call without the module's own token raises ``TypeError`` naming
+    them. ``door`` is that token and no caller's argument. The class takes
+    no subclass.
     """
 
     subjects: frozenset[Principal]

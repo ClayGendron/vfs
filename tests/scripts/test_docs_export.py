@@ -134,6 +134,17 @@ def test_the_export_holds_exactly_the_names_of_all(real_export: dict[str, Any]) 
     assert set(real_export["objects"]) == set(exported)
 
 
+def test_the_authority_page_says_the_constructor_is_closed(real_export: dict[str, Any]) -> None:
+    """A token drawn as a field, a hook drawn with no docstring, or a class docstring silent on the doors fails here."""
+    authority = real_export["objects"]["Authority"]
+    assert authority["signature"].endswith("*, door: InitVar[object] = None) -> None")
+    members = {member["name"]: member for member in authority["members"]}
+    assert "door" not in members
+    assert "subclass" in (members["__init_subclass__"]["doc"] or "")
+    assert "TypeError" in authority["doc"]
+    assert all(name in authority["doc"] for name in ("of", "on_behalf_of", "system", "anonymous"))
+
+
 def test_the_export_has_the_documented_shape(tmp_path: Path) -> None:
     """A renamed key, or a missing value written as an absent key and not as null, breaks the app's reader."""
     exported = _export(tmp_path)
