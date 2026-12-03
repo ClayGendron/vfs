@@ -8,7 +8,7 @@ This page says how a person and a coding agent work together on VFS. It is a fir
 - **Check where `main` and `dev` stand.** The agent fetches and compares the work branch with `main` and `dev`, and says which one the work is built on and how far `dev` has moved past it. Work that is behind `dev` merges it before anything else is read, because a stale checkout makes every later fact stale.
 - **Ask which mode.** If the person has not said guided or autonomous, the agent asks.
 - **Ask questions through the question dialog** whenever there is more than one.
-- **Ask before pushing to a remote.** Every time.
+- **Push a work branch without asking; ask before a push to `dev` or `main`.** Every time, for those two.
 
 ## Guided mode
 
@@ -59,7 +59,7 @@ Autonomous mode uses subagents freely and can take its time.
 1. Create a branch off `dev` for the work.
 2. Guided commits land on that branch.
 3. The autonomous pass runs on that branch.
-4. The branch is pushed and a pull request to `dev` is opened. The agent asks before every push.
+4. The branch is pushed and a pull request to `dev` is opened. A push to the work branch needs no approval; the agent asks before any push to `dev` or `main`.
 5. The pull request runs the gate. The same gate can be run locally first.
 6. A person presses merge, always. The pull request is squashed to one commit on `dev`, whose subject names the change in words. Merging is done on GitHub, not on a laptop.
 7. A release moves `dev` to `main`.
