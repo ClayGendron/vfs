@@ -573,7 +573,8 @@ class TestArbitration:
 
         @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
-            statements.append(statement)
+            if not is_statistics_statement(statement):  # the first write's pass may land in the window
+                statements.append(statement)
 
         async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
