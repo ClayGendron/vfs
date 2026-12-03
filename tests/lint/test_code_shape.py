@@ -619,6 +619,20 @@ def test_get_started_names_the_postgres_extra_and_no_other() -> None:
     assert named <= declared, f"the page names extras pyproject.toml does not declare: {sorted(named - declared)}"
 
 
+def test_no_gram_stream_is_folded_by_the_interpreter() -> None:
+    """``casefold`` is called only by the search fold's module: the gram stream folds through the matcher's table.
+
+    Guards a gram fold routed back through ``str.casefold``, whose tables move with the interpreter.
+    """
+    callers = {
+        f"src/vfs/{path.relative_to(SRC)}"
+        for path in sorted(SRC.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "casefold"
+    }
+    assert callers == {"src/vfs/models/lexical.py"}
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

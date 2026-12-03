@@ -39,6 +39,13 @@ fetch means the fetch served the still-encoded row. Either way the
 row is served with no isolation assumption, and the late read doubles
 as the epoch recheck, so the skip path's statement count is unchanged.
 
+An index built under other gram options is never read: its fold may
+keep apart letters the matcher equates. The generations read carries a
+flag a row, and a live generation whose format version or gram half is
+not the running code's refuses the index-side call ``unavailable``,
+naming ``rebuild``. The search half is not read, so a change to search's
+options alone leaves grep answering from its index.
+
 Runtime budgets bound work, never correctness silently: a capped call
 carries a warning-severity truncation record naming the refine moves.
 One declared exemption: the rarest gram of each AND-group is fetched
@@ -63,7 +70,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Final, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, or_, select
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
@@ -81,7 +88,16 @@ from vfs.pattern_matching import (
 )
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
-from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
+from vfs.storage.backends.database.indexing import (
+    GRAM_DRIFT,
+    INDEX_FORMAT_VERSION,
+    OPTIONS_HALF,
+    Epoch,
+    current_generation,
+    gram_options_digest,
+    index_options_refusal,
+    pointer_with_overlay,
+)
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.pathterms import allow_list_ids
 from vfs.storage.backends.database.reads import (
@@ -150,6 +166,32 @@ class PostingMeta(NamedTuple):
 
     doc_count: int
     byte_size: int
+
+
+class LiveGenerations(NamedTuple):
+    """The live set, and whether every generation in it, the pointer's own among them, has the running gram half."""
+
+    epochs: tuple[Epoch, ...]
+    current: bool
+
+
+async def live_generations(session: AsyncSession, tables: VFSTables, pointer: Epoch | None) -> LiveGenerations:
+    """The live set's one statement, with a flag a row: its format version and gram half are the running code's.
+
+    The statement is :func:`~vfs.storage.backends.database.indexing.live_set`'s with one more item. The flag is
+    computed in the statement, so no hash crosses the wire; the ``CASE`` carries it on an engine with no boolean
+    in a select list. A pointer whose row is absent is not current: its index cannot be checked.
+    """
+    if pointer is None:
+        return LiveGenerations((), True)
+    epochs = tables.gram_epochs
+    delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
+    gram_half = func.substr(epochs.c.options_hash, 1, OPTIONS_HALF)
+    fresh = and_(epochs.c.format_version == INDEX_FORMAT_VERSION, gram_half == gram_options_digest())
+    stmt = select(epochs.c.epoch, case((fresh, 1), else_=0)).where(or_(epochs.c.epoch == pointer, delta))
+    rows = (await session.execute(stmt.order_by(epochs.c.epoch))).all()
+    live = tuple(epoch for epoch, _flag in rows)
+    return LiveGenerations(live, pointer in live and all(flag == 1 for _epoch, flag in rows))
 
 
 async def grep_rows(
@@ -238,7 +280,13 @@ async def grep_rows(
     if not scan_all:
         snapshot = await pointer_with_overlay(session, tables)
         generation, overlay_empty = snapshot.generation, snapshot.overlay_empty
-        live = await live_set(session, tables, snapshot.pointer)
+        generations = await live_generations(session, tables, snapshot.pointer)
+        if not generations.current:
+            # Refused only on the snapshot the pointer was read on: a rebuild published since is a redrive.
+            if await current_generation(session, tables) != generation:
+                raise StaleSnapshot("the index generation moved mid-grep")
+            return Result(ops=("grep",), errors=[index_options_refusal(GRAM_DRIFT)])
+        live = generations.epochs
         await seam("grep:after-pointer-read")
         # The allow-list joins nomination before the budget: the budget
         # counts scoped candidates, so truncation cannot drop in-scope rows.

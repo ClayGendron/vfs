@@ -6,9 +6,10 @@ required gram of a pattern must exist in the folded index stream of any
 content the pattern matches, where "matches" is defined solely by Python
 ``re`` over raw content. The regression classes pin the false-negative
 families found by pressure testing: NFC in the gram pipeline (not
-substring-stable against a raw-content verifier), the verifier's Turkic-i
-case orbit exceeding ``casefold``, raw planning against a folded index,
-and unsound group splicing. The expansion-upgrade classes pin the bounded
+substring-stable against a raw-content verifier), raw planning against a
+folded index, and unsound group splicing. The fold rows pin the gram fold
+against the matcher itself: every pair its case orbits equate folds to one
+key, and nothing else is merged. The expansion-upgrade classes pin the bounded
 variant planner: per-upgrade shape rows (classes, alternations at any
 depth, anchor transparency), the declared caps as cap-mutant rows, and a
 match-preserving mutation fuzz.
@@ -18,11 +19,6 @@ from __future__ import annotations
 
 import random
 import re
-import sys
-
-# sre's case-orbit fix-up table (typeshed has no stub for it) — the source
-# of the i / U+0131 / U+0130 unifications the fold must cover.
-from re import _casefix  # ty: ignore[unresolved-import]
 
 from vfs.models.code_grams import (
     GRAM_SIZE,
@@ -33,7 +29,8 @@ from vfs.models.code_grams import (
     GramOr,
     GramQuery,
     build_code_gram_query,
-    fold_content,
+    folded_bytes,
+    gram_fold_entries,
     grams_for_fixed_string,
     iter_code_grams,
     normalize_content,
@@ -41,6 +38,7 @@ from vfs.models.code_grams import (
     unique_code_grams,
     unpack_gram,
 )
+from vfs.pattern_matching import compile_verifier
 from vfs.pattern_matching.glob import MAX_PATTERN_ARMS
 
 
@@ -114,7 +112,37 @@ class TestTokenizer:
 
     def test_folding_lowercases_the_stream(self) -> None:
         assert index_grams("FOO BAR") == unique_code_grams("foo bar")
-        assert fold_content("Stra\u00dfe") == "strasse"
+
+
+# ---------------------------------------------------------------------------
+# The fold is the matcher's case orbits
+# ---------------------------------------------------------------------------
+
+
+def test_every_pair_the_matcher_equates_folds_to_one_key() -> None:
+    """Each table entry: the matcher ignoring case equates source and image, and the two fold to one key.
+
+    Guards a fold that keeps apart a pair the matcher equates, which rules out a file the matcher returns.
+    """
+    tried, failures = 0, []
+    for source, image in gram_fold_entries():
+        tried += 1
+        letter, folded = chr(source), chr(image)
+        matcher = compile_verifier(letter, fixed_strings=True, word_regexp=False, case_mode="insensitive")
+        counts, _ = matcher.count_lines([folded], cap=1, invert=False, budget=None)
+        if not counts[0] or folded_bytes(letter) != folded_bytes(folded):
+            failures.append((hex(source), hex(image)))
+    assert (tried, failures) == (1_484, [])
+
+
+def test_a_lone_surrogate_folds_as_its_bytes() -> None:
+    """A body the host decoded with ``surrogatepass`` folds its letters and keeps the surrogate's bytes."""
+    assert folded_bytes("A\ud800B") == "a\ud800b".encode("utf-8", "surrogatepass")
+
+
+def test_the_gram_stream_keeps_apart_what_the_matcher_keeps_apart() -> None:
+    """Full casefolding and the Turkic pre-fold merge letters the matcher keeps apart; the gram fold does not."""
+    assert folded_bytes("Stra\u00dfe \u0130 \u0131 \ufb01") == "stra\u00dfe \u0130 \u0131 \ufb01".encode()
 
 
 # ---------------------------------------------------------------------------
@@ -162,46 +190,6 @@ class TestRawStreamNoNormalization:
             start = rng.randint(0, len(content) - length)
             pattern = re.escape(content[start : start + length])
             assert_no_false_negative(pattern, content)
-
-
-# ---------------------------------------------------------------------------
-# Regression 1b — the verifier's case orbit exceeds casefold (Turkic-i)
-# ---------------------------------------------------------------------------
-
-
-class TestTurkicIFold:
-    def test_dotless_i_pattern_and_content_unify(self) -> None:
-        # sre's _EXTRA_CASES table makes (?i) match i/I against U+0131,
-        # which casefold alone does not unify — the confirmed false
-        # negative in both directions.
-        assert_no_false_negative("(?i)iii", "zz\u0131\u0131\u0131zz")
-        assert_no_false_negative("(?i)\u0131\u0131\u0131", "zzIIIzz")
-        assert_no_false_negative("\u0131\u0131\u0131", "zz\u0131\u0131\u0131zz")
-
-    def test_dotted_capital_i_unifies_too(self) -> None:
-        # Found while pinning the fix: sre uses SIMPLE lowercase, so
-        # (?i)U+0130 matches plain "i" — while casefold explodes
-        # U+0130 to i+U+0307 instead. A second breaker the original
-        # orbit scan missed.
-        assert_no_false_negative("(?i)\u0130bc", "zzibczz")
-        assert_no_false_negative("(?i)ibc", "zz\u0130bczz")
-
-    def test_every_verifier_case_orbit_pair_folds_identically(self) -> None:
-        # The soundness invariant behind the fold: any two codepoints the
-        # verifier treats as (?i)-equal must fold to identical text, or a
-        # case-insensitive match is pruned before the verify. Exhaustive
-        # over every codepoint's case variants plus sre's fix-up table.
-        breakers: list[tuple[str, str]] = []
-        for cp in range(sys.maxunicode + 1):
-            c = chr(cp)
-            variants = {c.lower(), c.upper(), c.title(), c.casefold()}
-            variants |= {chr(v) for v in _casefix._EXTRA_CASES.get(cp, ())}
-            for m in variants:
-                if len(m) != 1 or m == c:
-                    continue
-                if re.fullmatch(f"(?i){re.escape(c)}", m) and fold_content(c) != fold_content(m):
-                    breakers.append((hex(cp), hex(ord(m))))
-        assert not breakers, f"verifier orbit exceeds the fold: {breakers}"
 
 
 # ---------------------------------------------------------------------------

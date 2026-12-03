@@ -7,7 +7,8 @@ inside non-ASCII UTF-8 code points all participate in candidate generation.
 
 The output is a safe candidate generator. It may admit false positives but
 must never introduce false negatives — the authoritative match is always run
-in Python afterward by the caller.
+afterward by the caller, through the matcher: the regex crate behind
+:func:`vfs.pattern_matching.compile_verifier`.
 
 Layers:
 
@@ -30,29 +31,29 @@ Layers:
 
 The stored index is a **single folded stream**: index maintenance always
 extracts with ``folded=True``, and case sensitivity is enforced by the final
-regex verify, never by the index. **The query planner always plans folded** —
+verify, never by the index. **The query planner always plans folded** —
 there is no raw query path, because raw-pattern grams do not exist in a
 folded stream (a silent false negative); the tokenizer's ``folded`` parameter
 exists for the content-indexing side.
 
-The stream is **raw codepoints, folded** — newline-normalized,
-Turkic-i-folded (U+0131 dotless i and U+0130 dotted I map to ASCII ``i``),
-casefolded, UTF-8 encoded. There is deliberately **no Unicode
-normalization** (NFC/NFD): the authoritative
-matcher is Python ``re`` over raw content, which is codepoint-exact and
-never unifies canonically-equivalent forms — while NFC is not
-substring-stable, so a normalized index stream can lack the grams of a span
-``re`` matches in raw content (a false negative). zoekt, codesearch, and
-pg_trgm all index un-normalized streams for the same reason.
+The stream is **raw codepoints, folded** — newline-normalized, then folded
+by :func:`folded_bytes`, UTF-8 encoded. There is deliberately **no Unicode
+normalization** (NFC/NFD): the matcher runs over raw content, is
+codepoint-exact and never unifies canonically-equivalent forms — while NFC
+is not substring-stable, so a normalized index stream can lack the grams of
+a span the matcher finds in raw content (a false negative). zoekt,
+codesearch, and pg_trgm all index un-normalized streams for the same reason.
 
-The fold exists to satisfy one invariant: **every codepoint pair that
-``re.IGNORECASE`` treats as equal folds to identical text** — the candidate
-fold is a superset of the verifier's case orbit, so case-insensitive matches
-are never pruned before the verify. ``str.casefold`` covers every such pair
-except the Turkic-i family: sre's simple-case orbit (plus its
-``_EXTRA_CASES`` table) unifies U+0131 (dotless i) and U+0130 (dotted I)
-with ASCII ``i``, and ``casefold`` does neither — hence the pre-fold. The
-invariant is pinned by an exhaustive orbit-scan test.
+The fold exists to satisfy one invariant: **every codepoint pair the matcher
+treats as equal when it ignores case folds to identical bytes**, so
+case-insensitive matches are never pruned before the verify. The fold is
+the matcher's own simple case orbits: a table the engine generates from the
+case tables of the regex-syntax the matcher is built on, each orbit folding
+to one image. It merges nothing the matcher keeps apart (no full
+casefolding: ``ß`` stays ``ß``), and it does not move with the interpreter.
+The table's digest enters the index's fingerprint
+(:func:`gram_fold_digest`), so an index built under another table is never
+read as this one.
 """
 
 from __future__ import annotations
@@ -97,20 +98,6 @@ def normalize_content(content: str) -> bytes:
     return content.encode("utf-8", "surrogatepass")
 
 
-def fold_content(content: str) -> str:
-    """Return the folded form of *content* used for the folded gram stream.
-
-    The one shared fold for indexer and planner: Turkic-i pre-fold, then
-    ``casefold``. The pre-fold covers sre's simple-case orbit, which unifies
-    U+0131 (dotless i) and U+0130 (dotted I) with ASCII ``i`` where
-    ``casefold`` does not (U+0130 must map before casefold explodes it to
-    ``i`` + U+0307).
-    """
-    if not content.isascii():
-        content = content.replace("\u0131", "i").replace("\u0130", "i")
-    return content.casefold()
-
-
 def pack_gram(b0: int, b1: int, b2: int) -> GramKey:
     """Pack three bytes into a 24-bit integer key."""
     return (b0 << 16) | (b1 << 8) | b2
@@ -144,8 +131,7 @@ def iter_code_grams(content: str, *, folded: bool = False) -> Iterator[GramKey]:
     :func:`unique_code_grams`. Punctuation, whitespace, and operator bytes are
     intentionally preserved.
     """
-    source = fold_content(content) if folded else content
-    yield from iter_byte_trigrams(normalize_content(source))
+    yield from iter_byte_trigrams(folded_bytes(content) if folded else normalize_content(content))
 
 
 def unique_code_grams(content: str, *, folded: bool = False) -> set[GramKey]:
@@ -167,10 +153,22 @@ def grams_for_fixed_string(pattern: str) -> set[GramKey]:
 def folded_bytes(content: str) -> bytes:
     """The folded, newline-normalized UTF-8 stream both engines consume.
 
-    The one composition of this module's fold and normalization — index
-    maintenance and the parity suite feed engines nothing else.
+    The one composition of this module's normalization and the gram fold —
+    index maintenance, the planner and the parity suite feed engines
+    nothing else. Served by the engine: every code point becomes its case
+    orbit's image, and a lone surrogate's bytes pass through unchanged.
     """
-    return normalize_content(fold_content(content))
+    return extension().gram_fold(normalize_content(content))
+
+
+def gram_fold_digest() -> str:
+    """The fold table's digest, 16 hexadecimal digits: it changes exactly when the table does."""
+    return extension().gram_fold_digest()
+
+
+def gram_fold_entries() -> list[tuple[int, int]]:
+    """The fold table as ``(source, image)`` code points, ascending by source; a code point absent folds to itself."""
+    return extension().gram_fold_entries()
 
 
 def distinct_gram_count(data: bytes, cap: int) -> int:
@@ -282,9 +280,9 @@ def build_code_gram_query(
       * A variant with no required grams collapses the whole query to
         ``GramAny`` — an OR with an unconstrained branch is unconstrained.
       * Each guaranteed-literal segment is folded as a whole before
-        encoding — newline-normalized, Turkic-i-folded, casefolded; the
-        same pipeline the indexer applies to content, and deliberately no
-        NFC (module docstring) — so planner and indexer agree on the byte
+        encoding — newline-normalized, then folded by :func:`folded_bytes`;
+        the same pipeline the indexer applies to content, and deliberately
+        no NFC (module docstring) — so planner and indexer agree on the byte
         stream.
 
     No false negatives. Weaker predicates are always acceptable; unsoundness
@@ -433,9 +431,9 @@ def _class_members(items: list) -> list[str] | None:
             # NEGATE, CATEGORY (\w, \d), nested set operations: give up.
             return None
     members: list[str] = []
-    seen: set[str] = set()
+    seen: set[bytes] = set()
     for char in raw:
-        key = fold_content(char)
+        key = folded_bytes(char)
         if key not in seen:
             seen.add(key)
             members.append(char)
@@ -471,11 +469,6 @@ def _emit_literal(codepoint: int) -> str | None:
     return char
 
 
-def _encode_run(run: str) -> bytes:
-    """Encode one literal segment exactly as the folded index stream is."""
-    return normalize_content(fold_content(run))
-
-
 def _fragment_query(fragments: list[_Fragment]) -> GramQuery:
     """Compile variants into the algebra: AND per variant, OR across variants.
 
@@ -489,7 +482,7 @@ def _fragment_query(fragments: list[_Fragment]) -> GramQuery:
         grams: set[GramKey] = set()
         for segment in fragment:
             if segment:
-                grams |= _grams_from_run(_encode_run(segment))
+                grams |= _grams_from_run(folded_bytes(segment))
         if not grams:
             return GramAny()
         key = frozenset(grams)
@@ -512,8 +505,9 @@ __all__ = [
     "GramQuery",
     "build_code_gram_query",
     "distinct_gram_count",
-    "fold_content",
     "folded_bytes",
+    "gram_fold_digest",
+    "gram_fold_entries",
     "grams_for_fixed_string",
     "iter_byte_trigrams",
     "iter_code_grams",

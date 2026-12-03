@@ -16,6 +16,9 @@ use pyo3::types::PyBytes;
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
 use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, judge_batch};
+use crate::gram_fold::{
+    GRAM_FOLD_LARGEST_ORBIT, gram_fold as fold, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
+};
 use crate::grams::GramExtractor;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::links::markdown_refs_batch;
@@ -26,7 +29,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 15;
+const PROTOCOL_VERSION: u32 = 16;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -36,6 +39,26 @@ static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 fn distinct_gram_count(data: &[u8], cap: usize) -> usize {
     let gate = GATE.get_or_init(|| Mutex::new(GramExtractor::new()));
     gate.lock().expect("gate poisoned").distinct_capped(data, cap)
+}
+
+/// The gram index's case fold over newline-normalized UTF-8 bytes: every
+/// code point to its case orbit's image, other bytes unchanged.
+#[pyfunction]
+fn gram_fold<'py>(py: Python<'py>, data: &[u8]) -> Bound<'py, PyBytes> {
+    let folded = py.detach(|| fold(data));
+    PyBytes::new(py, &folded)
+}
+
+/// The fold table's digest, which changes exactly when the table does.
+#[pyfunction]
+fn gram_fold_digest() -> &'static str {
+    fold_digest()
+}
+
+/// The fold table as `(source, image)` code point pairs, ascending by source.
+#[pyfunction]
+fn gram_fold_entries() -> Vec<(u32, u32)> {
+    fold_entries().to_vec()
 }
 
 /// Streaming posting-set builder: feed (doc_id, folded bytes) in strictly
@@ -642,7 +665,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
+    m.add("GRAM_FOLD_LARGEST_ORBIT", GRAM_FOLD_LARGEST_ORBIT)?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold_entries, m)?)?;
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
