@@ -45,7 +45,7 @@ from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage
 from vfs.authority import Authority, Principal
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, expiry_destroyer
 from vfs.paths import ROOT
-from vfs.results import Severity
+from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import seams
 from vfs.storage.grants import LEVEL_RANK, GrantLevel
 
@@ -470,7 +470,7 @@ async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tm
     fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db"), trash_days=0))
     passes = _counted_passes(fs._kernel_store)
     bob, carol, system = Authority.of(Principal("bob")), Authority.of(Principal("carol")), Authority.system()
-    denied = ("permission_denied", 0)
+    denied = (str(ErrorKind.permission_denied), 0)
 
     async def answers(*callers: Authority) -> list[tuple[str | None, int]]:
         found: list[tuple[str | None, int]] = []
@@ -481,21 +481,21 @@ async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tm
         return found
 
     assert await answers(carol) == [(None, 1)]
-    assert (await fs.set_posture("/empty", "none")).success
+    assert (await fs.set_posture("/empty", "none", authority=system)).success
     assert await answers(carol) == [denied]
-    assert (await fs.set_posture("/empty", "read_write")).success
+    assert (await fs.set_posture("/empty", "read_write", authority=system)).success
     assert await answers(carol) == [(None, 1)]
-    assert (await fs.write(path="/closed/f.txt", content="x", parents=True)).success
+    assert (await fs.write(path="/closed/f.txt", content="x", parents=True, authority=system)).success
     storage = fs._mounts[ROOT].storage
     await _hold_posture(cast("Any", storage)._host, "/closed", "none")
     assert await _labels_below(storage, "read_write") == 0
     assert await answers(carol) == [denied]
-    assert (await fs.set_posture("/closed", "read_write")).success
-    assert (await fs.set_posture("/", "none")).success
-    assert (await fs.grant("/", "bob", "read_write")).success
+    assert (await fs.set_posture("/closed", "read_write", authority=system)).success
+    assert (await fs.set_posture("/", "none", authority=system)).success
+    assert (await fs.grant("/", "bob", "read_write", authority=system)).success
     assert await answers(bob, carol, system) == [denied, denied, (None, 1)]
-    assert (await fs.write(path="/g.txt", content="x")).success
-    assert (await fs.delete("/g.txt")).success
+    assert (await fs.write(path="/g.txt", content="x", authority=system)).success
+    assert (await fs.delete("/g.txt", authority=system)).success
     assert await answers(bob, carol, system) == [denied, denied, (None, 1)]
     await fs.close()
 
@@ -541,7 +541,7 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     await fs.close()
     assert (destroyed.success, [error.severity for error in destroyed.errors]) == (True, [Severity.warning])
     assert destroyed.errors[0].message.startswith(
-        "the retention pass ran, and the kernel's expired records were not removed: "
+        "Unavailable: the retention pass ran, and the kernel's expired records were not removed: "
     )
     assert (len(records(caplog, "WARNING")), file_rows(path, PROBE_TABLE)) == (1, 3)
 

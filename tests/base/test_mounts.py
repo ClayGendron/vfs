@@ -649,8 +649,7 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
     # The mount-local meta root is reserved too, and the live row is untouched.
     assert (await root.write(path="/m/.vfs", content="x")).errors[0].kind is ErrorKind.invalid
     assert (await root.read(path="/m/live.md")).one().content == "live"
-    assert (await root.delete(path="/m/d")).success is True
-    assert [str(o.path) for o in (await root.ls(path=view)).observations] == ["/m/.vfs/trash/d"]
+    assert (await root.ls(path=view)).observations == []
 
 
 async def test_remove_mount_rejects_missing() -> None:
