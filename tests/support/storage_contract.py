@@ -1386,7 +1386,7 @@ class StorageContract:
         last = await storage.write(entries=[_file("/d/a.txt", "fifty-first")])
         assert [(o.status, o.version) for o in last.observations] == [("created", 1)]
 
-    @needs("write", "delete", "stat")
+    @needs("write", "delete", "stat", "mkdir")
     async def test_a_miss_carries_the_newest_deleted_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[_file("/a.txt", "one")])
         first = (await storage.delete(path=Path("/a.txt"))).observations[0].deleted_at
@@ -1398,6 +1398,14 @@ class StorageContract:
         hint = (missed.errors[0].data or {}).get("vfs.deleted_at")
         assert isinstance(hint, str)
         assert datetime.fromisoformat(hint).replace(tzinfo=None) == second.replace(tzinfo=None)
+        # A mkdir under a deleted directory is refused at that directory with its hint.
+        assert (await storage.mkdir(path=Path("/x"))).success is True
+        gone = (await storage.delete(path=Path("/x"))).observations[0].deleted_at
+        made = await storage.mkdir(path=Path("/x/y"))
+        assert [(e.kind, str(e.path)) for e in made.errors] == [(ErrorKind.not_found, "/x")]
+        mkdir_hint = (made.errors[0].data or {}).get("vfs.deleted_at")
+        assert gone is not None and isinstance(mkdir_hint, str)
+        assert datetime.fromisoformat(mkdir_hint).replace(tzinfo=None) == gone.replace(tzinfo=None)
 
     @needs("write", "delete", "restore")
     async def test_batch_refusals_onto_one_destination_stay_distinct(self, storage: ConformanceBackend) -> None:
