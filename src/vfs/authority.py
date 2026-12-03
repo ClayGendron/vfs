@@ -25,7 +25,7 @@ from vfs's own code, never from a caller.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
 from typing import Final, Literal
 
@@ -115,6 +115,11 @@ class Principal:
 # ---------------------------------------------------------------------------
 
 
+_DOOR: Final = object()
+_DOORS: Final = ("Authority.of", "Authority.on_behalf_of", "Authority.system", "Authority.anonymous")
+_REBUILD_DOORS: Final[tuple[str, ...]] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Authority:
     """The subjects, the actor, the narrowing, and how the proof was made.
@@ -129,8 +134,13 @@ class Authority:
     provenance: Provenance
     narrowing: Narrowing = Narrowing.NONE
     source_identity: str | None = None
+    _: KW_ONLY
+    door: InitVar[object] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, door: object) -> None:
+        if door is not _DOOR:
+            msg = f"an Authority is built through a door, never by its constructor: {', '.join(_DOORS)}"
+            raise TypeError(msg)
         if any(p.is_system for p in self.subjects):
             msg = "the system principal is never a subject"
             raise ValueError(msg)
@@ -159,6 +169,7 @@ class Authority:
             actor=principal,
             provenance="constructed",
             source_identity=source_identity,
+            door=_DOOR,
         )
 
     @classmethod
@@ -175,18 +186,19 @@ class Authority:
             actor=actor,
             provenance="constructed",
             source_identity=source_identity,
+            door=_DOOR,
         )
 
     @classmethod
     def system(cls) -> Authority:
         """The marked exception: the system actor, no subject, no proof needed."""
-        return cls(subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="system")
+        return cls(subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="system", door=_DOOR)
 
     @classmethod
     def anonymous(cls) -> Authority:
         """Nobody in particular, by name: holds only what a mount gives everyone."""
         nobody = Principal(ANONYMOUS_NAME, kind="anonymous")
-        return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed")
+        return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed", door=_DOOR)
 
     @property
     def is_system(self) -> bool:

@@ -1,13 +1,21 @@
-"""The authority value: the three construction doors, the invariants they
-enforce, the derived owner, the reserved names, and the caller a call runs as."""
+"""The authority value: the four construction doors, the invariants they
+enforce, the door token that closes the constructor, the derived owner, the
+reserved names, and the caller a call runs as."""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import logging
+import pickle
+import sys
+from types import FunctionType
 
 import pytest
 
 from vfs.authority import (
+    _DOOR,
+    _DOORS,
     ANONYMOUS_NAME,
     MAX_SUBJECTS,
     SYSTEM_NAME,
@@ -60,7 +68,7 @@ def test_the_reserved_names_are_reserved_both_ways(name: str, kind: str) -> None
 
 
 # ---------------------------------------------------------------------------
-# Authority — the three doors
+# Authority — the four doors
 # ---------------------------------------------------------------------------
 
 
@@ -131,9 +139,11 @@ def test_the_system_actor_acts_for_no_subject() -> None:
 def test_the_system_provenance_goes_with_the_system_actor_and_nothing_else() -> None:
     # Provenance is a claim; the one claim a shape can check is this one.
     with pytest.raises(ValueError, match="system provenance"):
-        Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="system")
+        Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="system", door=_DOOR)
     with pytest.raises(ValueError, match="system provenance"):
-        Authority(subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="constructed")
+        Authority(
+            subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="constructed", door=_DOOR
+        )
 
 
 def test_the_anonymous_principal_has_exactly_one_shape() -> None:
@@ -151,6 +161,88 @@ def test_the_set_is_bounded() -> None:
     assert len(Authority.on_behalf_of(crowd, actor=BOT).subjects) == MAX_SUBJECTS
     with pytest.raises(ValueError, match=f"at most {MAX_SUBJECTS}"):
         Authority.on_behalf_of(crowd | {Principal("one-more")}, actor=BOT)
+
+
+# ---------------------------------------------------------------------------
+# The door
+# ---------------------------------------------------------------------------
+
+
+def _names_every_door(refusal: pytest.ExceptionInfo[TypeError]) -> bool:
+    return all(door in str(refusal.value) for door in _DOORS)
+
+
+def test_a_bare_authority_raises_a_type_error_naming_every_door() -> None:
+    """A constructor that admits a call without the module's token, or a door missing from ``_DOORS``, fails here."""
+    bare_calls = (
+        lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge"),
+        lambda: Authority(frozenset({ALICE}), ALICE, "edge"),
+        lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", door=None),
+        lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", door=object()),
+    )
+    for bare in bare_calls:
+        with pytest.raises(TypeError) as refusal:
+            bare()
+        assert _names_every_door(refusal)
+    public_classmethods = {
+        name for name, value in vars(Authority).items() if isinstance(value, classmethod) and not name.startswith("_")
+    }
+    prefixed = {entry.removeprefix("Authority.") for entry in _DOORS if entry.startswith("Authority.")}
+    assert public_classmethods <= prefixed
+    assert all(isinstance(vars(Authority).get(name), (classmethod, FunctionType)) for name in prefixed)
+
+
+def test_the_door_is_checked_before_the_shape() -> None:
+    """Checking the six shape rules before the token turns a bare call with a bad shape into a ``ValueError``."""
+    with pytest.raises(TypeError) as refusal:
+        Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="system")
+    assert _names_every_door(refusal)
+
+
+def test_replace_is_refused_like_a_bare_construction() -> None:
+    """``dataclasses.replace`` calls the constructor without the token; a check it slips past fails here."""
+    for change in ({"source_identity": "x"}, {}):
+        with pytest.raises(TypeError) as refusal:
+            dataclasses.replace(Authority.of(ALICE), **change)
+        assert _names_every_door(refusal)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="copy.replace exists from Python 3.13")
+def test_copy_replace_is_refused_like_a_bare_construction() -> None:
+    with pytest.raises(TypeError) as refusal:
+        copy.replace(Authority.of(ALICE))  # ty: ignore[unresolved-attribute]
+    assert _names_every_door(refusal)
+
+
+def test_copy_and_pickle_round_trip_every_door() -> None:
+    """A restore that asks for the token, or a ``__reduce__`` that rebuilds through the constructor, breaks a trip."""
+    values = (
+        Authority.of(ALICE),
+        Authority.on_behalf_of({ALICE}, actor=ALICE),
+        Authority.system(),
+        Authority.anonymous(),
+        Authority.on_behalf_of({ALICE, BOB}, actor=BOT, source_identity="issuer|bot"),
+    )
+    trips = [
+        (value, restored)
+        for value in values
+        for restored in (
+            copy.copy(value),
+            copy.deepcopy(value),
+            *(pickle.loads(pickle.dumps(value, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)),
+        )
+    ]
+    assert len(trips) == len(values) * (pickle.HIGHEST_PROTOCOL + 3)
+    for value, restored in trips:
+        assert restored == value and hash(restored) == hash(value) and type(restored) is Authority
+
+
+def test_the_door_is_not_a_field() -> None:
+    """Making the token a field puts it in equality, the hash, ``repr`` and every pickle."""
+    names = ("subjects", "actor", "provenance", "narrowing", "source_identity")
+    assert tuple(f.name for f in dataclasses.fields(Authority)) == names
+    assert tuple(Authority.__slots__) == names
+    assert "door" not in repr(Authority.system())
 
 
 # ---------------------------------------------------------------------------
