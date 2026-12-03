@@ -671,9 +671,9 @@ class TestAddressRaceClassification:
 
 class TestPurgeWindows:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_a_revive_mid_retention_sweep_survives(self, env_var: str) -> None:
-        # The retention arm's lost-update window: the revive lands between the
-        # collect and the entry delete; the tombstone proof misses and the redrive spares it.
+    async def test_a_write_mid_retention_sweep_survives_and_the_deleted_row_goes(self, env_var: str) -> None:
+        # A write between the collect and the entry delete makes a new file; the deleted
+        # row it never touched is still purged, and the new file is spared.
         async with server_storage(env_var, trash_days=0) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success
@@ -686,7 +686,7 @@ class TestPurgeWindows:
                 victim = await storage.sweep(path=Path("/.vfs/trash"))
             assert rival_results and rival_results[0].success is True
             assert victim.success is True, victim.errors
-            assert victim.observations == []
+            assert [(str(o.path), o.status) for o in victim.observations] == [("/d/f.txt", "deleted")]
             assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "revived"
             await _audit(storage)
 
