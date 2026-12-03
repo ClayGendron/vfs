@@ -5,6 +5,11 @@
     "types": []
   },
   {
+    "term": "Deleted row",
+    "summary": "A file or directory that was deleted and is kept, so it can be restored, while its name is free at once.",
+    "types": []
+  },
+  {
     "term": "Entry",
     "summary": "One file or directory in the file tree.",
     "types": ["Entry"]
@@ -53,6 +58,11 @@
     "term": "Storage",
     "summary": "An object that keeps entries and answers the calls on them, attached to the file tree as a mount.",
     "types": ["StorageBackend"]
+  },
+  {
+    "term": "Trash",
+    "summary": "The view at /.vfs/trash that lists the newest deleted row at each path, where each can be read and restored.",
+    "types": []
   },
   {
     "term": "Turn",

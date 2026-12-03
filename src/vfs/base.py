@@ -960,43 +960,41 @@ class AsyncVirtualFileSystem:
         ``data``. The single form builds the same :term:`entry` that a batch of one would hold. The
         text of a bytes body is rendered later, by ``rebuild``.
 
-        ``entries`` is any iterable of :class:`Entry`, and it is read once. Each entry goes to the
-        :term:`mount` that holds its path. Within a mount a parent is written before its child, so a
-        directory in the batch serves the entries beneath it whatever order the caller gave. When two
-        entries name one path, the later one wins. Under ``if_absent`` the second meets the first, and
-        the call is refused with ``exists``.
+        ``entries`` is any iterable of :class:`Entry`, and it is read once. Each entry goes to the :term:`mount`
+        that holds its path. Within a mount a parent is written before its child, so a directory in the batch serves
+        the entries beneath it whatever order the caller gave. When two entries name one path, the later one wins.
+        Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
 
         A write of the body a file already holds changes nothing. Its row comes back with the status
         ``unchanged``, and the file keeps its version.
 
-        ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read
-        of the file returned it. If the row at the path is another file, or the same file at another
-        version, the write is refused with ``conflict``, nothing is written, and the error carries the
-        ``version`` and the ``vid`` of what is there now. A directory standing where the file was is
-        ``conflict`` too. Use it to read a file, change it and write it back without erasing a change
-        made in between, or a file that came to stand at the path. Read the file again before sending
-        those values back. A file that is missing or deleted is refused with ``not_found``, and is not
-        made. ``if_vids`` is the same for a batch: it maps a path to the vid required there. Each key must
-        be the path of a file in ``entries``, no two keys may name one file, and a file with no key is
-        replaced as a plain write replaces it. One stale file refuses every entry that goes to the same
-        mount. ``ABSENT`` in place of a vid requires that the path holds no live row: that entry only
-        creates, as ``if_absent`` does for every entry. A mount whose storage issues no vid refuses a
-        call that requires one there with ``unsupported``.
+        ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read of the file
+        returned it. If the row at the path is another file, or the same file at another version, the write is
+        refused with ``conflict``, nothing is written, and the error carries the ``version`` and the ``vid`` of what
+        is there now. A directory standing where the file was is ``conflict`` too. Use it to read a file, change it
+        and write it back without erasing a change made in between, or a file that came to stand at the path. Read
+        the file again before sending those values back. A file that is missing or deleted is refused with
+        ``not_found``, and is not made. ``if_vids`` is the same for a batch: it maps a path to the vid required
+        there. Each key must be the path of a file in ``entries``, no two keys may name one file, and a file with no
+        key is replaced as a plain write replaces it. One stale file refuses every entry that goes to the same
+        mount. ``ABSENT`` in place of a vid requires that the path holds no live row: that entry only creates, as
+        ``if_absent`` does for every entry. A mount whose storage issues no vid refuses a call that requires one
+        there with ``unsupported``.
 
-        If ``if_absent`` is true, the write only creates. A path that already holds a file or a
-        directory is refused with ``exists``. The error carries the ``version`` and ``vid`` of what is there and,
-        for a file, the ``content_hash`` of its body, so a caller that never heard the answer to its own
-        create can tell that it landed. An entry that meets another entry of the same call is refused
-        with no ``data``. A deleted file counts as absent, and the write makes a new file beside it.
-        ``if_absent`` cannot be given with ``if_vid`` or ``if_vids``, because an absent file has no vid.
+        If ``if_absent`` is true, the write only creates. A path that already holds a file or a directory is refused
+        with ``exists``. The error carries the ``version`` and ``vid`` of what is there and, for a file, the
+        ``content_hash`` of its body, so a caller that never heard the answer to its own create can tell that it
+        landed. An entry that meets another entry of the same call is refused with no ``data``. A deleted file
+        counts as absent, and the write makes a new file beside it. ``if_absent`` cannot be given with ``if_vid`` or
+        ``if_vids``, because an absent file has no vid.
 
-        If ``append`` is true, the body is added to the end of the file and nothing already in it is
-        changed. It takes ``path`` with ``content`` or ``data``, and never ``entries``. The file is read
-        and written inside the storage in one step, so callers that append to one file at the same time
-        each keep what they added. A path that holds no file is created with the body as its whole
-        contents. A text file stays text while what is added is text, and becomes a bytes file when it
-        is not. An append sent twice adds its body twice. Give ``if_vid`` with it to add at most
-        once: the second call then finds a later vid and is refused with ``conflict``.
+        If ``append`` is true, the body is added to the end of the file and nothing already in it is changed. It
+        takes ``path`` with ``content`` or ``data``, and never ``entries``. The file is read and written inside the
+        storage in one step, so callers that append to one file at the same time each keep what they added. A path
+        that holds no file is created with the body as its whole contents. A text file stays text while what is
+        added is text, and becomes a bytes file when it is not. An append sent twice adds its body twice. Give
+        ``if_vid`` with it to add at most once: the second call then finds a later vid and is refused with
+        ``conflict``.
 
         If ``parents`` is false, every parent directory must already exist. If ``parents`` is true, the
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
@@ -1117,28 +1115,27 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Delete the :term:`entry` at ``path``, or each row in ``observations``. A delete can be undone.
 
-        A deleted row stays where it is and gives up its name. It reads as absent everywhere, a refusal
-        at its path carries the ``vfs.trashed`` hint, and the ``/.vfs/trash`` view lists it at its trash
-        path. :meth:`restore` brings it back, and a ``write`` at its path makes a new file. If
-        ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
+        A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
+        name. It reads as absent everywhere, a refusal at its path carries the ``vfs.trashed`` hint, and the
+        ``/.vfs/trash`` view lists the newest deleted row at each path, at its trash path. :meth:`restore` brings it
+        back; make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a
+        pipeline that replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is
+        swept. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
         when the directory is restored. Only :meth:`sweep` destroys, and it is a developer's verb.
 
-        The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that
-        is a mount point, or that holds one, is refused with ``busy``, and the :term:`mount` must be
-        removed first. If ``cascade`` is false, a directory that is not empty is refused with
-        ``not_empty``.
+        The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that is a mount
+        point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
+        ``cascade`` is false, a directory that is not empty is refused with ``not_empty``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the :class:`~vfs.vid.Vid` of
-        what the caller was shown. A row whose vid is not the one required is refused with
-        ``conflict``, and nothing is deleted on the mount that holds it; the error carries the
-        ``version`` and the ``vid`` of what is there now. A directory's vid changes when a child is
-        made in it, removed from it or renamed in it, and not when something deeper changes. A
-        caller that emptied a directory itself moved its vid by doing so, and deletes it without one.
-        ``ABSENT`` in place of a vid refuses a row that is there with ``conflict``. Each key of
-        ``if_vids`` must be the path of a row in ``observations``, and no two keys may name one path.
-        A mount whose storage issues no vid refuses a call that requires one there with
-        ``unsupported``. The vids of the rows passed as ``observations`` are not read: only
-        ``if_vid`` and ``if_vids`` require anything.
+        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the :class:`~vfs.vid.Vid` of what the caller
+        was shown. A row whose vid is not the one required is refused with ``conflict``, and nothing is deleted on
+        the mount that holds it; the error carries the ``version`` and the ``vid`` of what is there now. A
+        directory's vid changes when a child is made in it, removed from it or renamed in it, and not when something
+        deeper changes. A caller that emptied a directory itself moved its vid by doing so, and deletes it without
+        one. ``ABSENT`` in place of a vid refuses a row that is there with ``conflict``. Each key of ``if_vids``
+        must be the path of a row in ``observations``, and no two keys may name one path. A mount whose storage
+        issues no vid refuses a call that requires one there with ``unsupported``. The vids of the rows passed as
+        ``observations`` are not read: only ``if_vid`` and ``if_vids`` require anything.
         """
         refusal = self._gate_params(
             "delete",
@@ -1167,21 +1164,22 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Bring back the newest deleted :term:`entry` at a path, at that path.
 
-        ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash
-        view reports, gated as the path beneath it. Only a row that a delete named can be restored, and
-        everything deleted with it comes back too; an older deleted row there comes back next.
+        ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
+        gated as the path beneath it. Only a row that a delete named can be restored, and everything deleted with it
+        comes back too; an older deleted row there comes back next. Where another caller's deleted row is the newest
+        at a path, a caller still restores its own by the row's own path: the trash path names the newer row, and a
+        restore of it is refused. A row handed back from the trash view names the newest deleted row at its trash
+        path when the call runs, and ``if_vids`` holds the restore to the row that was listed.
 
-        A row inside a deleted directory is refused with ``not_found``, naming the directory to
-        restore. A path that holds a live row is refused with ``exists``: move or delete it, and
-        restore again. A storage that keeps no trash refuses with ``unsupported``, and a path that is a
-        mount point, or holds one, with ``busy``.
+        A row inside a deleted directory is refused with ``not_found``, naming the directory to restore. A path that
+        holds a live row is refused with ``exists``: move or delete it, and restore again. A storage that keeps no
+        trash refuses with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid the trash view reports
-        for the deleted row, and guards the row the path reaches: another is ``conflict``, and nothing
-        is restored on its mount. The vid a ``delete`` reports is from before the delete. Each key of
-        ``if_vids`` is a row's path in the spelling the row was named by, and no two keys may name one
-        path. A storage that issues no vid refuses a required one with ``unsupported``. The vids of the
-        rows passed as ``observations`` are not read.
+        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid the trash view reports for the
+        deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
+        mount. The vid a ``delete`` reports is from before the delete. Each key of ``if_vids`` is a row's path in
+        the spelling the row was named by, and no two keys may name one path. A storage that issues no vid refuses a
+        required one with ``unsupported``. The vids of the rows passed as ``observations`` are not read.
         """
         refusal = self._gate_params(
             "restore", path=path, observations=observations, if_vid=if_vid, if_vids=if_vids, authority=authority
@@ -1243,12 +1241,13 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Make a directory at ``path``.
 
-        If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is
-        true, the missing ones are made. If ``exist_ok`` is true, a directory that is already there is
-        accepted.
+        If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is true, the
+        missing ones are made. If ``exist_ok`` is true, a directory that is already there is accepted.
 
-        The call returns a :class:`Result`. A path that already holds something is refused with
-        ``exists``. ``exist_ok`` forgives only a directory, so a file there is still refused.
+        The call returns a :class:`Result`. A path that already holds something is refused with ``exists``.
+        ``exist_ok`` forgives only a directory, so a file there is still refused. A path that holds only deleted
+        rows holds nothing, and the directory is made there. Beneath such a path the call is ``not_found`` there,
+        with the ``vfs.trashed`` hint, unless ``parents`` makes the missing directory.
         """
         refusal = self._gate_params("mkdir", path=path, parents=parents, exist_ok=exist_ok, authority=authority)
         if refusal is not None:
@@ -1338,22 +1337,21 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Move one :term:`entry`, or each pair in ``moves``, to a new path.
 
-        Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs,
-        each a :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything
-        beneath it.
+        Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
+        :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything beneath it.
 
-        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the
-        pair is refused with ``cross_mount``. A move is never turned into a copy and a delete. A path
-        that is a mount point, or that holds one, is refused with ``busy``. Every pair is checked
-        before any storage is called, so one bad pair refuses the whole call. After that each mount
-        moves its own pairs, so one mount can succeed where another fails.
+        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the pair is
+        refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
+        or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
+        pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
+        another fails.
 
-        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that
-        needs one to its vid. A source whose vid is not the one required is refused with ``conflict``,
-        and the mount moves none of its pairs. The destination takes no vid: a move never replaces
-        what is there. Each key of ``if_vids`` must be the path of a source in ``moves``, and no two
-        keys may name one path. A mount whose storage issues no vid refuses a call that requires one
-        there with ``unsupported``.
+        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
+        its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
+        of its pairs. The destination takes no vid: a move never replaces what is there, and a destination that
+        holds only deleted rows holds nothing. The deleted rows beneath a moved directory stay at their own paths.
+        Each key of ``if_vids`` must be the path of a source in ``moves``, and no two keys may name one path. A
+        mount whose storage issues no vid refuses a call that requires one there with ``unsupported``.
         """
         refusal = self._gate_params(
             "move", src=src, dest=dest, moves=moves, if_vid=if_vid, if_vids=if_vids, authority=authority
