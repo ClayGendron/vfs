@@ -171,8 +171,8 @@ class Session:
     ) -> Result:
         return self._result("restore", self._session.restore, path, observations)
 
-    def sweep(self, path: str = "/.vfs/trash") -> Result:
-        return self._result("sweep", self._session.sweep, path)
+    def destroy(self, path: str = "/.vfs/trash") -> Result:
+        return self._result("destroy", self._session.destroy, path)
 
     def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
         return self._result("mkdir", self._session.mkdir, path, parents=parents, exist_ok=exist_ok)

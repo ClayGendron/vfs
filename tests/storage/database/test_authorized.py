@@ -89,7 +89,7 @@ def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaita
         "restore": ("restore:post-resolve", lambda: storage.restore(path=Path("/g/old.txt"), authority=BOB)),
         "move": ("transfer:post-collect", lambda: storage.move(operations=moved, authority=BOB)),
         "copy": ("transfer:post-collect", lambda: storage.copy(operations=copied, authority=BOB)),
-        "sweep": ("purge:post-collect", lambda: storage.sweep(path=Path("/g/d"), authority=BOB)),
+        "destroy": ("purge:post-collect", lambda: storage.destroy(path=Path("/.vfs/trash/g/d"), authority=BOB)),
     }
 
 
@@ -106,8 +106,14 @@ async def _effect(storage: DatabaseStorage, verb: str) -> bool:
         return row is not None and row["deleted_at"] is not None
     if verb == "copy":
         return await paths_under(storage, "/g/c") == {"/g/c", "/g/c/f.txt", "/g/c/sub", "/g/c/sub/g.txt"}
-    moved = verb == "sweep" or await row_at(storage, "/g/e/f.txt") is not None
+    moved = verb == "destroy" or await row_at(storage, "/g/e/f.txt") is not None
     return await paths_under(storage, "/g/d") == set() and moved
+
+
+async def _open_set(storage: DatabaseStorage, path: str) -> None:
+    """Open *path* to everyone and delete it as the system actor: a deleted set a named caller may destroy."""
+    assert (await storage.set_posture(path=Path(path), posture="read_write", authority=SYSTEM)).success is True
+    assert (await storage.delete(path=Path(path), authority=SYSTEM)).success is True
 
 
 async def _authored(storage: DatabaseStorage) -> set[tuple[str, str]]:
@@ -177,6 +183,8 @@ class TestRightsFence:
         """
         storage = InMemoryStorage()
         await grant_world(storage)
+        if verb == "destroy":
+            await _open_set(storage, "/g/d")
         sessions = attempts(monkeypatch, storage)
         seam_name, call = _verbs(storage)[verb]
         with installed(seam_name, clearing(seam_name, lambda: stamp(sessions[-1], storage._host.tables, "bob"))):
@@ -372,9 +380,13 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
             lambda: s.copy(operations=[ResolvedPair(src=Path("/drop/e"), dest=Path("/drop/c"))], authority=EVE),
         ),
-        "sweep-with-a-deleted-descendant": (
-            [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
-            lambda: s.sweep(path=Path("/drop/e"), authority=EVE),
+        "destroy-with-a-deleted-descendant": (
+            [
+                lambda: s.set_posture(path=Path("/drop/e"), posture="read_write", authority=SYSTEM),
+                lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE),
+                lambda: s.delete(path=Path("/drop/e"), authority=EVE),
+            ],
+            lambda: s.destroy(path=Path("/.vfs/trash/drop/e"), authority=EVE),
         ),
     }
     return cases[case]
@@ -396,7 +408,7 @@ _AGREEMENT_CASES = [
     "restore",
     "move-with-a-deleted-descendant",
     "copy-with-a-deleted-descendant",
-    "sweep-with-a-deleted-descendant",
+    "destroy-with-a-deleted-descendant",
 ]
 
 

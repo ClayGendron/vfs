@@ -549,7 +549,7 @@ GATED_CALLS = {
     "edit": lambda s, who: _edit(s, "/d/f.md", who),
     "delete": lambda s, who: s.delete(path=Path("/d/f.md"), authority=who),
     "restore": lambda s, who: s.restore(path=Path("/d/f.md"), authority=who),
-    "sweep": lambda s, who: s.sweep(path=Path("/d"), authority=who),
+    "destroy": lambda s, who: s.destroy(path=Path("/.vfs/trash/d"), authority=who),
     "mkdir": lambda s, who: s.mkdir(path=Path("/d/sub"), authority=who),
     "move": lambda s, who: s.move(operations=[ResolvedPair(Path("/d/f.md"), Path("/d/g.md"))], authority=who),
     "copy": lambda s, who: s.copy(operations=[ResolvedPair(Path("/d/f.md"), Path("/d/g.md"))], authority=who),

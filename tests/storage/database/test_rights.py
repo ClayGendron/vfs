@@ -364,7 +364,7 @@ async def test_every_row_carries_the_oracles_everyone_level_after_every_mutation
 async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the_oracle(layout: Layout) -> None:
     # A directory is deleted as the system actor. For every subject set the
     # trash view must name exactly the rows the oracle admits at their own
-    # paths (plus the directories on the road to one), and restore and sweep
+    # paths (plus the directories on the road to one), and restore and destroy
     # must be allowed exactly when the oracle writes every row of the subtree.
     rng = random.Random(63)
     for _ in range(WORLDS // 3):
@@ -389,8 +389,8 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                     # A deleted root the caller sees, or walks through to a row it sees, is denied; else absent.
                     kind = ErrorKind.permission_denied if root in shown else ErrorKind.not_found
                     assert _kind(restored) == kind, (world.grants, subjects, root)
-                    swept = await storage.sweep(path=Path(root), authority=authority)
-                    assert _kind(swept) == kind, (world.grants, subjects, root, shown, swept.errors)
+                    destroyed = await storage.destroy(path=Path(f"/.vfs/trash{root}"), authority=authority)
+                    assert _kind(destroyed) == kind, (world.grants, subjects, root, shown, destroyed.errors)
                     assert (await storage.stat(path=Path(f"/.vfs/trash{root}"), authority=SYSTEM)).success is True
                     assert (await storage.restore(path=Path(root), authority=SYSTEM)).success is True
                 await _assert_labels(storage, world)

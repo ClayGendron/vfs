@@ -10,6 +10,11 @@
     "types": []
   },
   {
+    "term": "Destroy",
+    "summary": "To remove a deleted file or directory for good, which no call undoes.",
+    "types": []
+  },
+  {
     "term": "Entry",
     "summary": "One file or directory in the file tree.",
     "types": ["Entry"]

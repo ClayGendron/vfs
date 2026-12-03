@@ -299,7 +299,10 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
     repair pass's guard; edge rows of any type naming an endpoint with
     no entry row are recorded as dangling (their guard is that absence,
     permanent — an entry id never returns). A tombstoned endpoint is an
-    entry like any other here: its edges wait with it for the restore.
+    entry like any other here: its edges wait with it for the restore. A
+    row's mirror edge is held to its ``parent_id`` only while that id names
+    a row: a deleted row whose parent was destroyed keeps it as a record,
+    reports no drift, and is pointed again by its restore.
     """
     entry, edges = tables.entry, tables.edges
     parents: dict[str, str | None] = {}
@@ -318,7 +321,7 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
     for entry_id, parent_id in parents.items():
         rows = held.get(entry_id, [])
         wrong = [row_id for row_id, source_id in rows if parent_id is None or source_id != parent_id]
-        missing = parent_id is not None and not any(source_id == parent_id for _, source_id in rows)
+        missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
         if wrong or missing:
             state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
     return Result(ops=("rebuild",))

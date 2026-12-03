@@ -18,8 +18,9 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
-from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer
+from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
 from tests.support.vids import TEST_MINT
+from vfs.authority import Authority
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
@@ -40,7 +41,7 @@ from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import claim
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, restore_rows, sweep_rows
+from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.writes import (
     _CLOBBER_COLUMNS,
     _bump_by_values,
@@ -403,6 +404,7 @@ class TestWriteVsTopologyCoherence:
     async def test_purge_deletes_entries_first_so_a_rival_body_cannot_leak(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
+        assert (await storage.delete(path=Path("/d"))).success is True
         host = storage._host
         tables = host.tables
         entry = tables.entry
@@ -419,14 +421,14 @@ class TestWriteVsTopologyCoherence:
                 )
 
             with installed("purge:pre-entry-delete", rival):
-                result = await sweep_rows(
+                result = await destroy_rows(
                     session,
                     tables,
                     host.profile,
                     host.membership_budget,
-                    path=Path("/d"),
+                    path=Path("/.vfs/trash/d"),
                     trash_days=90,
-                    authority=None,
+                    authority=Authority.system(),
                     mint=host.mint,
                 )
             assert result.success is True
@@ -437,9 +439,9 @@ class TestWriteVsTopologyCoherence:
         assert leftovers == []
         await storage.close()
 
-    async def test_sweep_reclaims_only_aged_orphan_bodies(self, tmp_path) -> None:
+    async def test_a_retention_pass_reclaims_only_aged_orphan_bodies(self, tmp_path) -> None:
         # Both body tables drain the same way: an aged orphan text row and
-        # an aged orphan blob row go, the young ones stay for a later sweep.
+        # an aged orphan blob row go, the young ones stay for a later pass.
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.first_touch()).success is True
         host = storage._host
@@ -453,7 +455,7 @@ class TestWriteVsTopologyCoherence:
             await conn.execute(insert(tables.blobs).values(entry_id=old_blob, created_at=aged, data=b"\x00old"))
             await conn.execute(insert(tables.blobs).values(entry_id=young_blob, created_at=fresh, data=b"\x00new"))
             await session.commit()
-        result = await storage.sweep(path=Path("/.vfs/trash"))
+        result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True  # reclaims are warnings, not failures
         warnings = [e for e in result.errors if e.severity == Severity.warning]
         assert [w.data["entry_id"] for w in warnings if w.data] == [old_id, old_blob]
@@ -615,6 +617,7 @@ class TestWriteVsTopologyCoherence:
             entries=[Entry(path=Path("/d/a.txt"), content="a"), Entry(path=Path("/d/b.txt"), content="b")],
             parents=True,
         )
+        assert (await storage.delete(path=Path("/d"))).success is True
         host = storage._host
         entry = host.tables.entry
         async with host.session_factory() as session:
@@ -625,14 +628,14 @@ class TestWriteVsTopologyCoherence:
                 await session.execute(delete(entry).where(entry.c.path == "/d/a.txt"))
 
             with installed("purge:pre-entry-delete", rival), pytest.raises(StaleSnapshot):
-                await sweep_rows(
+                await destroy_rows(
                     session,
                     host.tables,
                     host.profile,
                     host.membership_budget,
-                    path=Path("/d"),
+                    path=Path("/.vfs/trash/d"),
                     trash_days=90,
-                    authority=None,
+                    authority=Authority.system(),
                     mint=host.mint,
                 )
             await session.rollback()
@@ -808,7 +811,7 @@ class TestWriteVsTopologyCoherence:
         with installed("restore:post-resolve", recorder("restore:post-resolve")):
             assert (await storage.restore(path=Path("/d"))).success is True
         with installed("purge:pre-entry-delete", recorder("purge:pre-entry-delete")):
-            assert (await storage.sweep(path=Path("/n.txt"))).success is True
+            assert (await purge(storage, "/n.txt")).success is True
         assert fired == [
             "delete:post-collect",
             "transfer:post-collect",

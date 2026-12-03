@@ -105,7 +105,7 @@ async def ls_rows(
     at every depth (:func:`~vfs.storage.backends.database.keyset.page_refused`).
     A page of that head is not bounded by its limit: it reads every
     tombstone of the mount, roots and their descendants alike, and sorts
-    the roots among them by path, a set ``sweep`` bounds.
+    the roots among them by path, a set ``destroy`` bounds.
     """
     if after is not None or limit is not None:
         return await _ls_page(

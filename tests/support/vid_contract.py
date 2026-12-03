@@ -80,7 +80,7 @@ CALLS: dict[str, Callable[[VidBackend], Awaitable[Result]]] = {
     "copy": lambda s: s.copy(operations=[ResolvedPair(Path("/d"), Path("/copied"))]),
     "delete": lambda s: s.delete(path=Path("/d/b.txt")),
     "restore": lambda s: _deleted_then(s, "/gone.txt", lambda path: s.restore(path=path)),
-    "sweep": lambda s: s.sweep(path=Path("/d/sub")),
+    "destroy": lambda s: _deleted_then(s, "/d/sub", lambda path: s.destroy(path=Path(TRASH_ROOT + str(path)))),
     "ls-trash": lambda s: _deleted_then(s, "/gone.txt", lambda path: s.ls(path=Path(TRASH_ROOT))),
     "ls-page": lambda s: s.ls(path=Path("/d"), limit=1),
     "tree-page": lambda s: s.tree(path=Path("/d"), limit=1),
@@ -253,7 +253,6 @@ class VidContract:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
         seen = await _vid(storage, "/a.txt")
         assert (await storage.delete(path=Path("/a.txt"))).success is True
-        assert (await storage.sweep(path=Path("/a.txt"))).success is True
         assert (await storage.mkdir(path=Path("/a.txt"))).success is True
         required = await storage.write(
             entries=[Entry(path=Path("/a.txt"), content="y")], if_vids={Path("/a.txt"): seen}
@@ -365,7 +364,6 @@ class VidContract:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
         seen = await _vid(storage, "/a.txt")
         assert (await storage.delete(path=Path("/a.txt"))).success is True
-        assert (await storage.sweep(path=Path("/a.txt"))).success is True
         assert (await storage.mkdir(path=Path("/a.txt"))).success is True
         required = await storage.edit(
             path=Path("/a.txt"), edits=[EditOperation("x", "y")], if_vids={Path("/a.txt"): seen}

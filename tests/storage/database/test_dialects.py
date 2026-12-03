@@ -21,7 +21,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from tests.support.database_helpers import _SqliteError, _url, begin_as_writer
+from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, purge
 from tests.support.statements import is_statistics_statement
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
@@ -555,9 +555,10 @@ class TestMembershipChunking:
         assert deleted.success is True, deleted.errors
         assert len(deleted.observations) == 40
         assert (await storage.ls(path=Path("/src"))).observations == []
-        purged = await storage.sweep(path=Path("/dst"))
+        purged = await purge(storage, "/dst")
         assert purged.success is True, purged.errors
         assert (await storage.stat(path=Path("/dst"))).success is False
+        assert (await storage.stat(path=Path("/.vfs/trash/dst"))).success is False
         await storage.close()
 
     @pytest.mark.parametrize("batch", BATCH_SIZES)

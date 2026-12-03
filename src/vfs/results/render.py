@@ -712,8 +712,8 @@ def _verb_for(operation: str | None) -> str:
             return "Deleted"
         case "restore":
             return "Restored"
-        case "sweep":
-            return "Swept"
+        case "destroy":
+            return "Destroyed"
         case "move":
             return "Moved"
         case "copy":

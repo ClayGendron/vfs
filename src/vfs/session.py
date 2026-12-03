@@ -207,10 +207,10 @@ class AsyncSession:
             return refusal
         return await self._fs.restore(path, observations, authority=self._authority)
 
-    async def sweep(self, path: str = "/.vfs/trash") -> Result:
-        if (refusal := self._refuse_closed("sweep")) is not None:
+    async def destroy(self, path: str = "/.vfs/trash") -> Result:
+        if (refusal := self._refuse_closed("destroy")) is not None:
             return refusal
-        return await self._fs.sweep(path, authority=self._authority)
+        return await self._fs.destroy(path, authority=self._authority)
 
     async def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
         if (refusal := self._refuse_closed("mkdir")) is not None:

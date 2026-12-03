@@ -34,7 +34,15 @@ A deleted row gives up its name at once. It reads as absent everywhere, and a ne
 
 A deleted row stays at the path it was deleted at, also when a directory above it is moved. The [trash](#trash) lists it, and `restore` brings it back to that path. A read at the path that finds nothing live, where the caller may see the deleted row, is refused with `not_found` and carries the hint `vfs.trashed`, with the time of the delete as `vfs.deleted_at`.
 
-Only `sweep` removes a deleted row for good. It is a developer's verb, and no call undoes it.
+Only `destroy` removes a deleted row for good, which is to [destroy](#destroy) it. It is a developer's verb, and no call undoes it.
+
+## Destroy
+
+To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes it. It is the one word VFS uses for the permanent act, in the verb `destroy` and in the kernel's own records.
+
+`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/.vfs/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/.vfs/trash`, it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at the root's trash it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path is refused with `invalid`. Each row destroyed is reported at its trash path with the status `destroyed`.
+
+Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
 
 ## Entry
 
@@ -175,7 +183,7 @@ The trash shows the newest deleted row at each path. Each row reports its trash 
 
 `restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
 
-Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `sweep` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`.
+Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
 
 ## Turn
 

@@ -801,7 +801,7 @@ class TestUnlandedVerbStubs:
             "rmedge",
             "delete",
             "restore",
-            "sweep",
+            "destroy",
             "move",
             "copy",
             "grant",

@@ -1,4 +1,4 @@
-"""The sweep: expired records leave only when ``sweep`` is called, in bounded chunks, dependents before parents.
+"""The destroy pass: expired records leave only when ``destroy`` is called, in bounded chunks, dependents first.
 
 Each test runs on a SQLite file and on a store in memory unless it names
 a place, and a test marked for both engines runs on a SQLite file and on
@@ -14,11 +14,12 @@ import itertools
 import logging
 import sqlite3
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, select
 
+from tests.support.grants_contract import _hold_posture
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     IN_A_FILE,
@@ -43,8 +44,10 @@ from tests.support.kernel_store import (
 from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage
 from vfs.authority import Authority, Principal
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, expiry_destroyer
+from vfs.paths import ROOT
 from vfs.results import Severity
 from vfs.storage.backends.database import seams
+from vfs.storage.grants import LEVEL_RANK, GrantLevel
 
 if TYPE_CHECKING:
     import pathlib
@@ -108,8 +111,8 @@ def _deletes(sent: list[Any]) -> list[Any]:
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_a_record_past_its_expiry_is_still_there_until_a_sweep(stores: Callable[..., KernelStore]) -> None:
-    """Guards a store that removes an expired record by itself, before anyone asked for a sweep."""
+async def test_a_record_past_its_expiry_is_still_there_until_a_destroy_pass(stores: Callable[..., KernelStore]) -> None:
+    """Guards a store that removes an expired record by itself, before anyone asked for a destroy pass."""
     clock = SteppedClock(EXPIRED - timedelta(days=1))
     store = stores(clock=clock)
     table = await _expiring(store, expired=3)
@@ -147,8 +150,8 @@ async def test_a_pass_goes_on_until_nothing_expired_is_left(stores: Callable[...
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_nothing_is_swept_until_sweep_is_called(stores: Callable[..., KernelStore]) -> None:
-    """Guards a store that sweeps after a count of its writes, a count of flushes, or at close."""
+async def test_nothing_is_removed_until_destroy_is_called(stores: Callable[..., KernelStore]) -> None:
+    """Guards a store that removes records after a count of its writes, a count of flushes, or at close."""
     store = _later_store(stores)
     table = await _expiring(store, expired=3)
     spy = Spy(_probe_destroyer(table))
@@ -173,12 +176,12 @@ async def test_a_cancelled_pass_has_removed_whole_chunks(stores: Callable[..., K
     store.register_destroyer("probe", _probe_destroyer(table))
     gate = Gate(skip=1)
     with seams.installed("kernel-store:before-commit", gate):
-        sweeping = asyncio.ensure_future(store.destroy_expired())
+        destroying = asyncio.ensure_future(store.destroy_expired())
         await gate.reached.wait()
-        sweeping.cancel()
+        destroying.cancel()
         gate.open()
         with pytest.raises(asyncio.CancelledError):
-            await sweeping
+            await destroying
     assert await count_rows(store, table) == 7_000
 
 
@@ -205,12 +208,12 @@ async def test_a_flush_runs_between_two_chunks(stores: Callable[..., KernelStore
     sent = statements_of(store)
     gate = Gate()
     with seams.installed("kernel-store:before-commit", gate):
-        sweeping = asyncio.ensure_future(store.destroy_expired())
+        destroying = asyncio.ensure_future(store.destroy_expired())
         await gate.reached.wait()
         counter = 1 if flush == "lands" else None
         store.put_behind(kind, [{**row, "counter": counter} for row in probe_rows(3, owner="behind")])
         gate.open()
-        removed = await sweeping
+        removed = await destroying
     order = [item.sql.split()[0] for item in sent if item.sql.startswith(("INSERT", "DELETE"))]
     assert (removed, [verb for verb, _ in itertools.groupby(order)][:3]) == (12_000, ["DELETE", "INSERT", "DELETE"])
 
@@ -248,23 +251,23 @@ async def test_rows_a_failed_flush_holds_are_flushed_between_two_chunks(
     assert (removed, verbs[:3], stored_now) == (DESTROY_CHUNK + 1, ["DELETE", "INSERT", "DELETE"], stored)
 
 
-async def test_a_root_that_masks_sweep_runs_no_pass(tmp_path: pathlib.Path) -> None:
-    """Guards a masked sweep that still reclaims records, and a file system of its own that cannot reclaim them."""
+async def test_a_root_that_masks_destroy_runs_no_pass(tmp_path: pathlib.Path) -> None:
+    """Guards a masked destroy that still reclaims records, and a file system of its own that cannot reclaim them."""
     path = str(tmp_path / "knowledge.db")
-    masked = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path), deny_ops={"sweep"})
+    masked = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path), deny_ops={"destroy"})
     store = masked._kernel_store
     store.clock = SteppedClock(LATER)
     table = await _expiring(store, expired=3)
     spy = Spy(_probe_destroyer(table))
     store.register_destroyer("probe", spy)
-    refused = await masked.sweep()
+    refused = await masked.destroy()
     await masked.close()
     unmasked = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path))
     unmasked._kernel_store.clock = SteppedClock(LATER)
     unmasked._kernel_store.register_destroyer("probe", _probe_destroyer(table))
-    swept = await unmasked.sweep()
+    destroyed = await unmasked.destroy()
     await unmasked.close()
-    assert (refused.success, spy.removed, swept.success, file_rows(tmp_path / "knowledge.db", PROBE_TABLE)) == (
+    assert (refused.success, spy.removed, destroyed.success, file_rows(tmp_path / "knowledge.db", PROBE_TABLE)) == (
         False,
         [],
         True,
@@ -405,8 +408,8 @@ async def test_an_expiry_destroyer_that_spends_its_limit_on_dependents_stops(
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_a_row_with_no_expiry_is_never_swept(stores: Callable[..., KernelStore]) -> None:
-    """Guards a sweep that reads a null expiry as long past: a session with no lifetime would be removed."""
+async def test_a_row_with_no_expiry_is_never_removed(stores: Callable[..., KernelStore]) -> None:
+    """Guards a pass that reads a null expiry as long past: a session with no lifetime would be removed."""
     clock = SteppedClock(LATER)
     store = stores(clock=clock)
     table = await _expiring(store, expired=2, none=3)
@@ -416,12 +419,12 @@ async def test_a_row_with_no_expiry_is_never_swept(stores: Callable[..., KernelS
 
 
 # ---------------------------------------------------------------------------
-# The public sweep
+# The public destroy
 # ---------------------------------------------------------------------------
 
 
-async def test_the_public_sweep_runs_one_pass(tmp_path: pathlib.Path) -> None:
-    """Guards a public sweep that reclaims no record, or reclaims them for another mount's trash or a refused caller.
+async def test_the_public_destroy_runs_one_pass(tmp_path: pathlib.Path) -> None:
+    """Guards a public destroy that reclaims no record, or reclaims them for another mount's trash or a refused caller.
 
     Under the default posture every caller may write the root, so a caller
     is refused here by a posture of ``none`` and no grant.
@@ -432,44 +435,90 @@ async def test_the_public_sweep_runs_one_pass(tmp_path: pathlib.Path) -> None:
     table = await _expiring(store, expired=3)
     spy = Spy(_probe_destroyer(table))
     store.register_destroyer("probe", spy)
-    swept = await fs.sweep()
+    destroyed = await fs.destroy()
     found = [removed for removed in spy.removed if removed]
     await fs.add_mount(SQLiteStorage(path=str(tmp_path / "other.db")), "/m")
     await store.commit(inserting(table, _named("again", 3, EXPIRED), store))
     spy.removed.clear()
-    other = await fs.sweep("/m/.vfs/trash")
-    subtree = await fs.sweep("/.vfs/trash/gone")
+    other = await fs.destroy("/m/.vfs/trash")
+    beneath = await fs.destroy("/.vfs/trash/gone")
     assert (await fs.set_posture("/", "none")).success
-    refused = await fs.sweep(authority=Authority.of(Principal("bob")))
+    refused = await fs.destroy(authority=Authority.of(Principal("bob")))
     left = await count_rows(store, table)
     await fs.close()
-    assert (swept.success, swept.errors, found) == (True, [], [3])
-    assert ([result.success for result in (other, subtree, refused)], spy.removed, left) == (
+    assert (destroyed.success, destroyed.errors, found) == (True, [], [3])
+    assert ([result.success for result in (other, beneath, refused)], spy.removed, left) == (
         [True, False, False],
         [],
         3,
     )
 
 
-async def test_a_public_sweep_makes_no_kernel_table(tmp_path: pathlib.Path) -> None:
-    """Guards a public sweep that makes the kernel's tables in a file that kept no record."""
+async def test_a_destroy_beneath_the_head_runs_no_pass(tmp_path: pathlib.Path) -> None:
+    """Guards the test for the root's trash read with no verb, whose assert fails on a path beneath the head."""
+    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db")))
+    passes = _counted_passes(fs._kernel_store)
+    assert (await fs.write(path="/f.txt", content="x")).success
+    assert (await fs.delete("/f.txt")).success
+    destroyed = await fs.destroy("/.vfs/trash/f.txt")
+    await fs.close()
+    assert (destroyed.success, len(destroyed.observations), passes) == (True, 1, [])
+
+
+async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tmp_path: pathlib.Path) -> None:
+    """Guards a head judged by the caller's grants, or by the labels on the entries, where the posture rows rule."""
+    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db"), trash_days=0))
+    passes = _counted_passes(fs._kernel_store)
+    bob, carol, system = Authority.of(Principal("bob")), Authority.of(Principal("carol")), Authority.system()
+    denied = ("permission_denied", 0)
+
+    async def answers(*callers: Authority) -> list[tuple[str | None, int]]:
+        found: list[tuple[str | None, int]] = []
+        for who in callers:
+            before = len(passes)
+            result = await fs.destroy(authority=who)
+            found.append((None if result.success else str(result.errors[0].kind), len(passes) - before))
+        return found
+
+    assert await answers(carol) == [(None, 1)]
+    assert (await fs.set_posture("/empty", "none")).success
+    assert await answers(carol) == [denied]
+    assert (await fs.set_posture("/empty", "read_write")).success
+    assert await answers(carol) == [(None, 1)]
+    assert (await fs.write(path="/closed/f.txt", content="x", parents=True)).success
+    storage = fs._mounts[ROOT].storage
+    await _hold_posture(cast("Any", storage)._host, "/closed", "none")
+    assert await _labels_below(storage, "read_write") == 0
+    assert await answers(carol) == [denied]
+    assert (await fs.set_posture("/closed", "read_write")).success
+    assert (await fs.set_posture("/", "none")).success
+    assert (await fs.grant("/", "bob", "read_write")).success
+    assert await answers(bob, carol, system) == [denied, denied, (None, 1)]
+    assert (await fs.write(path="/g.txt", content="x")).success
+    assert (await fs.delete("/g.txt")).success
+    assert await answers(bob, carol, system) == [denied, denied, (None, 1)]
+    await fs.close()
+
+
+async def test_a_public_destroy_makes_no_kernel_table(tmp_path: pathlib.Path) -> None:
+    """Guards a public destroy that makes the kernel's tables in a file that kept no record."""
     path = tmp_path / "knowledge.db"
     fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(path)))
     assert (await fs.write(path="/a.txt", content="kept")).success
     before = _tables(path)
     store = fs._kernel_store
     store.register_destroyer("probe", _probe_destroyer(probe_table_shape(store)))
-    swept = await fs.sweep()
+    destroyed = await fs.destroy()
     after = _tables(path)
     await fs.close()
     kernel = [[name for name in tables if name.startswith("vfs_kernel")] for tables in (before, after)]
-    assert (swept.success, kernel) == (True, [[], []])
+    assert (destroyed.success, kernel) == (True, [[], []])
 
 
-async def test_a_failed_pass_is_a_warning_on_the_sweep(
+async def test_a_failed_pass_is_a_warning_on_the_destroy(
     tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Guards a failed pass that fails the sweep of the trash, or raises from it, or says nothing."""
+    """Guards a failed pass that fails the destroy of the trash, or raises from it, or says nothing."""
     path = tmp_path / "knowledge.db"
     fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(path)))
     store = fs._kernel_store
@@ -486,15 +535,18 @@ async def test_a_failed_pass_is_a_warning_on_the_sweep(
     caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
     try:
         with seams.installed("kernel-store:before-try", hold):
-            swept = await fs.sweep()
+            destroyed = await fs.destroy()
     finally:
         holder.release()
     await fs.close()
-    assert (swept.success, [error.severity for error in swept.errors]) == (True, [Severity.warning])
+    assert (destroyed.success, [error.severity for error in destroyed.errors]) == (True, [Severity.warning])
+    assert destroyed.errors[0].message.startswith(
+        "the retention pass ran, and the kernel's expired records were not removed: "
+    )
     assert (len(records(caplog, "WARNING")), file_rows(path, PROBE_TABLE)) == (1, 3)
 
 
-async def test_a_sweep_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib.Path) -> None:
+async def test_a_destroy_pass_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib.Path) -> None:
     """Guards a pass whose look for the kernel's tables fails raw, where every caller expects the store's one error."""
     path = tmp_path / "knowledge.db"
     path.write_bytes(b"this file is no database at all, and SQLite says so" * 100)
@@ -506,7 +558,7 @@ async def test_a_sweep_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
-async def test_a_closed_store_sweeps_nothing(stores: Callable[..., KernelStore]) -> None:
+async def test_a_closed_store_destroys_nothing(stores: Callable[..., KernelStore]) -> None:
     """Guards a pass on a closed store that opens its engine again."""
     store = stores()
     table = await probe_table(store)
@@ -528,3 +580,26 @@ def _tables(path: pathlib.Path) -> list[str]:
         return sorted(row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
     finally:
         connection.close()
+
+
+def _counted_passes(store: KernelStore) -> list[int]:
+    """The kernel passes *store* runs from here on, one entry a pass, holding the rows it removed."""
+    passes: list[int] = []
+    original = store.destroy_expired
+
+    async def counted() -> int:
+        removed = await original()
+        passes.append(removed)
+        return removed
+
+    setattr(store, "destroy_expired", counted)  # noqa: B010
+    return passes
+
+
+async def _labels_below(storage: Any, level: GrantLevel) -> int:
+    """The entry rows whose everyone label is below *level*."""
+    host = storage._host
+    entry = host.tables.entry
+    stmt = select(entry.c.id).where(entry.c.everyone_level < LEVEL_RANK[level])
+    async with host.session_factory() as session:
+        return len((await session.execute(stmt)).all())

@@ -23,7 +23,7 @@ a genuine rival on a server engine. Five small worlds hold the shapes:
 
 ``attempts`` records the session of every gate call, so its length is
 the attempt count and its last item the live attempt's session; ``land``,
-``replace`` and ``stamp`` model a rival's committed create, its sweep
+``replace`` and ``stamp`` model a rival's committed create, its removal
 and write, and its admin write, each run on a session it is handed.
 """
 
@@ -191,7 +191,7 @@ async def land(
 async def replace(
     session: AsyncSession, tables: VFSTables, path: str, owner: str, level: GrantLevel, *, body: str = LANDED_BODY
 ) -> str:
-    """Remove the row at *path* and land another there: a rival's committed sweep and write."""
+    """Remove the row at *path* and land another there: a rival's committed removal and write."""
     entry = tables.entry
     gone = (await session.execute(select(entry.c.entry_id).where(entry.c.path == path))).scalar_one()
     edges, segments = tables.edges, tables.segments

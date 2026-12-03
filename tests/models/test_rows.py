@@ -428,7 +428,7 @@ class TestBuildVFSTables:
 
     def test_the_tombstone_is_two_nullable_columns_each_indexed_alone(self, tables: VFSTables) -> None:
         # NULL on every live row, so each index holds the deleted rows alone, the first by its
-        # predicate: the view and the sweep seek deleted_at, restore and the purge a root's set.
+        # predicate: the view and the retention pass seek deleted_at, restore and the purge a root's set.
         deleted_at, root = tables.entry.c.deleted_at, tables.entry.c.trash_root_id
         assert deleted_at.nullable is True and root.nullable is True and isinstance(root.type, ULIDKey)
         by_name = {str(index.name): index for index in tables.entry.indexes}

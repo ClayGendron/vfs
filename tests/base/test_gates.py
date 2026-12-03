@@ -411,7 +411,6 @@ async def test_subtree_verbs_honour_a_read_rule_beneath() -> None:
     fs, plain = await _ruled_faces("/proj/locked", "/proj2/locked")
     calls = [
         ("/proj", lambda: fs.delete("/proj", authority=BOB)),
-        ("/proj", lambda: fs.sweep("/proj", authority=BOB)),
         ("/proj", lambda: fs.move("/proj", "/x", authority=BOB)),
     ]
     for sent, call in calls:
@@ -420,6 +419,7 @@ async def test_subtree_verbs_honour_a_read_rule_beneath() -> None:
         assert result.errors[0].kind == ErrorKind.read_only
         assert result.errors[0].path == Path(sent)
         assert await _content(plain, LOCKED) == "ORIGINAL"
+    assert (await fs.destroy("/proj", authority=BOB)).errors[0].kind == ErrorKind.invalid
     copied = await fs.copy("/stage", "/proj2", authority=BOB)
     assert copied.errors[0].kind == ErrorKind.read_only
     assert copied.errors[0].data == {"rule_prefix": "/proj2/locked"}
@@ -464,24 +464,28 @@ async def test_an_observation_delete_honours_a_read_rule_beneath() -> None:
     assert strict.success is True
 
 
-async def test_a_trash_view_sweep_keeps_the_point_gate() -> None:
+async def test_a_trash_view_destroy_keeps_the_point_gate() -> None:
     for rule in ("/trash/x", "/proj/locked"):
         fs, _ = await _ruled_faces(rule)
-        swept = await fs.sweep("/.vfs/trash", authority=BOB)
-        assert swept.success is True, rule
+        destroyed = await fs.destroy("/.vfs/trash", authority=BOB)
+        assert destroyed.success is True, rule
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(InMemoryStorage(), "/m", permissions=read_write(read=["/trash/x"]))
-    assert (await fs.sweep("/m/.vfs/trash", authority=BOB)).success is True
+    assert (await fs.destroy("/m/.vfs/trash", authority=BOB)).success is True
 
 
 class _CountedRestores(InMemoryStorage):
-    """An in-memory storage that counts the restores it is asked for."""
+    """An in-memory storage that counts the restores and the destroys it is asked for."""
 
     restores = 0
 
     async def restore(self, *args: Any, **kwargs: Any) -> Result:
         type(self).restores += 1
         return await super().restore(*args, **kwargs)
+
+    async def destroy(self, *args: Any, **kwargs: Any) -> Result:
+        type(self).restores += 1
+        return await super().destroy(*args, **kwargs)
 
 
 async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
@@ -500,6 +504,8 @@ async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
         for target in (f"{prefix}/ro/f.txt", f"{prefix}/.vfs/trash/ro/f.txt"):
             refused = await fs.restore(target, authority=BOB)
             assert refused.errors[0].kind == ErrorKind.read_only, (mount, target, refused)
+        destroyed = await fs.destroy(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        assert destroyed.errors[0].kind == ErrorKind.read_only, (mount, destroyed)
         assert _CountedRestores.restores == 0, mount
         read = await fs.read(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
         assert read.one().content == "body", mount

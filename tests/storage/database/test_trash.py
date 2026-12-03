@@ -3,7 +3,8 @@
 Delete marks the row and its live descendants deleted where they sit;
 restore clears a root's set; a write at a tombstoned file's path makes
 a new file beside it; an overwrite keeps the replaced body as a
-version; sweep expires roots by their time. The trash is a view:
+version; destroy expires roots by their time, or removes the newest
+deleted root at a trash path. The trash is a view:
 ``/.vfs/trash`` shows the newest tombstoned row at each path, at its
 trash path, and nothing is written there.
 """
@@ -64,6 +65,8 @@ from vfs.vid import ABSENT
 if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vfs.storage.grants import GrantLevel
 
 ANN = Authority.of(Principal("ann"))
 
@@ -477,7 +480,7 @@ class TestWriteAtADeletedPath:
         await storage.close()
 
     async def test_a_row_with_no_body_mints_nothing(self, tmp_path) -> None:
-        # The body tables hold nothing for the row (an orphan the sweep's
+        # The body tables hold nothing for the row (an orphan the retention pass's
         # fence has not reached): there is no pre-image to keep.
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])).success is True
@@ -660,7 +663,7 @@ class TestStaleSnapshotGuards:
         assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).observations[0].content == "old"
         assert await _count(storage, "versions") == 0
         # Retention purges the root's whole set: no child survives its parent.
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         assert set(await _rows(storage)) == {"/"}
         await storage.close()
 
@@ -675,7 +678,7 @@ class TestStaleSnapshotGuards:
         assert await _apply_stale(storage, plan) is True
         rows = await _rows(storage)
         assert "/d/new.md" not in rows and rows["/d"].deleted_at is not None
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         assert set(await _rows(storage)) == {"/"}
         await storage.close()
 
@@ -752,94 +755,75 @@ class TestGeneration:
 
 
 # ---------------------------------------------------------------------------
-# Sweep — retention by time
+# Destroy — retention by time, and the newest deleted root at a trash path
 # ---------------------------------------------------------------------------
 
 
-class TestSweep:
-    async def test_sweep_purges_expired_roots_with_their_sets_and_family_rows(self, tmp_path) -> None:
+class TestDestroy:
+    async def test_destroy_purges_expired_roots_with_their_sets_and_family_rows(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         await _tree(storage)
         assert await storage.mkedge(edges=[Edge(source=Path("/keep.txt"), target=Path("/d/a.txt"), edge_type="ref")])
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
         counts = {name: await _count(storage, name) for name in ("content", "segments", "edges")}
-        result = await storage.sweep(path=Path("/.vfs/trash"))
+        result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True
-        assert [(str(o.path), o.status) for o in result.observations] == [("/d", "deleted"), ("/d/a.txt", "deleted")]
+        assert [(str(o.path), o.status) for o in result.observations] == [
+            ("/.vfs/trash/d", "destroyed"),
+            ("/.vfs/trash/d/a.txt", "destroyed"),
+        ]
         rows = await _rows(storage)
         assert set(rows) == {"/", "/keep.txt"}
         assert await _count(storage, "content") == counts["content"] - 2
         assert await _count(storage, "segments") < counts["segments"]
         assert await _count(storage, "edges") == counts["edges"] - 5  # four fs rows and the authored edge
         # Idempotent and silent once nothing is tombstoned.
-        again = await storage.sweep(path=Path("/.vfs/trash"))
+        again = await storage.destroy(path=Path("/.vfs/trash"))
         assert again.success is True and again.observations == [] and again.errors == []
         await storage.close()
 
-    async def test_sweep_takes_the_version_rows_of_what_it_purges(self, tmp_path) -> None:
+    async def test_destroy_takes_the_version_rows_of_what_it_purges(self, tmp_path) -> None:
         # An attributed overwrite mints a version row and its subject row; both arms destroy them.
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         await storage.mkdir(path=Path("/d"))
-        for name in ("expired", "swept"):
+        for name in ("expired", "destroyed"):
             path = Path(f"/d/{name}.txt")
             assert (await storage.write(entries=[Entry(path=path, content="one")])).success is True
             assert (await storage.write(entries=[Entry(path=path, content="two")], authority=ANN)).success is True
         assert await _count(storage, "versions") == 2 and await _count(storage, "version_subjects") == 2
         assert (await storage.delete(path=Path("/d/expired.txt"))).success is True
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         assert await _count(storage, "versions") == 1 and await _count(storage, "version_subjects") == 1
-        assert (await storage.sweep(path=Path("/d/swept.txt"))).success is True
+        assert (await storage.delete(path=Path("/d/destroyed.txt"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash/d/destroyed.txt"))).success is True
         assert await _count(storage, "versions") == 0 and await _count(storage, "version_subjects") == 0
         await storage.close()
 
-    async def test_sweep_retains_a_young_root(self, tmp_path) -> None:
+    async def test_destroy_retains_a_young_root(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=90)
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
-        result = await storage.sweep(path=Path("/.vfs/trash"))
+        result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True and result.observations == []
         assert (await _rows(storage))["/d/a.txt"].deleted_at is not None
-        await storage.close()
-
-    async def test_sweep_at_a_path_purges_live_and_tombstoned_rows_alike(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await _tree(storage)
-        assert (await storage.delete(path=Path("/d/a.txt"))).success is True
-        assert (await storage.sweep(path=Path("/d"))).success is True
-        assert set(await _rows(storage)) == {"/", "/keep.txt"}
-        assert (await storage.delete(path=Path("/keep.txt"))).success is True
-        swept = await storage.sweep(path=Path("/keep.txt"))
-        assert swept.success is True and swept.observations[0].status == "deleted"
-        assert set(await _rows(storage)) == {"/"}
         await storage.close()
 
     async def test_negative_trash_days_refuses_at_construction(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="trash_days"):
             DatabaseStorage(url=_url(tmp_path), trash_days=-1)
 
-    async def test_sweep_purge_miss_classifies_through_the_descent_ladder(self, tmp_path) -> None:
+    async def test_destroy_of_a_trash_path_that_holds_nothing_is_not_found_there(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
-        deep = await storage.sweep(path=Path("/ghost/deep"))
+        deep = await storage.destroy(path=Path("/.vfs/trash/ghost/deep"))
         assert deep.success is False
         assert deep.errors[0].kind == ErrorKind.not_found
-        assert deep.errors[0].path == "/ghost"
-        wrong = await storage.sweep(path=Path("/a.txt/child"))
+        assert deep.errors[0].path == "/.vfs/trash/ghost/deep"
+        wrong = await storage.destroy(path=Path("/.vfs/trash/a.txt/child"))
         assert wrong.success is False
-        assert wrong.errors[0].kind == ErrorKind.wrong_kind
-        assert wrong.errors[0].path == "/a.txt"
-        await storage.close()
-
-    async def test_sweep_purge_bumps_the_parent(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.mkdir(path=Path("/d"))
-        await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")])
-        before = (await storage.stat(path=Path("/d"))).observations[0].version
-        assert before is not None
-        assert (await storage.sweep(path=Path("/d/f.txt"))).success
-        after = (await storage.stat(path=Path("/d"))).observations[0].version
-        assert after == before + 1
+        assert wrong.errors[0].kind == ErrorKind.not_found
+        assert wrong.errors[0].path == "/.vfs/trash/a.txt/child"
         await storage.close()
 
 
@@ -1203,7 +1187,7 @@ class TestScale:
         assert await statements_for(1_000) == await statements_for(10)
         await storage.close()
 
-    async def test_a_retention_sweep_issues_a_flat_number_of_statements_in_roots(self, tmp_path) -> None:
+    async def test_a_retention_pass_issues_a_flat_number_of_statements_in_roots(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         engine = storage._host.engine.sync_engine
 
@@ -1215,7 +1199,7 @@ class TestScale:
             record = _spy(storage, seen)
             event.listen(engine, "before_cursor_execute", record)
             try:
-                result = await storage.sweep(path=Path("/.vfs/trash"))
+                result = await storage.destroy(path=Path("/.vfs/trash"))
             finally:
                 event.remove(engine, "before_cursor_execute", record)
             assert result.success is True and len(result.observations) == count
@@ -1417,7 +1401,7 @@ class TestPurgeHardening:
 
     async def test_purge_recollects_rows_committed_after_the_first_collection(self, tmp_path) -> None:
         # The stale-id-list orphan window: a row appearing between the
-        # collect and the deletes must be swept by the second pass.
+        # collect and the deletes must be removed by the second pass.
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/d"))
         await storage.write(entries=[Entry(path=Path("/d/base.txt"), content="x")])
@@ -1455,7 +1439,7 @@ class TestPurgeHardening:
 
     async def test_a_root_restored_mid_purge_misses_the_tombstone_proof(self, tmp_path) -> None:
         # The lost-update window: a rival restores the root between the
-        # collect and the delete; the delete misses, the sweep redrives.
+        # collect and the delete; the delete misses, the destroy redrives.
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
@@ -1510,6 +1494,7 @@ class TestPurgeHardening:
                     )
                 )
             await session.commit()
+        assert (await storage.delete(path=Path("/d"))).success is True
         counts: list[int] = []
 
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
@@ -1518,7 +1503,7 @@ class TestPurgeHardening:
 
         event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
         try:
-            assert (await storage.sweep(path=Path("/d"))).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/d"))).success
         finally:
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
         budget = membership_budget(storage._host.profile, 48)
@@ -1572,14 +1557,15 @@ class TestTopologyOptionsStamping:
 
 
 # ---------------------------------------------------------------------------
-# Rights at the rows a delete or a sweep acts on
+# Rights at the rows a delete or a destroy acts on
 # ---------------------------------------------------------------------------
 
 _EVES = {"/drop/e", "/drop/e/f.txt", "/drop/e/sub", "/drop/e/sub/g.txt"}
+_LATE = "/drop/e/sub/late.txt"
 
 
 class TestActedRowsAreJudged:
-    """A row landed beneath a delete's or a sweep's root after its gate is judged before the verb acts on it."""
+    """A row landed beneath a delete's root, or in a destroyed set, after the gate is judged before the verb acts."""
 
     @pytest.mark.parametrize("landed", ["/drop/e/late.txt", "/drop/e/sub/late.txt"], ids=["depth1", "depth2"])
     async def test_a_delete_redrives_over_a_landed_row_beyond_the_callers_rung(self, monkeypatch, landed) -> None:
@@ -1605,20 +1591,20 @@ class TestActedRowsAreJudged:
             assert row["trash_root_id"] == root["entry_id"]
         assert await row_at(storage, landed) is None
 
-    async def test_a_sweep_redrives_over_a_landed_row_beyond_the_callers_rung(self, monkeypatch) -> None:
-        """A row a purge round's re-collection finds is judged before it is destroyed.
+    async def test_a_destroy_redrives_over_a_row_that_joins_the_set_beyond_the_callers_rung(self, monkeypatch) -> None:
+        """A row the system actor's rival adds to the set after the collect is judged before it is removed.
 
-        Guards the ``admit`` call in ``_purge``: deleted, eve's sweep destroys alice's row in one attempt.
+        Guards the judgment in ``_purge``'s later rounds: deleted, eve's destroy removes alice's closed row in
+        one attempt. The rival writes on the attempt's own session, so the redrive drops it with that attempt.
         """
-        storage = InMemoryStorage()
-        await drop_world(storage)
+        storage, root = await _eves_deleted_set()
         sessions = attempts(monkeypatch, storage)
-        tables, late = storage._host.tables, "/drop/e/sub/late.txt"
-        rival = clearing("purge:post-collect", lambda: land(sessions[-1], tables, late, "alice", "add"))
+        rival = clearing("purge:post-collect", lambda: _join(sessions[-1], storage, root, "alice", "add"))
         with installed("purge:post-collect", rival):
-            result = await storage.sweep(path=Path("/drop/e"), authority=EVE)
+            result = await storage.destroy(path=Path("/.vfs/trash/drop/e"), authority=EVE)
         assert result.success is True, result.errors
         assert len(sessions) == 2
+        assert _trash_paths(_EVES) == {str(seen.path) for seen in result.observations}
         assert await paths_under(storage, "/drop/e") == set()
 
     async def test_a_cascade_off_delete_of_an_emptied_directory_runs_once(self, monkeypatch) -> None:
@@ -1639,27 +1625,53 @@ class TestActedRowsAreJudged:
         assert result.success is True, result.errors
         assert len(sessions) == 1
 
-    @pytest.mark.parametrize("verb", ["delete", "sweep"])
+    @pytest.mark.parametrize("verb", ["delete", "destroy"])
     async def test_a_landed_row_the_caller_may_act_on_rides_in_one_attempt(self, monkeypatch, verb: str) -> None:
         """The judgment refuses nothing the caller may do: eve's own late row rides with her tree."""
-        storage = InMemoryStorage()
-        await drop_world(storage)
-        sessions = attempts(monkeypatch, storage)
-        seam_name = "delete:post-collect" if verb == "delete" else "purge:post-collect"
-        tables = storage._host.tables
-        act = clearing(seam_name, lambda: land(sessions[-1], tables, "/drop/e/sub/late.txt", "eve", "add"))
-        with installed(seam_name, act):
-            if verb == "delete":
+        if verb == "delete":
+            storage = InMemoryStorage()
+            await drop_world(storage)
+            sessions = attempts(monkeypatch, storage)
+            tables = storage._host.tables
+            act = clearing("delete:post-collect", lambda: land(sessions[-1], tables, _LATE, "eve", "add"))
+            with installed("delete:post-collect", act):
                 result = await storage.delete(path=Path("/drop/e"), authority=EVE)
-            else:
-                result = await storage.sweep(path=Path("/drop/e"), authority=EVE)
+        else:
+            storage, root = await _eves_deleted_set()
+            sessions = attempts(monkeypatch, storage)
+            act = clearing("purge:post-collect", lambda: _join(sessions[-1], storage, root, "eve", "read_write"))
+            with installed("purge:post-collect", act):
+                result = await storage.destroy(path=Path("/.vfs/trash/drop/e"), authority=EVE)
         assert result.success is True, result.errors
         assert len(sessions) == 1
-        late = await row_at(storage, "/drop/e/sub/late.txt")
+        late = await row_at(storage, _LATE)
         if verb == "delete":
             assert late is not None and late["deleted_at"] is not None
         else:
             assert late is None
+
+
+async def _eves_deleted_set() -> tuple[InMemoryStorage, str]:
+    """eve's tree at ``/drop/e`` under the open posture, deleted by eve: one set a named caller may destroy."""
+    storage = InMemoryStorage()
+    eves = [Entry(path=Path("/drop/e/f.txt"), content="eve text\n"), Entry(path=Path("/drop/e/sub/g.txt"), content="g")]
+    assert (await storage.write(entries=eves, parents=True, authority=EVE)).success is True
+    assert (await storage.delete(path=Path("/drop/e"), authority=EVE)).success is True
+    root = await row_at(storage, "/drop/e")
+    assert root is not None
+    return storage, root["entry_id"]
+
+
+def _trash_paths(paths: set[str]) -> set[str]:
+    return {"/.vfs/trash" + path for path in paths}
+
+
+async def _join(session: AsyncSession, storage: InMemoryStorage, root: str, owner: str, level: GrantLevel) -> None:
+    """Land a row at ``/drop/e/sub/late.txt`` and make it a member of the set *root* names: a rival's write."""
+    entry = storage._host.tables.entry
+    late = await land(session, storage._host.tables, _LATE, owner, level)
+    tombstone = {"deleted_at": datetime.now(UTC), "trash_root_id": root, "name_generation": entry.c.id}
+    await session.execute(update(entry).where(entry.c.entry_id == late).values(**tombstone))
 
 
 class TestRequiredVid:

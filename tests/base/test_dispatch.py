@@ -303,25 +303,25 @@ async def test_restore_addressing_a_bind_site_is_busy() -> None:
     assert a.calls == []
 
 
-async def test_sweep_addressing_a_bind_site_is_busy() -> None:
-    # The guard fires on the address before storage's purge arm could
-    # accept it — a bound region is never sweep's to destroy.
+async def test_destroy_addressing_a_bind_site_is_busy() -> None:
+    # The guard fires on the stored path a trash path names, before storage
+    # could accept it — a bound region is never destroy's to remove.
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/m")
-    result = await root.sweep("/m")
+    result = await root.destroy("/.vfs/trash/m")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.busy
     assert a.calls == []
 
 
-async def test_sweep_region_containing_bind_site_is_busy() -> None:
-    # The purge arm takes arbitrary addresses, so the subtree form of
-    # the guard matters: a mount point inside the target refuses busy.
+async def test_destroy_region_containing_bind_site_is_busy() -> None:
+    # A deleted directory's set may lie above a mount point, so the subtree
+    # form of the guard matters: a mount point inside the target refuses busy.
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/data/a", parents=True)
-    result = await root.sweep("/data")
+    result = await root.destroy("/.vfs/trash/data")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.busy
     assert a.calls == []

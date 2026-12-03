@@ -47,7 +47,9 @@ METADATA_ROOT = "/.vfs"
 # tombstone, and this head addresses the tombstoned rows beneath ``<rest>``.
 TRASH_ROOT = f"{METADATA_ROOT}/trash"
 # The mutations that name a deleted row by its trash path; every other refuses a path beneath the head.
-TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore"})
+TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore", "destroy"})
+# Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
+DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
 
 # Reserved user-space capability root. Unlike METADATA_ROOT (derived, no indexable
 # content), /.agents holds real files, so a tool's/skill's manifest indexes normally.
@@ -889,7 +891,7 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     and never a place a write lands, unless *verb* is one of
     :data:`TRASH_TARGET_VERBS`, which name a deleted row by its trash
     path. The head itself passes only while
-    *head_ok* holds — ``sweep`` addresses it, nothing else may. The
+    *head_ok* holds — ``destroy`` addresses it, nothing else may. The
     rules hold in every mount's own coordinates, so the router runs them
     on the mount-local path as well as the global one.
     """
@@ -900,6 +902,18 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     if path.startswith(TRASH_ROOT + "/") and verb not in TRASH_TARGET_VERBS:
         return False, f"Cannot mutate the trash view beneath '{TRASH_ROOT}'"
     return True, ""
+
+
+def check_target_path(path: Path, *, verb: str) -> tuple[bool, str]:
+    """The reserved-space rules for *verb*'s target in a mount's own coordinates, returning ``(ok, reason)``.
+
+    :func:`check_reserved_path`, the head passing for ``destroy`` alone,
+    and ``destroy``'s own address: the trash view's head or a trash path
+    beneath it, and nothing else, so no address of a live row reaches it.
+    """
+    if verb == "destroy" and not is_trash_path(path):
+        return False, DESTROY_ADDRESS
+    return check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
 
 
 # ---------------------------------------------------------------------------

@@ -103,8 +103,7 @@ from vfs.paths import (
     TRASH_TARGET_VERBS,
     Path,
     address_of,
-    check_reserved_path,
-    is_trash_path,
+    check_target_path,
     resolve_path,
 )
 from vfs.pattern_matching import PatternError, compile_gates, expand_channel
@@ -151,8 +150,8 @@ if TYPE_CHECKING:
 _hop_budget: ContextVar[int | None] = ContextVar("vfs_hop_budget", default=None)
 
 # Single-path mutations whose addressed site the EBUSY guard protects:
-# delete removes it, restore lands on it, sweep destroys beneath it.
-_BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "sweep"})
+# delete removes it, restore lands on it, destroy removes what was deleted there.
+_BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 
 # The kernel's own storage calls for a mount change (the mount-point check
 # and the delete of its directory) run as the system actor, not as any caller.
@@ -805,10 +804,10 @@ class AsyncVirtualFileSystem:
         self._listing = MountListing(self._mounts)
 
     def _is_the_roots_trash(self, path: str) -> bool:
-        """Whether ``path`` names the root :term:`mount`'s trash view, whose sweep reclaims the kernel's records."""
-        resolved = resolve_path(path, mutation=True)
-        assert resolved.path is not None, "the sweep's own route refuses a path that does not resolve"
-        # A close since the sweep's route leaves no mount, and no pass.
+        """Whether ``path`` names the root :term:`mount`'s trash view, whose destroy reclaims the kernel's records."""
+        resolved = resolve_path(path, mutation=True, verb="destroy")
+        assert resolved.path is not None, "the destroy's own route refuses a path that does not resolve"
+        # A close since the destroy's route leaves no mount, and no pass.
         mount = self._match_mount(resolved.path)
         return mount is not None and mount.path == ROOT and resolved.path.without_mount(ROOT) == TRASH_ROOT
 
@@ -1120,8 +1119,8 @@ class AsyncVirtualFileSystem:
         ``/.vfs/trash`` view lists the newest deleted row at each path, at its trash path. :meth:`restore` brings it
         back; make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a
         pipeline that replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is
-        swept. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
-        when the directory is restored. Only :meth:`sweep` destroys, and it is a developer's verb.
+        destroyed. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
+        when the directory is restored. Only :meth:`destroy` removes for good, and it is a developer's verb.
 
         The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
@@ -1189,44 +1188,45 @@ class AsyncVirtualFileSystem:
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single("restore", path, observations, required=required, authority=authority)
 
-    async def sweep(
+    async def destroy(
         self,
         path: str = "/.vfs/trash",
         *,
         authority: Authority | None = None,
     ) -> Result:
-        """Destroy what is at ``path``. A sweep cannot be undone.
+        """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
-        ``sweep`` is a developer's verb, meant to be left off the tools an agent is given. If
-        ``path`` is a trash view, the call runs retention. Every row deleted longer ago than the
-        mount's ``trash_days`` is destroyed, with everything that was deleted alongside it. If ``path``
-        is anything else, that whole subtree is destroyed at once, whatever its age. The default path
-        sweeps the trash of the root :term:`mount`. Pass ``/m/.vfs/trash`` to sweep the mount at
-        ``/m``. A storage does no work in the background, so nothing is destroyed until this is
-        called, and calling it twice is safe.
+        ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
+        what is already deleted. At a trash view's head it runs retention: every row deleted longer ago than the
+        mount's ``trash_days`` is destroyed, with everything deleted alongside it. At a trash path,
+        ``/.vfs/trash/<path>``, it destroys the newest deleted row there and everything deleted with it, whatever its
+        age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
+        The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
+        Nothing is destroyed until this is called, and calling it twice is safe.
 
-        A sweep of the root's trash also removes the kernel's own expired records: jobs past
-        ``job_lifetime``, and sessions past ``session_lifetime`` where one is set. A session is never
-        removed for its age unless a lifetime is set. They are removed once the trash's retention has
-        succeeded, in chunks of their own. A root that masks ``sweep``, or a caller who may not write
-        the root's trash, removes none of them, and no other call does: a deployment whose agents'
-        file system masks ``sweep`` calls it from a file system of its own over the same database.
+        Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
+        refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the
+        row is answered as at a path that holds nothing. At a trash view's head any other caller is refused
+        wherever a posture of the mount is below ``read_write``, so schedule the retention pass as the system actor.
 
-        The call returns a :class:`Result`. A path that is a mount point, or that holds one, is refused
-        with ``busy``. When the kernel's records could not be removed, the result carries one error of
-        severity ``warning`` and the trash's own outcome is kept.
+        A destroy of the root's trash also removes the kernel's own expired records: jobs past ``job_lifetime``, and
+        sessions past ``session_lifetime`` where one is set, once the retention has succeeded, in chunks of their
+        own. A root that masks ``destroy``, a trash path beneath the head and a refused caller remove none of them.
+
+        The call returns a :class:`Result` whose rows have status ``destroyed`` at their trash paths. A path that is
+        a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
+        result carries one error of severity ``warning`` and the trash's own outcome is kept.
         """
-        refusal = self._gate_params("sweep", path=path, authority=authority)
+        refusal = self._gate_params("destroy", path=path, authority=authority)
         if refusal is not None:
             return refusal
-        result = await self._route_single("sweep", path, None, authority=authority)
+        result = await self._route_single("destroy", path, None, authority=authority)
         if result.success and self._is_the_roots_trash(path):
             try:
                 await self._kernel_store.destroy_expired()
             except KernelStoreUnavailable as failure:
-                detail = (
-                    f"the trash is swept, and the kernel's expired records were not removed: {failure.error.message}"
-                )
+                why = failure.error.message
+                detail = f"the retention pass ran, and the kernel's expired records were not removed: {why}"
                 warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
                 result = result.model_copy(update={"errors": [*result.errors, warning]})
         return result
@@ -1932,7 +1932,7 @@ class AsyncVirtualFileSystem:
         has already refused anything else. With ``observations``, the rows are grouped by
         :term:`mount` and the mounts are asked at the same time. With ``path``, one mount is found and
         the gate is asked. The storage is then called once, unless a listing reaches the mounts beneath
-        the path, as :meth:`_dispatch_read` says. A delete, a restore or a sweep is refused with
+        the path, as :meth:`_dispatch_read` says. A delete, a restore or a destroy is refused with
         ``busy`` first when the path is a mount point or holds one. A ``cursor`` pages the listing, and
         a key that cannot resume it is refused with ``invalid`` before any storage is called. ``required``
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
@@ -2867,7 +2867,7 @@ class AsyncVirtualFileSystem:
         for rel, written in gated:
             full = rel.with_mount(mount.path)
             if op in MUTATING_OPS:
-                ok, reason = check_reserved_path(rel, head_ok=op == "sweep", verb=op)
+                ok, reason = check_target_path(rel, verb=op)
                 if not ok:
                     return self._error(ErrorKind.invalid, op=op, path=full, detail=reason)
             if not written:
@@ -3041,10 +3041,10 @@ class AsyncVirtualFileSystem:
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
                     return await storage.restore(authority=authority, **kwargs)
-                case "sweep":
+                case "destroy":
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
-                    return await storage.sweep(authority=authority, **kwargs)
+                    return await storage.destroy(authority=authority, **kwargs)
                 case "mkdir":
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
@@ -3209,12 +3209,10 @@ def _gated(op: Op, rel: Path) -> Path:
 def _reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
     """Return whether ``op`` at ``rel`` acts on every path beneath it.
 
-    A delete that cascades does, and so do a move, a copy and a sweep outside a trash view. A delete
-    that does not cascade, a restore and a sweep of a trash view only finish or undo an earlier
-    delete, so a permission map judges them at their own path alone.
+    A delete that cascades does, and so do a move and a copy. A delete that does not cascade, a
+    restore and a destroy only finish or undo an earlier delete, so a permission map judges them at
+    their own path alone.
     """
     if op in ("move", "copy"):
         return True
-    if op == "delete":
-        return bool(kwargs.get("cascade", True))
-    return op == "sweep" and not is_trash_path(str(rel))
+    return op == "delete" and bool(kwargs.get("cascade", True))

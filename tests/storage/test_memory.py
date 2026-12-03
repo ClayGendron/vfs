@@ -35,7 +35,7 @@ def test_capabilities_pin_the_landed_set() -> None:
             "rmedge",
             "delete",
             "restore",
-            "sweep",
+            "destroy",
             "move",
             "copy",
             "grant",

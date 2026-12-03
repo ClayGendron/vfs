@@ -41,7 +41,7 @@ Op = Literal[
     "edit",
     "delete",
     "restore",
-    "sweep",
+    "destroy",
     "stat",
     "mkdir",
     "mkedge",
@@ -66,7 +66,7 @@ Op = Literal[
 plain strings."""
 
 MUTATING_OPS: Final[frozenset[Op]] = frozenset(
-    {"write", "edit", "delete", "restore", "sweep", "mkdir", "mkedge", "rmedge", "move", "copy"},
+    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy"},
 )
 """Ops that mutate the backing store — write-gated at every chokepoint."""
 
@@ -98,9 +98,9 @@ GRANT_WRITE_OPS: Final[frozenset[Op]] = GRANT_OPS - {"grants"}
 WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 """Every op a read-only mount refuses: the mutations and the grant writes."""
 
-DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"sweep", "set_posture", "add_member", "remove_member"})
+DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})
 """Developer-plane ops: never registered on any agent-facing tool surface
-(MCP serve, CLI) — Python-API only. Sweep destroys; agents only delete.
+(MCP serve, CLI) — Python-API only. Destroy removes for good; agents only delete.
 Posture and group membership shape a whole mount's policy, so they stay
 with the operator too."""
 
@@ -171,7 +171,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "set_posture": Needs("read_write"),
     "grants": Needs("read"),
     "run": Needs("read"),
-    "sweep": Needs("read_write"),
+    "destroy": Needs("read_write"),
     "add_member": Needs("read_write"),
     "remove_member": Needs("read_write"),
 }

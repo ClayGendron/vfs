@@ -165,7 +165,7 @@ class TestSerializationPoint:
     async def test_no_hot_path_statement_touches_the_lock_row(self, tmp_path) -> None:
         # The tables an overwrite, an edit, an attributed write and a grep
         # touch never include the one the serialized verbs lock, so no such
-        # call can wait behind a delete, restore, sweep, move or copy.
+        # call can wait behind a delete, restore, destroy, move or copy.
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])).success is True
         seen: list[str] = []

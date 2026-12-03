@@ -26,7 +26,7 @@ from ulid import ULID
 
 from tests.support.commit_worlds import BOB, EVE, SYSTEM, attempts, authored_edges, clearing, drop_world, row_at
 from tests.support.commit_worlds import replace as replace_row
-from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer
+from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer, purge
 from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
@@ -210,17 +210,17 @@ class TestTopologyMirror:
         assert (await storage.restore(path=Path("/a/x"))).success is True
         await _assert_mirror(storage)
 
-    async def test_sweep_purge_drops_the_subtree_rows(self, storage: DatabaseStorage) -> None:
+    async def test_destroy_drops_the_deleted_sets_rows(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         await _seed_edge(storage, "/a/x/g.txt", "/a/y/h.txt")
-        assert (await storage.sweep(path=Path("/a"))).success is True
+        assert (await purge(storage, "/a")).success is True
         await _assert_mirror(storage)
         assert await _authored(storage) == set()
 
-    async def test_sweep_at_the_trash_root_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
+    async def test_a_retention_pass_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         assert (await storage.delete(path=Path("/a/y"))).success is True
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         await _assert_mirror(storage)
 
 

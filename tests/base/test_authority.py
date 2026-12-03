@@ -38,7 +38,7 @@ CALLS: dict[Op, dict[str, Any]] = {
     "edit": {"path": "/f.txt", "old": "a", "new": "b"},
     "delete": {"path": "/f.txt"},
     "restore": {"path": "/f.txt"},
-    "sweep": {},
+    "destroy": {},
     "mkdir": {"path": "/d"},
     "mkedge": {"source": "/a.py", "target": "/b.py", "edge_type": "ref"},
     "rmedge": {"source": "/a.py", "target": "/b.py", "edge_type": "ref"},

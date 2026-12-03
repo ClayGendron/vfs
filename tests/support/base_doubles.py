@@ -101,8 +101,8 @@ class RecorderStorage:
     async def restore(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("restore", kwargs, authority)
 
-    async def sweep(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
-        return self._answer("sweep", kwargs, authority)
+    async def destroy(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+        return self._answer("destroy", kwargs, authority)
 
     async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("mkdir", kwargs, authority)
@@ -462,7 +462,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "edit": lambda: fs.edit(path=f"{base}/f.txt", old="a", new="b"),
         "delete": lambda: fs.delete(path=f"{base}/f.txt"),
         "restore": lambda: fs.restore(path=f"{base}/f.txt"),
-        "sweep": lambda: fs.sweep(f"{base}/.vfs/trash"),
+        "destroy": lambda: fs.destroy(f"{base}/.vfs/trash"),
         "mkdir": lambda: fs.mkdir(f"{base}/d"),
         "mkedge": lambda: fs.mkedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
@@ -479,7 +479,7 @@ def _mutate_at_root(fs: AsyncVirtualFileSystem, op: str, target: str):
         "edit": lambda: fs.edit(path=target, old="a", new="b"),
         "delete": lambda: fs.delete(path=target),
         "restore": lambda: fs.restore(path=target),
-        "sweep": lambda: fs.sweep(target),
+        "destroy": lambda: fs.destroy(target),
         "mkdir": lambda: fs.mkdir(target),
         "mkedge": lambda: fs.mkedge(source=target, target="/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=target, target="/b.py", edge_type="imports"),

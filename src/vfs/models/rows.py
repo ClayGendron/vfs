@@ -79,7 +79,7 @@ if TYPE_CHECKING:
 
 # Entries-table columns with no counterpart field on the domain model: the id
 # backbone, the tombstone's root (the row a delete named, which restore and
-# sweep act on as a set) and its generation, and the per-entry version — minted and guarded
+# destroy act on as a set) and its generation, and the per-entry version — minted and guarded
 # storage-side, reported on observations, never authored on an Entry.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
     {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version"}
@@ -487,7 +487,7 @@ def build_vfs_tables(
         # The everyone leg of a partial read: "rows under /p everyone may
         # see" is one seek here; the leading column alone serves the rest.
         Index("ix_vfs_entries_everyone_path", "everyone_level", "path"),
-        # The trash view and the retention sweep seek the tombstoned rows here, and it holds them alone,
+        # The trash view and the retention pass seek the tombstoned rows here, and it holds them alone,
         # so no live listing is planned onto its seek of the live rows on a table that is mostly tombstones.
         Index("ix_vfs_entries_deleted_at", "deleted_at", **_on_side(trashed=True)),
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
@@ -521,7 +521,7 @@ def build_vfs_tables(
         metadata,
         Column("entry_id", ULIDKey(), primary_key=True),
         # Write time of this body row (every overwrite re-mints it) — the
-        # age sweep's orphan-reclaim fence is measured against.
+        # retention pass's orphan-reclaim fence is measured against.
         Column("created_at", _timestamp(), nullable=False),
         Column("content", _body_text(), nullable=False),
         schema=schema,

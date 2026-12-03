@@ -1,5 +1,5 @@
 """Trash-family statement builders for ``DatabaseStorage`` — delete,
-restore, sweep.
+restore, destroy.
 
 A deleted row stays at its path with a tombstone: ``deleted_at`` and
 ``trash_root_id``, the row a delete named. The three verbs here set it,
@@ -38,14 +38,16 @@ the root's whole set clears by its id. The caller's permit sees the row
 before any refusal is worded, so a caller who may not see it is
 answered as if the target were absent.
 
-Sweep is the only destroyer, and the address picks its arm. At the
-trash view's head it reclaims every tombstoned root whose ``deleted_at``
-has aged past the retention window, each with the rows sharing its
-root id, through the purge arm; the retention arm also reclaims
-orphaned content rows past an age fence, each surfacing as a warning.
-At any other address sweep purges that subtree wholesale, immediately,
-regardless of retention age — the root refuses ``invalid`` and a miss
-classifies through the shared descent ladder.
+Destroy is the only verb that removes rows for good, and it acts only
+on what is already deleted: its address is the trash view. At the head
+it reclaims every tombstoned root whose ``deleted_at`` has aged past the
+retention window, each with the rows sharing its root id, and also
+reclaims orphaned content rows past an age fence, each surfacing as a
+warning. At a trash path beneath the head it removes the newest deleted
+root there with its set, whatever its age. Any other address is
+``invalid``, so no call removes a live row. A caller other than the
+system actor removes only rows everyone holds ``read_write`` on, and
+runs the retention pass only where no posture of the mount is below it.
 """
 
 from __future__ import annotations
@@ -57,23 +59,21 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 
+from vfs.authority import EVERYONE_NAME
 from vfs.models import Observation
 from vfs.models.rows import vid_at
-from vfs.ops import VERB_RUNGS
-from vfs.paths import ROOT, TRASH_ROOT, Path, address_of
+from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
 from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists, classified
 from vfs.results.kinds import TRASH_ROOT_KEY
-from vfs.storage.backends.database.authorized import admit, admit_beneath, judging, live_beneath
+from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, live_beneath
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
     ancestor_chain,
     classify_miss,
-    classify_misses,
     descendant_pattern,
     hinted,
     newest_deleted,
     rows_by_path,
-    subtree_filter,
     targets_with_ancestors,
     tombstone_side,
     tombstoned_roots,
@@ -87,17 +87,16 @@ from vfs.storage.backends.database.serialized import (
     SNAPSHOT_COLUMNS,
     Claim,
     PendingRow,
-    bump,
     bump_many,
     claim_rows,
     fetch_snapshot,
     final_rows,
     observe_final,
-    point_row,
     serialize,
     snapshot_columns,
 )
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
+from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -122,9 +121,12 @@ _TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (
     "content_hash",
 )
 
-# How old a content row with no entry must be before the retention sweep
+# How old a content row with no entry must be before the retention pass
 # reclaims it — the field's standard age fence, sized conservatively.
 _ORPHAN_AGE_FENCE: Final = timedelta(hours=24)
+
+# The everyone label below which only the system actor destroys a row.
+_OPEN: Final = LEVEL_RANK["read_write"]
 
 
 # ---------------------------------------------------------------------------
@@ -429,11 +431,11 @@ async def restore_rows(
 
 
 # ---------------------------------------------------------------------------
-# Sweep
+# Destroy
 # ---------------------------------------------------------------------------
 
 
-async def sweep_rows(
+async def destroy_rows(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
@@ -441,46 +443,39 @@ async def sweep_rows(
     *,
     path: Path,
     trash_days: int,
-    authority: Authority | None,
+    authority: Authority,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
+    shows: Admits | None = None,
     mint: VidMint,
 ) -> Result:
-    """Destroy at *path* — retention at the trash view's head, wholesale purge elsewhere.
+    """Remove deleted rows for good: by age at the trash view's head, or the newest deleted root at a trash path.
 
-    The head names the retention arm: every tombstoned root deleted
-    more than *trash_days* ago purges with the rows sharing its root id,
-    observed as deleted in path order; nothing tombstoned leaves nothing
-    to do. The expired roots purge once per chunk of root ids and each
-    distinct parent is bumped once, so the cost is flat in the number
-    of roots. Every retention-arm sweep also reclaims content rows that
-    reference no entry once they age past the orphan fence, each
-    surfacing as a warning. Any other address is the purge arm: the
-    subtree purges wholesale regardless of retention age, live and
-    tombstoned rows alike — the root refuses ``invalid`` and a miss
-    classifies through the shared descent ladder. *authority* is
-    accepted for signature parity; reclamation changes no ownership.
+    Any address outside the trash view is ``invalid``. The head is the
+    retention pass: every tombstoned root deleted more than *trash_days*
+    ago purges with the rows sharing its root id, once per chunk of root
+    ids, observed in path order; it also reclaims content rows that
+    reference no entry once they age past the orphan fence, each a
+    warning. A trash path beneath the head names the newest deleted row
+    at its stored path: absent, or one *shows* hides from the caller, is
+    ``not_found``; a member is ``not_found`` naming its root; a root
+    purges with its set, every row observed. No parent is bumped.
+
+    A caller other than the system actor (*authority*) runs the pass
+    only while no posture row of the mount is below ``read_write``, and
+    removes only rows whose everyone label is ``read_write``; one row
+    below it refuses the call whole with ``permission_denied``.
     """
-    del authority
     entry = tables.entry
-    if path == ROOT:
-        fact = classified(ErrorKind.invalid, path, detail="the root directory cannot be swept")
-        return Result(ops=("sweep",), errors=[fact])
+    if not is_trash_path(str(path)):
+        return Result(ops=("destroy",), errors=[classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS)])
+    open_only = not authority.is_system
     await serialize(session, tables.lock)
     if gate is not None and (refused := await gate(session)):
-        return Result(ops=("sweep",), errors=refused)
+        return Result(ops=("destroy",), errors=refused)
     if path != TRASH_ROOT:
-        row = await point_row(session, entry, str(path))
-        if row is None:
-            columns = snapshot_columns(entry)
-            row = (await newest_deleted(session, entry, [str(path)], columns, profile, membership_budget)).get(
-                str(path)
-            )
-        if row is None:
-            misses = await classify_misses(session, entry, [path], profile, membership_budget)
-            return Result(ops=("sweep",), errors=misses)
-        await _purge(session, tables, profile, membership_budget, subtree_filter(entry, str(path), profile))
-        await bump(session, entry, row["parent_id"])
-        return Result(ops=("sweep",), observations=[_observe_deleted(path, row, mint)])
+        return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
+    if open_only and await _posture_below_open(session, tables):
+        return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
     cutoff = datetime.now(UTC) - timedelta(days=trash_days)
     expired = (
         select(*snapshot_columns(entry))
@@ -493,11 +488,11 @@ async def sweep_rows(
     still_tombstoned = tombstone_side(entry, trashed=True)
     for chunk in chunked([root["entry_id"] for root in roots], membership_budget):
         scope = membership(entry.c.trash_root_id, chunk, profile)
-        await _purge(session, tables, profile, membership_budget, scope, proof=still_tombstoned)
-    await bump_many(session, entry, profile, membership_budget, [root["parent_id"] for root in roots])
-    rows = [_observe_deleted(Path._brand(root["path"]), root, mint) for root in roots]
+        if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only):
+            return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
+    rows = [_observe_destroyed(root, mint) for root in roots]
     notes = await _reclaim_orphan_content(session, tables, profile, membership_budget)
-    return Result(ops=("sweep",), observations=rows, errors=notes)
+    return Result(ops=("destroy",), observations=rows, errors=notes)
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +605,7 @@ async def _tombstone_descendants(
     """Mark every live descendant of each claimed directory deleted under it — one statement per chunk of roots.
 
     Runs after the root claims. A descendant tombstoned earlier keeps
-    its own root and time, so restore and sweep act on each delete's
+    its own root and time, so restore and destroy act on each delete's
     set alone. The statement sees the rows committed when it runs, so
     a child a rival landed after the snapshot rides with its parent; a
     rival landing afterwards finds its parent tombstoned at its own
@@ -713,15 +708,72 @@ async def _restore_sets(
         await session.execute(stmt)
 
 
+async def _destroy_newest(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    path: Path,
+    open_only: bool,
+    shows: Admits | None,
+    mint: VidMint,
+) -> Result:
+    """Destroy the newest deleted root at trash path *path* with its set, or the refusal that stops it."""
+    entry = tables.entry
+    stored = address_of(str(path)).stored
+    columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
+    row = (await newest_deleted(session, entry, [stored], columns, profile, membership_budget)).get(stored)
+    if row is None or (shows is not None and not shows(row)):
+        return Result(ops=("destroy",), errors=[classified(ErrorKind.not_found, path)])
+    if row["trash_root_id"] != row["entry_id"]:
+        hint = {**trashed_hint(row["deleted_at"]), TRASH_ROOT_KEY: row["trash_root_id"]}
+        miss = classified(ErrorKind.not_found, path, detail="inside a deleted tree; destroy its root", data=hint)
+        return Result(ops=("destroy",), errors=[miss])
+    scope = entry.c.trash_root_id == row["entry_id"]
+    members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
+    if open_only and any(member["everyone_level"] != _OPEN for member in members):
+        return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
+    proof = tombstone_side(entry, trashed=True)
+    await _purge(session, tables, profile, membership_budget, scope, proof, open_only, judged=True)
+    return Result(ops=("destroy",), observations=[_observe_destroyed(member, mint) for member in members])
+
+
+async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
+    """Whether a posture row of the mount holds a level other than ``read_write``.
+
+    One read of the everyone range of the grants key, which stops at the
+    first such row. The posture rows are judged and not the labels on the
+    entries, which lag a posture change by the length of its relabel.
+    """
+    grants = tables.grants
+    below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
+    return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
+
+
+def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Observation:
+    """A row a destroy removed, at its trash path, with its version, its vid and the time it was deleted."""
+    return Observation(
+        path=Path._brand(trash_path_of(row["path"])),
+        kind=row["kind"],
+        size_bytes=row["size_bytes"],
+        version=row["version"],
+        vid=vid_at(mint, row["entry_id"], row["version"]),
+        status="destroyed",
+        deleted_at=row["deleted_at"],
+    )
+
+
 async def _purge(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
     scope: ColumnElement[bool],
-    *,
     proof: ColumnElement[bool] | None = None,
-) -> None:
+    open_only: bool = False,
+    *,
+    judged: bool = False,
+) -> bool:
     """Hard-delete the rows *scope* names across every family table, chunked.
 
     Collection and deletion repeat until the scope reads empty: writes
@@ -731,12 +783,10 @@ async def _purge(
 
     Every entry delete re-proves *proof* beside the collected ids — a
     bind-free predicate, never the id list again — so a row that left
-    the scope in the window is missed, not destroyed: the retention arm
-    proves each row is still tombstoned, and a root a rival restore
-    brought back between the collect and the delete survives. A shortfall
-    raises :class:`StaleSnapshot` and the verb redrives. The wholesale
-    arm passes no proof: nothing unserialized can move a row out of a
-    subtree.
+    the scope in the window is missed, not destroyed: each row is proved
+    still tombstoned, and a root a rival restore brought back between
+    the collect and the delete survives. A shortfall raises
+    :class:`StaleSnapshot` and the verb redrives.
 
     Entry rows go first in every chunk, and the side tables follow the
     same id set only once the entry delete is verified: in the old
@@ -745,15 +795,21 @@ async def _purge(
     an orphan no re-collection ever sees. With the entry row gone
     first, a rival's guarded write misses and takes its own rows down
     with it; whatever side rows remain here were committed before the
-    entry delete and are swept by the passes below. Each round's rows
-    are judged against the caller's rights before any of them is deleted.
+    entry delete and are reclaimed by the passes below. With
+    *open_only*, each round's rows are judged before any is deleted: a
+    row everyone does not hold ``read_write`` on makes the purge stop and
+    answer true in the first round, unless the caller *judged* those rows
+    already, and redrives in a later one.
     """
     entry = tables.entry
     edges = tables.edges
-    rights = judging(session, VERB_RUNGS["sweep"].primary)
-    judged = [entry.c.path, entry.c.owner_id, entry.c.everyone_level] if rights is not None else []
-    while rows := (await session.execute(select(entry.c.entry_id, *judged).where(scope))).mappings().all():
-        admit(rights, rows)
+    labels = [entry.c.everyone_level] if open_only else []
+    while rows := (await session.execute(select(entry.c.entry_id, *labels).where(scope))).mappings().all():
+        if open_only and any(row["everyone_level"] != _OPEN for row in rows):
+            if not judged:
+                return True
+            raise StaleSnapshot(BEYOND_RIGHTS)
+        judged = True
         ids = [row["entry_id"] for row in rows]
         await seam("purge:post-collect")
         for chunk in chunked(ids, membership_budget):
@@ -777,6 +833,7 @@ async def _purge(
             # chunk's binds twice, doubling past the tightest engine cap.
             await session.execute(delete(edges).where(membership(edges.c.source_id, chunk, profile)))
             await session.execute(delete(edges).where(membership(edges.c.target_id, chunk, profile)))
+    return False
 
 
 async def _reclaim_orphan_content(
@@ -787,16 +844,16 @@ async def _reclaim_orphan_content(
     The schema carries no foreign keys, so a body row orphaned before
     entry-first purge ordering landed — or by any residue an aborted
     transaction never cleaned — is unreachable by every path-addressed
-    verb. The retention sweep drains them: rows older than the fence
+    verb. The retention pass drains them: rows older than the fence
     are deleted and each reclaim surfaces as a warning; younger rows
-    survive until a later sweep, keeping any in-flight rival's freshly
+    survive until a later pass, keeping any in-flight rival's freshly
     written body out of reach.
 
     The orphan test is an anti-join over the whole body table — a body
     row is an orphan by the absence of its entry, which no index on the
-    body row can witness — so each retention sweep scans ``vfs_content``
+    body row can witness — so each retention pass scans ``vfs_content``
     and ``vfs_blobs`` end to end, inside the serialized transaction. On
-    a corpus of many millions of bodies that scan is the sweep's
+    a corpus of many millions of bodies that scan is the pass's
     dominant cost; the direction is to run the reclaim rarely, as its
     own maintenance verb, or to reclaim at purge time and retire the
     scan.
@@ -813,7 +870,7 @@ async def _reclaim_orphan_content(
         notes.extend(
             classified(
                 ErrorKind.internal,
-                detail=f"sweep reclaimed an orphaned {body.name} row for entry {entry_id}",
+                detail=f"destroy reclaimed an orphaned {body.name} row for entry {entry_id}",
                 severity=Severity.warning,
                 data={"entry_id": entry_id},
             )
@@ -825,7 +882,7 @@ async def _reclaim_orphan_content(
 def _observe_deleted(
     target: Path, row: Mapping[Any, Any], mint: VidMint, *, deleted_at: datetime | None = None
 ) -> Observation:
-    """The row a delete or a sweep changed, as it was before: its version and its vid at that version."""
+    """The row a delete changed, as it was before: its version and its vid at that version."""
     return Observation(
         path=target,
         kind=row["kind"],

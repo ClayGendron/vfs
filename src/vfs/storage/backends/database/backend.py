@@ -7,7 +7,7 @@ page at a time, in ``listings.py``, both on the descent ladder of
 ``descent.py``; grep's indexed pipeline in ``grep.py``; write, edit and
 mkdir batches, each planned and executed as one transaction, in
 ``writes.py``; move and copy in ``topology.py`` and delete, restore and
-sweep in ``trash.py``, over the kit in ``serialized.py``; and
+destroy in ``trash.py``, over the kit in ``serialized.py``; and
 ``mkedge``/``rmedge``, over the table of the fs mirror, in ``edges.py``.
 
     storage = DatabaseStorage(url="sqlite+aiosqlite:///vfs.sqlite")
@@ -82,7 +82,7 @@ from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_refusal
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, restore_rows, sweep_rows
+from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
@@ -920,36 +920,35 @@ class DatabaseStorage:
             ),
         )
 
-    async def sweep(
+    async def destroy(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
     ) -> Result:
+        checks: WriteGate | None = None
+
         async def gate(session: AsyncSession) -> list[ResultError]:
-            checks = await self._gate(session, authority, VERB_RUNGS["sweep"])
-            if isinstance(checks, ResultError):
-                return [checks]
-            if checks.whole:
-                return []
-            if path == TRASH_ROOT:
-                # The retention arm may destroy a deleted row anywhere: it needs write over the whole mount.
-                return [denied(path)] if await checks.subtrees(session, [ROOT], checks.needs.primary) else []
-            if refused := await checks.targets(session, [path], "modify"):
-                return refused
-            return await checks.subtrees(session, [path], checks.needs.primary)
+            nonlocal checks
+            resolved = await self._gate(session, authority, VERB_RUNGS["destroy"])
+            if isinstance(resolved, ResultError):
+                return [resolved]
+            checks = resolved
+            stored = Path._brand(address_of(str(path)).stored)
+            return [] if path == TRASH_ROOT else await checks.anonymous(session, [stored])
 
         return await self._execute_topology(
-            "sweep",
-            lambda session: sweep_rows(
+            "destroy",
+            lambda session: destroy_rows(
                 session,
                 self._host.tables,
                 self._host.profile,
                 self._host.membership_budget,
                 path=path,
                 trash_days=self._trash_days,
-                authority=authority,
+                authority=self._named(authority),
                 gate=gate,
+                shows=lambda row: checks is None or checks.whole or checks.view.shows(row),
                 mint=self._host.mint,
             ),
         )

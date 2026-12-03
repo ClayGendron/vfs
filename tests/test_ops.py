@@ -35,8 +35,15 @@ from vfs.ops import (
     Op,
     Rung,
 )
+from vfs.params import PARAMS
 from vfs.results import projection
+from vfs.session import AsyncSession
+from vfs.shell.host import library_programs
+from vfs.storage import SupportsMutation
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.grants import LEVEL_RANK
+from vfs.sync import VirtualFileSystem
+from vfs.sync_session import Session
 
 # ---------------------------------------------------------------------------
 # Set invariants
@@ -80,7 +87,7 @@ def test_expected_vocabulary() -> None:
                 "edit",
                 "delete",
                 "restore",
-                "sweep",
+                "destroy",
                 "stat",
                 "mkdir",
                 "mkedge",
@@ -217,19 +224,29 @@ def test_pruned_vocabularies_are_gone() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Developer plane — sweep and the mount-policy verbs never reach an agent surface
+# Developer plane — destroy and the mount-policy verbs never reach an agent surface
 # ---------------------------------------------------------------------------
 
 
-def test_sweep_and_mount_policy_are_developer_plane_ops() -> None:
-    assert {"sweep", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
+def test_destroy_and_mount_policy_are_developer_plane_ops() -> None:
+    assert {"destroy", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
     assert DEVELOPER_OPS <= WRITE_GATED_OPS
     assert not DEVELOPER_OPS & READ_OPS
 
 
-async def test_no_agent_surface_op_ever_dispatches_sweep() -> None:
+def test_destroy_is_a_developer_plane_op_and_sweep_is_gone() -> None:
+    assert "destroy" in DEVELOPER_OPS
+    assert "sweep" not in get_args(ops.Op)
+    faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, DatabaseStorage, SupportsMutation)
+    assert [face.__name__ for face in faces if hasattr(face, "sweep")] == []
+    assert all(hasattr(face, "destroy") for face in faces)
+    assert "sweep" not in PARAMS
+    assert "destroy" not in library_programs()
+
+
+async def test_no_agent_surface_op_ever_dispatches_destroy() -> None:
     # Route every non-developer op — and the unmount path — through a
-    # recording backend: none may dispatch the sweep verb on storage.
+    # recording backend: none may dispatch the destroy verb on storage.
     fs = RecorderFS(storage=BindableStorage())
     calls = {
         "read": lambda: fs.read("/f.txt"),

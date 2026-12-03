@@ -1,4 +1,4 @@
-"""The serialized-verb kit — what delete, restore, sweep, move and copy share.
+"""The serialized-verb kit — what delete, restore, destroy, move and copy share.
 
 A serialized verb rewrites or hides part of the namespace that other
 rows depend on — a subtree's path caches, the tombstone over a whole
