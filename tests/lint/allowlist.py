@@ -9,6 +9,10 @@ file holds fails, so the table only ever shrinks. The ratchet's keys are paths u
 the imports of exactly that pair that point up the ladder, and a pair that matches none fails as stale.
 ``MODULE_LINE_BASELINE`` holds each module over the line ceiling at its exact count, keyed by its path
 from the repository root: a module that grows fails, and one that shrinks lowers its entry with it.
+
+``PATH_STATEMENT_SIDES`` lists, by module of the database backend and function, the statements outside the
+descent module that test ``path``, or ``parent_id`` with ``name``, for equality or membership, each with the
+side of the tombstone it reads: ``live``, ``deleted``, or ``both`` for the two that keep every row at a path.
 """
 
 from __future__ import annotations
@@ -29,6 +33,25 @@ MODULE_LINE_BASELINE: dict[str, int] = {
     "src/vfs/storage/backends/database/rights.py": 1538,
     "src/vfs/storage/backends/database/reads.py": 1149,
     "src/vfs/storage/backends/database/writes.py": 1428,
+}
+
+PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
+    "authorized.py": {"_least_inside": ("live",)},
+    "edges.py": {"_endpoint_rows": ("live", "live")},
+    "labels.py": {"relabel_spans": ("both",)},
+    "links.py": {"_resolve_candidates": ("live",)},
+    "pathterms.py": {"_path_ids": ("both",)},
+    "serialized.py": {"point_row": ("live",)},
+    "writes.py": {
+        "append_rows": ("live",),
+        "_upsert_layer": ("live",),
+        "_occupant_query": ("live",),
+        "_update_materials": ("live",),
+        "_values_update_stmt": ("live",),
+        "_guarded_stmt": ("live",),
+        "_bump_values_stmt": ("live",),
+        "_bump_by_rowcount": ("live",),
+    },
 }
 
 OPEN_QUESTION_ALLOWANCE: dict[str, int] = {
