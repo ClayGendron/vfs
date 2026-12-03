@@ -137,6 +137,11 @@ class Authority:
     _: KW_ONLY
     door: InitVar[object] = None
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Refuse every subclass with ``TypeError`` naming the doors, so no override builds one without the token."""
+        msg = f"Authority takes no subclass; an Authority is built through a door: {', '.join(_DOORS)}"
+        raise TypeError(msg)
+
     def __post_init__(self, door: object) -> None:
         if door is not _DOOR:
             msg = f"an Authority is built through a door, never by its constructor: {', '.join(_DOORS)}"

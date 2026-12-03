@@ -245,6 +245,27 @@ def test_the_door_is_not_a_field() -> None:
     assert "door" not in repr(Authority.system())
 
 
+def test_a_subclass_of_authority_is_refused() -> None:
+    """With no hook, a subclass whose ``__post_init__`` skips the parent's builds ``edge`` with no token."""
+    with pytest.raises(TypeError) as refusal:
+
+        class Forger(Authority):
+            __slots__ = ()
+
+            def __post_init__(self, door: object) -> None:
+                pass
+
+        Forger(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge")
+    assert _names_every_door(refusal)
+    with pytest.raises(TypeError) as refusal:
+
+        @dataclasses.dataclass(frozen=True, slots=True)
+        class Plain(Authority):
+            pass
+
+    assert _names_every_door(refusal)
+
+
 # ---------------------------------------------------------------------------
 # Ownership derives from the subjects
 # ---------------------------------------------------------------------------
