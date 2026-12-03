@@ -1428,17 +1428,17 @@ class AsyncVirtualFileSystem:
         mount points that match come first, then the mounts that ``paths`` names, and then the other
         mounts in table order.
 
-        ``after`` and ``limit`` page the matches in path order across every mount, as they page
-        :meth:`ls`, and take any path as the key. A page takes no ``max_count`` and no ``observations``.
-        A page cut short by the time budget carries the ``truncated`` warning, and its key resumes after
-        the last row it judged; a page that judged no row ends the listing there, with the warning.
+        ``after`` and ``limit`` page the matches in path order across every mount, as they page :meth:`ls`, and take any
+        path as the key. A result that holds live rows and trash entries is ordered by each row's own path, each trash
+        entry right after the live row at its path, and its pages repeat and lose nothing. A page takes no ``max_count``
+        and no ``observations``. A page cut short by the time budget carries the ``truncated`` warning, and its key
+        resumes after the last row it judged; a page that judged no row ends the listing there, with the warning.
 
-        The call returns a :class:`Result`. The set of matches is the same wherever the mounts are
-        placed. The order is not, so the first ``max_count`` rows can differ from one layout to
-        another. A root that is not there is an error for that root, beside the rows of the roots that
-        are. Each stage that matches rows runs within a time budget. A stage that reaches it returns
-        what it finished, with one ``truncated`` warning that says what would shrink the search. A
-        pattern that cannot be parsed is refused with ``invalid``.
+        The call returns a :class:`Result`. The set of matches is the same wherever the mounts are placed. The order is
+        not, so the first ``max_count`` rows can differ from one layout to another. A root that is not there is an error
+        for that root, beside the rows of the roots that are. Each stage that matches rows runs within a time budget. A
+        stage that reaches it returns what it finished, with one ``truncated`` warning that says what would shrink the
+        search. A pattern that cannot be parsed is refused with ``invalid``.
         """
         refusal = self._gate_params(
             "glob",

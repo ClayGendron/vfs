@@ -179,7 +179,7 @@ A kernel that is given no storage makes an `InMemoryStorage` for its root. A sto
 
 The trash is a view of the [deleted rows](#deleted-row) of a [mount](#mount). For the root mount it is at `/.vfs/trash`, and for a mount at `/m` it is at `/m/.vfs/trash`. The view holds no rows of its own. It shows the deleted rows where they lie.
 
-The trash shows the newest deleted row at each path. Each row reports its trash path, `/.vfs/trash/<path>`. For example, a file deleted at `/notes/plan.md` is listed as `/.vfs/trash/notes/plan.md`. Reading that path reads the deleted file, and listing a directory of the trash lists the deleted rows one level beneath it.
+The trash shows the newest deleted row at each path. Each row reports its trash path, `/.vfs/trash/<path>`. For example, a file deleted at `/notes/plan.md` is listed as `/.vfs/trash/notes/plan.md`. Reading that path reads the deleted file, and listing a directory of the trash lists the deleted rows one level beneath it. A `glob` whose matches hold live rows and trash entries orders them by each row's own path, each trash entry right after the live row at its path, so `/.vfs/trash/p/f.txt` comes between `/p/f.txt` and `/q/f.txt`, and its pages repeat and lose nothing.
 
 `restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
 
