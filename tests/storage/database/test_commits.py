@@ -19,24 +19,27 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, InvalidRequestError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.support.commit_worlds import attempts
-from tests.support.database_helpers import _url, backend_pid, end_backend
+from tests.storage.database.test_statistics import CROSSING_ROOTS, _entries, _fail_analyze
+from tests.support.commit_worlds import attempts, row_at, version_count
+from tests.support.database_helpers import _SqliteError, _url, backend_pid, end_backend, end_connection
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, RetryClass, Severity
+from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
     from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -123,10 +126,193 @@ class TestAGuardedCommit:
         assert (len(sessions), guard.entered) == (1, 0)
         assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
 
+    async def test_a_reply_lost_after_the_commit_is_in_doubt_and_the_change_is_there(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a lost reply answered "retry shortly", which tells the caller to apply a landed change twice."""
+        guard.stage(AFTER, raising(lost()))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        [error] = result.errors
+        assert (error.kind, error.retry_class, error.retryable) == (ErrorKind.in_doubt, RetryClass.refresh, False)
+        assert (error.path, error.data, result.observations) == (None, None, [])
+        assert guard.entered == 1
+        assert (await storage.stat(path=Path("/f.txt"))).success is True
+
+    async def test_a_connection_lost_before_the_commit_is_in_doubt_and_the_change_is_absent(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a guard that sends the commit again: the change was never sent, and the call runs once."""
+        guard.stage(BEFORE, raising(lost()))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        [error] = result.errors
+        assert (error.kind, error.retry_class, error.retryable) == (ErrorKind.in_doubt, RetryClass.refresh, False)
+        assert (error.path, error.data, result.observations) == (None, None, [])
+        assert guard.entered == 1
+        assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
+
+    async def test_a_bare_transport_error_at_the_commit_is_in_doubt(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a line drawn at the disconnect test, which no socket reset raised raw ever meets."""
+        guard.stage(AFTER, raising(ConnectionResetError("reset")))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert [(e.kind, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, False)]
+        assert guard.entered == 1
+
+    async def test_a_commit_failure_no_policy_names_is_in_doubt(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a line drawn at the disconnect test: a commit refused for a reason vfs cannot read is in doubt."""
+        guard.stage(BEFORE, raising(DBAPIError("COMMIT", None, Exception("refused"))))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert [(e.kind, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, False)]
+        assert guard.entered == 1
+
+    async def test_a_transient_refusal_at_the_commit_is_redriven_and_lands_once(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a guard that answers every commit failure in doubt: the engine said it rolled this one back.
+
+        A create keeps no version row, so a write applied twice would show
+        version 2 and one version row; the write that landed once shows neither.
+        """
+        guard.stage(BEFORE, raising(DBAPIError("COMMIT", None, _SqliteError(5))))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert result.success is True
+        assert guard.entered == 2
+        row = await row_at(storage, "/f.txt")
+        assert row is not None
+        assert row["version"] == 1
+        assert await version_count(storage, row["entry_id"]) == 0
+
+    async def test_a_transient_code_on_a_lost_connection_is_in_doubt(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a redrive of a transient code whose connection was reported gone: the commit may have landed."""
+        transient = DBAPIError("COMMIT", None, _SqliteError(5), connection_invalidated=True)
+        guard.stage(BEFORE, raising(transient))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert [(e.kind, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, False)]
+        assert guard.entered == 1
+
+    async def test_an_error_sqlalchemy_raises_itself_keeps_its_classification(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a guard that catches every SQLAlchemy error, which would answer a refused commit in doubt."""
+        guard.stage(BEFORE, raising(InvalidRequestError("inactive")))
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert [e.kind for e in result.errors] == [ErrorKind.unavailable]
+        assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
+
+    async def test_a_move_in_doubt_after_its_commit_has_moved(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a move answered "retry", whose second send refuses ``vfs.not_found`` for a move that landed."""
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        guard.stage(AFTER, raising(lost()))
+        result = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/b.txt"))])
+        assert [e.kind for e in result.errors] == [ErrorKind.in_doubt]
+        assert [e.kind for e in (await storage.stat(path=Path("/a.txt"))).errors] == [ErrorKind.not_found]
+        assert (await storage.stat(path=Path("/b.txt"))).success is True
+
+    async def test_a_relabel_chunk_in_doubt_fails_the_call_and_the_next_call_settles(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards a maintenance commit left outside the guard: every runner commits through it."""
+        entries = [Entry(path=Path(f"/p/f{n}.txt"), content="x") for n in range(3)]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        guard.stage(AFTER, None, raising(lost()))
+        result = await storage.set_posture(path=Path("/p"), posture="read")
+        assert result.success is False
+        assert [e.kind for e in result.errors] == [ErrorKind.in_doubt]
+        assert "grants" in (result.model_extra or {})
+        assert (await storage.set_posture(path=Path("/p"), posture="read")).success is True
+
+    async def test_a_held_advisory_rides_an_in_doubt_answer_once(
+        self, storage: DatabaseStorage, guard: CommitSeams
+    ) -> None:
+        """Guards an advisory held back from an in-doubt answer, or delivered on it and again on the next write."""
+        failing = _fail_analyze(storage._host.engine, ordinal=2)
+        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        await storage._host.settle_statistics()
+        assert failing["seen"] == 2
+        failing["armed"] = False
+        guard.stage(AFTER, raising(lost()))
+        result = await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])
+        assert [(e.kind, e.severity) for e in result.errors] == [
+            (ErrorKind.in_doubt, Severity.error),
+            (ErrorKind.unavailable, Severity.warning),
+        ]
+        after = await storage.write(entries=[Entry(path=Path("/two.txt"), content="x")])
+        assert after.errors == []
+
+    async def test_an_in_doubt_answer_requests_no_statistics_pass(
+        self, storage: DatabaseStorage, guard: CommitSeams, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards a runner that requests the pass after an in-doubt answer: a pass follows a commit known to land.
+
+        The first write is the control: it shows the stub makes a pass
+        due, so a runner that requested one after the doubt would count two.
+        """
+        passes: list[str] = []
+
+        async def due(_connection: object) -> frozenset[str]:
+            return frozenset({"vfs_entries"})
+
+        monkeypatch.setattr(storage._host, "detect_due", due)
+        monkeypatch.setattr(storage._host, "request_analysis", lambda: passes.append("pass"))
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
+        assert len(passes) == 1
+        guard.stage(AFTER, raising(lost()))
+        result = await storage.write(entries=[Entry(path=Path("/b.txt"), content="x")])
+        assert [e.kind for e in result.errors] == [ErrorKind.in_doubt]
+        assert len(passes) == 1
+
 
 # ---------------------------------------------------------------------------
 # Real losses, on each engine
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_still_serves(
+    env_var: str | None, guard: CommitSeams, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Guards a commit sent to a dead connection answered "retry", and a storage the loss leaves unable to serve.
+
+    The change is absent, since the commit never reached the engine, and
+    the answer is still in doubt, because the guard cannot know that.
+    """
+    async with _storage_on(env_var, tmp_path) as storage:
+        sessions = attempts(monkeypatch, storage)
+
+        async def end() -> None:
+            await end_connection(sessions[-1], None if env_var is None else os.environ[env_var])
+
+        guard.stage(BEFORE, end)
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert [(e.kind, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, False)]
+        assert guard.entered == 1
+        assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
+        assert (await storage.stat(path=Path("/"))).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/g.txt"), content="y")])).success is True
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_cancellation_at_the_commit_passes_through_the_guard(env_var: str, guard: CommitSeams) -> None:
+    """Guards a guard that catches ``BaseException``, which answers a cancelled caller in doubt.
+
+    On Postgres the attempt runs in the caller's own task, so the
+    cancellation meets the guard itself; the commit ran before the seam.
+    """
+    async with server_storage(env_var) as storage:
+        guard.stage(AFTER, raising(asyncio.CancelledError()))
+        with pytest.raises(asyncio.CancelledError):
+            await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        assert guard.entered == 1
+        assert (await storage.stat(path=Path("/f.txt"))).success is True
 
 
 @pytest.mark.timeout(60)
@@ -144,6 +330,7 @@ async def test_a_backend_ended_inside_a_statement_is_backend_unavailable(
     url = os.environ[env_var]
     async with server_storage(env_var) as storage:
         assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="old")])).success is True
+        guard.entered = 0
         sessions = attempts(monkeypatch, storage)
         entry = storage._host.tables.entry.fullname
         found: asyncio.Future[int] = asyncio.get_running_loop().create_future()
@@ -186,3 +373,17 @@ async def _until_blocked(holder: AsyncConnection, pid: int, holder_pid: int) -> 
     blocked = text("SELECT :holder = ANY(pg_blocking_pids(:pid))")
     while not (await holder.execute(blocked, {"holder": holder_pid, "pid": pid})).scalar_one():
         await asyncio.sleep(0.01)
+
+
+@asynccontextmanager
+async def _storage_on(env_var: str | None, tmp_path: pathlib.Path) -> AsyncIterator[DatabaseStorage]:
+    """A storage on a SQLite file when *env_var* is ``None``, else on the leg's server in a schema of its own."""
+    if env_var is not None:
+        async with server_storage(env_var) as served:
+            yield served
+        return
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        yield storage
+    finally:
+        await storage.close()

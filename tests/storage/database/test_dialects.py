@@ -29,6 +29,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, dialects
+from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -37,6 +38,7 @@ from vfs.storage.backends.database.dialects import (
     BulkInsertMode,
     DialectProfile,
     ShareLock,
+    StaleSnapshot,
     arm_budget,
     bulk_insert,
     is_disconnect,
@@ -275,6 +277,42 @@ class TestDialectPolicy:
         monkeypatch.setattr(dialect, "is_disconnect", lambda *args: verdict)
         assert is_disconnect(dialect, DBAPIError("SELECT 1", None, Exception("closed"))) is verdict
         assert is_disconnect(dialect, OSError("reset")) is False
+
+    @pytest.mark.parametrize(
+        ("failure", "kind", "retryable", "message"),
+        [
+            pytest.param(
+                DBAPIError("SELECT 1", None, Exception("gone"), connection_invalidated=True),
+                ErrorKind.backend_unavailable,
+                True,
+                "Backend unavailable: write failed: gone",
+                id="an-invalidated-connection",
+            ),
+            pytest.param(
+                StaleSnapshot("x"),
+                ErrorKind.conflict,
+                True,
+                "write kept losing to concurrent changes: x",
+                id="a-stale-snapshot",
+            ),
+            pytest.param(
+                CommitInDoubt("lost"),
+                ErrorKind.in_doubt,
+                False,
+                "Outcome unknown: write failed at its commit: lost",
+                id="a-commit-in-doubt",
+            ),
+        ],
+    )
+    async def test_the_classifier_answers_each_escaped_failure(
+        self, tmp_path, failure: Exception, kind: ErrorKind, retryable: bool, message: str
+    ) -> None:
+        """Guards one classifier for every failure that leaves the retry: the runners keep no answer of their own."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        error = storage._host.classify_failure(failure, context="write")
+        assert (error.kind, error.retryable) == (kind, retryable)
+        assert error.message.endswith(message)
+        await storage.close()
 
     async def test_a_statement_defect_classifies_internal_and_not_retryable(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
