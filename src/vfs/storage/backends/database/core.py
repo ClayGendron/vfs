@@ -50,6 +50,7 @@ from vfs.storage.backends.database.dialects import (
     DialectProfile,
     StaleSnapshot,
     driver_origin,
+    is_disconnect,
     is_permanent_defect,
     is_retryable,
     is_value_too_large,
@@ -196,17 +197,7 @@ class EngineCore:
         forever would disguise the bug as an operating condition.
         """
         origin = driver_origin(exc)
-        try:
-            # The runtime contract takes any driver exception; the stub's
-            # `Error` type is the DBAPI module protocol, not a real class.
-            disconnected = isinstance(origin, Exception) and self._dialect.is_disconnect(
-                origin,  # ty: ignore[invalid-argument-type]
-                None,
-                None,
-            )
-        except Exception:
-            disconnected = False
-        if disconnected:
+        if is_disconnect(self._dialect, exc):
             return classified(ErrorKind.backend_unavailable, retryable=True, detail=f"{context} failed: {origin}")
         if is_value_too_large(exc):
             # The engine's own single-value cap, named by the engine: not a vfs ceiling.

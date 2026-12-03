@@ -39,6 +39,7 @@ from vfs.storage.backends.database.dialects import (
     ShareLock,
     arm_budget,
     bulk_insert,
+    is_disconnect,
     is_permanent_defect,
     is_retryable,
     is_unique_violation,
@@ -257,6 +258,23 @@ class TestDialectPolicy:
         assert error.kind == ErrorKind.backend_unavailable
         assert error.retryable is True
         await storage.close()
+
+    def test_an_invalidated_connection_is_a_disconnect_without_asking_the_dialect(self, monkeypatch) -> None:
+        """Guards a test that asks the dialect first: with no connection, asyncpg misses a loss in flight."""
+        dialect = sqlite_dialect.dialect()
+        asked: list[object] = []
+        monkeypatch.setattr(dialect, "is_disconnect", lambda *args: asked.append(args) or False)
+        lost = DBAPIError("COMMIT", None, Exception("lost"), connection_invalidated=True)
+        assert is_disconnect(dialect, lost) is True
+        assert asked == []
+
+    @pytest.mark.parametrize("verdict", [True, False])
+    def test_the_dialects_verdict_decides_when_the_flag_is_unset(self, monkeypatch, verdict: bool) -> None:
+        """Guards a flag-only test, which misses a loss the driver reports only by its own error class."""
+        dialect = sqlite_dialect.dialect()
+        monkeypatch.setattr(dialect, "is_disconnect", lambda *args: verdict)
+        assert is_disconnect(dialect, DBAPIError("SELECT 1", None, Exception("closed"))) is verdict
+        assert is_disconnect(dialect, OSError("reset")) is False
 
     async def test_a_statement_defect_classifies_internal_and_not_retryable(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
