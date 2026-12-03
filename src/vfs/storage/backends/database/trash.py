@@ -325,6 +325,7 @@ async def restore_rows(
     permit: Callable[[AsyncSession, Path, Mapping[Any, Any] | None, ResultError | None], Awaitable[ResultError | None]]
     | None = None,
     reach: Admits | None = None,
+    hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
 ) -> Result:
@@ -343,7 +344,9 @@ async def restore_rows(
     beneath it is ``exists`` there. *gate* runs once, right after the
     serialization point; *permit* then sees each target's row — the live
     occupant, else the row reached, else the newest — and the ladder's
-    verdict, and its refusal wins. A key in *if_vids*, in the spelling
+    verdict, and its refusal wins. The ladder's own answers carry the
+    trashed hint as *hint* gives it, the caller's view, whichever spelling
+    named the target; with none, every deleted row passes. A key in *if_vids*, in the spelling
     the target was named by, guards the row reached: another vid is
     ``conflict``, judged before the row is claimed, and the mark
     ``ABSENT`` adds nothing.
@@ -404,7 +407,11 @@ async def restore_rows(
             errors.append(already_exists(Path._brand(beneath)))
     if errors:
         # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
-        answers = await hinted(session, entry, [errors[n] for n in sorted(ladder_answers)], profile, membership_budget)
+        answered = [errors[n] for n in sorted(ladder_answers)]
+        if hint is None:
+            answers = await hinted(session, entry, answered, profile, membership_budget)
+        else:
+            answers = await hint(session, answered)
         errors = [*errors]
         for n, answer in zip(sorted(ladder_answers), answers, strict=True):
             errors[n] = answer

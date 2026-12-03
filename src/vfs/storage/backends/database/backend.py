@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -915,6 +915,7 @@ class DatabaseStorage:
                 gate=gate,
                 permit=permit,
                 reach=lambda row: checks is None or checks.whole or checks.view.holds(row, checks.needs.primary),
+                hint=lambda session, errors: cast("WriteGate", checks).view.hint(session, errors),
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
@@ -1411,9 +1412,8 @@ class DatabaseStorage:
     async def _rows(self, op: str, fn: Callable[[AsyncSession], Awaitable[T]]) -> T:
         """One read session under retry, answering whatever *fn* answers; driver failures escape raw.
 
-        ``_execute`` wraps this with first touch and classification for
-        the verbs; the embed step calls it bare, past first touch, for
-        selects that answer rows rather than envelopes.
+        ``_execute`` wraps this with first touch and classification for the verbs; the embed step calls it
+        bare, past first touch, for selects that answer rows rather than envelopes.
         """
 
         async def attempt() -> T:

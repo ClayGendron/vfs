@@ -208,7 +208,7 @@ class GrantsContract:
         assert (await storage.read(path=own, authority=BOB)).one().content == "bob"
         assert _kind(await storage.read(path=own, authority=ANN)) == ErrorKind.not_found
 
-    @needs("write", "delete", "read")
+    @needs("write", "delete", "read", "grant", "restore", "stat")
     async def test_the_hint_is_given_only_for_a_deleted_row_the_caller_may_see(self, storage: GrantsBackend) -> None:
         own = Path("/shared/f.txt")
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -224,6 +224,20 @@ class GrantsContract:
         assert [_kind(refused) for refused in refusals] == [ErrorKind.not_found] * 2
         hints = [(refused.errors[0].data or {}).get("vfs.trashed") is True for refused in refusals]
         assert hints == [True, False]
+        # A restore under a directory ann may not see gives its hint by neither spelling, as a stat does.
+        assert (await storage.grant(path=Path("/a/b"), principal="ann", level="read_write", authority=SYSTEM)).success
+        mine = Path("/a/b/f.txt")
+        assert (await storage.write(entries=[Entry(path=mine, content="a")], parents=True, authority=SYSTEM)).success
+        assert (await storage.delete(path=mine, authority=ANN)).success is True
+        assert (await storage.delete(path=Path("/a"), authority=SYSTEM)).success is True
+        answers = [
+            await storage.restore(path=Path("/.vfs/trash/a/b/f.txt"), authority=ANN),
+            await storage.restore(path=mine, authority=ANN),
+            await storage.stat(path=Path("/a"), authority=ANN),
+        ]
+        assert [_kind(answer) for answer in answers] == [ErrorKind.not_found] * 3
+        hints = [{"vfs.trashed", "vfs.deleted_at"} & set(answer.errors[0].data or {}) for answer in answers]
+        assert hints == [set()] * 3
 
     @needs("grant", "read")
     async def test_a_group_grant_shows_its_subtree(self, storage: GrantsBackend) -> None:
