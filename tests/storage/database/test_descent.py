@@ -11,8 +11,6 @@ steps, never timed.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -23,15 +21,13 @@ from ulid import ULID
 
 from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.server_schemas import server_storage
+from tests.support.statements import sqlite_steps
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.descent import _newest_statement, reached_deleted, rows_by_path
 from vfs.storage.backends.database.dialects import POSTGRESQL
 
 if TYPE_CHECKING:
     from sqlalchemy import Table
-
-# The SQLite step bucket: a step count is hundreds of virtual-machine instructions.
-_STEP_BUCKET = 100
 
 
 async def test_a_lookup_by_path_must_name_its_side(tmp_path) -> None:
@@ -273,24 +269,10 @@ async def _steps_of(storage: DatabaseStorage, paths: list[str], *, owner: str | 
     database = storage._host.engine.url.database
     assert database is not None
     sql, parameters = seen[-1], seen.parameters[-1]
-    return await asyncio.to_thread(_steps, database, sql, tuple(parameters))
+    return await asyncio.to_thread(sqlite_steps, database, sql, tuple(parameters))
 
 
 def _refuse_all(row: Any) -> bool:
     """A judgment that refuses every row it is shown, so each target takes the second step."""
     del row
     return False
-
-
-def _steps(database: str, sql: str, parameters: tuple[Any, ...]) -> int:
-    """Hundreds of SQLite virtual-machine steps the statement takes: an operation count, never a clock."""
-    ticks = [0]
-
-    def tick() -> int:
-        ticks[0] += 1
-        return 0
-
-    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
-        connection.set_progress_handler(tick, _STEP_BUCKET)
-        connection.execute(sql, parameters).fetchall()
-    return ticks[0]

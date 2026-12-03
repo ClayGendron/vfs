@@ -10,6 +10,7 @@ write target with no trash-specific arm.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sqlite3
 from contextlib import asynccontextmanager
@@ -36,7 +37,7 @@ from tests.support.commit_worlds import (
 from tests.support.commit_worlds import replace as replace_row
 from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, writer_engine
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, sqlite_steps
 from tests.support.vids import TEST_MINT, vid_in, vids_in
 from vfs.authority import Authority, Principal
 from vfs.models import MEASURED_BODY, BodyMetrics, Entry, Observation, measure_bytes
@@ -1893,6 +1894,31 @@ class TestStagedRowsAreJudged:
         assert (row["owner_id"], row["deleted_at"], row["version"]) == ("carol", None, 1)
 
 
+@pytest.mark.parametrize("arm", ["upsert", "catch_retry"])
+async def test_a_create_that_loses_at_a_name_with_deleted_rows_answers_exists(monkeypatch, arm: str) -> None:
+    """Two deleted rows lie at the name, and a rival's live row lands on the attempt's own session: one exists.
+
+    Guards the live term of the occupant probe: without it the probe reads three rows where it expects one.
+    """
+    storage = InMemoryStorage()
+    await drop_world(storage)
+    for body in ("one", "two"):
+        made = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content=body)], authority=SYSTEM)
+        assert made.success is True
+        assert (await storage.delete(path=Path("/drop/x.txt"), authority=SYSTEM)).success is True
+    _arm(monkeypatch, storage, arm)
+    sessions = attempts(monkeypatch, storage)
+    tables = storage._host.tables
+    rival = clearing("write:before-apply", lambda: land(sessions[-1], tables, "/drop/x.txt", "alice", "add"))
+    with installed("write:before-apply", rival):
+        result = await storage.write(
+            entries=[Entry(path=Path("/drop/x.txt"), content="mine")], if_absent=True, authority=SYSTEM
+        )
+    assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.exists, "/drop/x.txt")]
+    assert result.observations == []
+    await storage.close()
+
+
 def test_a_staged_entry_carries_no_revive() -> None:
     """No staged row lands on a deleted one, so the plan holds no field that marks one."""
     assert [f.name for f in fields(StagedEntry) if "revive" in f.name] == []
@@ -2313,6 +2339,86 @@ class TestAppend:
         assert grown.success is True, grown.errors
         assert len(sessions) == 2
         await storage.close()
+
+
+class TestDeletedNames:
+    """A write at a name that holds deleted rows costs what a write at a fresh name costs."""
+
+    async def test_an_append_at_a_path_with_deleted_rows_locks_one_row(self, tmp_path) -> None:
+        # The same append at a path with no deleted row and at one with 2,000: its statements, and on SQLite
+        # the steps of every read among them, are the same.
+        measured: dict[int, tuple[list[str], int]] = {}
+        for crowd in (0, 2_000):
+            folder = tmp_path / str(crowd)
+            folder.mkdir()
+            storage = DatabaseStorage(url=_url(folder))
+            assert await storage.write(entries=[Entry(path=Path("/d/log.txt"), content="one\n")], parents=True)
+            await _deleted_twins(storage, "/d/log.txt", crowd)
+            # A write commits, so the statistics take the twins in before the append is counted.
+            assert (await storage.write(entries=[Entry(path=Path("/d/other.txt"), content="x")])).success is True
+            await storage._host.settle_statistics()
+            seen = _with_parameters(storage)
+            grown = await storage.write(entries=[Entry(path=Path("/d/log.txt"), content="two\n")], append=True)
+            assert [(o.status, o.version) for o in grown.observations] == [("updated", 2)]
+            await storage._host.settle_statistics()
+            database = storage._host.engine.url.database
+            assert database is not None
+            reads = [(sql, tuple(parameters)) for sql, parameters in seen if sql.startswith("SELECT")]
+            steps = sum([await asyncio.to_thread(sqlite_steps, database, sql, params) for sql, params in reads])
+            measured[crowd] = ([sql.split()[0] for sql, _parameters in seen], steps)
+            await storage.close()
+        assert measured[0] == measured[2_000]
+
+    @pytest.mark.slow
+    async def test_a_ten_thousand_file_batch_at_deleted_names_issues_what_a_fresh_batch_issues(self, tmp_path) -> None:
+        files = [Entry(path=Path(f"/d/f{n:05}.txt"), content="x") for n in range(10_000)]
+        counts: dict[bool, list[str]] = {}
+        for deleted in (False, True):
+            folder = tmp_path / str(deleted)
+            folder.mkdir()
+            storage = DatabaseStorage(url=_url(folder))
+            assert (await storage.mkdir(path=Path("/d"))).success is True
+            if deleted:
+                assert (await storage.write(entries=files)).success is True
+                gone = await storage.delete(observations=[Observation(path=entry.path) for entry in files])
+                assert gone.success is True
+            await storage._host.settle_statistics()
+            seen = _with_parameters(storage)
+            made = await storage.write(entries=files)
+            assert {o.status for o in made.observations} == {"created"} and len(made.observations) == 10_000
+            counts[deleted] = [sql.split()[0] for sql, _parameters in seen]
+            await storage.close()
+        assert counts[True] == counts[False]
+
+
+async def _deleted_twins(storage: DatabaseStorage, path: str, count: int) -> None:
+    """Insert *count* deleted rows at *path*, each a copy of the live row's address under a new id."""
+    host = storage._host
+    entry = host.tables.entry
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        live = (await session.execute(select(entry).where(entry.c.path == path))).mappings().one()
+        stamp = {key: live[key] for key in ("parent_id", "path", "name", "kind", "version", "everyone_level")}
+        when = live["created_at"]
+        rows = [
+            {**stamp, "entry_id": str(ULID()), "deleted_at": when, "name_generation": n + 1, "created_at": when}
+            for n in range(count)
+        ]
+        for start in range(0, len(rows), 500):
+            await session.execute(insert(entry), [{**row, "updated_at": when} for row in rows[start : start + 500]])
+
+
+def _with_parameters(storage: DatabaseStorage) -> list[tuple[str, Any]]:
+    """Each statement *storage* sends from now on, with its parameters, control and statistics aside."""
+    seen: list[tuple[str, Any]] = []
+    control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK")
+
+    @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+    def record(conn, cursor, statement, parameters, context, executemany) -> None:
+        if not is_statistics_statement(statement) and not statement.startswith(control):
+            seen.append((statement, parameters))
+
+    return seen
 
 
 def _holding(path: str, body: str | bytes) -> Entry:

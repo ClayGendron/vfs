@@ -37,7 +37,7 @@ from tests.support.commit_worlds import (
 )
 from tests.support.database_helpers import _url, _waits_out_every_lock
 from tests.support.plan_store import PATH_KEYS
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, sqlite_steps
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.ops import MUTATING_OPS
@@ -592,7 +592,7 @@ class TestCost:
                         verb,
                     )
                     assert not any(line.startswith("SCAN vfs_entries") for line in plan)
-                    measured[verb] = await asyncio.to_thread(_steps, database, sql, parameters)
+                    measured[verb] = await asyncio.to_thread(sqlite_steps, database, sql, parameters)
                 steps[state].append(measured)
             more = [Entry(path=Path(f"/src/e{n % 10}/f{n}.txt"), content="f") for n in range(10_000)]
             assert (await storage.write(entries=more, parents=True, authority=SYSTEM)).success is True
@@ -649,20 +649,6 @@ def _on_file(database: str, sql: str) -> None:
 def _plan(database: str, sql: str, parameters: tuple[Any, ...]) -> list[str]:
     with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
         return [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
-
-
-def _steps(database: str, sql: str, parameters: tuple[Any, ...]) -> int:
-    """Hundreds of SQLite virtual-machine steps the statement takes: an operation count, never a clock."""
-    ticks = [0]
-
-    def tick() -> int:
-        ticks[0] += 1
-        return 0
-
-    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
-        connection.set_progress_handler(tick, 100)
-        connection.execute(sql, parameters).fetchall()
-    return ticks[0]
 
 
 # ---------------------------------------------------------------------------
