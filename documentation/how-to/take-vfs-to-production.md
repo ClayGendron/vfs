@@ -69,35 +69,35 @@ GRANT SELECT, INSERT, UPDATE, DELETE
 
 Until both are done, VFS refuses its records to the serving role, and the refusal names the grant and each table.
 
-## Step 6: Call Sweep on a Schedule
+## Step 6: Call Destroy on a Schedule
 
-**Nothing is removed until you call `fs.sweep()`.** A sweep of the root's trash, which is what `sweep()` does with no path, empties the trash and removes the records that have expired: jobs past their lifetime, and sessions past `session_lifetime` where you set one. A session has no lifetime unless you set one, so by default a sweep never removes a session. Run it on a schedule, once a night for example.
+**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: jobs past their lifetime, and sessions past `session_lifetime` where you set one. A session has no lifetime unless you set one, so by default the pass never removes a session. Run it on a schedule, once a night for example.
 
-A file system that masks `sweep` with `deny_ops` runs no sweep, and nor does a caller who may not write the root. Masking it on the file system your agents use is wise, because a sweep cannot be undone. Then call it from a file system of your own over the same database, with no mask.
+**Run the pass as the system actor.** Any other caller is refused wherever a posture of the file system is below `read_write`, whatever it is granted, and until the system actor's pass runs nothing expired is removed. A file system that masks `destroy` with `deny_ops` runs no pass either. Masking it on the file system your agents use is wise, because a destroy cannot be undone. Then call it from a file system of your own over the same database, with no mask.
 
 ```python
-from vfs import SQLiteStorage, VirtualFileSystem
+from vfs import Authority, SQLiteStorage, VirtualFileSystem
 
 agents = VirtualFileSystem(
     storage=SQLiteStorage(path="vfs.db"),
-    deny_ops={"sweep"},
+    deny_ops={"destroy"},
 )
 schedule = VirtualFileSystem(
     storage=SQLiteStorage(path="vfs.db"),
 )
 
-assert not agents.sweep().success
-assert schedule.sweep().success
+assert not agents.destroy().success
+assert schedule.destroy(authority=Authority.system()).success
 
 agents.close()
 schedule.close()
 ```
 
-On SQLite a sweep shares the file's one writer with your writes, so run a long sweep while the file is quiet. Postgres has no such wait.
+On SQLite the pass shares the file's one writer with your writes, so run a long pass while the file is quiet. Postgres has no such wait.
 
 ## What You Did
 
 - **You gave the root a database.** VFS keeps its records in the root's own database, and a root in memory keeps them in memory.
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
-- **You scheduled the sweep.** It empties the trash and removes expired records, and nothing is removed until it runs.
+- **You scheduled the retention pass.** `destroy`, run as the system actor, removes what has expired from the trash and the kernel's records, and nothing is removed until it runs.
