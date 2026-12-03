@@ -191,6 +191,40 @@ class GrantsContract:
         assert (await storage.restore(path=own, authority=BOB)).success is True
         assert (await storage.read(path=own, authority=BOB)).one().content == "bob"
 
+    @needs("write", "delete", "read")
+    async def test_a_create_at_a_deleted_name_is_judged_as_a_create(self, storage: GrantsBackend) -> None:
+        # bob may add at /shared but may not restore ann's row: his write
+        # makes a new file there, owned by him, and ann keeps no reach to it.
+        own = Path("/shared/f.txt")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/shared"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/shared"), posture="add", authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=own, content="ann")], authority=ANN)).success is True
+        assert (await storage.delete(path=own, authority=ANN)).success is True
+        made = await storage.write(entries=[Entry(path=own, content="bob")], authority=BOB)
+        assert made.success is True, made.errors
+        assert made.one().status == "created"
+        assert (await storage.set_posture(path=Path("/shared"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.read(path=own, authority=BOB)).one().content == "bob"
+        assert _kind(await storage.read(path=own, authority=ANN)) == ErrorKind.not_found
+
+    @needs("write", "delete", "read")
+    async def test_the_hint_is_given_only_for_a_deleted_row_the_caller_may_see(self, storage: GrantsBackend) -> None:
+        own = Path("/shared/f.txt")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/shared"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/shared"), posture="add", authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=own, content="ann")], authority=ANN)).success is True
+        assert (await storage.delete(path=own, authority=ANN)).success is True
+        assert (await storage.write(entries=[Entry(path=own, content="sys")], authority=SYSTEM)).success is True
+        assert (await storage.delete(path=own, authority=SYSTEM)).success is True
+        # Both see the folder; at none on the file ann reaches her own older row alone.
+        assert (await storage.set_posture(path=own, posture="none", authority=SYSTEM)).success is True
+        refusals = [await storage.read(path=own, authority=who) for who in (ANN, BOB)]
+        assert [_kind(refused) for refused in refusals] == [ErrorKind.not_found] * 2
+        hints = [(refused.errors[0].data or {}).get("vfs.trashed") is True for refused in refusals]
+        assert hints == [True, False]
+
     @needs("grant", "read")
     async def test_a_group_grant_shows_its_subtree(self, storage: GrantsBackend) -> None:
         await _world(storage)
