@@ -339,7 +339,7 @@ class TestWriteVsTopologyCoherence:
         assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))])).success is True
         await storage.close()
 
-    async def test_restore_guard_misses_a_rival_revive(self, tmp_path) -> None:
+    async def test_restore_guard_misses_a_rival_that_restored_the_row(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
@@ -349,7 +349,7 @@ class TestWriteVsTopologyCoherence:
             await begin_as_writer(session)
 
             async def rival() -> None:
-                # An unserialized write revives the row after the ladder ran: the clear's guard must miss.
+                # An unserialized rival restores the row after the ladder ran: the clear's guard must miss.
                 await session.execute(
                     update(entry)
                     .where(entry.c.path == "/d/f.txt")

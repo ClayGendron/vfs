@@ -163,9 +163,9 @@ class TestForwardOrdering:
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_a_revive_racing_a_restore_leaves_one_live_row(self, env_var: str) -> None:
-        # The victim writes at a deleted file's path (the revive) while the
-        # rival restores it mid-window: one row, live once, never torn.
+    async def test_a_create_racing_a_restore_leaves_one_live_row(self, env_var: str) -> None:
+        # The victim creates at a deleted file's path while the rival
+        # restores it mid-window: one row live at the name, never two.
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success is True
@@ -176,7 +176,8 @@ class TestForwardOrdering:
             with seams.installed("write:before-apply", handler):
                 victim = await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="mine")])
             assert rival_results and rival_results[0].success is True
-            # The guard flipped: the redrive overwrote the restored row, or refused honestly.
+            # The create lost the name: the redrive overwrote the restored row, or refused honestly.
+            assert await _sides_at(storage, "/d/f.txt") == (1, 0)
             if not victim.success:
                 assert {e.kind for e in victim.errors} <= _RACE_KINDS
             body = (await storage.read(path=Path("/d/f.txt"))).observations[0].content
@@ -642,7 +643,8 @@ class TestGhostRefusal:
 
 class TestAddressRaceClassification:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_restore_losing_to_a_revive_classifies_exists(self, env_var: str) -> None:
+    async def test_a_create_inside_a_restores_window_answers_exists(self, env_var: str) -> None:
+        # A rival create takes the deleted file's name after the restore read it; the claim's key refuses.
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success
@@ -653,14 +655,32 @@ class TestAddressRaceClassification:
             )
             with seams.installed("restore:post-resolve", handler):
                 victim = await storage.restore(path=Path("/d/f.txt"))
-            assert rival_results and rival_results[0].success is True
-            assert victim.success is False
-            [error] = victim.errors
-            assert error.kind in {ErrorKind.exists, ErrorKind.conflict}
+            assert rival_results and [o.status for o in rival_results[0].observations] == ["created"]
+            assert [error.kind for error in victim.errors] == [ErrorKind.exists]
             # No raw driver text on the public surface; detail is machine data.
-            lowered = error.message.lower()
+            lowered = victim.errors[0].message.lower()
             assert not any(t in lowered for t in ("unique", "duplicate", "ora-", "sqlstate", "constraint"))
+            assert await _sides_at(storage, "/d/f.txt") == (1, 1)
             assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "rival"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_two_creates_at_a_deleted_name_leave_one_live_row(self, env_var: str) -> None:
+        # Twenty callers create where a deleted file lies, all at once: one makes the file, and every other
+        # meets it and is refused; the deleted row stays as it was.
+        async with server_storage(env_var) as storage:
+            assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
+            assert (await storage.delete(path=Path("/d/f.txt"))).success
+
+            def create(n: int) -> Any:
+                return storage.write(entries=[Entry(path=Path("/d/f.txt"), content=f"caller {n}")], if_absent=True)
+
+            results = await asyncio.gather(*(create(n) for n in range(20)))
+            made = [o.status for result in results for o in result.observations]
+            assert made == ["created"]
+            refused = {error.kind for result in results for error in result.errors}
+            assert refused <= {ErrorKind.exists, ErrorKind.conflict}, refused
+            assert await _sides_at(storage, "/d/f.txt") == (1, 1)
             await _audit(storage)
 
 
@@ -680,14 +700,14 @@ class TestPurgeWindows:
 
             handler, rival_results = _self_clearing(
                 "purge:post-collect",
-                lambda: storage.write(entries=[Entry(path=Path("/d/f.txt"), content="revived")]),
+                lambda: storage.write(entries=[Entry(path=Path("/d/f.txt"), content="made")]),
             )
             with seams.installed("purge:post-collect", handler):
                 victim = await storage.sweep(path=Path("/.vfs/trash"))
             assert rival_results and rival_results[0].success is True
             assert victim.success is True, victim.errors
             assert [(str(o.path), o.status) for o in victim.observations] == [("/d/f.txt", "deleted")]
-            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "revived"
+            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "made"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -1027,6 +1047,14 @@ async def _lexical_entries(storage: DatabaseStorage) -> set[str]:
     stmt = select(docs.c.entry_id).where(docs.c.epoch == await _epoch(storage)).distinct()
     async with storage._host.engine.connect() as conn:
         return set((await conn.execute(stmt)).scalars())
+
+
+async def _sides_at(storage: DatabaseStorage, path: str) -> tuple[int, int]:
+    """The live and the deleted rows stored at *path*."""
+    entry = storage._host.tables.entry
+    async with storage._host.engine.connect() as conn:
+        flags = list((await conn.execute(select(entry.c.deleted_at.is_(None)).where(entry.c.path == path))).scalars())
+    return sum(flags), len(flags) - sum(flags)
 
 
 async def _row(storage: DatabaseStorage, path: str) -> Any:

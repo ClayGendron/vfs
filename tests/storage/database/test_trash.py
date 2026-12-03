@@ -1,10 +1,11 @@
 """The trash arm of DatabaseStorage — a tombstone on the row.
 
 Delete marks the row and its live descendants deleted where they sit;
-restore clears a root's set; a write at a tombstoned file's path revives
-it and keeps the replaced body as a version; sweep expires roots by
-their time. The trash is a view: ``/.vfs/trash`` addresses the
-tombstoned rows at their own paths, and nothing is written there.
+restore clears a root's set; a write at a tombstoned file's path makes
+a new file beside it; an overwrite keeps the replaced body as a
+version; sweep expires roots by their time. The trash is a view:
+``/.vfs/trash`` shows the newest tombstoned row at each path, at its
+trash path, and nothing is written there.
 """
 
 from __future__ import annotations
@@ -325,7 +326,7 @@ class TestRestore:
         await storage.close()
 
     async def test_a_target_repeated_in_the_batch_is_exists_the_second_time(self, tmp_path) -> None:
-        # The first restore revives the set for the batch; the repeat finds the row live.
+        # The first restore brings the set back for the batch; the repeat finds the row live.
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
@@ -394,7 +395,7 @@ class TestRestore:
 
 
 # ---------------------------------------------------------------------------
-# The revive and the version mint
+# A write at a deleted path, and the version mint
 # ---------------------------------------------------------------------------
 
 
@@ -419,7 +420,7 @@ async def _versions(storage: DatabaseStorage, path: str) -> list[dict[str, Any]]
     return out
 
 
-class TestRevive:
+class TestWriteAtADeletedPath:
     async def test_a_write_at_a_deleted_path_mints_no_version_and_leaves_the_deleted_body(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])).success is True
@@ -1452,8 +1453,8 @@ class TestPurgeHardening:
             await session.rollback()
         await storage.close()
 
-    async def test_a_root_revived_mid_purge_misses_the_tombstone_proof(self, tmp_path) -> None:
-        # The lost-update window: a rival write revives the root between the
+    async def test_a_root_restored_mid_purge_misses_the_tombstone_proof(self, tmp_path) -> None:
+        # The lost-update window: a rival restores the root between the
         # collect and the delete; the delete misses, the sweep redrives.
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
@@ -1465,7 +1466,7 @@ class TestPurgeHardening:
         async with host.session_factory() as session:
             await session.connection(execution_options=op_execution_options(host.profile, writer=True))
 
-            async def revive() -> None:
+            async def restored() -> None:
                 clear("purge:post-collect")
                 stmt = (
                     update(entry)
@@ -1475,7 +1476,7 @@ class TestPurgeHardening:
                 await session.execute(stmt)
 
             scope = entry.c.trash_root_id == root_id
-            with installed("purge:post-collect", revive), pytest.raises(StaleSnapshot):
+            with installed("purge:post-collect", restored), pytest.raises(StaleSnapshot):
                 await _purge(session, tables, host.profile, 1_000, scope, proof=entry.c.deleted_at.is_not(None))
             await session.rollback()
         assert (await _rows(storage))["/d/f.txt"].deleted_at is not None
