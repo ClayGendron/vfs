@@ -76,6 +76,7 @@ class StaleSnapshot(Exception):  # noqa: N818 — a control-flow signal, not an 
 BulkInsertMode = Literal["driver", "copy", "core"]
 VectorDistance = Literal["none", "exact", "ann"]
 RangeSource = Literal["json_each", "unnest"]
+TargetSeek = Literal["lateral", "scalar_join"]
 
 RELABEL_ROWS: Final = 50_000
 """Entry rows per relabel chunk, the default every profile declares: the
@@ -313,6 +314,17 @@ class DialectProfile:
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
+
+    ``target_seek`` names the spelling of a lookup on the deleted side that
+    is driven by its list of target paths, one seek of the deleted side's
+    path index for each target, which reads the newest deleted row there
+    as that index's last entry for the path. ``"lateral"`` joins each
+    target to its own ordered, limited select; ``"scalar_join"`` joins each
+    target to the row a scalar subquery names by id. Which spelling keeps
+    the target list driving the read at a full chunk is a matter of plan
+    SQLAlchemy takes no position on: Postgres was measured to keep it only
+    with the lateral join, which SQLite cannot spell, and on Postgres the
+    scalar form at 32,000 targets reads the table by a sequential scan.
     """
 
     name: str
@@ -349,6 +361,7 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    target_seek: TargetSeek = "scalar_join"
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -446,6 +459,8 @@ POSTGRESQL: Final = DialectProfile(
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
     stored_length="octet_length",
+    # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
+    target_seek="lateral",
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs

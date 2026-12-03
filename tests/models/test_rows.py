@@ -18,6 +18,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    UniqueConstraint,
     create_engine,
     create_mock_engine,
     insert,
@@ -25,10 +26,10 @@ from sqlalchemy import (
     select,
     type_coerce,
 )
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.dialects.mysql import mariadb
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable
+from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
 from ulid import ULID
 
 from vfs.models import Chunk, Edge, Entry, Version
@@ -216,7 +217,10 @@ class TestBuildVFSTables:
         keys = {str(index.name): [column.name for column in index.columns] for index in tables.entry.indexes}
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
-        assert SCHEMA_FORMAT_VERSION == 28
+
+    def test_the_schema_format_is_29(self) -> None:
+        # The name keys carry the generation, so a database made before them is refused and provisioned again.
+        assert SCHEMA_FORMAT_VERSION == 29
 
     def test_mounts_in_different_schemas_never_share_schema_objects(self, tables: VFSTables) -> None:
         other = build_vfs_tables(schema="tenant")
@@ -234,11 +238,47 @@ class TestBuildVFSTables:
         assert isinstance(tables.entry.c.entry_id.type, ULIDKey)
         assert isinstance(tables.entry.c.parent_id.type, ULIDKey)
         assert tables.entry.c.parent_id.nullable  # null for the root row
-        assert tables.entry.c.path.unique
 
-    def test_create_arbitration_index_is_parent_id_name(self, tables: VFSTables) -> None:
-        unique = {c.name for c in tables.entry.constraints if c.name == "uq_vfs_entries_parent_name"}
-        assert unique == {"uq_vfs_entries_parent_name"}
+    def test_the_name_keys_carry_the_generation(self, tables: VFSTables) -> None:
+        """Guards: a name key that drops the generation, or ``path`` made unique alone again, either of which
+        lets a deleted row hold its name."""
+        named = {"path", "name"}
+        constraints = [
+            [column.name for column in constraint.columns]
+            for constraint in tables.entry.constraints
+            if isinstance(constraint, UniqueConstraint) and named & {column.name for column in constraint.columns}
+        ]
+        indexes = [
+            [column.name for column in index.columns]
+            for index in tables.entry.indexes
+            if index.unique and named & {column.name for column in index.columns}
+        ]
+        assert sorted(constraints) == [["parent_id", "name_generation", "name"], ["path", "name_generation"]]
+        assert indexes == []
+        assert not tables.entry.c.path.unique
+        generation = tables.entry.c.name_generation
+        assert isinstance(generation.type, BigInteger) and generation.nullable is False
+        assert isinstance(generation.server_default, DefaultClause) and generation.server_default.arg == "0"
+
+    def test_the_deleted_side_has_two_path_indexes(self, tables: VFSTables) -> None:
+        """Guards: the newest deleted row at a path read by a sort, or a deleted side's index holding live rows."""
+        by_name = {str(index.name): index for index in tables.entry.indexes}
+        sides = {
+            "ix_vfs_entries_trashed_path": ["path", "deleted_at", "name_generation"],
+            "ix_vfs_entries_trashed_owner_path": ["path", "owner_id", "deleted_at", "name_generation"],
+        }
+        for name, columns in sides.items():
+            index = by_name[name]
+            assert [c.name for c in index.columns] == columns and not index.unique, name
+            for dialect in ("sqlite", "postgresql"):
+                assert str(index.dialect_options[dialect]["where"]) == "deleted_at IS NOT NULL", (name, dialect)
+
+    def test_the_name_keys_compile_whole_on_an_untuned_dialect(self, tables: VFSTables) -> None:
+        """Guards: a name key spelled as a partial index, which a dialect no profile tunes builds whole."""
+        ddl = str(CreateTable(tables.entry).compile(dialect=mysql.dialect())).splitlines()
+        keys = [line for line in ddl if "uq_vfs_entries_path_generation" in line or "parent_generation" in line]
+        assert len(keys) == 2
+        assert sum(line.count("WHERE") for line in keys) == 0
 
     def test_path_and_name_pin_bytewise_order_per_dialect(self, tables: VFSTables) -> None:
         for column in (tables.entry.c.path, tables.entry.c.name):
@@ -620,6 +660,15 @@ class TestDDL:
         assert row["version"] == 1
         assert "content" not in row
         assert body == "hello"
+
+    def test_a_live_row_is_generation_zero_and_a_deleted_row_is_not(self, tables: VFSTables, engine: Engine) -> None:
+        """Guards: a deleted row left at generation 0, which would hold its name, or a live row off it."""
+        tables.metadata.create_all(engine)
+        live = _entries_row(Entry(path=Path("/live.md"), content="x"), entry_id="0" * ULID_LENGTH, parent_id=None)
+        deleted = _entries_row(Entry(path=Path("/gone.md"), content="y"), entry_id="1" * ULID_LENGTH, parent_id=None)
+        for row in ({**live, "name_generation": 5}, {**deleted, "deleted_at": datetime.now(UTC), "name_generation": 0}):
+            with pytest.raises(IntegrityError), engine.begin() as conn:
+                conn.execute(insert(tables.entry), [row])
 
     def test_meta_table_enforces_the_single_row(self, tables: VFSTables, engine: Engine) -> None:
         tables.metadata.create_all(engine)

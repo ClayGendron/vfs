@@ -79,10 +79,10 @@ if TYPE_CHECKING:
 
 # Entries-table columns with no counterpart field on the domain model: the id
 # backbone, the tombstone's root (the row a delete named, which restore and
-# sweep act on as a set), and the per-entry version — minted and guarded
+# sweep act on as a set) and its generation, and the per-entry version — minted and guarded
 # storage-side, reported on observations, never authored on an Entry.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"id", "entry_id", "parent_id", "trash_root_id", "version"}
+    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version"}
     | {"chunked", "encoded", "indexable", "indexed_epoch", "chunk_source_hash", "chunk_generation"}
     | {"link_source_hash", "link_generation", "everyone_level"}
     | {"render_source_hash", "render_generation", "render_detail", "render_units", "media_width", "media_height"},
@@ -134,7 +134,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 28
+SCHEMA_FORMAT_VERSION: Final = 29
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -403,8 +403,8 @@ def build_vfs_tables(
 
     # The narrow entries row: identity, kind, metadata, restore metadata —
     # never bodies, so a metadata write never rewrites content. The
-    # UNIQUE(parent_id, name) index arbitrates concurrent creates and serves
-    # keyset pagination; ``path`` is the regenerable cache nothing references.
+    # UNIQUE(parent_id, name_generation, name) key arbitrates concurrent creates;
+    # ``path`` is the regenerable cache nothing references.
     entry = Table(
         "vfs_entries",
         metadata,
@@ -414,7 +414,7 @@ def build_vfs_tables(
         Column("entry_id", ULIDKey(), nullable=False, unique=True, index=True),
         Column("parent_id", ULIDKey()),
         Column("external_id", String(1024)),
-        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False, unique=True, index=True),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False),
         Column("kind", String(32), nullable=False, index=True),
         Column("version", BigInteger),
@@ -468,7 +468,15 @@ def build_vfs_tables(
         # was deleted and the root the delete named (its own id for a root).
         Column("deleted_at", _timestamp()),
         Column("trash_root_id", ULIDKey()),
-        UniqueConstraint("parent_id", "name", name="uq_vfs_entries_parent_name"),
+        # 0 on a live row and the row's own id on a deleted one, so the name keys hold a name for the
+        # live row alone, as two plain constraints that every dialect builds as declared.
+        Column("name_generation", BigInteger, nullable=False, server_default="0"),
+        UniqueConstraint("path", "name_generation", name="uq_vfs_entries_path_generation"),
+        UniqueConstraint("parent_id", "name_generation", "name", name="uq_vfs_entries_parent_generation_name"),
+        CheckConstraint(
+            "(deleted_at IS NULL AND name_generation = 0) OR (deleted_at IS NOT NULL AND name_generation <> 0)",
+            name="ck_vfs_entries_generation_agrees",
+        ),
         Index("ix_vfs_entries_ext_kind", "ext", "kind"),
         # Serves grep's overlay probe: the encoded=0 seek set is the pending
         # content rows, and kind in the key answers the kind term beside it.
@@ -485,6 +493,17 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
+        # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
+        # and the second index leads to the newest one caller owns there.
+        Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
+        Index(
+            "ix_vfs_entries_trashed_owner_path",
+            "path",
+            "owner_id",
+            "deleted_at",
+            "name_generation",
+            **_on_side(trashed=True),
+        ),
         Index("ix_vfs_entries_trash_root", "trash_root_id"),
         # The twin lookups: a body hash shared by many rows is found by index, never a scan.
         Index("ix_vfs_entries_content_hash", "content_hash"),

@@ -353,7 +353,7 @@ class TestWriteVsTopologyCoherence:
                 await session.execute(
                     update(entry)
                     .where(entry.c.path == "/d/f.txt")
-                    .values(deleted_at=None, trash_root_id=None, version=entry.c.version + 1)
+                    .values(deleted_at=None, trash_root_id=None, name_generation=0, version=entry.c.version + 1)
                 )
 
             with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot):
@@ -1170,15 +1170,15 @@ class TestWriteVsTopologyCoherence:
         dialect = postgresql.dialect()
         width = len(_CLOBBER_COLUMNS) + 4
         now = datetime.now(UTC)
-        # The eight render-state columns ride between the flags and the stamps.
+        # The eight render-state columns ride between the flags and the stamps; the generation rides last.
         render = ("text", None, None, None, None, None, None, None)
         full = (
             *(str(ULID()), 1, 2, "/full.txt", "file", "h" * 64, "text/plain", "txt", 1, 4),
-            *(False, False, False, *render, now, None, None),
+            *(False, False, False, *render, now, None, None, 0),
         )
         sparse = (
             *(str(ULID()), 1, 2, "/sparse", "file", None, None, None, 0, 0, False, False, False),
-            *(*render, now, None, None),
+            *(*render, now, None, None, 0),
         )
 
         def budget(row: tuple[object, ...]) -> int:

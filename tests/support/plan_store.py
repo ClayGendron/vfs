@@ -55,7 +55,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from unittest import mock
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import Index, UniqueConstraint, event, func, select, text
 from ulid import ULID
 
 from tests.support.database_helpers import begin_as_writer
@@ -96,17 +96,21 @@ PLAN_EXTENSIONS: tuple[str, ...] = ("py", "ts", "md", "txt", "rs")
 PLAN_BODY = "plan body"
 """Every plan file's body: past the gram size, so the rebuild encodes the file and the overlay holds none of them."""
 
-# The path index's name as every engine reports it, case aside, and the partial one over the live rows alone.
-PATH_INDEX = "ix_vfs_entries_path"
+# The path key as each engine reports it, case aside: SQLite names a table's unique constraints by their
+# order, and the path key is the first. Then the partial path index over the live rows alone.
+PATH_KEYS: Final = ("sqlite_autoindex_vfs_entries_1", "uq_vfs_entries_path_generation")
 LIVE_PATH_INDEX = "ix_vfs_entries_live_path"
-PATH_INDEXES: Final = (PATH_INDEX, LIVE_PATH_INDEX)
+PATH_INDEXES: Final = (*PATH_KEYS, LIVE_PATH_INDEX)
 
 # The indexes it may seek on an equality alone: the caller's own rows (the owner floor) and paths.
 EQUALITY_INDEXES = frozenset({"ix_vfs_entries_owner_id", *PATH_INDEXES})
 
 # Each entries index's leading column: a seek bounds it, or it walks the index.
+_ENTRIES: Final = build_vfs_tables().entry
 LEADING_COLUMNS: Final[dict[str, str]] = {
-    index.name.lower(): next(iter(index.columns)).name for index in build_vfs_tables().entry.indexes if index.name
+    key.name.lower(): next(iter(key.columns)).name
+    for key in (*_ENTRIES.indexes, *_ENTRIES.constraints)
+    if isinstance(key, (Index, UniqueConstraint)) and isinstance(key.name, str)
 }
 
 

@@ -985,11 +985,11 @@ class TestBuildAgreement:
             # A delete of /d stamps its descendant with no bump; a restore of /b.txt clears it with one.
             now = datetime.now(UTC)
             root = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
-            tombstone = {"deleted_at": now, "trash_root_id": root}
+            tombstone = {"deleted_at": now, "trash_root_id": root, "name_generation": entry.c.id}
             bumped = {**tombstone, "version": entry.c.version + 1}
             await session.execute(update(entry).where(entry.c.path == "/d").values(**bumped))
             await session.execute(update(entry).where(entry.c.path == "/d/x.txt").values(**tombstone, encoded=False))
-            revived = {"deleted_at": None, "trash_root_id": None, "version": entry.c.version + 1}
+            revived = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
             await session.execute(update(entry).where(entry.c.path == "/b.txt").values(**revived))
             await real_lexical(session, *args, **kwargs)
 

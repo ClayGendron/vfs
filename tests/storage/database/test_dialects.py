@@ -119,6 +119,12 @@ class TestDialectPolicy:
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
 
+    def test_postgres_seeks_by_lateral_and_every_other_profile_by_scalar_join(self) -> None:
+        """Guards: the lateral join sent to an engine that cannot spell it, or Postgres losing the driven seek."""
+        seeks = [profile.target_seek for profile in (SQLITE, POSTGRESQL, GENERIC)]
+        assert seeks == ["scalar_join", "lateral", "scalar_join"]
+        assert profile_for("mysql").target_seek == "scalar_join"
+
     def test_serialization_sqlstates_are_retryable(self) -> None:
         assert is_retryable(POSTGRESQL, _PgError("40001")) is True
         assert is_retryable(POSTGRESQL, _PgError("40P01")) is True

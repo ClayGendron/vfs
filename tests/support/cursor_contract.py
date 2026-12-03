@@ -141,7 +141,7 @@ class CursorContract:
         ok(await storage.first_touch())
         names = {index.name for index in storage._host.tables.entry.indexes}
         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
-        assert SCHEMA_FORMAT_VERSION == 28
+        assert SCHEMA_FORMAT_VERSION == 29
 
     # ------------------------------------------------------------------
     # ls

@@ -36,6 +36,7 @@ from tests.support.commit_worlds import (
     stamp,
 )
 from tests.support.database_helpers import _url, _waits_out_every_lock
+from tests.support.plan_store import PATH_KEYS
 from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
@@ -586,7 +587,10 @@ class TestCost:
                 for verb, (sql, parameters) in probes.items():
                     plan = await asyncio.to_thread(_plan, database, sql, parameters)
                     seeks = [line for line in plan if line.startswith("SEARCH vfs_entries USING")]
-                    assert sum(1 for line in seeks if "ix_vfs_entries_path" in line) == 200, (state, verb)
+                    assert sum(1 for line in seeks if any(f"INDEX {key} " in line for key in PATH_KEYS)) == 200, (
+                        state,
+                        verb,
+                    )
                     assert not any(line.startswith("SCAN vfs_entries") for line in plan)
                     measured[verb] = await asyncio.to_thread(_steps, database, sql, parameters)
                 steps[state].append(measured)

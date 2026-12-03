@@ -495,6 +495,7 @@ async def _tombstone_roots(
     assign = {
         "deleted_at": now,
         "trash_root_id": entry.c.entry_id,
+        "name_generation": entry.c.id,
         "encoded": _encoded_once_deleted(entry),
         "version": entry.c.version + 1,
     }
@@ -561,7 +562,12 @@ async def _tombstone_descendants(
     stmt = (
         update(entry)
         .where(entry.c.path.like(bindparam("b_pattern"), escape=LIKE_ESCAPE), tombstone_side(entry, trashed=False))
-        .values(deleted_at=now, trash_root_id=bindparam("b_root"), encoded=_encoded_once_deleted(entry))
+        .values(
+            deleted_at=now,
+            trash_root_id=bindparam("b_root"),
+            name_generation=entry.c.id,
+            encoded=_encoded_once_deleted(entry),
+        )
     )
     params = [{"b_pattern": descendant_pattern(row["path"], profile), "b_root": row["entry_id"]} for row in roots]
     for chunk in chunked(params, membership_budget):
@@ -592,7 +598,7 @@ async def _revive_roots(
     fresh ladder answers ``exists`` for the row now live.
     """
     claims = [Claim(row["entry_id"], row["version"]) for row in rows]
-    assign = {"deleted_at": None, "trash_root_id": None, "version": entry.c.version + 1}
+    assign = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
     miss = "a rival revived an entry past the restore's snapshot"
     side = tombstone_side(entry, trashed=True)
     return await claim_rows(
@@ -612,7 +618,7 @@ async def _revive_sets(
         stmt = (
             update(entry)
             .where(membership(entry.c.trash_root_id, chunk, profile))
-            .values(deleted_at=None, trash_root_id=None)
+            .values(deleted_at=None, trash_root_id=None, name_generation=0)
         )
         await session.execute(stmt)
 

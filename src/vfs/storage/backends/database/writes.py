@@ -106,9 +106,8 @@ if TYPE_CHECKING:
 # The refusal of a content-kind write that carries no body to measure.
 BODILESS_DETAIL: Final = "a file write needs a body: content or data"
 
-# Columns an overwrite clobbers when arbitration lands on a rival's row:
-# identity stays, version increments SQL-side, material state is ours —
-# the tombstone included, so a write at a deleted path revives it.
+# Columns an overwrite clobbers when arbitration lands on a rival's row: identity stays, version increments
+# SQL-side, material state is ours, the tombstone and its generation included: a write at a deleted path revives it.
 _CLOBBER_COLUMNS: Final[tuple[str, ...]] = (
     "kind",
     "content_hash",
@@ -130,6 +129,7 @@ _CLOBBER_COLUMNS: Final[tuple[str, ...]] = (
     "updated_at",
     "deleted_at",
     "trash_root_id",
+    "name_generation",
 )
 
 
@@ -652,12 +652,12 @@ async def _upsert_layer(
                 set_: dict[str, ColumnElement[Any]] = {column: stmt.excluded[column] for column in _CLOBBER_COLUMNS}
                 set_["version"] = entry.c.version + 1
                 stmt = stmt.on_conflict_do_update(
-                    index_elements=["parent_id", "name"],
+                    index_elements=["parent_id", "name_generation", "name"],
                     set_=set_,
                     where=(entry.c.kind != "directory") & (entry.c.path == stmt.excluded["path"]),
                 )
             else:
-                stmt = stmt.on_conflict_do_nothing(index_elements=["parent_id", "name"])
+                stmt = stmt.on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
             try:
                 async with session.begin_nested():
                     result = await session.execute(stmt.returning(entry.c.entry_id, entry.c.path, entry.c.version))
@@ -1351,14 +1351,12 @@ async def _bump_by_rowcount(
 def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
     """The clobber-column values for *staged* — never the owner, which a row keeps from its creation.
 
-    A write clears every render stamp: a bytes row starts over as
-    pending, a text row carries no render state at all. It clears the
-    tombstone too: a write at a deleted path is the revive. The owner
-    stays: an overwrite or an edit of another's row is a contribution
-    to it, not a taking, so the floor it grants never moves to the
-    last writer. ``encoded`` is :func:`~vfs.models.entry.encoded_at_creation`
-    for the kind: a directory has nothing awaiting the gram index, a
-    content row starts pending until a publish covers its grams.
+    A write clears every render stamp: a bytes row starts over as pending, a text row carries no render
+    state at all. It clears the tombstone and its generation too: a write at a deleted path is the revive.
+    The owner stays: an overwrite or an edit of another's row is a contribution to it, not a taking, so
+    the floor it grants never moves to the last writer. ``encoded`` is
+    :func:`~vfs.models.entry.encoded_at_creation` for the kind: a directory has nothing awaiting the gram
+    index, a content row starts pending until a publish covers its grams.
     """
     return {
         "kind": staged.kind,
@@ -1381,6 +1379,7 @@ def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
         "updated_at": now,
         "deleted_at": None,
         "trash_root_id": None,
+        "name_generation": 0,
     }
 
 

@@ -32,7 +32,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, insert, select, update
 from ulid import ULID
 
 from vfs.authority import Authority, Principal
@@ -175,10 +175,12 @@ async def land(
         "everyone_level": LEVEL_RANK[level],
         "created_at": now,
         "updated_at": now,
-        "deleted_at": now if deleted else None,
-        "trash_root_id": entry_id if deleted else None,
     }
     await session.execute(insert(entry).values(**values))
+    if deleted:
+        # The generation is the row's own id, which the insert has only now assigned.
+        tombstone = {"deleted_at": now, "trash_root_id": entry_id, "name_generation": entry.c.id}
+        await session.execute(update(entry).where(entry.c.entry_id == entry_id).values(**tombstone))
     await session.execute(insert(tables.content).values(entry_id=entry_id, created_at=now, content=body))
     # The side rows a create writes beside a fresh row: its fs mirror row and its segment postings.
     await insert_fs_rows(session, tables.edges, [(parent, entry_id)])

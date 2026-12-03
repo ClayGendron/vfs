@@ -26,6 +26,7 @@ from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_wor
 from tests.support.database_helpers import _ReturningSession, _url, begin_as_writer, writer_engine
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.vids import vid_in, vids_in
+from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
@@ -57,6 +58,7 @@ from vfs.storage.backends.database.writes import _apply, _fetch_committed, _guar
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.replace import EditOperation
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
@@ -699,6 +701,58 @@ class TestStaleSnapshotGuards:
 
 
 # ---------------------------------------------------------------------------
+# The generation — a deleted row's place in the name keys
+# ---------------------------------------------------------------------------
+
+
+async def _generations(storage: DatabaseStorage) -> dict[str, tuple[int, int, bool]]:
+    """Every stored entry row by path: its table id, its generation, and whether it is deleted."""
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session:
+        stmt = select(entry.c.path, entry.c.id, entry.c.name_generation, entry.c.deleted_at)
+        rows = await session.execute(stmt)
+        return {row.path: (row.id, row.name_generation, row.deleted_at is not None) for row in rows}
+
+
+class TestGeneration:
+    """A delete stamps the generation with the row's id; every statement that clears the tombstone clears it."""
+
+    async def test_a_delete_stamps_the_generation_and_a_restore_clears_it(self, tmp_path) -> None:
+        """Guards: the root claim or the descendant stamp leaving the generation at 0, or a restore leaving it set."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        files = [Entry(path=Path(f"/d/f{i}.txt"), content=f"{i}") for i in range(3)]
+        assert (await storage.write(entries=files, parents=True)).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        stamped = {p: row for p, row in (await _generations(storage)).items() if p.startswith("/d")}
+        assert len(stamped) == 4
+        assert all(deleted and generation == row_id for row_id, generation, deleted in stamped.values()), stamped
+        assert (await storage.restore(path=Path("/d"))).success is True
+        cleared = {p: row for p, row in (await _generations(storage)).items() if p.startswith("/d")}
+        assert len(cleared) == 4
+        assert all(not deleted and generation == 0 for _, generation, deleted in cleared.values()), cleared
+        await storage.close()
+
+    async def test_a_write_at_a_deleted_path_clears_the_generation(self, tmp_path) -> None:
+        """Guards: a form of the write that brings a deleted row back without clearing its generation."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        paths = [Path(f"/{name}.txt") for name in ("plain", "absent", "marked", "appended")]
+        assert (await storage.write(entries=[Entry(path=p, content="one\n") for p in paths])).success is True
+        for path in paths:
+            assert (await storage.delete(path=path)).success is True
+        plain, absent, marked, appended = paths
+        results = [
+            await storage.write(entries=[Entry(path=plain, content="two\n")]),
+            await storage.write(entries=[Entry(path=absent, content="two\n")], if_absent=True),
+            await storage.write(entries=[Entry(path=marked, content="two\n")], if_vids={marked: ABSENT}),
+            await storage.write(entries=[Entry(path=appended, content="two\n")], append=True),
+        ]
+        assert [error for result in results for error in result.errors] == []
+        rows = await _generations(storage)
+        assert [rows[str(p)][1:] for p in paths] == [(0, False)] * 4
+        await storage.close()
+
+
+# ---------------------------------------------------------------------------
 # Sweep — retention by time
 # ---------------------------------------------------------------------------
 
@@ -1082,6 +1136,43 @@ class TestScale:
         assert len(rows) == count + 2 and all(r.deleted_at is None for r in rows.values())
         await storage.close()
 
+    async def test_the_first_landing_changes_no_statement_count(self) -> None:
+        """Guards: the generation costing a statement anywhere a verb already writes or reads its row.
+
+        The counts are the verbs' own, the statistics step's left out: a mutation's fingerprint read of the
+        planner statistics rides each commit, and the pass it may start is pinned by its own counts.
+        """
+        storage = InMemoryStorage()
+        fs = AsyncVirtualFileSystem(storage=storage)
+        statements: list[str] = []
+        record = _spy(storage, statements)
+
+        async def counted(call) -> int:
+            statements.clear()
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            try:
+                result = await call()
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            assert result.errors == [], result.errors
+            return len(statements)
+
+        system = Authority.system()
+        assert (await fs.mkdir("/proj", authority=system)).success is True
+        assert (await fs.write(path="/proj/warm.txt", content="warm\n", authority=ANN)).success is True
+        fresh = await counted(lambda: fs.write(path="/proj/a.txt", content="one\n", authority=ANN))
+        first_delete = await counted(lambda: fs.delete("/proj/a.txt", authority=ANN))
+        await counted(lambda: fs.write(path="/proj/a.txt", content="two\n", authority=ANN))
+        await counted(lambda: fs.delete("/proj/a.txt", authority=ANN))
+        restore = await counted(lambda: fs.restore("/proj/a.txt", authority=ANN))
+        made = await counted(lambda: fs.mkdir("/proj/dir", authority=ANN))
+        assert (await fs.mkdir("/m0", authority=system)).success is True
+        files = [Entry(path=Path(f"/m0/f{i:04d}.txt"), content="x\n") for i in range(100)]
+        assert (await fs.write(files, authority=ANN)).success is True
+        moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
+        assert (fresh, first_delete, restore, made, moved) == (15, 10, 10, 14, 18)
+        await fs.close()
+
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         engine = storage._host.engine.sync_engine
@@ -1374,7 +1465,7 @@ class TestPurgeHardening:
                 stmt = (
                     update(entry)
                     .where(entry.c.entry_id == root_id)
-                    .values(deleted_at=None, trash_root_id=None, version=entry.c.version + 1)
+                    .values(deleted_at=None, trash_root_id=None, name_generation=0, version=entry.c.version + 1)
                 )
                 await session.execute(stmt)
 
