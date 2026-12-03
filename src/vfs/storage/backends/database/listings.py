@@ -36,7 +36,7 @@ from vfs.storage.backends.database.descent import (
     tombstoned_roots,
 )
 from vfs.storage.backends.database.dialects import chunked
-from vfs.storage.backends.database.keyset import filled, keyed, reported_path, stored_order
+from vfs.storage.backends.database.keyset import filled, keyed, reported_path, seek, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,
@@ -248,12 +248,11 @@ async def _ls_page(
         roots = _trash_roots_statement(entry, profile, wanted)
         streams = _narrowed(session, lambda position, batch: _after(roots, entry, position, batch), view, None)
         found_rows = await filled(streams, _shown_by(view, fetched, mint), after=after, limit=limit)
-        rows, key = keyed(found_rows.rows, found_rows.frontier, after=after, limit=limit, trashed=True)
+        rows, key = keyed(found_rows.rows, found_rows.frontier, after=after, limit=limit)
     elif mapping is None and target not in road:
         return Result(ops=("ls",), errors=[missing[target]])
     elif mapping is not None and mapping["kind"] != "directory":
-        trashed = address_of(str(target)).trashed
-        rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit, trashed=trashed)
+        rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit)
     else:
         address = address_of(str(target))
         parent = found.by_target[str(target)]["entry_id"]
@@ -261,9 +260,7 @@ async def _ls_page(
         emit = _children_shown(session, view, fetched, mint, trashed=address.trashed)
         found_rows = await filled([children], emit, after=after, limit=limit)
         extras = [road_observation(TRASH_ROOT)] if target == METADATA_ROOT else []
-        rows, key = keyed(
-            [*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit, trashed=address.trashed
-        )
+        rows, key = keyed([*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit)
     return Result(ops=("ls",), observations=rows, next_after=key)
 
 
@@ -289,7 +286,7 @@ def _children_page(
             *liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed),
         )
         if position is not None:
-            stmt = stmt.where(entry.c.name > position.rsplit("/", 1)[1])
+            stmt = stmt.where(seek(entry.c.name, position.rsplit("/", 1)[1], trashed=address.trashed))
         stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
         return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
 
@@ -341,7 +338,7 @@ class _TreePage(NamedTuple):
         view, stored, trashed = self.view, self.address.stored, self.address.trashed
         streams = _narrowed(self.session, subtree, view, stored)
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
-        rows, key = keyed(found.rows, found.frontier, after=after, limit=limit, trashed=trashed)
+        rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
         if view is None:
             return Result(ops=("tree",), observations=rows, next_after=key)
         since = None if after is None else stored_order(after)
@@ -356,7 +353,7 @@ class _TreePage(NamedTuple):
         while True:
             shown_roads = (road_observation(trash_path_of(path) if trashed else path) for path in sorted(roads))
             everything = [*found.rows, *shown_roads]
-            rows, key = keyed(everything, found.frontier, after=after, limit=limit, trashed=trashed)
+            rows, key = keyed(everything, found.frontier, after=after, limit=limit)
             candidates = [
                 prefix
                 for prefix in _doors_before(None if key is None else stored_order(key), stored)
@@ -385,10 +382,12 @@ class _TreePage(NamedTuple):
         )
         doors = [p for p, row in found.items() if row["kind"] == "directory"]
         roads: set[str] = set()
+        trashed = self.address.trashed
         for door in doors:
 
             def beneath(position: str | None, batch: int | None, door: str = door) -> Select[Any]:
-                stmt = subtree(None, None).where(entry.c.path > (position or door + "/"), entry.c.path < door + "0")
+                start = entry.c.path > door + "/" if position is None else seek(entry.c.path, position, trashed=trashed)
+                stmt = subtree(None, None).where(start, entry.c.path < door + "0")
                 return stmt if batch is None else stmt.limit(batch)
 
             streams = _narrowed(self.session, beneath, view, door)
@@ -432,7 +431,10 @@ def _ranged(stmt: Select[Any], entry: Table, address: Address, position: str | N
     The explicit bounds make the range sargable on every engine, beside
     the ``LIKE`` that stays as the correctness term.
     """
-    stmt = stmt.where(entry.c.path > (address.stored if position is None else position))
+    if position is None:
+        stmt = stmt.where(entry.c.path > address.stored)
+    else:
+        stmt = stmt.where(seek(entry.c.path, position, trashed=address.trashed))
     if address.stored != "/":
         stmt = stmt.where(entry.c.path < address.stored + "0")
     return stmt if batch is None else stmt.limit(batch)
@@ -450,8 +452,8 @@ def _pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, address: A
 
 
 def _after(stmt: Select[Any], entry: Table, position: str | None, batch: int | None) -> Select[Any]:
-    """``stmt`` read strictly after ``position``, at most ``batch`` rows."""
-    stmt = stmt if position is None else stmt.where(entry.c.path > position)
+    """``stmt``, a statement of the deleted side, read strictly after ``position``, at most ``batch`` rows."""
+    stmt = stmt if position is None else stmt.where(seek(entry.c.path, position, trashed=True))
     return stmt if batch is None else stmt.limit(batch)
 
 

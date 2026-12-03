@@ -20,7 +20,7 @@ from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, Observation
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
-from vfs.paths import Path, address_of
+from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Result
 from vfs.storage.backends.database import reads as reads_module
@@ -84,9 +84,15 @@ async def drain(
         assert len(result) <= limit
         if result.next_after is None:
             return [str(path) for page in pages for path in page.result.paths], pages
-        assert after is None or result.next_after > after
+        assert after is None or listing_order(result.next_after) > listing_order(after)
         after = result.next_after
         assert len(pages) < 2_000
+
+
+def listing_order(path: str) -> tuple[str, bool]:
+    """Where a reported path sorts in a listing: by its stored path, a trash-view row just after a live twin."""
+    address = address_of(path)
+    return (path, False) if path == TRASH_ROOT else (address.stored, address.trashed)
 
 
 def paged_selects(page: Page) -> list[tuple[str, Any]]:
@@ -453,6 +459,25 @@ class CursorContract:
         rows, _pages = await drain(storage, storage.glob, 10, patterns=patterns, authority=SYSTEM)
         # Both sides page in one order, of stored paths; a trash-view row reports its trash path.
         assert rows == sorted(whole, key=lambda path: address_of(path).stored)
+
+    @pytest.mark.parametrize("split", [False, True])
+    @pytest.mark.parametrize("limit", [1, 2, 3])
+    async def test_a_page_boundary_between_a_live_row_and_its_trash_twin_loses_neither(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, limit: int, split: bool
+    ) -> None:
+        # Every stored path holds a live file and a deleted one, so a page can end between the two.
+        ok(await storage.write(entries=files("/t", 4), parents=True, authority=SYSTEM))
+        ok(await storage.delete(observations=[Observation(path=e.path) for e in files("/t", 4)], authority=SYSTEM))
+        ok(await storage.write(entries=files("/t", 4), parents=True, authority=SYSTEM))
+        if split:
+            # One fan statement for each side, so the twins come from two streams.
+            monkeypatch.setattr(reads_module, "arm_budget", lambda *args, **kwargs: 1)
+        patterns = ("/t/*.txt", "/.vfs/trash/t/*.txt")
+        whole = list(ok(await storage.glob(patterns=patterns, authority=SYSTEM)).paths)
+        assert len(whole) == 8
+        rows, pages = await drain(storage, storage.glob, limit, patterns=patterns, authority=SYSTEM)
+        assert rows == sorted(whole, key=listing_order)
+        assert all(page.result.next_after is None or page.result.next_after in page.result.paths for page in pages)
 
     async def test_a_page_whose_wall_judges_nothing_ends_the_listing_loudly(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch

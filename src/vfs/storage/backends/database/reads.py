@@ -76,7 +76,16 @@ from vfs.storage.backends.database.descent import (
     targets_with_ancestors,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked
-from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed, reported_path, stored_order
+from vfs.storage.backends.database.keyset import (
+    filled,
+    first_unjudged,
+    keyed,
+    merged_statements,
+    page_order,
+    reported_path,
+    seek,
+    statement_streams,
+)
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
@@ -92,7 +101,6 @@ if TYPE_CHECKING:
     from vfs.models.rows import EntryId, VFSTables
     from vfs.pattern_matching import Body, GlobChannel
     from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.keyset import Fetch
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
@@ -495,10 +503,11 @@ async def glob_rows(
             arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
-    arm_builders = [
-        partial(_arms_where, entry, part, wanted, profile, membership_budget, kind)
-        for part in chunked(live_arms, chunk)
-    ]
+    arm_parts = list(chunked(live_arms, chunk))
+    arm_builders = [partial(_arms_where, entry, part, wanted, profile, membership_budget, kind) for part in arm_parts]
+    # A statement whose arms span both sides can return a live row and its trash twin; the generation orders them.
+    twinned = [len({trashed for _glob, trashed, _arm in part}) == 2 for part in arm_parts]
+    twinned += [False] * len(builders)
     builders = [*arm_builders, *builders]
 
     # name and ext ride for the row-fact gate; the observation mask stays
@@ -534,15 +543,16 @@ async def glob_rows(
                 roads = await view.road(session, paths, trashed=trashed)
                 reported = [trash_path_of(path) if trashed else path for path in roads]
                 observed |= {path: road_observation(path) for path in reported}
-        return [observed[path] for path in sorted(observed, key=stored_order)]
+        return [observed[path] for path in sorted(observed, key=page_order)]
 
     key: Path | None = None
     if paged:
-        streams = _candidate_streams(session, entry, queried, builders)
+        streams = statement_streams(session, entry, entry_columns(entry, queried), builders, twinned)
         found = await filled(streams, judged, after=after, limit=limit, cut=lambda: cut[0])
         served, key = keyed(found.rows, found.frontier, after=after, limit=limit)
     else:
-        served = await judged(await _pattern_candidates(session, entry, queried, [build(None) for build in builders]))
+        wheres = [build(None) for build in builders]
+        served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
         served = served if max_count is None else served[:max_count]
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
     return Result(ops=("glob",), observations=served, errors=errors, next_after=key)
@@ -685,7 +695,7 @@ def scope_root_arm(
     """
     terms: list[ColumnElement[bool]] = [entry.c.path != "/", descendant_filter(entry, root, profile)]
     if after is not None:
-        terms.append(entry.c.path > after)
+        terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
         terms.append(entry.c.kind == kind)
     ride = ext_membership(entry, wanted, membership_budget)
@@ -851,7 +861,7 @@ def pattern_arm(
     prefilter = like if like is not None else escape_like(literal_prefix(glob.pattern), profile) + "%"
     terms: list[ColumnElement[bool]] = [entry.c.path != "/", subject.like(prefilter, escape=LIKE_ESCAPE)]
     if after is not None:
-        terms.append(entry.c.path > after)
+        terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
         terms.append(entry.c.kind == kind)
     ride = ext_membership(entry, wanted, membership_budget)
@@ -1032,45 +1042,6 @@ def road_observation(path: str) -> Observation:
 def bare_observation(path: str, kind: str) -> Observation:
     """A row the caller holds ``list`` on: its path and kind, nothing else populated."""
     return Observation.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
-
-
-async def _pattern_candidates(
-    session: AsyncSession, entry: Table, fetched: frozenset[str], wheres: Sequence[ColumnElement[bool]]
-) -> list[RowMapping]:
-    """Prefiltered candidates from the chunked OR fan and the scope's root fan, in path order.
-
-    Each pattern chunk's WHERE is the pure OR of its arms — nothing
-    rides beside that fan; each scope statement's WHERE is one of the
-    scope's clauses, already chunked. Overlapping arms yield a row once
-    per statement; the merge dict dedups across statements, and one
-    Python sort restores path order — codepoint order equals the
-    binary-collated byte order.
-    """
-    columns = entry_columns(entry, fetched)
-    merged: dict[str, RowMapping] = {}
-    for where in wheres:
-        result = await session.execute(select(*columns).where(where))
-        merged.update({mapping["path"]: mapping for mapping in result.mappings()})
-    return [merged[path] for path in sorted(merged)]
-
-
-def _candidate_streams(
-    session: AsyncSession,
-    entry: Table,
-    fetched: frozenset[str],
-    builders: Sequence[Callable[[str | None], ColumnElement[bool]]],
-) -> list[Fetch]:
-    """One stream for each statement of the fan, in path order, its key inside every arm of that statement alone."""
-    columns = entry_columns(entry, fetched)
-
-    def stream(build: Callable[[str | None], ColumnElement[bool]]) -> Fetch:
-        async def fetch(position: str | None, batch: int | None) -> Sequence[RowMapping]:
-            stmt = select(*columns).where(build(position)).order_by(entry.c.path)
-            return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
-
-        return fetch
-
-    return [stream(build) for build in builders]
 
 
 def _arms_where(
