@@ -197,6 +197,7 @@ Reason: the generation is a function of the row and of whether it is deleted, so
 - A `mkdir` there makes a new directory. A write or a `mkdir` beneath a path that holds only deleted rows is still `not_found` at that path, with the hint, unless `parents=True`, which makes the missing directory as it makes any other.
 - A `move` or a `copy` lands there. Its destination check reads the live side.
 - The kind is free too. A file may be made where a deleted directory lies, and a directory where a deleted file lies.
+- `add_mount` at a mount point that a removed mount left deleted makes a new directory there, as a `mkdir` does, and the deleted directory stays in the trash, restorable. Nothing is restored.
 - The insert is arbitrated on `(parent_id, name_generation, name)`. A new row carries generation 0, so it can conflict only with a live rival. The columns a clobber writes lose `deleted_at` and `trash_root_id`.
 
 Reason: decision 1 applied to the four verbs that take a name. This is what POSIX, Plan 9 and every product with a trash do.
@@ -289,7 +290,7 @@ The kernel judges either spelling as the row's stored path. For `restore` and `d
 
 The ladder, for each target, in this order:
 
-1. A live row at the path is `exists`, with the occupant's version and hash as `occupant_exists` gives them. This is so whatever lies deleted there.
+1. A live row at the path is `exists`, with the occupant's version and hash as `occupant_exists` gives them. This is so whatever lies deleted there. A live row the caller may not see is answered as decision 7 answers a miss, `not_found` through the descent ladder, so the refusal tells the caller nothing of a row it may not see.
 2. No deleted row that the caller reaches, by decision 7 at restore's rung, is answered by what the caller may see: `permission_denied` at the path where the caller may list the newest deleted row there, as today, and `not_found` through the descent ladder where it may not.
 3. The row reached is a member: `not_found` naming its root, as today.
 4. The ancestors are judged by the descent ladder, leftmost first: a component that holds no live row is `not_found` there, with the hint where a deleted row lies there, and a component that holds a live file is `wrong_kind` there. `restore` makes no directory.
@@ -724,6 +725,11 @@ After the second read of 2026-12-03, `reviews/2026-12-03-spec-review-second-read
 After the third read of 2026-12-03, `reviews/2026-12-03-spec-review-third-read.md`, at `53f03484`, which ended "Fit to build". Two counts and one sentence are trued: the chunk that reaches the shared path rewrites at most 37 rows, the largest chunk at the ceiling is 140,000 rows, and a read's wait behind a relabel chunk is said for each engine.
 
 After a ruling of 2026-12-03 on choice 17: decision 13's bullet on the head, its last bullet, the test of the head in landing 3, one line of "What the docs must say", one line of "Cost" and one reversal now say that only the system actor runs the retention pass where everyone does not hold `read_write` over the whole mount. This change was read on 2026-12-03 ([the fourth read](reviews/2026-12-03-spec-review-fourth-read.md)), with one High finding and five Low. After it: the head is judged by the posture rows and not by the labels on the entries; the system actor and the two code paths that are not the check are named; the test of a closed row is renamed for a refusal at the head; the head's test gains three states; choice 6 names both readings of "posture"; and the scheduling advice holds on every mount. This amendment is not read again.
+
+After the code review of the second landing, on 2026-12-03, `context/reviews/2026-12-03-a-deleted-row-gives-up-its-path-landing-2-code-review.md`. Each line names the finding it answers.
+
+- **L1, a live occupant the caller may not see.** Decision 9's rung 1 says it is answered as a miss, `not_found`, as the code answers it, and `test_a_restore_onto_a_live_row_the_caller_may_not_see_is_not_found` in `tests/support/grants_contract.py` pins it.
+- **L3, a mount added again.** Decision 4 says what `add_mount` does over a mount point a removed mount deleted: it makes a new directory, and the deleted one stays in the trash. `test_a_mount_added_again_makes_its_directory_again_and_restores_nothing` pins it.
 
 ## Not checked
 

@@ -239,6 +239,22 @@ class GrantsContract:
         hints = [{"vfs.trashed", "vfs.deleted_at"} & set(answer.errors[0].data or {}) for answer in answers]
         assert hints == [set()] * 3
 
+    @needs("write", "delete", "restore", "read")
+    async def test_a_restore_onto_a_live_row_the_caller_may_not_see_is_not_found(self, storage: GrantsBackend) -> None:
+        own = Path("/h/f.txt")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/h"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/h"), posture="add", authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=own, content="ann")], authority=ANN)).success is True
+        assert (await storage.delete(path=own, authority=ANN)).success is True
+        assert (await storage.write(entries=[Entry(path=own, content="sys")], authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=own, posture="none", authority=SYSTEM)).success is True
+        # The occupant is answered as a miss is, so the refusal tells ann nothing of a row she may not see.
+        restored = await storage.restore(path=own, authority=ANN)
+        read = await storage.read(path=own, authority=ANN)
+        assert [_kind(restored), _kind(read)] == [ErrorKind.not_found] * 2
+        assert (await storage.read(path=own, authority=SYSTEM)).one().content == "sys"
+
     @needs("grant", "read")
     async def test_a_group_grant_shows_its_subtree(self, storage: GrantsBackend) -> None:
         await _world(storage)
