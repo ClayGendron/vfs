@@ -1,0 +1,213 @@
+"""The schema step of first touch and the refusals it names, on a recording stand-in for the session factory.
+
+The stand-in records each session it opens, each ``run_sync`` and
+``execute`` on its connection and each ``commit``; ``run_sync`` runs the
+step's existence test on a real SQLite connection, where ``main`` is
+present and any other name is absent. Driver errors are built in the
+class SQLAlchemy's asyncpg adapter raises for each code.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
+
+from vfs.results import ErrorKind
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
+from vfs.storage.backends.database.schemas import (
+    ensure_schema,
+    first_touch_refusal,
+    named_schema,
+    schema_step_due,
+    table_refusal,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from sqlalchemy import Connection
+    from sqlalchemy.engine import Dialect
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def driver_error(code: str, statement: str = "CREATE SCHEMA") -> DBAPIError:
+    """A driver error for SQLSTATE *code* in the class the asyncpg adapter raises for it, wrapped by SQLAlchemy."""
+    if code.startswith("42"):
+        origin: Exception = AsyncAdapt_asyncpg_dbapi.ProgrammingError(f"error {code}")
+        wrapper: type[DBAPIError] = ProgrammingError
+    elif code.startswith("23"):
+        origin = AsyncAdapt_asyncpg_dbapi.IntegrityError(f"error {code}")
+        wrapper = IntegrityError
+    else:
+        origin = AsyncAdapt_asyncpg_dbapi.Error(f"error {code}")
+        wrapper = DBAPIError
+    origin.pgcode = origin.sqlstate = code  # ty: ignore[unresolved-attribute]
+    return wrapper(statement, None, origin)
+
+
+class _Connection:
+    """A connection that records the step's statements and runs its existence test on SQLite."""
+
+    def __init__(self, sync: Connection, raises: BaseException | None) -> None:
+        self.sync = sync
+        self.raises = raises
+        self.run_syncs: list[Callable[..., Any]] = []
+        self.executed: list[Any] = []
+        self.nested = 0
+
+    async def run_sync(self, fn: Callable[..., Any], *args: Any) -> Any:
+        self.run_syncs.append(fn)
+        return fn(self.sync, *args)
+
+    async def execute(self, statement: Any) -> None:
+        self.executed.append(statement)
+        if self.raises is not None:
+            raise self.raises
+
+    def begin_nested(self) -> None:
+        self.nested += 1
+
+
+class _Session:
+    def __init__(self, connection: _Connection) -> None:
+        self.conn = connection
+        self.options: list[dict[str, Any]] = []
+        self.commits = 0
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def connection(self, **options: Any) -> _Connection:
+        self.options.append(options)
+        return self.conn
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+class _Sessions:
+    """A session factory that records each session it opens."""
+
+    def __init__(self, sync: Connection, raises: BaseException | None = None) -> None:
+        self.sync = sync
+        self.raises = raises
+        self.opened: list[_Session] = []
+
+    def __call__(self) -> AsyncSession:
+        session = _Session(_Connection(self.sync, self.raises))
+        self.opened.append(session)
+        return cast("AsyncSession", session)
+
+
+@pytest.fixture
+def sync() -> Iterator[Connection]:
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        yield connection
+    engine.dispose()
+
+
+def _pg_dialect(default_schema_name: str | None) -> Dialect:
+    dialect = postgresql.dialect()
+    dialect.default_schema_name = default_schema_name
+    return dialect
+
+
+# ---------------------------------------------------------------------------
+# The step
+# ---------------------------------------------------------------------------
+
+
+async def test_no_schema_or_no_declaration_opens_nothing(sync: Connection) -> None:
+    """Guards: a schema statement or a session on SQLite, the floor, or a mount that names no schema."""
+    cases = [(POSTGRESQL, None), (SQLITE, "vfs"), (GENERIC, "vfs")]
+    for profile, schema in cases:
+        sessions = _Sessions(sync)
+        assert await ensure_schema(sessions, profile, schema) is None
+        assert sessions.opened == []
+    assert [schema_step_due(profile, schema) for profile, schema in cases] == [False] * 3
+    assert schema_step_due(POSTGRESQL, "vfs") is True
+
+
+async def test_a_present_schema_is_tested_and_never_made(sync: Connection) -> None:
+    """Guards: an unconditional ``CREATE SCHEMA``, which Postgres refuses a role without database ``CREATE``."""
+    sessions = _Sessions(sync)
+    assert await ensure_schema(sessions, POSTGRESQL, "main") is None
+    (session,) = sessions.opened
+    assert (len(session.conn.run_syncs), session.conn.executed, session.commits) == (1, [], 0)
+
+
+async def test_an_absent_schema_gets_one_quoted_statement_and_one_commit(sync: Connection) -> None:
+    """Guards: a schema statement vfs formats itself, a step that never commits, or one inside a savepoint."""
+    sessions = _Sessions(sync)
+    assert await ensure_schema(sessions, POSTGRESQL, "Mixed Case") is None
+    (session,) = sessions.opened
+    (statement,) = session.conn.executed
+    assert str(statement.compile(dialect=postgresql.dialect())) == 'CREATE SCHEMA IF NOT EXISTS "Mixed Case"'
+    assert (session.options, session.commits, session.conn.nested) == ([{}], 1, 0)
+
+
+async def test_a_rival_that_made_the_schema_first_is_benign(sync: Connection) -> None:
+    """Guards: a rival's committed schema failing this first touch, or any integrity failure swallowed with it."""
+    sessions = _Sessions(sync, raises=driver_error("23505"))
+    assert await ensure_schema(sessions, POSTGRESQL, "Mixed Case") is None
+    assert sessions.opened[0].commits == 0
+    with pytest.raises(IntegrityError):
+        await ensure_schema(_Sessions(sync, raises=driver_error("23503")), POSTGRESQL, "Mixed Case")
+
+
+async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_create(sync: Connection) -> None:
+    """Guards: a refused ``CREATE SCHEMA`` read as an internal defect, as retryable, or naming no schema."""
+    sessions = _Sessions(sync, raises=driver_error("42501"))
+    refusal = await ensure_schema(sessions, POSTGRESQL, "Mixed Case")
+    assert refusal is not None
+    assert (refusal.kind, refusal.retryable) == (ErrorKind.unavailable, False)
+    assert refusal.data == {"schema": "Mixed Case", "privilege": "CREATE"}
+    assert "grant this role CREATE on the database" in refusal.message
+    assert sessions.opened[0].commits == 0
+
+
+async def test_any_other_failure_of_the_statement_propagates(sync: Connection) -> None:
+    """Guards: a statement defect swallowed by the step instead of reaching the classifier."""
+    with pytest.raises(ProgrammingError):
+        await ensure_schema(_Sessions(sync, raises=driver_error("42601")), POSTGRESQL, "Mixed Case")
+
+
+# ---------------------------------------------------------------------------
+# The refusals
+# ---------------------------------------------------------------------------
+
+
+def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:
+    """Guards: a privilege or missing-schema refusal read as internal or retryable, a guessed privilege, or an
+    empty mapping where no key is written."""
+    denied = first_touch_refusal(driver_error("42501", "SELECT"), "vfs")
+    assert denied is not None
+    assert (denied.kind, denied.retryable, denied.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
+    missing = first_touch_refusal(driver_error("3F000", "SELECT"), "vfs")
+    assert missing is not None
+    assert (missing.kind, missing.retryable, missing.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
+    unnamed = first_touch_refusal(driver_error("3F000", "CREATE TABLE"), None)
+    assert unnamed is not None
+    assert (unnamed.kind, unnamed.retryable, unnamed.data) == (ErrorKind.unavailable, False, None)
+    assert [first_touch_refusal(driver_error(code, "SELECT"), "vfs") for code in ("42601", "40001")] == [None] * 2
+    tables = table_refusal(driver_error("42501", "CREATE TABLE"), "vfs")
+    assert (tables.kind, tables.retryable) == (ErrorKind.unavailable, False)
+    assert tables.data == {"schema": "vfs", "privilege": "CREATE"}
+    assert "grant it CREATE on that schema" in tables.message
+    assert table_refusal(driver_error("42501", "CREATE TABLE"), None).data == {"privilege": "CREATE"}
+
+
+def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:
+    """Guards: a refusal naming a constant of vfs's in place of the schema the tables were headed for."""
+    assert named_schema("vfs", _pg_dialect("public")) == "vfs"
+    assert named_schema(None, _pg_dialect("public")) == "public"
+    assert named_schema(None, _pg_dialect(None)) is None
