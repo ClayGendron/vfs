@@ -1,0 +1,71 @@
+== p01, run on dev at bd9bc4d1, SQLite, Python 3.13.18 ==
+rebuild success True
+'[[:alpha:]]_count' case=sensitive plan any=False warnings=['Possible nested set at position 1', 'Possible nested set at position 1', 'Possible nested set at position 1', 'Possible nested set at position 1']
+   ladder  [] errors=[]
+   in hand ['/u/inode.c'] errors=[]
+   LOST BY THE LADDER: ['/u/inode.c']
+'\\<i_count' case=sensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/inode.c'] errors=[]
+   LOST BY THE LADDER: ['/u/inode.c']
+'\\<kmalloc' case=sensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/kmalloc.c'] errors=[]
+   LOST BY THE LADDER: ['/u/kmalloc.c']
+'i_count\\>' case=sensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/inode.c'] errors=[]
+   LOST BY THE LADDER: ['/u/inode.c']
+'\\b{start}i_count' case=sensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/inode.c'] errors=[]
+   LOST BY THE LADDER: ['/u/inode.c']
+'x[a[bc]]y' case=sensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/xby.txt'] errors=[]
+   LOST BY THE LADDER: ['/u/xby.txt']
+'[a-c&&b]x mar' case=sensitive plan any=False warnings=['Possible set intersection at position 4', 'Possible set intersection at position 4', 'Possible set intersection at position 4', 'Possible set intersection at position 4']
+   ladder  ['/u/bx.txt'] errors=[]
+   in hand ['/u/bx.txt'] errors=[]
+   LOST BY THE LADDER: []
+'\\p{L}_count' case=sensitive plan any=True warnings=[]
+   ladder  [] errors=[(<ErrorKind.invalid: 'vfs.invalid'>, "Invalid: grep pattern '\\\\p{L}_count': bad escape \\p at position 0")]
+   in hand [] errors=[(<ErrorKind.invalid: 'vfs.invalid'>, "Invalid: grep pattern '\\\\p{L}_count': bad escape \\p at position 0")]
+   LOST BY THE LADDER: []
+'ɤabc' case=smart plan any=False warnings=[]
+   ladder  ['/u/rams_lower.txt'] errors=[]
+   in hand ['/u/rams_lower.txt', '/u/rams_upper.txt'] errors=[]
+   LOST BY THE LADDER: ['/u/rams_upper.txt']
+'ƛqrs' case=smart plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/lambda_upper.txt'] errors=[]
+   LOST BY THE LADDER: ['/u/lambda_upper.txt']
+'\U00010d70\U00010d71\U00010d72' case=insensitive plan any=False warnings=[]
+   ladder  [] errors=[]
+   in hand ['/u/garay_upper.txt'] errors=[]
+   LOST BY THE LADDER: ['/u/garay_upper.txt']
+'\ua7cbabc' case=insensitive plan any=False warnings=[]
+   ladder  ['/u/rams_upper.txt'] errors=[]
+   in hand ['/u/rams_lower.txt', '/u/rams_upper.txt'] errors=[]
+   LOST BY THE LADDER: ['/u/rams_lower.txt']
+patterns that lost a row: 10 of 12
+fold [('ƛ', 'ƛ'), ('ƛ', 'ƛ'), ('ɤ', 'ɤ')] 3.13.18
+
+== p02, run on dev at bd9bc4d1, SQLite ==
+rebuild True
+fresh index: grep rows=5 errors=[] statements=16 selects=14 over gram_epochs=1
+fresh index: search rows=5 errors=['Unavailable: no embedding provider is configured; the lexical leg alone answered'] statements=19
+fresh index: inverted grep rows=0 errors=[] over gram_epochs=0
+epoch rows [(1, None, 4, '2af4e43f')]
+index built under other options: grep rows=5 errors=[] statements=16 selects=14 over gram_epochs=1
+index built under other options: search rows=5 errors=['Unavailable: no embedding provider is configured; the lexical leg alone answered'] statements=19
+index built under other options: inverted grep rows=0 errors=[] over gram_epochs=0
+refresh False [('vfs.unavailable', False, 'Unavailable: the published index was built under other index options (a format, gram-option or chunk-generation change); run rebuild')]
+
+== p03, regex-syntax 0.8.11, release build ==
+code points in an orbit of more than one: 2938
+orbits: 1454
+code points the fold moves (table entries): 1484
+entries whose image is longer in UTF-8: 0
+largest orbit: 4 at U+345 ['\u{345}', 'Ι', 'ι', 'ι']
+seconds for the whole scan, unoptimized or not: 0.09
