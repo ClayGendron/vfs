@@ -8,7 +8,7 @@ A `grep` whose pattern is very long costs the calls beside it nothing they can n
 
 ## Builds on
 
-- [The grep pattern spec](../2026-11-21-grep-reads-a-pattern-as-its-matcher-does/spec.md), both landings built on its branch and not yet on `dev`. Its walk's work is linear in the pattern's length, pinned by `the_walks_work_is_linear_in_the_patterns_length` in `crates/vfs-core/src/gram_plan.rs`. Its choice 9, ruled 2026-12-03, keeps the plan a list of whole branches.
+- [The grep pattern spec](../2026-11-21-grep-reads-a-pattern-as-its-matcher-does/spec.md), both landings built on its branch and not yet on `dev`. Its walk's work is linear in the pattern's length, nested repetitions and forks that fold back to one variant among them, since the walk keeps each variant as a rope that a step joins in constant time; pinned by `the_walks_work_is_linear_in_the_patterns_length` in `crates/vfs-core/src/gram_plan.rs`, which counts ten shapes at n and 2n. Its choice 9, ruled 2026-12-03, keeps the plan a list of whole branches.
 - [The gate draft](../2026-12-03-the-grep-gate-reads-a-pattern-with-the-matchers-parser/spec.md), not built. It moves the language gate onto the matcher's parser, and a refusal by length would sit in that gate.
 
 ## The problem
