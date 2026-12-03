@@ -1201,6 +1201,30 @@ class StorageContract:
         assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
         assert await _rows_at(storage, "/d/a.txt") == (0, 2)
 
+    @needs("write", "delete", "move", "mkdir", "ls")
+    async def test_a_trash_directory_lists_its_deleted_rows_one_level_down_by_path(
+        self, storage: ConformanceBackend
+    ) -> None:
+        # /d/a.txt is deleted alone, its directory moves away, and a new /d is deleted with two rows of its own.
+        assert (await storage.write(entries=[_file("/d/a.txt", "a")], parents=True)).success is True
+        assert (await storage.delete(path=Path("/d/a.txt"))).success is True
+        assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))])).success is True
+        made = [_file("/d/b.txt", "b"), _file("/d/sub/c.txt", "c")]
+        assert (await storage.write(entries=made, parents=True)).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        expected = ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/b.txt", "/.vfs/trash/d/sub"]
+        whole = await storage.ls(path=Path("/.vfs/trash/d"))
+        assert [str(o.path) for o in whole.observations] == expected
+        paged: list[str] = []
+        after: Path | None = None
+        while True:
+            page = await storage.ls(path=Path("/.vfs/trash/d"), after=after, limit=1)
+            paged += [str(o.path) for o in page.observations]
+            if page.next_after is None:
+                break
+            after = page.next_after
+        assert paged == expected
+
     @needs("write", "delete", "rebuild", "stat", "read", "ls", "tree", "glob", "grep")
     async def test_a_trash_view_row_reports_its_trash_path(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[_file("/d/a.txt", "needle")], parents=True)).success is True

@@ -580,9 +580,13 @@ def arm_budget(profile: DialectProfile, parameter_budget: int, arm_binds: int) -
     depth reserve). The measured ceiling binds before either engine cap
     on every profiled dialect.
     """
-    by_binds = membership_budget(profile, parameter_budget) // max(1, arm_binds)
+    return arms_within(profile, membership_budget(profile, parameter_budget), arm_binds)
+
+
+def arms_within(profile: DialectProfile, membership: int, arm_binds: int) -> int:
+    """:func:`arm_budget` for a caller that holds the membership budget already worked out, *membership*."""
     by_depth = profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE
-    return max(1, min(_PATTERN_ARM_CEILING, by_binds, by_depth))
+    return max(1, min(_PATTERN_ARM_CEILING, membership // max(1, arm_binds), by_depth))
 
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.

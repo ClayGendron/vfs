@@ -22,9 +22,9 @@ SELECTs; none begins or commits.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
 from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
@@ -35,7 +35,7 @@ from vfs.storage.backends.database.descent import (
     rows_by_path,
     tombstoned_roots,
 )
-from vfs.storage.backends.database.dialects import chunked
+from vfs.storage.backends.database.dialects import arms_within, chunked
 from vfs.storage.backends.database.keyset import filled, keyed, reported_path, seek, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
@@ -66,6 +66,9 @@ if TYPE_CHECKING:
 
     # The statement of one stream, read strictly after a path and at most a batch of rows.
     Build = Callable[[str | None, int | None], Select[Any]]
+
+# The binds of one directory's range one level down: its two bounds and its depth.
+_LEVEL_BINDS: Final = 3
 
 # ---------------------------------------------------------------------------
 # ls
@@ -277,17 +280,22 @@ def _children_page(
     The key's last segment is the bound, because siblings sort by name as
     they sort by path, so one index serves the equality, the bound and the
     order. Its binds are the parent, the bound, the two meta-exclusion
-    literals and the limit, whatever the directory holds.
+    literals and the limit, whatever the directory holds. A directory of
+    the trash view lists the deleted rows one level beneath its stored
+    path, by path, since a deleted row's ``parent_id`` is a record of
+    where it was deleted; that page reads the deleted rows in its range.
     """
 
     async def fetch(position: str | None, batch: int | None) -> Sequence[RowMapping]:
-        stmt = select(*entry_columns(entry, wanted)).where(
-            entry.c.parent_id == parent,
-            *liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed),
-        )
-        if position is not None:
-            stmt = stmt.where(seek(entry.c.name, position.rsplit("/", 1)[1], trashed=address.trashed))
-        stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
+        sided = liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed)
+        if address.trashed:
+            stmt = select(*entry_columns(entry, wanted)).where(_one_level(entry, address.stored), *sided)
+            stmt = _ranged(stmt.order_by(entry.c.path), entry, address, position, None)
+        else:
+            stmt = select(*entry_columns(entry, wanted)).where(entry.c.parent_id == parent, *sided)
+            if position is not None:
+                stmt = stmt.where(entry.c.name > position.rsplit("/", 1)[1])
+            stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
         return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
 
     return fetch
@@ -496,8 +504,9 @@ async def _children_by_parent(
     """Chunked ``parent_id IN`` children selects, regrouped per parent.
 
     One scope per liveness class: meta-addressed targets see meta rows,
-    and trash-view targets see the tombstoned children of the tombstoned
-    directory beneath the head. Chunks partition parents, so each
+    and trash-view targets see the deleted rows one level beneath the
+    stored path of the directory beneath the head, by path, in chunks of
+    path ranges, since a deleted row's ``parent_id`` is only a record. Chunks partition parents, so each
     parent's children arrive whole and name-ordered; the dict preserves
     that order per parent. Under a view a child the caller holds only
     ``list`` on shows bare, a hidden child directory stays in its place
@@ -505,24 +514,27 @@ async def _children_by_parent(
     drops.
     """
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
-    scopes: dict[tuple[bool, bool], set[str]] = {}
+    scopes: dict[tuple[bool, bool], dict[str, str]] = {}
     for target in directories:
         address = address_of(str(target))
-        scopes.setdefault((address.meta, address.trashed), set()).add(found[str(target)]["entry_id"])
+        key = address.stored if address.trashed else found[str(target)]["entry_id"]
+        scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
     children: dict[str, list[Observation]] = {}
     for (include_meta, trashed), parents in sorted(scopes.items()):
         listed: dict[str, list[RowMapping]] = {}
-        for chunk in chunked(sorted(parents), membership_budget):
-            stmt = (
-                select(entry.c.parent_id, *entry_columns(entry, wanted))
-                .where(
-                    membership(entry.c.parent_id, chunk, profile),
-                    *liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed),
-                )
-                .order_by(entry.c.parent_id, entry.c.name)
-            )
+        sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
+        size = arms_within(profile, membership_budget, _LEVEL_BINDS) if trashed else membership_budget
+        for chunk in chunked(sorted(parents), size):
+            if trashed:
+                where = or_(*(_one_level(entry, stored) for stored in chunk))
+                stmt = select(*entry_columns(entry, wanted)).where(where, *sided).order_by(entry.c.path)
+            else:
+                stmt = select(entry.c.parent_id, *entry_columns(entry, wanted))
+                stmt = stmt.where(membership(entry.c.parent_id, chunk, profile), *sided)
+                stmt = stmt.order_by(entry.c.parent_id, entry.c.name)
             for mapping in (await session.execute(stmt)).mappings():
-                listed.setdefault(mapping["parent_id"], []).append(mapping)
+                key = (mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]
+                listed.setdefault(parents[key], []).append(mapping)
         if view is None:
             children |= {parent: [observe(m, fetched, mint) for m in rows] for parent, rows in listed.items()}
             continue
@@ -589,6 +601,11 @@ async def _trash_roots(
 def _with_trash_view(listed: list[Observation]) -> list[Observation]:
     """The meta root's listing with the synthesized trash view in its name order — no row is ever stored there."""
     return sorted([*listed, road_observation(TRASH_ROOT)], key=lambda row: row.path.name)
+
+
+def _one_level(entry: Table, stored: str) -> ColumnElement[bool]:
+    """The rows one level beneath *stored*, by path: its range, sargable on every engine, at one more segment."""
+    return and_(entry.c.path > stored + "/", entry.c.path < stored + "0", _slash_count(entry) == _depth(stored) + 1)
 
 
 def _depth(stored: str) -> int:
