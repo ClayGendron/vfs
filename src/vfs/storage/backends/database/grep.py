@@ -80,9 +80,9 @@ from vfs.pattern_matching import (
     compile_verifier,
 )
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
-from vfs.storage.backends.database.keyset import reported_rows
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.pathterms import allow_list_ids
 from vfs.storage.backends.database.reads import (

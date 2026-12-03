@@ -72,6 +72,7 @@ from vfs.storage.backends.database.descent import (
     descendant_filter,
     escape_like,
     liveness_filters,
+    reported_path,
     rows_by_path,
     targets_with_ancestors,
 )
@@ -82,7 +83,6 @@ from vfs.storage.backends.database.keyset import (
     keyed,
     merged_statements,
     page_order,
-    reported_path,
     seek,
     statement_streams,
 )

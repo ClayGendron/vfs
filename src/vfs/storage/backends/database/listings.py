@@ -32,11 +32,12 @@ from vfs.results import Result
 from vfs.storage.backends.database.descent import (
     descendant_filter,
     liveness_filters,
+    reported_path,
     rows_by_path,
     tombstoned_roots,
 )
 from vfs.storage.backends.database.dialects import arms_within, chunked
-from vfs.storage.backends.database.keyset import filled, keyed, reported_path, seek, stored_order
+from vfs.storage.backends.database.keyset import filled, keyed, seek, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,

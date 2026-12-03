@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import column, or_, select, true, values
 
-from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of
+from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.models import Observation
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
 
@@ -416,6 +417,23 @@ async def classify_unresolved(
     refusals = await asked
     misses.update(zip(live, refusals, strict=True))
     return {target: misses[target] for target in targets}
+
+
+# ---------------------------------------------------------------------------
+# Reported paths — where a row of either side is shown
+# ---------------------------------------------------------------------------
+
+
+def reported_path(mapping: RowMapping) -> str:
+    """The path a fetched row reports: its own, or for a deleted row its trash path."""
+    return mapping["path"] if mapping.get("deleted_at") is None else trash_path_of(mapping["path"])
+
+
+def reported_rows(rows: list[Observation], *, trashed: bool) -> list[Observation]:
+    """*rows* of one side as reported: a trash-view row at its trash path, a live row as it is."""
+    if not trashed:
+        return rows
+    return [row.model_copy(update={"path": Path._brand(trash_path_of(row.path))}) for row in rows]
 
 
 # ---------------------------------------------------------------------------
