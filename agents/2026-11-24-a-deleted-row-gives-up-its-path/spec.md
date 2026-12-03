@@ -2,6 +2,8 @@
 
 Written on 2026-11-24, and reviewed fit to build that day at `6b7970b`. Nothing is built. It is the deletes spec that decisions 3 and 6 of `context/specifications/active/2026-11-15-the-kernels-public-names-and-argument-families-are-ruled.md` wait on, and that roadmap rows D55, D56 and D57 and story F4 name. It answers `context/research/2026-11-15-deletes-tombstones-and-a-move-that-keeps-its-identity.md`, whose three studies read seventeen reference clones and twelve products, and it closes three of that memo's open items by experiment. Every fact about the code was read on `dev` at `27f3d24`, and every fact a decision rests on was run that day. The probes are in `probes/`, and their output is in `probes/output.txt`. It was reviewed on 2026-11-24, in `reviews/2026-11-24-spec-review.md`, in two rounds, and decisions 17 and 18 and the amendments the review asked for were written that day.
 
+Amended on 2026-12-03 against `dev` at `bd9bc4d1`, after the vid spec and the kernel-store spec were built and merged. The amendment is not reviewed. Every `path:line` below was read again at that commit, probes `p01` and `p05` were run again there and printed their recorded lines figure for figure, and the facts about a vid under "What the code does today" were run that day. No decision of the design is reversed but one sentence of decision 9, by a ruling of that day. What changed is listed under "Amended on 2026-12-03".
+
 ## The outcome wanted
 
 A deleted file or directory can be restored, as today. It no longer holds its name. A new file or directory can be made where a deleted one was, and it is a new entry that inherits nothing.
@@ -31,7 +33,8 @@ The verb that removes for good is `destroy`. It acts only on rows that are alrea
 - `agents/2026-11-20-vfs-serves-sqlite-and-postgres-only/spec.md`, landed. Decision 2 keeps the generic floor for every other dialect. Decision 2 here rests on it.
 - `agents/2026-11-20-write-takes-preconditions-and-an-append/spec.md`, landed. Its plan, snapshot and guard are kept. Its rows for a deleted target change, as listed under "Earlier decisions this reverses".
 - `agents/2026-11-21-a-listing-comes-back-a-page-at-a-time/spec.md`, landed. It gave the two partial indexes over the live rows and the key a listing resumes by. Both are kept.
-- `agents/2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it/spec.md`, reviewed fit to build and not built. Three of its rows and two of its decisions read differently once this lands. Neither spec needs the other built first.
+- `agents/2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it/spec.md`, built on `dev`. `write`, `edit`, `delete`, `move` and `restore` take `if_vid` and `if_vids`, and `if_version` is gone. Three of its rows and two of its decisions read differently once this lands.
+- `agents/2026-11-22-the-kernel-keeps-records-of-its-own/spec.md`, built on `dev`. A `sweep` of the root's trash also removes the kernel store's expired records. Decision 11 carries that call to `destroy`.
 - `agents/2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md`, a draft. Its decision 8 and its `revived` kind exist only because a deleted row holds its path.
 - `context/research/2026-11-14-a-child-committed-inside-a-delete-or-a-move-can-be-left-behind-its-parent-on-a-read-committed-engine.md`, a placeholder. The window it describes is not closed here. Decision 9 names what a restore does when it meets such a row.
 - Built on by roadmap story F4, which adds `move(replace=True)` on decision 14.
@@ -56,34 +59,38 @@ The verb that removes for good is `destroy`. It acts only on rows that are alrea
 
 ## What the code does today
 
-Run on 2026-11-24, on the in-memory store unless a row says otherwise. A file named without a directory is under `src/vfs/storage/backends/database/`. Statement counts leave out `BEGIN`, `COMMIT`, `PRAGMA`, `SAVEPOINT`, `RELEASE`, `ROLLBACK` and the statistics statements.
+Run on 2026-11-24, on the in-memory store unless a row says otherwise. `p01` and `p05` were run again on 2026-12-03 on `dev` at `bd9bc4d1` and printed the same lines, and a row marked 2026-12-03 was run that day, on the in-memory store as one named caller. A file named without a directory is under `src/vfs/storage/backends/database/`. Statement counts leave out `BEGIN`, `COMMIT`, `PRAGMA`, `SAVEPOINT`, `RELEASE`, `ROLLBACK` and the statistics statements.
 
 | Fact | How it is known |
 |---|---|
-| `path` is unique over every row (`src/vfs/models/rows.py:374`), and so is `(parent_id, name)` (`rows.py:428`). A deleted row counts in both. | Read. |
-| Two partial indexes hold the live rows alone, `(parent_id, name)` and `(path)` (`rows.py:443-444`). A third holds the deleted rows by `deleted_at` (`rows.py:441`). The predicate is given to SQLite and Postgres only (`rows.py:218-224`). | Read. |
+| `path` is unique over every row (`src/vfs/models/rows.py:417`), and so is `(parent_id, name)` (`rows.py:471`). A deleted row counts in both. | Read. |
+| Two partial indexes hold the live rows alone, `(parent_id, name)` and `(path)` (`rows.py:486-487`). A third holds the deleted rows by `deleted_at` (`rows.py:484`). The predicate is given to SQLite and Postgres only (`rows.py:220-226`). | Read. |
 | `rm -r /proj/build && mkdir /proj/build` in the shell exits 1: "mkdir: cannot create directory '/proj/build': No such file or directory". `mkdir -p /proj/build/sub` fails the same way. | Run, `p01`, part 1. |
-| `mkdir` at a deleted directory's path is `not_found`. A write beneath it is `not_found`, with `parents=True` too. A move onto it is `exists` (`topology.py:188-191`, `:276-281`). | Run, `p01`, part 2. Read. |
-| A write at a deleted file's path brings the deleted row back. One caller deletes, another writes with `if_absent=True`: the row keeps its entry id and its first owner, reports `updated`, and stands at version 3. The first caller's `restore` is then `exists`. | Run, `p01`, part 3. Read, `staging.py:283-313`. |
-| The write's insert is arbitrated on `(parent_id, name)` with no predicate (`writes.py:633-639`), and the columns a clobber writes include `deleted_at` and `trash_root_id` (`writes.py:133-134`). | Read. |
+| `mkdir` at a deleted directory's path is `not_found`. A write beneath it is `not_found`, with `parents=True` too. A move onto it is `exists` (`topology.py:203-206`, `:291-296`). | Run, `p01`, part 2. Read. |
+| A write at a deleted file's path brings the deleted row back. One caller deletes, another writes with `if_absent=True`: the row keeps its entry id and its first owner, reports `updated`, and stands at version 3. The first caller's `restore` is then `exists`. | Run, `p01`, part 3. Read, `staging.py:293-328`. |
+| The write's insert is arbitrated on `(parent_id, name)` with no predicate (`writes.py:654-660`), and the columns a clobber writes include `deleted_at` and `trash_root_id` (`writes.py:131-132`). | Read. |
 | A revived row is judged at restore's rung (`authorized.py:316-327`, `src/vfs/ops.py:184-185`). | Read. |
 | `mv -f tmp conf.txt` onto a live file is "File exists". After `rm conf.txt`, the same `mv` is still "File exists", and `conf.txt` no longer reads. | Run, `p01`, part 4. |
 | One name written and deleted 50 times leaves 1 entry row and 50 version rows. | Run, `p01`, part 5. |
 | A file inside a deleted directory is not restored alone: `not_found`, "inside a deleted tree; restore its root". | Run, `p01`, part 6. |
-| `sweep` at a live directory destroys it and what it holds, at once. On a mount where everyone holds `read_write`, anonymous may. A `restore` afterwards is `not_found`. | Run, `p01`, part 7. Read, `trash.py:380-387`. |
+| `sweep` at a live directory destroys it and what it holds, at once. On a mount where everyone holds `read_write`, anonymous may. A `restore` afterwards is `not_found`. | Run, `p01`, part 7. Read, `trash.py:416-423`. |
 | A file deleted beneath a directory that is then moved is shown at the new path and restores only there. | Run, `p01`, part 8. |
-| A move rewrites the path and the postings of deleted rows beneath it. A directory of 100 live files and 1,000 deleted ones moves in 19 statements and rewrites 101 live rows, 1,000 deleted rows and 1,100 posting rows. | Run, `p05`. Read, `topology.py:365-373`. |
-| Nearly every lookup by path goes through `rows_by_path`, which builds one dictionary slot for each path and carries no liveness term (`descent.py:150-173`). `point_row` returns the first row at a path with no order (`serialized.py:245-248`). | Read. |
+| A move rewrites the path and the postings of deleted rows beneath it. A directory of 100 live files and 1,000 deleted ones moves in 19 statements and rewrites 101 live rows, 1,000 deleted rows and 1,100 posting rows. | Run, `p05`. Read, `topology.py:380-388`. |
+| Nearly every lookup by path goes through `rows_by_path`, which builds one dictionary slot for each path and carries no liveness term (`descent.py:150-173`). `point_row` returns the first row at a path with no order (`serialized.py:248-251`). | Read. |
 | A write to a fresh name is 18 statements, a delete 11, a write at a deleted path 17, a restore 11, a `mkdir` 15, and a `stat` that misses 3. | Run, `p05`. |
-| The trash view's head lists the deleted roots in path order (`listings.py:546-552`), and a listing's resumption key is a path (`keyset.py:97-101`). | Read. |
-| The schema is one number, `SCHEMA_FORMAT_VERSION = 28` (`rows.py:135`). A database at another number is refused at first touch with `schema_mismatch`, "re-provision the mount" (`engine.py:922-929`). No migration exists. | Read. |
+| The trash view's head lists the deleted roots in path order (`listings.py:556-562`), and a listing's resumption key is a path (`keyset.py:97-101`). | Read. |
+| The schema is one number, `SCHEMA_FORMAT_VERSION = 28` (`rows.py:137`). A database at another number is refused at first touch with `schema_mismatch`, "re-provision the mount" (`engine.py:795-802`). No migration exists. | Read. |
 | No code calls `sweep`. A deleted row stands until a caller asks for the retention pass. | Read, a search of `src/`. |
-| The floor arbitrates a create by catching the engine's unique violation (`dialects.py:448-454`, `writes.py:718-775`). | Read. |
-| Three statements name a path or a name with no liveness term and do not pass through `rows_by_path`: the probe of the row that beat a create, read with `.one_or_none()` (`writes.py:694-697`, `:680`, `:765`); an append's row lock (`writes.py:355`); and an edge's endpoint lookup, which drops deleted rows in Python (`edges.py:371-380`). | Read. |
-| The edge rebuild reads the `parent_id` of every row, deleted or not, and holds each fs mirror edge to it (`edges.py:279-307`). A purge removes every edge whose source or target it removes (`trash.py:613-614`). | Read. |
-| A row read through the trash view reports its own path, with `deleted_at` set. `Result`'s `&`, `|` and `-` pair rows by `path` alone (`src/vfs/results/envelope.py:524-548`). | Run, `p01`, part 9. Read. |
+| The floor arbitrates a create by catching the engine's unique violation (`dialects.py:452-458`, `writes.py:745-805`). | Read. |
+| Three statements name a path or a name with no liveness term and do not pass through `rows_by_path`: the probe of the row that beat a create, read with `.one_or_none()` (`writes.py:720-723`, `:704`, `:795`); an append's row lock (`writes.py:365`); and an edge's endpoint lookup, which drops deleted rows in Python (`edges.py:371-380`). | Read. |
+| The edge rebuild reads the `parent_id` of every row, deleted or not, and holds each fs mirror edge to it (`edges.py:279-307`). A purge removes every edge whose source or target it removes (`trash.py:682-683`). | Read. |
+| A row read through the trash view reports its own path, with `deleted_at` set. `Result`'s `&`, `|` and `-` pair rows by `path` alone (`src/vfs/results/envelope.py:548-572`). | Run, `p01`, part 9. Read. |
 | No mutation may name a path beneath the trash view's head: `restore` and `sweep` take a deleted row's own path, and its trash path is `invalid` (`src/vfs/paths.py:877-889`). The head alone is `sweep`'s. | Read. |
 | A caller at `add` holds `list` (`src/vfs/ops.py:125-127`). In a directory at `add` under a root at `none`, a second caller lists the first caller's deleted file in the trash view, and its `restore` of that file is `permission_denied`. | Read. Run, in the review. |
+| A write at a deleted file's path that requires a vid, `if_vid=<a vid>`, is `not_found` with the hint, alone and with `append=True`. With the mark `if_vid="absent"` it brings the deleted row back: `updated`, at version 3. `append=True` with the mark is `invalid`. | Run, 2026-12-03. |
+| A delete reports the row as it was before the delete, at version 1 with that version's vid. The trash view reports the deleted row at version 2, with another vid. A `restore` that requires the trash view's vid restores. One that requires the vid the delete reported, or any other, is `conflict`: "the vid required is not the vid of what is stored". With the mark it restores, since the mark adds nothing to the ladder (`trash.py:320-323`, `:351-352`). | Run, 2026-12-03. Read. |
+| A vid is a keyed digest of an entry's key and its version. It is compared and never taken apart (`src/vfs/vid.py:3-8`), so no index leads from a vid to a row. | Read. |
+| A `sweep` that succeeds at the head of the root's trash also removes the kernel store's expired records, and a failure there is one warning on the result (`src/vfs/base.py:1228-1237`). A path beneath that head, and another mount's trash, run no such pass (`base.py:808-814`). | Read. |
 
 ## The problem
 
@@ -109,7 +116,7 @@ stateDiagram-v2
     Live --> Newest: a replacing move deletes its occupant (planned, story F4)
     Newest --> Older: a later delete at the same path (planned)
     Newest --> Live: restore, refused exists while another row is live
-    Older --> Live: restore by vid, once restore takes one (planned)
+    Older --> Live: restore by vid (planned, a spec of its own)
     Older --> Live: restore by its owner at the row's own path, where the newer row is another caller's (planned)
     Older --> Newest: the newer row is restored or destroyed (planned)
     Newest --> [*]: destroy by path (planned), or by age
@@ -169,9 +176,9 @@ Reason: both shapes work on the two supported engines, and they cost the same th
 
 ### 3. A delete stamps the generation in the statements it already issues
 
-The root claim and the descendant stamp each assign `name_generation = id` beside `deleted_at` and `trash_root_id` (`trash.py:459-464`, `:492-496`). A restore assigns 0 in its two statements (`trash.py:526`, `:543-547`). No statement is added to either verb.
+The root claim and the descendant stamp each assign `name_generation = id` beside `deleted_at` and `trash_root_id` (`trash.py:495-500`, `:561-565`). A restore assigns 0 in its two statements (`trash.py:595`, `:612-616`). No statement is added to either verb.
 
-A fifth statement clears `deleted_at`: the write that revives, which stands until the second landing. In the first landing `name_generation` joins the columns a clobber writes (`writes.py:113-135`, `:1339-1340`) with the value 0, so the guarded update, the unguarded update and the clobber each assign it in the statement they already issue. It leaves those columns, with `deleted_at` and `trash_root_id`, in the second landing.
+A fifth statement clears `deleted_at`: the write that revives, which stands until the second landing. In the first landing `name_generation` joins the columns a clobber writes (`writes.py:111-133`, `:1382-1383`) with the value 0, so the guarded update, the unguarded update and the clobber each assign it in the statement they already issue. It leaves those columns, with `deleted_at` and `trash_root_id`, in the second landing.
 
 Reason: the generation is a function of the row and of whether it is deleted, so it rides the statement that changes that.
 
@@ -189,14 +196,17 @@ Reason: decision 1 applied to the four verbs that take a name. This is what POSI
 
 ### 5. No write brings a deleted row back
 
-The revive leaves: `StagedEntry.revive`, the second guarded group in `writes.py`, and the plan's branch at `staging.py:283-313`. A deleted file is brought back by `restore` and by nothing else.
+The revive leaves: `StagedEntry.revive`, the second guarded group in `writes.py`, and the plan's branch at `staging.py:293-328`. A deleted file is brought back by `restore` and by nothing else.
 
 | The write | A path with a deleted row and no live row, today | After |
 |---|---|---|
 | plain | the deleted row returns, `updated` | a new row, `created` |
 | `if_absent=True` | the deleted row returns, `updated` | a new row, `created` |
 | `append=True` | the deleted row returns with the tail as its body | a new row whose body is the tail |
-| `if_version=n` | `not_found` with the hint | unchanged |
+| `if_vid=<a vid>`, alone or with `append=True` | `not_found` with the hint | unchanged |
+| `if_vid="absent"` | the deleted row returns, `updated` | a new row, `created` |
+
+A write that requires a vid names a live row it expects to replace. A path that holds only deleted rows holds no live row, so that write makes nothing. The mark requires that the path holds no live row (`src/vfs/vid.py:33-34`), which such a path meets, so it creates, as `if_absent=True` does. `append=True` with the mark stays `invalid`, as today.
 
 Reason: a write that revives makes two files into one. In every system studied where a file has an id of its own, a new file at a freed path inherits nothing. Keeping the revive as an option would keep its code, its rights rule and its races for a result that `restore` and then `write` already give in two calls.
 
@@ -233,7 +243,7 @@ SELECT e.* FROM targets JOIN vfs_entries e ON e.id = (
 - **The row a caller reaches is found in at most two steps, each a seek for each target.** The first is the statement above: the newest deleted row at each target. The storage judges that row for the caller at the rung of the verb that asks: restore's rung, with the owner's floor, for `restore`; `read` or `list` for a read through the trash view; `list` for a hint. Rows at one path share the path's grants and posture, so a caller who is refused the newest is admitted to no row there but its own. For those targets alone, and for a named caller alone, a second statement of the same spelling adds `n.owner_id = :caller` to the inner select and reads the last entry of `ix_vfs_entries_trashed_owner_path`. The row it finds is judged at the same rung. A caller is then never handed a deleted row it may not act on, and another caller's newer deleted row never stands between a caller and its own.
 - **The second step is taken only for a row's own path.** A caller who names `/p` asks for what it may act on at `/p`. A caller who names the trash path `/.vfs/trash/p`, typed or handed back from a listing, names the row the trash view shows there, which is the newest, and is answered on that row alone.
 - The snapshots of `write`, `delete`, `move`, `copy` and `mkdir` read the live side only. `point_row` takes the same argument.
-- **Three statements that do not pass through `rows_by_path` gain the live term in the statement.** The probe of the row that beat a create (`writes.py:694-697`), which today would find a live rival and every deleted row at the name and raise at `.one_or_none()`. An append's row lock (`writes.py:355`), which would lock every deleted row at the path. An edge's endpoint lookup (`edges.py:371-380`), which filters in Python.
+- **Three statements that do not pass through `rows_by_path` gain the live term in the statement.** The probe of the row that beat a create (`writes.py:720-723`), which today would find a live rival and every deleted row at the name and raise at `.one_or_none()`. An append's row lock (`writes.py:365`), which would lock every deleted row at the path. An edge's endpoint lookup (`edges.py:371-380`), which filters in Python.
 - **A lint holds the rest.** `tests/lint/` lists, by module and count, the statements of the database backend outside `descent.py` that test `path`, or `parent_id` with `name`, for equality or membership. Each listed site carries its side. A site that is not listed fails the lint.
 - A refusal that finds no live row asks the deleted side for the row the caller reaches at the path it blames, which is a row's own path, at the `list` rung. Where there is one, the `not_found` carries the hint, with that row's `deleted_at`. This is one more statement, issued only on a refusal, and a second only where the first row is refused.
 
@@ -253,7 +263,7 @@ Reason: once two rows can share a path, a dictionary keyed by path drops one of 
 
 ### 8. A deleted row stays where it was deleted
 
-A move rewrites live rows only: its descendant statement gains `deleted_at IS NULL` (`topology.py:371-373`). A deleted row's path, postings and label are changed by no verb but `restore`, `destroy` and a posture change at its path. `copy` reads live rows only, in the statement and not in Python (`topology.py:296`, `:198`).
+A move rewrites live rows only: its descendant statement gains `deleted_at IS NULL` (`topology.py:386-388`). A deleted row's path, postings and label are changed by no verb but `restore`, `destroy` and a posture change at its path. `copy` reads live rows only, in the statement and not in Python (`topology.py:311`, `:213`).
 
 A deleted row's `parent_id` is then a record. It may name a directory that has since moved, or, after decision 12, a row that has been destroyed. Two things read it. The set's own structure does. The edge rebuild does too (`edges.py:279-307`): it holds a deleted row's fs mirror edge to its `parent_id` only while that id names a row, and reports no drift for a deleted row whose parent row is gone.
 
@@ -263,7 +273,7 @@ Reason: today's rewrite names its rows by path prefix, which is sound only while
 
 `restore` takes a deleted row's own path, as today, or its trash path, as the trash view reports it by decision 17. The own path names the row the caller reaches, by decision 7. The trash path names the newest deleted row there, the one the view shows, and no other.
 
-The kernel judges either spelling as the row's stored path. For `restore` and `destroy`, once the mount that holds the path is found, the path inside that mount is read by `address_of` (`src/vfs/paths.py:855-858`), since the full path cannot show a trash view beneath a mount; the stored path, put back under the mount's own path, is what the `busy` guard and the permission maps are asked about, in the single route and in the route of handed rows. `_reaches_beneath` already judges both at that path alone (`src/vfs/base.py:3079-3090`). A `read` rule over a region then refuses a restore into it, and a destroy of what was deleted in it, under any spelling.
+The kernel judges either spelling as the row's stored path. For `restore` and `destroy`, once the mount that holds the path is found, the path inside that mount is read by `address_of` (`src/vfs/paths.py:855-858`), since the full path cannot show a trash view beneath a mount; the stored path, put back under the mount's own path, is what the `busy` guard and the permission maps are asked about, in the single route and in the route of handed rows. `_reaches_beneath` already judges both at that path alone (`src/vfs/base.py:3211-3222`). A `read` rule over a region then refuses a restore into it, and a destroy of what was deleted in it, under any spelling.
 
 The ladder, for each target, in this order:
 
@@ -276,14 +286,14 @@ The ladder, for each target, in this order:
 Then the claim, guarded on the root's version as today, assigns `deleted_at`, `trash_root_id` and the generation. The set clears by its root id. The parent that is bumped is the live directory at the parent path.
 
 - **The parent is the directory now at the parent path.** Where its entry id differs from the root's stored `parent_id`, the root is re-pointed. Its `parent_id` is set in one statement for a chunk of such roots. Its fs mirror edge is written whether or not one stands, since the stored parent may have been destroyed: one delete of the chunk's fs in-edges and one insert. In the common case no root is re-pointed and no statement is issued.
-- **A rival that takes the name inside the window** makes the claim violate the key. The violation is caught under a savepoint and raised as `StaleSnapshot`, as a move's claim does (`topology.py:339-345`). The verb runs again, and the answer is `exists`.
+- **A rival that takes the name inside the window** makes the claim violate the key. The violation is caught under a savepoint and raised as `StaleSnapshot`, as a move's claim does (`topology.py:354-360`). The verb runs again, and the answer is `exists`.
 - **An older deleted row at the path** is reached by restoring the newest and moving it aside. Each restore brings back the newest that remains.
 - **Another caller's newer deleted row does not stand in the way.** In a directory where callers hold `add` and nothing more, a caller is refused the newest row when another caller deleted at the path last, and decision 7's second step reaches its own. Each caller restores its own deleted file by its own path, whoever deleted there last. The same caller's `restore` of the trash path names the other caller's row, and is `permission_denied`.
-- **When `restore` takes `if_vid`,** by decision 17 of the vid spec, the vid selects: the root at the path whose vid it is, is restored, newest or not. No root with that vid is `conflict`.
+- **A vid given to `restore` guards the row reached, and selects none.** Decided 2026-12-03. The row is chosen by the path alone, as the bullets above say. Where `if_vid` is given, or `if_vids` holds the path, that row's vid is compared with it once the ladder and the permit have passed and before the claim, as today (`trash.py:351-352`). Another vid is `conflict`, and no row changes. The vid to give is the one the trash view reports for the row. The vid its delete reported is the row's vid from before the delete, and is `conflict`, as today. The mark `absent` adds nothing, as today: rung 1 already answers a live row. An older deleted row is not reached by its vid. `agents/2026-12-03-a-restore-that-names-a-vid-brings-back-that-deleted-row/spec.md` holds that.
 
 A file restore is 12 statements where it is 11: the two sides are read apart.
 
-Reason: the path is how a caller names a file, and the trash view shows a deleted row at its trash path, which `restore` takes. Refusing an occupied path is what Azure and JuiceFS do, and with decision 4 the remedy is real: move or delete the occupant. The re-pointing follows from decision 8.
+Reason: the path is how a caller names a file, and the trash view shows a deleted row at its trash path, which `restore` takes. Refusing an occupied path is what Azure and JuiceFS do, and with decision 4 the remedy is real: move or delete the occupant. The re-pointing follows from decision 8. The vid stays a guard because no index leads from a vid to a row: choosing among the deleted rows at a path by vid reads each of them, 90,000 at the design ceiling of decision 15. The trash view of decision 10 hands a caller the vid of the newest row alone, so few callers hold another, and an older row is still reached by restoring the newest and moving it aside.
 
 ### 10. The trash view shows the newest deleted row at each path
 
@@ -313,7 +323,11 @@ Reason: a listing's resumption key is a path, by decision 5 of the kernel ruling
 async def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result: ...
 ```
 
-Reason: the kernel rulings' decision 3. `delete`, `restore` and `destroy` read as a set: undoable, undo, not undoable. Nothing is released, so no caller needs the old name.
+**The kernel store's pass moves with the verb.** A `destroy` that succeeds at the head of the root's trash also removes the kernel store's expired records, as `sweep` does today. The call in `src/vfs/base.py:1228-1237` moves to `destroy` with its condition unchanged, and so does the paragraph of the docstring that states it. Its warning reads "the retention pass ran, and the kernel's expired records were not removed", followed by the cause. A `destroy` at a trash path beneath the head, or at another mount's trash, removes none of them, as today.
+
+**The kernel store keeps its own names.** `KernelStore.sweep`, `register_sweeper`, `Sweeper`, `expiry_sweeper`, `sweep_pass` and `SWEEP_CHUNK` stand. They are private to the kernel, and they name the removal of expired records, which is not the public verb. Their docstrings say `destroy` where they name the public call.
+
+Reason: the kernel rulings' decision 3. `delete`, `restore` and `destroy` read as a set: undoable, undo, not undoable. Nothing is released, so no caller needs the old name. The kernel-store spec's decision 17 gives a deployment one scheduled call that gives back all the space there is to give, and the rename keeps it one call.
 
 ### 12. `destroy` takes a trash path, and so acts only on deleted rows
 
@@ -322,7 +336,7 @@ Reason: the kernel rulings' decision 3. `delete`, `restore` and `destroy` read a
 - **Any other path is `invalid`:** "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`". No address of a live row is accepted, so no call can remove one. A live row at `<path>` is untouched by a destroy of the deleted row beneath it.
 - A trash path that holds no deleted row is `not_found`. One whose newest row is a member is `not_found` naming its root.
 - **The set is the rows that share the root's id.** A deleted row beneath the root's path that belongs to another set is left. Such a row keeps a `parent_id` that names no row, and its fs mirror edge goes with the destroyed parent. Decision 8 says what the edge rebuild makes of it, and decision 9 what a restore does.
-- **Each row a `destroy` returns has status `destroyed`,** which joins the literal on `Observation` (`src/vfs/models/entry.py:274`, `:476`). It carries its trash path and its `deleted_at`.
+- **Each row a `destroy` returns has status `destroyed`,** which joins the literal on `Observation` (`src/vfs/models/entry.py:275`, `:483`). It carries its trash path and its `deleted_at`.
 - **No parent is bumped.** A deleted row is in no live listing, and its `parent_id` is a record.
 - `destroy` and `restore` are the two verbs that may name a path beneath the trash view's head. `check_reserved_path` admits it for them and refuses it for every other mutation, as today (`src/vfs/paths.py:877-889`). The kernel gates the call at `<path>`, as decision 9 says.
 
@@ -339,6 +353,7 @@ Ruled on 2026-11-15, roadmap row D57: "destroy is only available to system when 
 - Each row of a set is judged, and one row that fails refuses the call whole. The retention pass is judged the same way, row by row.
 - A caller who may not see the deleted row is answered first, as at a path that holds nothing, by the judgment `restore` applies. `permission_denied` is then the answer only to a caller who could see the row.
 - `destroy` stays a developer-plane op. No tool offers it, and the shell has no program for it.
+- A retention pass that is refused removes no kernel record either, since decision 11's call follows a pass that succeeded. A deployment schedules the pass as the system actor.
 
 Reason: the ruling. Where everyone already holds `read_write`, any caller can delete any file, so the permanent act adds little. Anywhere else the retention window is a promise to the people who rely on it, and a caller who could empty it early would break the promise. The owner's floor that lets a caller delete its own file does not reach the permanent act.
 
@@ -387,7 +402,7 @@ The constitution, by article:
 
 - **Article 1.2**, "`path` ... MUST be unique within its terminal filesystem": it holds as written of every row a caller is handed. The article is not reworded.
 - **Article 1.3**, "the path is sufficient to reach the Entry it observes": it holds of a trash-view row, which it does not today, when a row from the trash view reports a path whose read is `not_found`.
-- **Article 1**: no primitive is added. `name_generation` never leaves the storage. An older deleted row beneath a newer one has no path until it is uncovered. It is reached then, by its owner's `restore` of the row's own path under decision 7, or by its vid once `restore` takes one, which is the vid spec's public name of an entry at a version and no hidden handle.
+- **Article 1**: no primitive is added. `name_generation` never leaves the storage. An older deleted row beneath a newer one has no path until it is uncovered. Until then it is reached only by its owner's `restore` of the row's own path, where the second step of decision 7 applies. Reaching it by its vid, which is the vid spec's public name of an entry at a version and no hidden handle, is left to the spec decision 9 names.
 - **Article 3**: decision 18.
 
 Reason: once a live file and a deleted one can lie at one stored path, a row that reports that path names two things. The review ran the design that keeps the stored path and pairs rows by path and side: it changes what a listing less a delete's rows gives today, and it needs a check in the kernel on every handed row. Reporting the trash path needs neither. The path stays a row's whole address, which is what the constitution says of it, and the one thing that changes is the `path` field of a row that only the trash view returns.
@@ -433,6 +448,7 @@ Costed against the reference deployment in the working agreement, with decision 
 - **One file out of a deleted directory, and a restore to another path.** `agents/2026-11-24-one-file-is-restored-out-of-a-deleted-directory/spec.md`.
 - **The body and the derived rows of a deleted file.** They are kept until the row is destroyed. `agents/2026-11-24-a-deleted-file-keeps-only-what-a-restore-needs/spec.md`.
 - **A listing of every deleted row at one path.** None is needed to reach them: decision 9 brings each back in turn.
+- **An older deleted row chosen by its vid.** A vid given to `restore` is compared and chooses no row, by decision 9. `agents/2026-12-03-a-restore-that-names-a-vid-brings-back-that-deleted-row/spec.md`.
 - **A child left live beneath a deleted directory by a rival write.** The 2026-11-14 memo holds it. Decision 9's fifth rung answers `exists` when a restore meets one.
 - **A deleted row's version.** A delete adds one to the root and none to a member, as today.
 - **Edges.** They are keyed by entry id and wait with a deleted endpoint, as today. A new file at a deleted path has none.
@@ -457,8 +473,8 @@ Each is written and seen failing before the code. Counts are of rows, of errors,
 `tests/storage/database/test_trash.py`:
 
 - `test_a_delete_stamps_the_generation_and_a_restore_clears_it`: a directory of 3 files deleted leaves 4 rows with `name_generation == id`; restored, 4 rows at 0.
-- `test_a_write_at_a_deleted_path_clears_the_generation`: after a delete, a plain write, an `if_absent=True` write and an append, each at its own deleted path, leave 3 live rows at generation 0 and raise 0 errors.
-- `test_the_first_landing_changes_no_statement_count`: on the in-memory store, as one named caller, in the order of `p05` as recorded on `dev` at `27f3d24`: a write at a fresh name is 18 statements, the first delete of it 11, a restore after a write at the deleted path and a second delete 11, a `mkdir` at a fresh name 15, and a move of a directory of 100 files 19.
+- `test_a_write_at_a_deleted_path_clears_the_generation`: after a delete, a plain write, an `if_absent=True` write, an `if_vid="absent"` write and an append, each at its own deleted path, leave 4 live rows at generation 0 and raise 0 errors.
+- `test_the_first_landing_changes_no_statement_count`: on the in-memory store, as one named caller, in the order of `p05` as recorded on `dev` at `27f3d24` and printed again at `bd9bc4d1`: a write at a fresh name is 18 statements, the first delete of it 11, a restore after a write at the deleted path and a second delete 11, a `mkdir` at a fresh name 15, and a move of a directory of 100 files 19.
 
 `tests/storage/database/test_dialects.py`:
 
@@ -469,7 +485,8 @@ No test of an answer changes in this landing. The 100% coverage gate and the unc
 **Landing 2.** `tests/support/storage_contract.py`:
 
 - `test_a_write_at_a_deleted_path_makes_a_new_file`: status `created`, version 1; 2 rows at the path, 1 live; the trash view still shows 1 row, at the trash path; a `restore` is `exists`. It replaces `test_a_write_at_a_deleted_path_revives_the_row_and_keeps_its_body`.
-- `test_no_write_brings_a_deleted_row_back`, parametrized over 4 forms: plain, `if_absent=True` and `append=True` each leave 1 deleted row and 1 new live row; `if_version=2` is `not_found` with the hint and leaves 1 deleted row and 0 live.
+- `test_no_write_brings_a_deleted_row_back`, parametrized over 6 forms: plain, `if_absent=True`, `if_vid="absent"` and `append=True` each leave 1 deleted row and 1 new live row, `created` at version 1; `if_vid` set to the vid the trash view reports for the deleted row, alone and with `append=True`, is `not_found` with the hint and leaves 1 deleted row and 0 live.
+- `test_a_vid_given_to_restore_guards_the_row_reached`: 2 files deleted at one path, the first's vid read from the trash view before the second delete. A `restore` that requires the first's vid is 1 `conflict` and leaves 2 deleted rows and 0 live. One that requires the vid the second delete reported is 1 `conflict`. One that requires the vid the trash view reports restores the second: 1 live row with the second body, 1 deleted row.
 - `test_a_directory_is_made_again_at_a_deleted_name`: `mkdir` is `created`; a write beneath it lands; with the directory deleted again, a write beneath with `parents=True` makes 1 directory and 1 file. A file written where a deleted directory lies is `created`.
 - `test_a_transfer_lands_on_a_deleted_name`: a `move` and a `copy` onto a path holding 1 deleted row each succeed, and the deleted row count is 1 after each. It replaces `test_a_deleted_row_holds_its_address_against_a_transfer`.
 - `test_a_name_written_and_deleted_fifty_times_holds_fifty_deleted_rows`: 50 rows at the path, 0 live; `ls` of the parent returns 0 rows; the 51st create issues the statement count of the first.
@@ -533,6 +550,11 @@ No test of an answer changes in this landing. The 100% coverage gate and the unc
 
 `tests/test_paths.py`: `test_restore_names_a_path_beneath_the_trash_head` counts 2, `restore` and `destroy`.
 
+`tests/kernel_store/test_sweep.py`:
+
+- The four tests that reach the kernel store's pass through the public verb call `destroy` and take its name: `test_a_root_that_masks_destroy_runs_no_pass`, `test_the_public_destroy_runs_one_pass`, `test_a_public_destroy_makes_no_kernel_table` and `test_a_failed_pass_is_a_warning_on_the_destroy`. Their bodies and counts stand: 1 pass for a `destroy` of the root's trash, and 0 for another mount's trash, for a trash path beneath the head that holds nothing, for a masked root and for a caller who is refused. The warning's text is decision 11's.
+- The tests of the store's own pass keep their names and bodies.
+
 `tests/test_ops.py`:
 
 - `test_destroy_is_a_developer_plane_op_and_sweep_is_gone`: `destroy` is in `DEVELOPER_OPS`; `sweep` is in no `Op`, is an attribute of none of the four faces and of no storage, and is in 0 rows of the parameter table. `library_programs()` holds no `destroy`.
@@ -543,11 +565,12 @@ In:
 
 - `src/vfs/models/rows.py`: the column, the constraints, the two indexes of the deleted side, format 29. `src/vfs/models/entry.py`: the status `destroyed`. `src/vfs/paths.py`: `check_reserved_path` admits `restore` and `destroy` beneath the trash view's head. `src/vfs/base.py`: those two verbs are gated at the stored path, by decision 9.
 - `src/vfs/storage/backends/database/`: `descent.py` (the side on `rows_by_path` and `classify_misses`, the driven lookup, the newest term in `liveness_filters`), `serialized.py` (`fetch_snapshot`, `point_row`, `dest_parent_id`, `final_rows`), `staging.py` and `writes.py` (the revive's removal, the conflict target, the clobber columns, the live term on the occupant probe and on an append's lock), `authorized.py` (the restore rung on a revive), `topology.py` (the destination check, the live rewrite, the live copy), `trash.py` (the stamp, the restore ladder, `destroy_rows`), `edges.py` (the mirror edge of a chunk of re-pointed roots, the endpoint lookup's live term, the rebuild's rule for a parent that is gone), `dialects.py` (`target_seek`), `reads.py`, `listings.py`, `keyset.py`, `grep.py`, `scope.py`, `search.py`, `traverse.py` and `rights.py` (each lookup names its side; the trash view's children by path; the trash path on every row of the view), `backend.py` (the verb).
-- Wherever the verb is named, `destroy` in `sweep`'s place: `src/vfs/storage/protocol.py`, `src/vfs/ops.py`, `src/vfs/params.py`, `src/vfs/permissions.py`, `src/vfs/paths.py`, `src/vfs/results/render.py`, `src/vfs/base.py`, `src/vfs/session.py`, `src/vfs/sync.py` and `src/vfs/sync_session.py`. The word stays where it names the index's own cleanup of an old epoch, in `indexing.py`, `signals.py`, `lexical.py` and `maintenance.py`.
+- Wherever the verb is named, `destroy` in `sweep`'s place: `src/vfs/storage/protocol.py`, `src/vfs/ops.py`, `src/vfs/params.py`, `src/vfs/permissions.py`, `src/vfs/paths.py`, `src/vfs/results/render.py`, `src/vfs/base.py`, `src/vfs/session.py`, `src/vfs/sync.py` and `src/vfs/sync_session.py`, and the comments and docstrings that name it in `src/vfs/models/rows.py`, `listings.py`, `serialized.py` and `writes.py`. The word stays where it names the index's own cleanup of an old epoch, in `indexing.py`, `signals.py` and `lexical.py`, and where it names the kernel store's own pass, in `src/vfs/kernel_store/`.
+- `src/vfs/base.py`: the kernel store's pass follows `destroy`, with its docstring paragraph and its warning, by decision 11. `src/vfs/kernel_store/store.py` and `sweep.py`: the docstrings say `destroy` where they name the public call, and no name changes.
 - The tests above, and the tests they replace.
 - The docs below, and the row of decision 15 in `AGENTS.md`.
 - `tests/lint/test_code_shape.py` and `tests/lint/allowlist.py`: the lint of decision 7 and its list.
-- The size gate. `MODULE_LINE_BASELINE` holds each module over 1,000 lines at its count (`tests/lint/allowlist.py:26-33`). `writes.py` and `staging.py` shrink with the revive. `rights.py`, `reads.py` and `backend.py` are over the ceiling: each gains an argument at call sites it already has, and no function. `base.py` changes a name and a docstring, and gains the stored path at the gate for `restore` and `destroy`; the lines it gains are taken from the docstring of the verb it renames, or its baseline is set to the count the build reaches and the pull request says so. Code a decision adds goes to `descent.py`, `trash.py` and `edges.py`, which are under the ceiling, and no other baseline is raised by this spec. A baseline that falls is set to the count the build reaches.
+- The size gate. `MODULE_LINE_BASELINE` holds each module over 1,000 lines at its count (`tests/lint/allowlist.py:26-32`). `writes.py` and `staging.py` shrink with the revive. `rights.py`, `reads.py` and `backend.py` are over the ceiling: each gains an argument at call sites it already has, and no function. `base.py` changes a name and a docstring, and gains the stored path at the gate for `restore` and `destroy`; the lines it gains are taken from the docstring of the verb it renames, or its baseline is set to the count the build reaches and the pull request says so. Code a decision adds goes to `descent.py`, `trash.py` and `edges.py`, which are under the ceiling, and no other baseline is raised by this spec. A baseline that falls is set to the count the build reaches.
 
 Out: everything under "Left as it is"; the `replace=` argument, which is story F4's; `crates/`; a migration of a database at format 28.
 
@@ -562,21 +585,24 @@ Out: everything under "Left as it is"; the `replace=` argument, which is story F
 - A row from the trash view reports its trash path, `/.vfs/trash/<path>`. Reading that path reads the deleted row, and `restore` takes it or the row's own path.
 - Where another caller's deleted file is the newest at a path, a caller still restores its own, by the file's own path. The trash path there names the newer file, and a restore of it is refused.
 - A pipeline that replaces its files overwrites them. A delete and a rewrite keep every deleted copy until it is destroyed.
+- A vid given to `restore` is compared with the deleted row the restore reaches, and chooses no row. The vid to give is the one the trash view reports. The vid a delete reports is the file's vid from before the delete.
+- A write that requires a vid makes nothing at a path that holds only deleted rows. One that requires `absent` makes a new file there.
+- A `destroy` of the root's trash also removes the kernel's expired records. A scheduled pass runs as the system actor, since any other caller is refused where a deleted row is not open to everyone.
 
-Pages, each changed: the docstrings of `write`, `mkdir`, `move`, `copy`, `delete` and `restore` on `AsyncVirtualFileSystem`, and the new docstring of `destroy`, which are the reference pages of the four faces; the `Observation` docstring for `destroyed`; `documentation/overview.md`, the sentence on permanent deletion; `documentation/reference/access-levels.md`, the rows of `sweep` and the sentence beneath them; `documentation/reference/glossary.json` and `glossary.md`, which gain "Trash" and "Deleted row"; `documentation/reference/planned-api/vids-and-preconditions.md`, the rows on a restore and on a write after a delete; `documentation/reference/planned-api/sessions-and-turns.md` and `policies-and-steps.md`, where they name `sweep` and `SweepStep`; `documentation/how-to/rewind-a-conversation-and-put-its-files-back.md`, the line on a file swept from the trash; `documentation/how-to/interrupt-a-job-and-ask-a-person.md`, where it names a sweep among the changes a policy sees; `context/standards/roadmap.md`, rows D55 to D57, story F4's dependency, and criterion 3 of story K2, which says a write on a deleted row revives it and reports `created`, where the tree reports `updated` and this spec makes a new row.
+Pages, each changed: the docstrings of `write`, `mkdir`, `move`, `copy`, `delete` and `restore` on `AsyncVirtualFileSystem`, and the new docstring of `destroy`, which are the reference pages of the four faces; the `Observation` docstring for `destroyed`; `documentation/overview.md`, the sentence on permanent deletion; `documentation/reference/access-levels.md`, the rows of `sweep` and the sentence beneath them; `documentation/reference/glossary.json` and `glossary.md`, which gain "Trash" and "Deleted row"; `documentation/reference/planned-api/policies-and-steps.md`, where it names `SweepStep`; `documentation/how-to/take-vfs-to-production.md`, the section on scheduling the pass and its example, which call `destroy` and run it as the system actor; `documentation/maintainers/kernel-store.md`, where "The sweep" names the public call; `documentation/how-to/rewind-a-conversation-and-put-its-files-back.md`, the line on a file swept from the trash; `documentation/how-to/interrupt-a-job-and-ask-a-person.md`, where it names a sweep among the changes a policy sees; `context/standards/roadmap.md`, rows D55 to D57, story F4's dependency, and criterion 3 of story K2, which says a write on a deleted row revives it and reports `created`, where the tree reports `updated` and this spec makes a new row.
 
 ## Earlier decisions this reverses
 
 - Numbered spec 162, `context/specifications/active/162-trash-as-a-tombstone-on-the-row/`, built: its rule 5, "Revive on write, same kind only", goes. Its line that one row per path keeps the unique index plain on every engine is met another way, by decision 2. Its landing note that a transfer onto a deleted occupant is `exists` goes. Its rules 1, 2 and 4 stand, with "the newest" where they say "the". Its rule 7, the trash view, stands but for the path a row reports, which is its trash path by decision 17, and for restore's address, which is either spelling by decision 9.
 - `agents/2026-11-20-write-takes-preconditions-and-an-append/spec.md`, landed: in decision 4's table, the row for a deleted file reads "create, `not_found`, create, create"; "a precondition never revives" stands as "a precondition never creates". Decision 5's sentence that a revive is never `unchanged` has nothing left to speak of. Decision 7's sentence that `if_absent=True` revives a deleted row, judged as a restore, is replaced by decisions 5 and 6 here.
-- `agents/2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it/spec.md`, fit to build: in its table of departures from Plan 9 and Unix, the two rows that end "when the trash design changes" end here. A name removed and made again is another file, and a removed file occupies nothing. Decision 11's premise, that a deleted row at a destination is `exists`, changes; its conclusion stands, because a destination is still never replaced without `replace=`. Decision 17 gains the selection of decision 9 here. Decision 18's sentences that a deleted row at a marked path is revived, and that a deleted directory there is `wrong_kind`, become "a new row is made". Under "Left as it is", `sweep` reads `destroy`.
-- `agents/2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md`, a draft: decision 8, the holding name, is not needed, since a deleted row holds no path, and where it says the trash shows a row at its own path, it is its trash path. The kind `revived` of decision 2 and its undo row in decision 6 go, since a write at a deleted path is `made`. The methods of decision 5 read "the row at `path` on either side": they name the side, and on the deleted side they pick by vid among the rows at the path.
+- `agents/2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it/spec.md`, built: in its table of departures from Plan 9 and Unix, the two rows that end "when the trash design changes" end here. A name removed and made again is another file, and a removed file occupies nothing. Decision 11's premise, that a deleted row at a destination is `exists`, changes; its conclusion stands, because a destination is still never replaced without `replace=`. Decision 17 stands as built: a vid given to `restore` names the deleted row the restore reaches, and is compared. Decision 18's sentences that a deleted row at a marked path is revived, and that a deleted directory there is `wrong_kind`, become "a new row is made". Under "Left as it is", `sweep` reads `destroy`.
+- `agents/2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md`, a draft: decision 8, the holding name, is not needed, since a deleted row holds no path, and where it says the trash shows a row at its own path, it is its trash path. The kind `revived` of decision 2 and its undo row in decision 6 go, since a write at a deleted path is `made`. The methods of decision 5 read "the row at `path` on either side": they name the side, and on the deleted side they pick by vid among the rows at the path, which waits on `agents/2026-12-03-a-restore-that-names-a-vid-brings-back-that-deleted-row/spec.md`. Its `restore` that carries a deleted row's vid is `conflict` where a newer deleted row lies over that row.
 - `agents/2026-11-22-the-session-remembers-what-it-read/spec.md`, decision 9: `sweep` reads `destroy` in its table. `agents/2026-11-22-an-interrupted-line-replays-its-replies/spec.md`, decision 7: where it says a deleted file is still at its path, it is, as a record that holds no name.
 - The write-preconditions spec, decision 9: "A tombstoned target is still judged as a restore" goes, and an `add` holder's append at a path that holds another's deleted row is `created`.
 - The vid spec: the row "`delete`, `sweep`" reads "`delete`, `destroy`", and the contract call "a `sweep` of a subtree" reads "a `destroy` of a deleted directory".
 - `agents/2026-11-21-the-topology-lock-is-held-for-a-commit/spec.md`: `sweep` reads `destroy`.
 - `agents/2026-11-21-an-append-keeps-only-what-it-added/spec.md`: a live row's versions are removed by no verb; they go when the row is deleted and then destroyed.
-- `agents/2026-11-22-the-kernel-keeps-records-of-its-own/spec.md`, decision 17, and `agents/2026-11-22-a-policy-judges-each-step/spec.md`: `sweep` reads `destroy`, and `SweepStep` `DestroyStep`. A destroy of a path that is not a trash view is no longer a subtree step: it names one deleted set.
+- `agents/2026-11-22-the-kernel-keeps-records-of-its-own/spec.md`, decision 17, and `agents/2026-11-22-a-policy-judges-each-step/spec.md`: `sweep` reads `destroy`, and `SweepStep` `DestroyStep`. A destroy of a path that is not a trash view is no longer a subtree step: it names one deleted set. The kernel store's pass, built since, moves to `destroy` as decision 11 says.
 - Numbered spec 180, a draft: its section 5 keeps a purge arm at paths that are not a trash view. Decision 12 replaces that arm.
 - The memo of 2026-11-15, section 4: it kept open whether a write at a deleted path may still revive when asked. Decision 5 closes it: no.
 
@@ -587,7 +613,7 @@ From the memo's studies, read on 2026-11-15, and not read again here.
 | What the prior art does | What this spec does | Why |
 |---|---|---|
 | A deleted item gives up its path at once: Linux, Plan 9, JuiceFS, S3, Azure Blob, Google Cloud Storage, Google Drive, OneDrive. | The same, decision 1. | |
-| The deleted item is found by a second handle: an inode in the trash name, a deletion id, a generation number. | The newest at a path by its trash path; another by its vid, once `restore` takes one. | No database id leaves the storage, by the models' rule. The vid is the public name of an entry at a version. |
+| The deleted item is found by a second handle: an inode in the trash name, a deletion id, a generation number. | The newest at a path by its trash path. Another once it is the newest, or by its owner at the row's own path; by its vid only when the spec decision 9 names is built. | No database id leaves the storage, by the models' rule. The vid is the public name of an entry at a version. |
 | A restore onto a taken path is refused: Azure, JuiceFS. Others append a number, overwrite, or take a new place. | Refused, `exists`. | No verb pushes out what is there unless it is asked to. |
 | The permanent act applies to what is deleted, and is granted apart from delete: Vault, Azure, S3, Dropbox. | The same, decisions 12 and 13. | |
 | A rename onto a file keeps the moved file and keeps the replaced one restorable: JuiceFS, Azure with a hierarchical namespace. | The same, decision 14. | |
@@ -608,10 +634,25 @@ Each is decided above, and the decision stands until it is ruled on.
 8. **No migration from format 28** (decision 2). Nothing is released, so a database is provisioned again.
 9. **A trash-view row reports its trash path** (decision 17). The other choice keeps the row's own path, as today. It then pairs rows by path and side, which changes what a listing less a delete's rows gives, and it checks every handed row in the kernel.
 10. **A caller refused the newest deleted row at a path reaches its own, by the row's own path and not by its trash path** (decisions 7, 9 and 10), at the price of a second partial index on the deleted side. The other choice judges the newest row alone, and a caller's own deleted file then waits on another caller's newer one.
+11. **A vid given to `restore` guards and selects none** (decision 9). Ruled on 2026-12-03. The other choice restores the deleted root whose vid it is, newest or not, and reads every deleted row at the path to find it.
+12. **The kernel store keeps the word sweep for its own pass** (decision 11). The other choice renames `KernelStore.sweep`, its sweepers and `tests/kernel_store/test_sweep.py` with the verb. Not ruled.
+13. **`if_vid="absent"` makes a new file where only deleted rows lie** (decision 5). It follows from what the mark requires, a path with no live row. The other choice refuses the mark there, and a caller that means "create only" must then know of a deleted row it may not see. Not ruled.
 
 ## Needs no other spec meets yet
 
-Nothing. Decision 9's selection by vid waits on the fourth landing of the vid spec and is not needed before it: without it, `restore` brings back the newest.
+Nothing. Decision 9 compares a vid and selects no row, so it waits on no other spec.
+
+## Amended on 2026-12-03
+
+Against `dev` at `bd9bc4d1`. Between the review and this date the vid spec, the kernel-store spec and the scoped grep were built, and 88 files under `src/`, `tests/` and `crates/` changed.
+
+- **Checked again.** `p01` and `p05`, the two probes that run code of `src/`, printed their recorded lines figure for figure, the statement counts of the first landing's test among them. Every name a decision builds on is still in `src/`. The schema format is still 28.
+- **Citations.** 41 of the 56 line ranges moved and were set to their lines at `bd9bc4d1`. In 36 the cited text is unchanged. In 5 the text changed and the range was read again: the revive's branch in `staging.py`, twice; the purge arm of `trash.py`; the floor's arbitration in `writes.py`; and the size baseline.
+- **`if_version` is gone.** Decision 5's table and `test_no_write_brings_a_deleted_row_back` name `if_vid`. The mark `if_vid="absent"` gains a row and a form in that test and in the first landing's generation test.
+- **A vid given to `restore` guards.** Decision 9's last bullet was written for a `restore` that took no vid yet, and had the vid select a deleted root, newest or not. `restore` takes one on `dev` now, as a guard. Decided 2026-12-03: it stays a guard. The diagram, decision 17's Article 1, the prior-art table, "Left as it is" and "Earlier decisions this reverses" follow, `test_a_vid_given_to_restore_guards_the_row_reached` is added, and the selection is a draft of its own.
+- **The kernel store's pass.** Decision 11 moves it to `destroy` and keeps the kernel store's own names. Decision 13 says what a refused pass does to it. The third landing's tests and the Scope name its files.
+- **Docs.** The page `planned-api/vids-and-preconditions.md` is gone, since the vid is built. `take-vfs-to-production.md` and `maintainers/kernel-store.md` name `sweep` and join the list.
+- **Builds on.** The vid spec and the kernel-store spec read as built.
 
 ## Not checked
 
@@ -627,6 +668,10 @@ Nothing. Decision 9's selection by vid waits on the fourth landing of the vid sp
 - The number of tests that change. About 160 tests name a deleted row, a restore, a sweep or the trash view. The ones named above are replaced; the rest were not each read.
 - The prior art was not read again. It is the memo's, of 2026-11-15.
 - The figure of decision 15. No measurement of deletes was found.
+- The amendment of 2026-12-03 is not reviewed.
+- On 2026-12-03, `p02`, `p03`, `p04`, `p06` and `p07` were not run again. They run on tables of their own and on no code of `src/`, so the landings since cannot have moved what they print.
+- The facts about a vid were run on the in-memory store alone, as one named caller. A second caller's vid at a deleted path, and Postgres, were not run.
+- That the Scope's list of files naming `sweep` is complete on `dev` at `bd9bc4d1`. The word was searched for under `src/vfs/` and `documentation/`, and under `tests/` only in `tests/kernel_store/`.
 
 ## One line
 
