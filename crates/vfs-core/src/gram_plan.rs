@@ -22,13 +22,15 @@
 //! run is newline-normalized as a body is, then cut into grams; a variant with
 //! no gram leaves the whole plan unconstrained.
 //!
-//! The walk's work is linear in the pattern's length. Every run but a variant's
-//! last is a link of one chain the walk shares among its variants, interned so
-//! that equal runs after equal links are one link; a step copies only the runs
-//! it touches, never a variant's whole past.
+//! The walk's work is linear in the pattern's length. A variant is one rope of
+//! bytes and breaks, a break ending a run, and every step joins two ropes in
+//! constant time, however deep the nesting beneath them. Equal variants are
+//! found by a hash of the rope and confirmed by a comparison that skips what the
+//! two share, so a fork that folds back to one variant copies nothing.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
+use std::hash::BuildHasher;
 
 use regex_syntax::hir::{Class, Hir, HirKind, Literal};
 
@@ -45,17 +47,31 @@ pub const MAX_VARIANT_WIDTH: usize = 64;
 /// A class is enumerated only up to this many code points: the most that can fold to `MAX_CLASS_MEMBERS` keys.
 const MAX_CLASS_ENUMERATED: usize = MAX_CLASS_MEMBERS * GRAM_FOLD_LARGEST_ORBIT;
 
-/// One variant: runs of folded text. Every run but `last` is in the chain from `closed`, newest
-/// first. The oldest run and `last` may join a neighbour; the others stand alone.
-struct Fragment {
-    closed: Option<usize>,
-    last: Vec<u8>,
+/// The prime the rope hash is taken modulo, 2^61 - 1.
+const MODULUS: u64 = (1 << 61) - 1;
+
+/// A break's symbol in the rope hash; a byte's is its value plus one.
+const BREAK_SYMBOL: u64 = 257;
+
+/// The variant that holds nothing and joins on both sides: a concatenation's start.
+const EMPTY: usize = 0;
+
+/// The variant that requires nothing and breaks adjacency on both sides.
+const BROKEN: usize = 1;
+
+/// One piece of a variant's rope. The runs at the rope's two ends may join a neighbour; the others stand alone.
+enum Piece {
+    Text(Box<[u8]>),
+    Break,
+    Join(usize, usize),
 }
 
-/// One closed run and the link before it.
-struct Link {
-    before: Option<usize>,
-    run: Rc<[u8]>,
+/// A rope node, with its length in bytes and breaks and its polynomial hash.
+struct Node {
+    piece: Piece,
+    len: usize,
+    hash: u64,
+    power: u64,
 }
 
 /// The plan for `hir`: `None` when a body need hold no gram, else the branches, each its packed
@@ -68,19 +84,14 @@ pub fn gram_plan(hir: &Hir) -> Option<Vec<Vec<u32>>> {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// The plan for `hir` and the walk's work: the run bytes it copied or hashed, plus one for each run it touched.
+/// The plan for `hir` and the walk's work: the bytes it hashed, compared or read, plus one for each node it made or visited.
 fn walked(hir: &Hir) -> (Option<Vec<Vec<u32>>>, usize) {
-    let mut walk = Walk::default();
-    let fragments = walk.node(hir);
+    let mut walk = Walk::new();
+    let variants = walk.node(hir);
     let mut branches: Vec<Vec<u32>> = Vec::new();
     let mut seen: HashSet<Vec<u32>> = HashSet::new();
-    for fragment in &fragments {
-        let mut grams = BTreeSet::new();
-        for run in walk.chain(fragment.closed).map(|run| &run[..]).chain([&fragment.last[..]]) {
-            for window in newline_normalized(run).windows(3) {
-                grams.insert(gram_key(window));
-            }
-        }
+    for &variant in &variants {
+        let grams = walk.grams(variant);
         if grams.is_empty() {
             return (None, walk.work);
         }
@@ -92,58 +103,66 @@ fn walked(hir: &Hir) -> (Option<Vec<Vec<u32>>>, usize) {
     (Some(branches), walk.work)
 }
 
-/// The closed runs of every variant, interned, and the work spent so far.
-#[derive(Default)]
+/// The ropes of every variant, the hash's base, and the work spent so far.
 struct Walk {
-    links: Vec<Link>,
-    index: HashMap<(Option<usize>, Rc<[u8]>), usize>,
+    nodes: Vec<Node>,
+    base: u64,
     work: usize,
 }
 
 impl Walk {
+    /// A walk holding the empty and the broken variant, with a base drawn afresh so that no pattern is built to collide.
+    /// A hash only proposes a pair and the comparison decides it, so no plan depends on the draw.
+    fn new() -> Self {
+        let base = 2 + RandomState::new().hash_one(MODULUS) % (MODULUS - 3);
+        let empty = Node { piece: Piece::Text(Box::default()), len: 0, hash: 0, power: 1 };
+        let broken = Node { piece: Piece::Break, len: 1, hash: BREAK_SYMBOL, power: base };
+        Walk { nodes: vec![empty, broken], base, work: 0 }
+    }
+
     /// The variants of one node.
-    fn node(&mut self, hir: &Hir) -> Vec<Fragment> {
+    fn node(&mut self, hir: &Hir) -> Vec<usize> {
         match hir.kind() {
-            HirKind::Empty | HirKind::Look(_) => vec![open(Vec::new())],
+            HirKind::Empty | HirKind::Look(_) => vec![EMPTY],
             HirKind::Literal(Literal(bytes)) => match std::str::from_utf8(bytes) {
-                Ok(text) => vec![open(gram_fold(text.as_bytes()))],
-                Err(_) => vec![self.broken()],
+                Ok(text) => vec![self.text(gram_fold(text.as_bytes()))],
+                Err(_) => vec![BROKEN],
             },
             HirKind::Class(Class::Unicode(class)) => {
                 let count: usize = class.ranges().iter().map(|r| r.end() as usize - r.start() as usize + 1).sum();
                 if count > MAX_CLASS_ENUMERATED {
-                    return vec![self.broken()];
+                    return vec![BROKEN];
                 }
                 self.members(class.ranges().iter().flat_map(|r| r.start()..=r.end()))
             }
             HirKind::Class(Class::Bytes(class)) => {
                 if class.ranges().iter().any(|r| !r.end().is_ascii()) {
-                    return vec![self.broken()];
+                    return vec![BROKEN];
                 }
                 self.members(class.ranges().iter().flat_map(|r| (r.start()..=r.end()).map(char::from)))
             }
             HirKind::Repetition(repetition) => {
                 if repetition.min == 0 {
-                    return vec![self.broken()];
+                    return vec![BROKEN];
                 }
-                let fragments = self.node(&repetition.sub);
-                fragments.into_iter().map(|fragment| self.standing_alone(fragment)).collect()
+                let variants = self.node(&repetition.sub);
+                variants.into_iter().map(|variant| self.standing_alone(variant)).collect()
             }
             HirKind::Capture(capture) => self.node(&capture.sub),
             HirKind::Concat(parts) => {
-                let mut fragments = vec![open(Vec::new())];
+                let mut variants = vec![EMPTY];
                 for part in parts {
                     let tails = self.node(part);
-                    fragments = self.cross(fragments, tails);
+                    variants = self.cross(variants, tails);
                 }
-                fragments
+                variants
             }
             HirKind::Alternation(arms) => {
-                let mut union: Vec<Fragment> = Vec::new();
+                let mut union: Vec<usize> = Vec::new();
                 for arm in arms {
                     union.extend(self.node(arm));
                     if union.len() > MAX_VARIANT_WIDTH {
-                        return vec![self.broken()];
+                        return vec![BROKEN];
                     }
                 }
                 union
@@ -152,7 +171,7 @@ impl Walk {
     }
 
     /// A class's variants: its members folded and deduplicated, one variant a key.
-    fn members(&mut self, chars: impl Iterator<Item = char>) -> Vec<Fragment> {
+    fn members(&mut self, chars: impl Iterator<Item = char>) -> Vec<usize> {
         let mut keys: Vec<Vec<u8>> = Vec::new();
         for c in chars {
             let mut buffer = [0; 4];
@@ -162,99 +181,167 @@ impl Walk {
             }
         }
         if keys.is_empty() || keys.len() > MAX_CLASS_MEMBERS {
-            return vec![self.broken()];
+            return vec![BROKEN];
         }
-        keys.into_iter().map(open).collect()
+        keys.into_iter().map(|key| self.text(key)).collect()
     }
 
     /// Every variant joined to every node variant, deduplicated; a product past the ceiling breaks the node instead.
-    fn cross(&mut self, fragments: Vec<Fragment>, tails: Vec<Fragment>) -> Vec<Fragment> {
-        let tails = if fragments.len() * tails.len() > MAX_VARIANT_WIDTH { vec![self.broken()] } else { tails };
-        let tails: Vec<(Vec<Rc<[u8]>>, Vec<u8>)> = tails.into_iter().map(|tail| (self.runs(tail.closed), tail.last)).collect();
+    fn cross(&mut self, variants: Vec<usize>, tails: Vec<usize>) -> Vec<usize> {
+        let tails = if variants.len() * tails.len() > MAX_VARIANT_WIDTH { vec![BROKEN] } else { tails };
         // The variants on the left are distinct, and one tail keeps them so: only a fork can repeat a variant.
         let forks = tails.len() > 1;
-        let mut seen: HashSet<(Option<usize>, Vec<u8>)> = HashSet::new();
-        let mut out: Vec<Fragment> = Vec::new();
-        for Fragment { closed, mut last } in fragments {
-            for (at, (runs, tail_last)) in tails.iter().enumerate() {
-                let mut joined = if at + 1 < tails.len() { self.copied(&last) } else { std::mem::take(&mut last) };
-                let fragment = match runs.split_first() {
-                    None => {
-                        self.work += tail_last.len();
-                        joined.extend_from_slice(tail_last);
-                        Fragment { closed, last: joined }
-                    }
-                    Some((first, rest)) => {
-                        self.work += first.len();
-                        joined.extend_from_slice(first);
-                        let mut link = self.close(closed, Rc::from(joined));
-                        for run in rest {
-                            link = self.close(Some(link), Rc::clone(run));
-                        }
-                        Fragment { closed: Some(link), last: self.copied(tail_last) }
-                    }
-                };
-                if !forks || seen.insert((fragment.closed, self.copied(&fragment.last))) {
-                    out.push(fragment);
+        let mut seen = HashMap::new();
+        let mut out: Vec<usize> = Vec::new();
+        for &variant in &variants {
+            for &tail in &tails {
+                let joined = self.join(variant, tail);
+                if !forks || self.first_seen(&mut seen, joined) {
+                    out.push(joined);
                 }
             }
         }
         out
     }
 
-    /// The fragment with adjacency broken on both sides: its runs stand alone.
-    fn standing_alone(&mut self, fragment: Fragment) -> Fragment {
-        let runs = self.runs(fragment.closed);
-        let mut link = self.close(None, Rc::from(&[][..]));
-        for run in runs {
-            link = self.close(Some(link), run);
+    /// The variant with adjacency broken on both sides: its runs stand alone.
+    fn standing_alone(&mut self, variant: usize) -> usize {
+        let opened = self.join(BROKEN, variant);
+        self.join(opened, BROKEN)
+    }
+
+    /// A rope of one run of folded text.
+    fn text(&mut self, bytes: Vec<u8>) -> usize {
+        if bytes.is_empty() {
+            return EMPTY;
         }
-        link = self.close(Some(link), Rc::from(fragment.last));
-        Fragment { closed: Some(link), last: Vec::new() }
+        self.work += bytes.len() + 1;
+        let (mut hash, mut power) = (0, 1);
+        for &byte in &bytes {
+            hash = (multiply(hash, self.base) + u64::from(byte) + 1) % MODULUS;
+            power = multiply(power, self.base);
+        }
+        self.push(Node { len: bytes.len(), piece: Piece::Text(bytes.into_boxed_slice()), hash, power })
     }
 
-    /// Requires nothing and breaks adjacency on both sides.
-    fn broken(&mut self) -> Fragment {
-        Fragment { closed: Some(self.close(None, Rc::from(&[][..]))), last: Vec::new() }
+    /// The rope of `left` followed by `right`, in constant time.
+    fn join(&mut self, left: usize, right: usize) -> usize {
+        let (a, b) = (&self.nodes[left], &self.nodes[right]);
+        if a.len == 0 {
+            return right;
+        }
+        if b.len == 0 {
+            return left;
+        }
+        self.work += 1;
+        let hash = (multiply(a.hash, b.power) + b.hash) % MODULUS;
+        let node = Node { piece: Piece::Join(left, right), len: a.len + b.len, hash, power: multiply(a.power, b.power) };
+        self.push(node)
     }
 
-    /// The link for `run` closed after `before`, the same link wherever the same runs were closed.
-    fn close(&mut self, before: Option<usize>, run: Rc<[u8]>) -> usize {
-        self.work += run.len() + 1;
-        let Walk { links, index, .. } = self;
-        *index.entry((before, Rc::clone(&run))).or_insert_with(|| {
-            links.push(Link { before, run });
-            links.len() - 1
-        })
+    fn push(&mut self, node: Node) -> usize {
+        self.nodes.push(node);
+        self.nodes.len() - 1
     }
 
-    /// The closed runs from `link`, oldest first.
-    fn runs(&mut self, link: Option<usize>) -> Vec<Rc<[u8]>> {
-        let mut runs: Vec<Rc<[u8]>> = self.chain(link).cloned().collect();
-        self.work += runs.len();
-        runs.reverse();
-        runs
+    /// Whether no rope equal to `rope` is in `seen` yet; records it if so.
+    fn first_seen(&mut self, seen: &mut HashMap<(usize, u64), Vec<usize>>, rope: usize) -> bool {
+        let key = (self.nodes[rope].len, self.nodes[rope].hash);
+        let earlier = seen.remove(&key).unwrap_or_default();
+        let fresh = !earlier.iter().any(|&other| self.same(other, rope));
+        let bucket = seen.entry(key).or_insert(earlier);
+        if fresh {
+            bucket.push(rope);
+        }
+        fresh
     }
 
-    /// The closed runs from `link`, newest first.
-    fn chain(&self, mut link: Option<usize>) -> impl Iterator<Item = &Rc<[u8]>> {
-        std::iter::from_fn(move || {
-            let at = &self.links[link?];
-            link = at.before;
-            Some(&at.run)
-        })
+    /// Whether two ropes spell the same bytes and breaks. A node both reach at the same offset is skipped whole.
+    fn same(&mut self, a: usize, b: usize) -> bool {
+        if a == b {
+            return true;
+        }
+        if (self.nodes[a].len, self.nodes[a].hash) != (self.nodes[b].len, self.nodes[b].hash) {
+            return false;
+        }
+        let (mut left, mut right) = (vec![a], vec![b]);
+        let (mut left_at, mut right_at) = (0, 0);
+        while let (Some(&x), Some(&y)) = (left.last(), right.last()) {
+            self.work += 1;
+            if x == y && left_at == 0 && right_at == 0 {
+                left.pop();
+                right.pop();
+                continue;
+            }
+            let (x_len, y_len) = (self.nodes[x].len, self.nodes[y].len);
+            match (&self.nodes[x].piece, &self.nodes[y].piece) {
+                (&Piece::Join(p, q), Piece::Join(..)) if x_len >= y_len => expand(&mut left, p, q),
+                (&Piece::Join(p, q), Piece::Text(_) | Piece::Break) => expand(&mut left, p, q),
+                (_, &Piece::Join(p, q)) => expand(&mut right, p, q),
+                (x_piece, y_piece) => {
+                    let n = (x_len - left_at).min(y_len - right_at);
+                    let equal = match (x_piece, y_piece) {
+                        (Piece::Text(s), Piece::Text(t)) => s[left_at..left_at + n] == t[right_at..right_at + n],
+                        (Piece::Break, Piece::Break) => true,
+                        _ => false,
+                    };
+                    if !equal {
+                        return false;
+                    }
+                    self.work += n;
+                    (left_at, right_at) = (left_at + n, right_at + n);
+                    if left_at == x_len {
+                        left.pop();
+                        left_at = 0;
+                    }
+                    if right_at == y_len {
+                        right.pop();
+                        right_at = 0;
+                    }
+                }
+            }
+        }
+        left.is_empty() && right.is_empty()
     }
 
-    /// A counted copy of a run.
-    fn copied(&mut self, run: &[u8]) -> Vec<u8> {
-        self.work += run.len() + 1;
-        run.to_vec()
+    /// The grams of a variant's runs, each newline-normalized as a body is.
+    fn grams(&mut self, variant: usize) -> BTreeSet<u32> {
+        let mut grams = BTreeSet::new();
+        let mut run: Vec<u8> = Vec::new();
+        let mut pending = vec![variant];
+        while let Some(at) = pending.pop() {
+            self.work += 1;
+            match &self.nodes[at].piece {
+                Piece::Join(left, right) => pending.extend([*right, *left]),
+                Piece::Text(bytes) => {
+                    self.work += bytes.len();
+                    run.extend_from_slice(bytes);
+                }
+                Piece::Break => cut(&mut grams, &mut run),
+            }
+        }
+        cut(&mut grams, &mut run);
+        grams
     }
 }
 
-/// One run that may join a neighbour on either side.
-fn open(run: Vec<u8>) -> Fragment {
-    Fragment { closed: None, last: run }
+/// Push a node's two halves so that `left` is read first.
+fn expand(stack: &mut Vec<usize>, left: usize, right: usize) {
+    stack.pop();
+    stack.extend([right, left]);
+}
+
+/// Cut a finished run into grams and start the next.
+fn cut(grams: &mut BTreeSet<u32>, run: &mut Vec<u8>) {
+    for window in newline_normalized(run).windows(3) {
+        grams.insert(gram_key(window));
+    }
+    run.clear();
+}
+
+/// The product of two residues modulo `MODULUS`.
+fn multiply(a: u64, b: u64) -> u64 {
+    (u128::from(a) * u128::from(b) % u128::from(MODULUS)) as u64
 }
 
 /// A body's newline normalization: `\r\n` and a lone `\r` each become `\n`. Must equal the body side's
@@ -307,14 +394,28 @@ mod tests {
         Some(texts.into_iter().map(|text| branch(&[&text])).collect())
     }
 
-    /// The walk's work on `shape` repeated `n` times.
-    fn work(shape: &str, n: usize) -> usize {
-        walked(&regex_syntax::parse(&shape.repeat(n)).expect("the pattern parses")).1
+    /// The walk's work on `pattern`.
+    fn work(pattern: &str) -> usize {
+        walked(&regex_syntax::parse(pattern).expect("the pattern parses")).1
     }
 
+    /// Each shape at n and 2n: repeated, forking back to one variant, and nested to the left and the right.
+    /// Re-joining a nested node's runs at each level, or copying an open run at a fork that folds back, is quadratic.
     #[test]
     fn the_walks_work_is_linear_in_the_patterns_length() {
-        let works = ["[ab]c", "(?:ab|cd)e", "[0-7][xy]q"].map(|shape| (shape, work(shape, 400), work(shape, 800)));
+        let shapes: [(&str, fn(usize) -> String); 10] = [
+            ("[ab]c", |n| "[ab]c".repeat(20 * n)),
+            ("(?:ab|cd)e", |n| "(?:ab|cd)e".repeat(20 * n)),
+            ("[0-7][xy]q", |n| "[0-7][xy]q".repeat(20 * n)),
+            ("(?:ab|AB)", |n| "(?:ab|AB)".repeat(20 * n)),
+            ("(?:aq.br|AQ.BR)", |n| "(?:aq.br|AQ.BR)".repeat(20 * n)),
+            ("((X)X)+ in [ab]c", |n| "(?:".repeat(n) + &"[ab]c[ab]c)+".repeat(n)),
+            ("(X(X)+)+ in ab.cd", |n| "(?:ab.cd".repeat(n) + &")+".repeat(n)),
+            ("((X)X) in abcd", |n| "(".repeat(n) + &"abcd)".repeat(n)),
+            ("(X(X)) in abcd", |n| "(abcd".repeat(n) + &")".repeat(n)),
+            ("(X(X)) in ab.cd", |n| "(ab.cd".repeat(n) + &")".repeat(n)),
+        ];
+        let works = shapes.map(|(shape, pattern)| (shape, work(&pattern(20)), work(&pattern(40))));
         assert!(works.iter().all(|&(_, at_n, at_2n)| at_2n * 10 <= at_n * 22), "{works:?}");
     }
 
@@ -377,6 +478,10 @@ mod tests {
         assert_eq!(wide.len(), 64);
         assert!(wide.contains(&branch(&["needlea00"])));
         assert_eq!(plan(&format!("needle({})", arms.join("|")), false), one(&["needle"]));
+        let folding = "(?:ab|AB)(?:cd|CD)(?:ef|EF)(?:gh|GH)(?:ij|IJ)(?:kl|KL)(?:mn|MN)(?:op|OP)";
+        assert_eq!(plan(folding, false), one(&["abcdefghijklmnop"]));
+        let closing = "(?:aq.br|AQ.BR)(?:cq.dr|CQ.DR)(?:eq.fr|EQ.FR)(?:gq.hr|GQ.HR)(?:iq.jr|IQ.JR)(?:kq.lr|KQ.LR)(?:mq.nr|MQ.NR)(?:oq.pr|OQ.PR)";
+        assert_eq!(plan(closing, false), one(&["aq", "brcq", "dreq", "frgq", "hriq", "jrkq", "lrmq", "nroq", "pr"]));
     }
 
     #[test]
@@ -394,6 +499,9 @@ mod tests {
     #[test]
     fn an_empty_group_keeps_adjacency() {
         assert_eq!(plan("abc()def", false), one(&["abcdef"]));
+        assert_eq!(plan("abc(?:d.efg)hij", false), one(&["abcd", "efghij"]));
+        // A capture is not flattened, so the run after its break reaches the join as the tail's open end.
+        assert_eq!(plan("abc(d.efg)hij", false), one(&["abcd", "efghij"]));
     }
 
     #[test]
@@ -405,6 +513,9 @@ mod tests {
     #[test]
     fn a_run_normalizes_newlines_as_a_body_does() {
         assert_eq!(newline_normalized(b"a\r\nb\rc\nd\r\r\n"), b"a\nb\nc\nd\n\n");
+        for byte in (0..=255u8).filter(|&byte| byte != b'\r') {
+            assert_eq!(newline_normalized(&[byte]), [byte]);
+        }
     }
 
     #[test]

@@ -69,10 +69,18 @@ class TestTokenizer:
     def test_a_pattern_normalizes_newlines_as_a_body_does(self) -> None:
         """Guards the crate's newline normalization of a pattern's runs drifting from :func:`normalize_content`.
 
-        The crate pins its half to the same pair in ``a_run_normalizes_newlines_as_a_body_does``. A pattern reaches
+        Every other code point is left as it is, so a mapping added to one side alone, such as U+2028 to a line
+        feed, fails here. The crate pins its half to the same pair, and every byte but ``\\r`` unchanged, in
+        ``a_run_normalizes_newlines_as_a_body_does``. A pattern reaches
         the walk with a lone ``\\r`` only, since the matcher refuses a pattern that matches a line terminator.
         """
         assert normalize_content("a\r\nb\rc\nd\r\r\n") == b"a\nb\nc\nd\n\n"
+        changed = [
+            cp
+            for cp in range(0x110000)
+            if cp != 0x0D and not 0xD800 <= cp <= 0xDFFF and normalize_content(chr(cp)) != chr(cp).encode("utf-8")
+        ]
+        assert changed == []
         for pattern, body in [
             ("ab\rcd",) * 2,
             ("abc\r",) * 2,
