@@ -49,6 +49,12 @@ class ErrorKind(StrEnum):
     **Producer exclusivity:** only capability gates emit ``unsupported``;
     only dispatch emits ``unrecognized``.
 
+    ``unavailable.in_doubt`` answers a change whose commit did not report
+    an outcome: it is wholly present or wholly absent, and the caller
+    reads state before sending the call again. A producer whose answer has
+    a kind of its own, and whose change may already have landed, says so
+    with the data key ``in_doubt: true`` on that answer.
+
     **Per-kind ``data`` records** (absence means "not known", never a
     default): ``busy`` / ``unavailable.*`` / ``timeout`` may carry
     ``retry_after_ms``; ``conflict`` may carry ``version`` and ``vid``
@@ -97,6 +103,7 @@ class ErrorKind(StrEnum):
     unavailable = "vfs.unavailable"  # EIO / ECONNREFUSED / ENOSPC: a resource failed; retry shortly
     backend_unavailable = "vfs.unavailable.backend"  # ENOTCONN / ESHUTDOWN: the mount's transport is down
     schema_mismatch = "vfs.unavailable.schema"  # EIO: the database was provisioned by an incompatible schema
+    in_doubt = "vfs.unavailable.in_doubt"  # EIO: the commit did not answer; the change may or may not have landed
     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
     internal = "vfs.internal"  # JSON-RPC INTERNAL_ERROR: vfs itself broke; report it
@@ -285,6 +292,13 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         "Schema mismatch",
         RetryClass.never,
         "This mount's database was provisioned by an incompatible schema version; upgrade or re-provision it.",
+        "None — source carries the mount",
+    ),
+    ErrorKind.in_doubt: KindContract(
+        "Outcome unknown",
+        RetryClass.refresh,
+        "The commit did not answer, so the change may or may not have landed. "
+        "Read the affected entries (stat, read) to see which before sending the call again.",
         "None — source carries the mount",
     ),
     ErrorKind.timeout: KindContract(
