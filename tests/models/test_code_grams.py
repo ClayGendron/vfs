@@ -66,6 +66,23 @@ class TestTokenizer:
     def test_newlines_normalize_before_gramming(self) -> None:
         assert normalize_content("a\r\nb") == normalize_content("a\nb") == b"a\nb"
 
+    def test_a_pattern_normalizes_newlines_as_a_body_does(self) -> None:
+        """Guards the crate's newline normalization of a pattern's runs drifting from :func:`normalize_content`.
+
+        The crate pins its half to the same pair in ``a_run_normalizes_newlines_as_a_body_does``. A pattern reaches
+        the walk with a lone ``\\r`` only, since the matcher refuses a pattern that matches a line terminator.
+        """
+        assert normalize_content("a\r\nb\rc\nd\r\r\n") == b"a\nb\nc\nd\n\n"
+        for pattern, body in [
+            ("ab\rcd",) * 2,
+            ("abc\r",) * 2,
+            ("\rabc",) * 2,
+            ("x\ry\rz\r",) * 2,
+            ("ab\r()\rcd", "ab\r\rcd"),
+        ]:
+            verifier = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="insensitive")
+            assert verifier.gram_plan() == [sorted(index_grams(body))], repr(pattern)
+
     def test_a_lone_surrogate_meters_instead_of_raising(self) -> None:
         # A surrogate-carrying str (a pattern literal, a surrogatepass
         # decode) grams as the WTF-8 bytes the verify spelling produces.

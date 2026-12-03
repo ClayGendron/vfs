@@ -33,6 +33,7 @@ use std::rc::Rc;
 use regex_syntax::hir::{Class, Hir, HirKind, Literal};
 
 use crate::gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold};
+use crate::grams::gram_key;
 
 /// A class forks at most this many members once folded; a larger one breaks the run.
 pub const MAX_CLASS_MEMBERS: usize = 8;
@@ -77,7 +78,7 @@ fn walked(hir: &Hir) -> (Option<Vec<Vec<u32>>>, usize) {
         let mut grams = BTreeSet::new();
         for run in walk.chain(fragment.closed).map(|run| &run[..]).chain([&fragment.last[..]]) {
             for window in newline_normalized(run).windows(3) {
-                grams.insert(u32::from(window[0]) << 16 | u32::from(window[1]) << 8 | u32::from(window[2]));
+                grams.insert(gram_key(window));
             }
         }
         if grams.is_empty() {
@@ -256,7 +257,8 @@ fn open(run: Vec<u8>) -> Fragment {
     Fragment { closed: None, last: run }
 }
 
-/// A body's newline normalization: `\r\n` and a lone `\r` each become `\n`.
+/// A body's newline normalization: `\r\n` and a lone `\r` each become `\n`. Must equal the body side's
+/// `normalize_content` in `vfs.models.code_grams`: a run that normalizes otherwise requires grams no body holds.
 fn newline_normalized(run: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(run.len());
     let mut at = 0;
@@ -291,7 +293,7 @@ mod tests {
         let mut grams = BTreeSet::new();
         for run in runs {
             for w in run.as_bytes().windows(3) {
-                grams.insert(u32::from(w[0]) << 16 | u32::from(w[1]) << 8 | u32::from(w[2]));
+                grams.insert(gram_key(w));
             }
         }
         grams.into_iter().collect()
@@ -398,6 +400,11 @@ mod tests {
     fn a_run_is_newline_normalized() {
         assert_eq!(plan(r"ab\rcd", false), one(&["ab\ncd"]));
         assert_eq!(branch(&["ab\ncd"]).len(), 3);
+    }
+
+    #[test]
+    fn a_run_normalizes_newlines_as_a_body_does() {
+        assert_eq!(newline_normalized(b"a\r\nb\rc\nd\r\r\n"), b"a\nb\nc\nd\n\n");
     }
 
     #[test]

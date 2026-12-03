@@ -4,12 +4,11 @@ The read side of content search, one coherent epoch per call: compile
 the caller's pattern (outside the grep pattern language classifies
 invalid), read the folded gram plan off the parse the compiled matcher
 keeps, so the index is asked for what the matcher requires and no more,
-refuse a pattern with no
-gram predicate unless ``allow_scan=True`` opts into the scan tier,
-intersect the rarest posting lists into candidate entries — one call
-into the engine's candidate kernel, which decodes, intersects, unions,
-meets the segment-bounded glob scope's allow-list *before* the
-candidate budget (so the budget counts scoped candidates and
+refuse a pattern with no gram predicate unless ``allow_scan=True`` opts
+into the scan tier, intersect the rarest posting lists into candidate
+entries — one call into the engine's candidate kernel, which decodes,
+intersects, unions, meets the segment-bounded glob scope's allow-list
+*before* the candidate budget (so the budget counts scoped candidates and
 truncation can never drop in-scope rows), and caps, so doc ids never
 materialize here until capped — apply the structural gates off the
 rows' own stored facts (no per-candidate ``Path``; each tier's rows

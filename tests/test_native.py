@@ -270,12 +270,16 @@ class TestSeamGate:
     def test_the_live_extension_speaks_the_expected_protocol(self) -> None:
         assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL
 
-    def test_the_protocol_version_is_16(self) -> None:
-        """Guards: a new binding surface (the gram fold and its table) added without bumping the seam."""
+    def test_the_protocol_version_names_the_binding_surface(self) -> None:
+        """Guards: a binding surface added without bumping the seam. The version and the surface it names are
+        pinned side by side, so a new surface is added to this list in the same change that bumps the version.
+        """
         assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 17
         assert callable(_native.gram_fold) and callable(_native.gram_fold_digest)
         assert callable(_native.gram_fold_entries) and _native.GRAM_FOLD_LARGEST_ORBIT == 4
         assert callable(_native.overlay_postings)
+        assert callable(_native.ContentMatcher("abc", False).gram_plan)
+        assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64
         builder = _native.LexicalBuilder()
         assert callable(builder.finish_under) and callable(builder.vocabulary)
 
