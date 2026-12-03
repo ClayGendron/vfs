@@ -69,3 +69,235 @@ code points the fold moves (table entries): 1484
 entries whose image is longer in UTF-8: 0
 largest orbit: 4 at U+345 ['\u{345}', 'Ι', 'ι', 'ι']
 seconds for the whole scan, unoptimized or not: 0.09
+
+== p04, run on dev at bd9bc4d1, Python 3.13.18, against the matcher alone ==
+seed 20261203; 600 regex patterns and 120 fixed strings, each in 3 case modes with and
+without the word wrap, 6 bodies a pair; Python 3.13.18
+  bodies matched: 15264
+  bodies tried: 24912
+  fixed strings admitted in some mode: 120
+  fixed strings with a matched body in some mode: 120
+  pairs admitted: 4152
+  pairs refused: 168
+  pairs with a matched body: 3389
+  pairs with a matched body, insensitive: 1125
+  pairs with a matched body, sensitive: 1133
+  pairs with a matched body, smart: 1131
+  pairs with a matched body, word wrap off: 1917
+  pairs with a matched body, word wrap on: 1472
+  regex patterns admitted in some mode: 600
+  regex patterns with a matched body in some mode: 524
+  pairs with a matched body, by each of the 33 kinds of atom a pattern holds:
+    alternation: 1214
+    carriage return: 583
+    cased class: 436
+    cased letter: 961
+    difference class: 526
+    dot: 177
+    escape: 1054
+    fixed string: 658
+    group: 1045
+    inline flag: 138
+    intersection class: 537
+    literal: 2002
+    look $: 222
+    look \<: 212
+    look \>: 207
+    look \B: 211
+    look \b: 223
+    look \b{end-half}: 210
+    look \b{end}: 148
+    look \b{start-half}: 224
+    look \b{start}: 258
+    look ^: 173
+    negated class: 543
+    nested class: 512
+    plain class: 917
+    posix class: 481
+    punctuation: 1009
+    range class: 576
+    repeat from 0: 1014
+    repeat from 1: 901
+    scoped flag: 807
+    shorthand: 868
+    uncased letter: 947
+  seconds, for information: 3.4
+
+== p04 again, with the prototype of p05 as the walk ==
+seed 20261203; 600 regex patterns and 120 fixed strings, each in 3 case modes with and
+without the word wrap, 6 bodies a pair; Python 3.13.18
+  bodies matched: 15264
+  bodies tried: 24912
+  fixed strings admitted in some mode: 120
+  fixed strings with a matched body in some mode: 120
+  matched bodies checked against a plan that requires a gram: 9288
+  pairs admitted: 4152
+  pairs refused: 168
+  pairs with a matched body: 3389
+  pairs with a matched body whose plan requires a gram: 2078
+  pairs with a matched body whose plan requires no gram: 1311
+  pairs with a matched body, insensitive: 1125
+  pairs with a matched body, sensitive: 1133
+  pairs with a matched body, smart: 1131
+  pairs with a matched body, word wrap off: 1917
+  pairs with a matched body, word wrap on: 1472
+  regex patterns admitted in some mode: 600
+  regex patterns with a matched body in some mode: 524
+  pairs with a matched body, by each of the 33 kinds of atom a pattern holds (and of those, with a plan that requires a gram):
+    alternation: 1214 (550)
+    carriage return: 583 (285)
+    cased class: 436 (225)
+    cased letter: 961 (595)
+    difference class: 526 (316)
+    dot: 177 (98)
+    escape: 1054 (625)
+    fixed string: 658 (530)
+    group: 1045 (554)
+    inline flag: 138 (70)
+    intersection class: 537 (260)
+    literal: 2002 (1205)
+    look $: 222 (83)
+    look \<: 212 (88)
+    look \>: 207 (78)
+    look \B: 211 (96)
+    look \b: 223 (117)
+    look \b{end-half}: 210 (102)
+    look \b{end}: 148 (61)
+    look \b{start-half}: 224 (90)
+    look \b{start}: 258 (104)
+    look ^: 173 (75)
+    negated class: 543 (247)
+    nested class: 512 (265)
+    plain class: 917 (481)
+    posix class: 481 (217)
+    punctuation: 1009 (584)
+    range class: 576 (284)
+    repeat from 0: 1014 (529)
+    repeat from 1: 901 (466)
+    scoped flag: 807 (434)
+    shorthand: 868 (402)
+    uncased letter: 947 (590)
+  walk: as decided; violations: 0
+  seconds, for information: 2.5
+
+== p04 again, against eight walks made unsound on purpose (p05's mutants), one line each ==
+  walk: mutant literals_not_folded; violations: 3382
+  walk: mutant literals_fold_ascii_only; violations: 2008
+  walk: mutant class_keeps_its_first_member; violations: 2193
+  walk: mutant class_over_the_cap_keeps_eight; violations: 84
+  walk: mutant optional_text_is_required; violations: 103
+  walk: mutant repeat_keeps_adjacency; violations: 185
+  walk: mutant alternation_keeps_its_first_arm; violations: 2213
+  walk: mutant runs_keep_carriage_returns; violations: 616
+
+== p05, a prototype of the walk on regex-syntax 0.8.11, release build: show_plans.py ==
+entries: 1484; largest orbit: 4; digest: f36474f9f808b2ba
+'\\<kmalloc' case-insensitive=False: 1 branch(es): all kma llo loc mal
+    parsed: Concat([Look(WordStartUnicode), Literal("kmalloc")])
+'i_count\\>' case-insensitive=False: 1 branch(es): _co cou i_c oun unt
+    parsed: Concat([Literal("i_count"), Look(WordEndUnicode)])
+'\\b{start}i_count' case-insensitive=False: 1 branch(es): _co cou i_c oun unt
+    parsed: Concat([Look(WordStartUnicode), Literal("i_count")])
+'[[:alpha:]]_count' case-insensitive=False: 1 branch(es): _co cou oun unt
+    parsed: Concat([Class({'A'..='Z', 'a'..='z'}), Literal("_count")])
+'x[a[bc]]y' case-insensitive=False: 3 branch(es): xay | xby | xcy
+    parsed: Concat([Literal("x"), Class({'a'..='c'}), Literal("y")])
+'(?i)kelvin' case-insensitive=False: 1 branch(es): elv kel lvi vin
+    parsed: Concat([Class({'K'..='K', 'k'..='k', 'K'..='K'}), Class({'E'..='E', 'e'..='e'}), Class({'L'..='L', 'l'..='l'}), Class({'V'..='V', 'v'..='v'}), Class({'I'..='I', 'i'..='i'}), Class({'N'..='N', 'n'..='n
+'kelvin' case-insensitive=True: 1 branch(es): elv kel lvi vin
+    parsed: Concat([Class({'K'..='K', 'k'..='k', 'K'..='K'}), Class({'E'..='E', 'e'..='e'}), Class({'L'..='L', 'l'..='l'}), Class({'V'..='V', 'v'..='v'}), Class({'I'..='I', 'i'..='i'}), Class({'N'..='N', 'n'..='n
+'(?i-u)kelvin' case-insensitive=False: 1 branch(es): elv kel lvi vin
+    parsed: Concat([Class({K..=K, k..=k}), Class({E..=E, e..=e}), Class({L..=L, l..=l}), Class({V..=V, v..=v}), Class({I..=I, i..=i}), Class({N..=N, n..=n})])
+'xa{0}bcd' case-insensitive=False: 1 branch(es): bcd xbc
+    parsed: Literal("xbcd")
+'foo(bar)*baz' case-insensitive=False: 1 branch(es): baz foo
+    parsed: Concat([Literal("foo"), Repetition(Repetition { min: 0, max: None, greedy: true, sub: Capture(Capture { index: 1, name: None, sub: Literal("bar") }) }), Literal("baz")])
+'(abc)+def' case-insensitive=False: 1 branch(es): abc def
+    parsed: Concat([Repetition(Repetition { min: 1, max: None, greedy: true, sub: Capture(Capture { index: 1, name: None, sub: Literal("abc") }) }), Literal("def")])
+'abc(?:de){2}fgh' case-insensitive=False: 1 branch(es): abc fgh
+    parsed: Concat([Literal("abc"), Repetition(Repetition { min: 2, max: Some(2), greedy: true, sub: Literal("de") }), Literal("fgh")])
+'abc[0-7]def' case-insensitive=False: 8 branch(es): 0de abc bc0 c0d def | 1de abc bc1 c1d def | 2de abc bc2 c2d def | 3de abc bc3 c3d def | ...
+    parsed: Concat([Literal("abc"), Class({'0'..='7'}), Literal("def")])
+'abc[0-9a-w]def' case-insensitive=False: 1 branch(es): abc def
+    parsed: Concat([Literal("abc"), Class({'0'..='9', 'a'..='w'}), Literal("def")])
+'abc[a-h]def' case-insensitive=True: 8 branch(es): abc ade bca cad def | abc bcb bde cbd def | abc bcc ccd cde def | abc bcd cdd dde def | ...
+    parsed: Concat([Class({'A'..='A', 'a'..='a'}), Class({'B'..='B', 'b'..='b'}), Class({'C'..='C', 'c'..='c'}), Class({'A'..='H', 'a'..='h'}), Class({'D'..='D', 'd'..='d'}), Class({'E'..='E', 'e'..='e'}), Class(
+'abc[a-i]def' case-insensitive=True: 1 branch(es): abc def
+    parsed: Concat([Class({'A'..='A', 'a'..='a'}), Class({'B'..='B', 'b'..='b'}), Class({'C'..='C', 'c'..='c'}), Class({'A'..='I', 'a'..='i'}), Class({'D'..='D', 'd'..='d'}), Class({'E'..='E', 'e'..='e'}), Class(
+'needle(a00|a01|a02|a03... (64 arms)' case-insensitive=False: 64 branch(es): a00 dle ea0 edl eed lea nee | a01 dle ea0 edl eed lea nee | a02 dle ea0 edl eed lea nee | a03 dle ea0 edl eed lea nee | ...
+'needle(a00|a01|a02|a03... (65 arms)' case-insensitive=False: 1 branch(es): dle edl eed nee
+'[0-7][0-7][01]abcd' case-insensitive=False: 1 branch(es): abc bcd
+    parsed: Concat([Class({'0'..='7'}), Class({'0'..='7'}), Class({'0'..='1'}), Literal("abcd")])
+'min|max' case-insensitive=False: 2 branch(es): min | max
+    parsed: Alternation([Literal("min"), Literal("max")])
+'foobar|ab' case-insensitive=False: NONE
+    parsed: Alternation([Literal("foobar"), Literal("ab")])
+'ab\\rcd' case-insensitive=False: 1 branch(es): \ncd ab\n b\nc
+    parsed: Literal("ab\rcd")
+'abc()def' case-insensitive=False: 1 branch(es): abc bcd cde def
+    parsed: Concat([Literal("abc"), Capture(Capture { index: 1, name: None, sub: Empty }), Literal("def")])
+'\\b(?:lantern)\\b' case-insensitive=False: 1 branch(es): ant ern lan nte ter
+    parsed: Concat([Look(WordUnicode), Literal("lantern"), Look(WordUnicode)])
+'' case-insensitive=False: NONE
+    parsed: Empty
+
+== p06, tests/models/test_code_grams.py on dev at bd9bc4d1 as each landing leaves the code beneath it ==
+== landing 1
+.....F.....FFF.......................................................... [100%]
+=========================== short test summary info ============================
+FAILED tests/models/test_code_grams.py::TestTokenizer::test_folding_lowercases_the_stream
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_dotless_i_pattern_and_content_unify
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_dotted_capital_i_unifies_too
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_every_verifier_case_orbit_pair_folds_identically
+4 failed, 68 passed in 1.10s
+== landing 2
+.....F.....FFF............F........FF....FFFF..........F......F......... [100%]
+=========================== short test summary info ============================
+FAILED tests/models/test_code_grams.py::TestTokenizer::test_folding_lowercases_the_stream
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_dotless_i_pattern_and_content_unify
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_dotted_capital_i_unifies_too
+FAILED tests/models/test_code_grams.py::TestTurkicIFold::test_every_verifier_case_orbit_pair_folds_identically
+FAILED tests/models/test_code_grams.py::TestGroupSplicing::test_lone_surrogate_inside_a_group_is_opaque
+FAILED tests/models/test_code_grams.py::TestPlannerStructure::test_lookaround_content_is_never_required
+FAILED tests/models/test_code_grams.py::TestPlannerStructure::test_unparseable_and_empty_patterns_degrade_to_any
+FAILED tests/models/test_code_grams.py::TestPlannerASTArms::test_backreference_content_is_never_required
+FAILED tests/models/test_code_grams.py::TestPlannerASTArms::test_negative_lookaround_content_is_never_required
+FAILED tests/models/test_code_grams.py::TestPlannerASTArms::test_unknown_constructs_split_conservatively
+FAILED tests/models/test_code_grams.py::TestPlannerASTArms::test_lone_surrogate_literal_splits_the_run
+FAILED tests/models/test_code_grams.py::TestCharClassExpansion::test_unencodable_class_members_keep_the_break
+FAILED tests/models/test_code_grams.py::TestAlternationCrossProducts::test_width_cap_arm_boundary
+13 failed, 59 passed in 1.52s
+
+== p07, run on dev at bd9bc4d1, SQLite, Python 3.13.18 ==
+1. the flag a generation, computed in the statement
+   sqlite  : SELECT vfs_gram_epochs.epoch, CASE WHEN (vfs_gram_epochs.format_version = ? AND substr(vfs_gram_epochs.options_hash, ?, ?) = ?) THEN ? ELSE ? END AS anon_1 FROM vfs_gram_epochs WHERE vfs_gram_epochs.epoch = ? OR vfs_gram_epochs.base_epoch = ? AND vfs_gram_epochs.published_at IS NOT NULL ORDER BY vfs_gram_epochs.epoch
+   postgres: SELECT vfs_gram_epochs.epoch, CASE WHEN (vfs_gram_epochs.format_version = %(format_version_1)s AND substr(vfs_gram_epochs.options_hash, %(substr_1)s, %(substr_2)s) = %(substr_3)s) THEN %(param_1)s ELSE %(param_2)s END AS anon_1 FROM vfs_gram_epochs WHERE vfs_gram_epochs.epoch = %(epoch_1)s OR vfs_gram_epochs.base_epoch = %(base_epoch_1)s AND vfs_gram_epochs.published_at IS NOT NULL ORDER BY vfs_gram_epochs.epoch
+   live_set today: (1, 2)
+   rows under the running code's first half: [(1, 1), (2, 1)]
+   rows under another first half: [(1, 0), (2, 0)]
+   rows under another format version: [(1, 0), (2, 0)]
+2. a grep at rebuild:before-publish, the chunk generation bumped
+   pointer, whole fingerprint matches, grep rows, grep errors: [(1, False, 6, [])]
+3. the options hash, seconds a call
+   today, one digest: 2.06e-06
+   two halves, each string built in the call: 2.10e-06
+   length of the two halves: 64
+4. the verb and the bare binding
+   '(?-u:\\xff)abc': the verb refused (bad inline flags: cannot turn off flags 'a', 'u' and 'L' at ); the binding alone refused (error: pattern can match invalid UTF-8)
+   '(?i-u)k': the verb refused (bad inline flags: cannot turn off flags 'a', 'u' and 'L' at ); the binding alone admitted
+   '[^\\s\\S]x': the verb refused (pattern matches a line terminator); the binding alone refused (pattern matches a line terminator)
+   'abc\ud800def': the verb refused ('utf-8' codec can't encode character '\ud800' in position 3:); the binding alone refused ('utf-8' codec can't encode character '\ud800' in position 3:)
+   '\\<x': the verb admitted; the binding alone admitted
+   '\\b{start-half}x': the verb admitted; the binding alone admitted
+   'a\\rb': the verb admitted; the binding alone admitted
+5. lines the matcher finds, where the gram tests ask Python re
+   '(?i)iii' in 'zzııızz': 0
+   '(?i)ııı' in 'zzIIIzz': 0
+   'ııı' in 'zzııızz': 1
+   '(?i)İbc' in 'zzibczz': 0
+   '(?i)ibc' in 'zzİbczz': 0
+   'café' in 'café au lait': 0
+   'foo\\bbar' in 'foobar': 0
+
+== p08, the flag expression of p07 on Postgres 19.0 through asyncpg, three literal rows and no table ==
+server 19.0 ; rows: [(1, 1), (2, 0), (3, 0)]
