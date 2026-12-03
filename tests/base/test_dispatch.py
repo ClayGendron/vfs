@@ -2124,6 +2124,37 @@ async def test_a_trash_path_key_reaches_the_storage_as_it_was_named() -> None:
     assert len(child.calls) == 1
 
 
+async def test_a_trash_listing_handed_back_reaches_the_deleted_rows() -> None:
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await root.mkdir("/d")).success is True
+    for name in "abc":
+        assert (await root.write(path=f"/d/{name}.txt", content=f"deleted {name}")).success is True
+        assert (await root.delete(f"/d/{name}.txt")).success is True
+    assert (await root.write(path="/d/a.txt", content="live a")).success is True
+    listed = list((await root.ls("/.vfs/trash")).observations)
+    assert [str(row.path) for row in listed] == [f"/.vfs/trash/d/{name}.txt" for name in "abc"]
+
+    async def live_version() -> int | None:
+        return (await root.stat("/d/a.txt")).one().version
+
+    read = await root.read(observations=listed)
+    assert sorted(row.content or "" for row in read.observations) == [f"deleted {name}" for name in "abc"]
+    version = await live_version()
+    edited = await root.edit(observations=listed, old="deleted", new="changed")
+    deleted = await root.delete(observations=listed)
+    for refused in (edited, deleted):
+        assert [error.kind for error in refused.errors] == [ErrorKind.invalid]
+        assert refused.observations == []
+    assert await live_version() == version
+    blocked = await root.restore(observations=listed)
+    assert [error.kind for error in blocked.errors] == [ErrorKind.exists]
+    assert len((await root.ls("/.vfs/trash")).observations) == 3
+    assert (await root.move("/d/a.txt", "/d/aside.txt")).success is True
+    restored = await root.restore(observations=listed)
+    assert restored.success is True and len(restored.observations) == 3
+    assert (await root.read("/d/a.txt")).one().content == "deleted a"
+
+
 async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
     for mount in ("", "/m"):
         root = AsyncVirtualFileSystem(storage=InMemoryStorage())

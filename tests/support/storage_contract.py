@@ -1300,6 +1300,26 @@ class StorageContract:
         assert (await storage.restore(path=Path("/d/gone000.txt"))).success is True
         assert (await storage.read(path=Path("/d/gone000.txt"))).observations[0].content == "gone 0"
 
+    @needs("write", "delete", "move", "mkdir")
+    async def test_a_move_beside_another_directorys_deleted_rows_tears_no_set(
+        self, storage: ConformanceBackend
+    ) -> None:
+        # A deleted /d with its file, then a live /d with one live file and one deleted alone; the live /d moves.
+        assert (await storage.write(entries=[_file("/d/a", "a")], parents=True)).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        assert (await storage.write(entries=[_file("/d/b", "b"), _file("/d/c", "c")], parents=True)).success is True
+        assert (await storage.delete(path=Path("/d/c"))).success is True
+        assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))])).success is True
+        host = cast("Any", storage)._host
+        entry = host.tables.entry
+        async with host.session_factory() as session:
+            rows = (await session.execute(select(entry.c.entry_id, entry.c.path, entry.c.trash_root_id))).all()
+        by_id = {row.entry_id: row for row in rows}
+        members = [row for row in rows if row.trash_root_id is not None and row.trash_root_id != row.entry_id]
+        torn = [row.path for row in members if not row.path.startswith(by_id[row.trash_root_id].path + "/")]
+        assert (len([row for row in rows if row.path != "/"]), len(members), torn) == (5, 1, [])
+        assert sorted(row.path for row in rows if row.path != "/") == ["/d", "/d/a", "/d/c", "/e", "/e/b"]
+
     @needs("write", "delete", "ls")
     async def test_a_name_written_and_deleted_fifty_times_holds_fifty_deleted_rows(
         self, storage: ConformanceBackend
