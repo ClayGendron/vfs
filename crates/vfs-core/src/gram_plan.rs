@@ -21,8 +21,14 @@
 //! alternation the union of its arms, each bounded by `MAX_VARIANT_WIDTH`. Each
 //! run is newline-normalized as a body is, then cut into grams; a variant with
 //! no gram leaves the whole plan unconstrained.
+//!
+//! The walk's work is linear in the pattern's length. Every run but a variant's
+//! last is a link of one chain the walk shares among its variants, interned so
+//! that equal runs after equal links are one link; a step copies only the runs
+//! it touches, never a variant's whole past.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use regex_syntax::hir::{Class, Hir, HirKind, Literal};
 
@@ -38,126 +44,216 @@ pub const MAX_VARIANT_WIDTH: usize = 64;
 /// A class is enumerated only up to this many code points: the most that can fold to `MAX_CLASS_MEMBERS` keys.
 const MAX_CLASS_ENUMERATED: usize = MAX_CLASS_MEMBERS * GRAM_FOLD_LARGEST_ORBIT;
 
-/// One variant: runs of folded text. The first and last may join a neighbour; the others stand alone.
-type Fragment = Vec<Vec<u8>>;
+/// One variant: runs of folded text. Every run but `last` is in the chain from `closed`, newest
+/// first. The oldest run and `last` may join a neighbour; the others stand alone.
+struct Fragment {
+    closed: Option<usize>,
+    last: Vec<u8>,
+}
+
+/// One closed run and the link before it.
+struct Link {
+    before: Option<usize>,
+    run: Rc<[u8]>,
+}
 
 /// The plan for `hir`: `None` when a body need hold no gram, else the branches, each its packed
 /// grams in ascending order. No two branches are equal, and there are at most `MAX_VARIANT_WIDTH`.
 pub fn gram_plan(hir: &Hir) -> Option<Vec<Vec<u32>>> {
-    let mut branches: Vec<Vec<u32>> = Vec::new();
-    for fragment in node(hir) {
-        let mut grams = BTreeSet::new();
-        for run in &fragment {
-            for window in newline_normalized(run).windows(3) {
-                grams.insert(u32::from(window[0]) << 16 | u32::from(window[1]) << 8 | u32::from(window[2]));
-            }
-        }
-        if grams.is_empty() {
-            return None;
-        }
-        let branch: Vec<u32> = grams.into_iter().collect();
-        if !branches.contains(&branch) {
-            branches.push(branch);
-        }
-    }
-    Some(branches)
+    walked(hir).0
 }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// The variants of one node.
-fn node(hir: &Hir) -> Vec<Fragment> {
-    match hir.kind() {
-        HirKind::Empty | HirKind::Look(_) => vec![identity()],
-        HirKind::Literal(Literal(bytes)) => match std::str::from_utf8(bytes) {
-            Ok(text) => vec![vec![gram_fold(text.as_bytes())]],
-            Err(_) => vec![broken()],
-        },
-        HirKind::Class(Class::Unicode(class)) => {
-            let count: usize = class.ranges().iter().map(|r| r.end() as usize - r.start() as usize + 1).sum();
-            if count > MAX_CLASS_ENUMERATED {
-                return vec![broken()];
+/// The plan for `hir` and the walk's work: the run bytes it copied or hashed, plus one for each run it touched.
+fn walked(hir: &Hir) -> (Option<Vec<Vec<u32>>>, usize) {
+    let mut walk = Walk::default();
+    let fragments = walk.node(hir);
+    let mut branches: Vec<Vec<u32>> = Vec::new();
+    let mut seen: HashSet<Vec<u32>> = HashSet::new();
+    for fragment in &fragments {
+        let mut grams = BTreeSet::new();
+        for run in walk.chain(fragment.closed).map(|run| &run[..]).chain([&fragment.last[..]]) {
+            for window in newline_normalized(run).windows(3) {
+                grams.insert(u32::from(window[0]) << 16 | u32::from(window[1]) << 8 | u32::from(window[2]));
             }
-            members(class.ranges().iter().flat_map(|r| r.start()..=r.end()))
         }
-        HirKind::Class(Class::Bytes(class)) => {
-            if class.ranges().iter().any(|r| !r.end().is_ascii()) {
-                return vec![broken()];
+        if grams.is_empty() {
+            return (None, walk.work);
+        }
+        let branch: Vec<u32> = grams.into_iter().collect();
+        if seen.insert(branch.clone()) {
+            branches.push(branch);
+        }
+    }
+    (Some(branches), walk.work)
+}
+
+/// The closed runs of every variant, interned, and the work spent so far.
+#[derive(Default)]
+struct Walk {
+    links: Vec<Link>,
+    index: HashMap<(Option<usize>, Rc<[u8]>), usize>,
+    work: usize,
+}
+
+impl Walk {
+    /// The variants of one node.
+    fn node(&mut self, hir: &Hir) -> Vec<Fragment> {
+        match hir.kind() {
+            HirKind::Empty | HirKind::Look(_) => vec![open(Vec::new())],
+            HirKind::Literal(Literal(bytes)) => match std::str::from_utf8(bytes) {
+                Ok(text) => vec![open(gram_fold(text.as_bytes()))],
+                Err(_) => vec![self.broken()],
+            },
+            HirKind::Class(Class::Unicode(class)) => {
+                let count: usize = class.ranges().iter().map(|r| r.end() as usize - r.start() as usize + 1).sum();
+                if count > MAX_CLASS_ENUMERATED {
+                    return vec![self.broken()];
+                }
+                self.members(class.ranges().iter().flat_map(|r| r.start()..=r.end()))
             }
-            members(class.ranges().iter().flat_map(|r| (r.start()..=r.end()).map(char::from)))
-        }
-        HirKind::Repetition(repetition) => {
-            if repetition.min == 0 {
-                return vec![broken()];
+            HirKind::Class(Class::Bytes(class)) => {
+                if class.ranges().iter().any(|r| !r.end().is_ascii()) {
+                    return vec![self.broken()];
+                }
+                self.members(class.ranges().iter().flat_map(|r| (r.start()..=r.end()).map(char::from)))
             }
-            node(&repetition.sub).into_iter().map(standing_alone).collect()
+            HirKind::Repetition(repetition) => {
+                if repetition.min == 0 {
+                    return vec![self.broken()];
+                }
+                let fragments = self.node(&repetition.sub);
+                fragments.into_iter().map(|fragment| self.standing_alone(fragment)).collect()
+            }
+            HirKind::Capture(capture) => self.node(&capture.sub),
+            HirKind::Concat(parts) => {
+                let mut fragments = vec![open(Vec::new())];
+                for part in parts {
+                    let tails = self.node(part);
+                    fragments = self.cross(fragments, tails);
+                }
+                fragments
+            }
+            HirKind::Alternation(arms) => {
+                let mut union: Vec<Fragment> = Vec::new();
+                for arm in arms {
+                    union.extend(self.node(arm));
+                    if union.len() > MAX_VARIANT_WIDTH {
+                        return vec![self.broken()];
+                    }
+                }
+                union
+            }
         }
-        HirKind::Capture(capture) => node(&capture.sub),
-        HirKind::Concat(parts) => parts.iter().fold(vec![identity()], |fragments, part| cross(fragments, node(part))),
-        HirKind::Alternation(arms) => {
-            let mut union: Vec<Fragment> = Vec::new();
-            for arm in arms {
-                union.extend(node(arm));
-                if union.len() > MAX_VARIANT_WIDTH {
-                    return vec![broken()];
+    }
+
+    /// A class's variants: its members folded and deduplicated, one variant a key.
+    fn members(&mut self, chars: impl Iterator<Item = char>) -> Vec<Fragment> {
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for c in chars {
+            let mut buffer = [0; 4];
+            let key = gram_fold(c.encode_utf8(&mut buffer).as_bytes());
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() || keys.len() > MAX_CLASS_MEMBERS {
+            return vec![self.broken()];
+        }
+        keys.into_iter().map(open).collect()
+    }
+
+    /// Every variant joined to every node variant, deduplicated; a product past the ceiling breaks the node instead.
+    fn cross(&mut self, fragments: Vec<Fragment>, tails: Vec<Fragment>) -> Vec<Fragment> {
+        let tails = if fragments.len() * tails.len() > MAX_VARIANT_WIDTH { vec![self.broken()] } else { tails };
+        let tails: Vec<(Vec<Rc<[u8]>>, Vec<u8>)> = tails.into_iter().map(|tail| (self.runs(tail.closed), tail.last)).collect();
+        // The variants on the left are distinct, and one tail keeps them so: only a fork can repeat a variant.
+        let forks = tails.len() > 1;
+        let mut seen: HashSet<(Option<usize>, Vec<u8>)> = HashSet::new();
+        let mut out: Vec<Fragment> = Vec::new();
+        for Fragment { closed, mut last } in fragments {
+            for (at, (runs, tail_last)) in tails.iter().enumerate() {
+                let mut joined = if at + 1 < tails.len() { self.copied(&last) } else { std::mem::take(&mut last) };
+                let fragment = match runs.split_first() {
+                    None => {
+                        self.work += tail_last.len();
+                        joined.extend_from_slice(tail_last);
+                        Fragment { closed, last: joined }
+                    }
+                    Some((first, rest)) => {
+                        self.work += first.len();
+                        joined.extend_from_slice(first);
+                        let mut link = self.close(closed, Rc::from(joined));
+                        for run in rest {
+                            link = self.close(Some(link), Rc::clone(run));
+                        }
+                        Fragment { closed: Some(link), last: self.copied(tail_last) }
+                    }
+                };
+                if !forks || seen.insert((fragment.closed, self.copied(&fragment.last))) {
+                    out.push(fragment);
                 }
             }
-            union
         }
+        out
     }
-}
 
-/// A class's variants: its members folded and deduplicated, one variant a key.
-fn members(chars: impl Iterator<Item = char>) -> Vec<Fragment> {
-    let mut keys: Vec<Vec<u8>> = Vec::new();
-    for c in chars {
-        let mut buffer = [0; 4];
-        let key = gram_fold(c.encode_utf8(&mut buffer).as_bytes());
-        if !keys.contains(&key) {
-            keys.push(key);
+    /// The fragment with adjacency broken on both sides: its runs stand alone.
+    fn standing_alone(&mut self, fragment: Fragment) -> Fragment {
+        let runs = self.runs(fragment.closed);
+        let mut link = self.close(None, Rc::from(&[][..]));
+        for run in runs {
+            link = self.close(Some(link), run);
         }
+        link = self.close(Some(link), Rc::from(fragment.last));
+        Fragment { closed: Some(link), last: Vec::new() }
     }
-    if keys.is_empty() || keys.len() > MAX_CLASS_MEMBERS {
-        return vec![broken()];
+
+    /// Requires nothing and breaks adjacency on both sides.
+    fn broken(&mut self) -> Fragment {
+        Fragment { closed: Some(self.close(None, Rc::from(&[][..]))), last: Vec::new() }
     }
-    keys.into_iter().map(|key| vec![key]).collect()
-}
 
-/// Every variant joined to every node variant, deduplicated; a product past the ceiling breaks the node instead.
-fn cross(fragments: Vec<Fragment>, tails: Vec<Fragment>) -> Vec<Fragment> {
-    let tails = if fragments.len() * tails.len() > MAX_VARIANT_WIDTH { vec![broken()] } else { tails };
-    let mut out: Vec<Fragment> = Vec::new();
-    for fragment in &fragments {
-        for tail in &tails {
-            let mut joined = fragment.clone();
-            joined.last_mut().expect("a fragment holds a run").extend_from_slice(&tail[0]);
-            joined.extend(tail[1..].iter().cloned());
-            if !out.contains(&joined) {
-                out.push(joined);
-            }
-        }
+    /// The link for `run` closed after `before`, the same link wherever the same runs were closed.
+    fn close(&mut self, before: Option<usize>, run: Rc<[u8]>) -> usize {
+        self.work += run.len() + 1;
+        let Walk { links, index, .. } = self;
+        *index.entry((before, Rc::clone(&run))).or_insert_with(|| {
+            links.push(Link { before, run });
+            links.len() - 1
+        })
     }
-    out
+
+    /// The closed runs from `link`, oldest first.
+    fn runs(&mut self, link: Option<usize>) -> Vec<Rc<[u8]>> {
+        let mut runs: Vec<Rc<[u8]>> = self.chain(link).cloned().collect();
+        self.work += runs.len();
+        runs.reverse();
+        runs
+    }
+
+    /// The closed runs from `link`, newest first.
+    fn chain(&self, mut link: Option<usize>) -> impl Iterator<Item = &Rc<[u8]>> {
+        std::iter::from_fn(move || {
+            let at = &self.links[link?];
+            link = at.before;
+            Some(&at.run)
+        })
+    }
+
+    /// A counted copy of a run.
+    fn copied(&mut self, run: &[u8]) -> Vec<u8> {
+        self.work += run.len() + 1;
+        run.to_vec()
+    }
 }
 
-/// Requires nothing and keeps adjacency.
-fn identity() -> Fragment {
-    vec![Vec::new()]
-}
-
-/// Requires nothing and breaks adjacency on both sides.
-fn broken() -> Fragment {
-    vec![Vec::new(), Vec::new()]
-}
-
-/// The fragment with adjacency broken on both sides: its runs stand alone.
-fn standing_alone(fragment: Fragment) -> Fragment {
-    let mut out = vec![Vec::new()];
-    out.extend(fragment);
-    out.push(Vec::new());
-    out
+/// One run that may join a neighbour on either side.
+fn open(run: Vec<u8>) -> Fragment {
+    Fragment { closed: None, last: run }
 }
 
 /// A body's newline normalization: `\r\n` and a lone `\r` each become `\n`.
@@ -207,6 +303,17 @@ mod tests {
 
     fn each(texts: impl IntoIterator<Item = String>) -> Option<BTreeSet<Vec<u32>>> {
         Some(texts.into_iter().map(|text| branch(&[&text])).collect())
+    }
+
+    /// The walk's work on `shape` repeated `n` times.
+    fn work(shape: &str, n: usize) -> usize {
+        walked(&regex_syntax::parse(&shape.repeat(n)).expect("the pattern parses")).1
+    }
+
+    #[test]
+    fn the_walks_work_is_linear_in_the_patterns_length() {
+        let works = ["[ab]c", "(?:ab|cd)e", "[0-7][xy]q"].map(|shape| (shape, work(shape, 400), work(shape, 800)));
+        assert!(works.iter().all(|&(_, at_n, at_2n)| at_2n * 10 <= at_n * 22), "{works:?}");
     }
 
     #[test]
