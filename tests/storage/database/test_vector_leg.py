@@ -8,7 +8,8 @@ from dataclasses import replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import Column, Float, Integer, MetaData, Table, select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
 from tests.support.embedding_doubles import ScriptedProvider
@@ -21,6 +22,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import POSTGRESQL
+from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.ranking import RRF, Convex, Ranker
 
 if TYPE_CHECKING:
@@ -316,6 +318,31 @@ class TestTiers:
         assert wide._ann_indexed() is False  # over pgvector's index cap: the column, an exact scan
         await storage.close()
         await wide.close()
+
+
+class TestTheStatement:
+    """The vector statement's order and cut, compiled per engine; no server is needed to read them."""
+
+    @staticmethod
+    def _compiled(dialect_name: str, *, approximate: bool) -> tuple[str, dict[str, Any]]:
+        chunks = Table("vfs_chunks", MetaData(), Column("id", Integer), Column("embedding", Float))
+        distance = cosine_distance(dialect_name, chunks.c.embedding, [0.6, 0.8]).label("distance")
+        statement = select(chunks.c.id.label("chunk_id"), distance).where(chunks.c.embedding.isnot(None))
+        dialect = postgresql.asyncpg.dialect() if dialect_name == "postgresql" else sqlite.dialect()
+        compiled = nearest(statement, distance, chunks.c.id, 100, approximate=approximate).compile(dialect=dialect)
+        return " ".join(str(compiled).split()), compiled.params
+
+    def test_an_approximate_engine_reads_its_window_by_distance_with_ties(self) -> None:
+        sql, params = self._compiled("postgresql", approximate=True)
+        inner, outer = sql.split(") AS nearest ")
+        assert "ORDER BY distance FETCH FIRST" in inner and inner.endswith("ROWS WITH TIES")
+        assert outer.startswith("ORDER BY nearest.distance, nearest.chunk_id LIMIT")
+        assert sorted(value for value in params.values() if value == 100) == [100, 100]
+
+    def test_an_exact_engine_keeps_its_two_key_order(self) -> None:
+        sql, _ = self._compiled("sqlite", approximate=False)
+        assert "ORDER BY distance, vfs_chunks.id LIMIT" in sql
+        assert "FETCH" not in sql and "nearest" not in sql
 
 
 class TestReferee:

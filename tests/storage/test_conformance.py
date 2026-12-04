@@ -22,6 +22,7 @@ residue on an ephemeral-data stack, cleared by ``compose down``.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 from contextlib import asynccontextmanager
@@ -42,6 +43,7 @@ from tests.support.database_helpers import purge
 from tests.support.grants_contract import GrantsContract
 from tests.support.integrity_contract import IntegrityContract
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
+from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement
@@ -772,6 +774,8 @@ HNSW_RECALL_FLOOR: Final = 340
 
 HNSW_INDEX: Final = "ix_vfs_chunks_embedding"
 
+INDEX_SCANS_OFF: Final = ("SET LOCAL enable_indexscan = off",)
+
 
 async def _hnsw_recall(env_var: str) -> int:
     """How many of each golden query's exact ten nearest chunks the HNSW index returns, summed.
@@ -814,6 +818,175 @@ async def _hnsw_recall(env_var: str) -> int:
 class TestPostgresHnswRecall:
     async def test_the_index_returns_most_of_the_exact_nearest_chunks(self) -> None:
         assert await _hnsw_recall("VFS_TEST_POSTGRES_URL") >= HNSW_RECALL_FLOOR
+
+
+PLANNED_FILES: Final = 2_000
+"""One-chunk files enough that, once analyzed, every supported version prefers the index for a nearest read."""
+
+PLANNED_WINDOW: Final = 100
+"""The vector leg's window for ``limit=10``: the chunks each of its statements is asked for."""
+
+WIDER_THAN_THE_INDEX: Final = 2_048
+"""Embedding dimensions past pgvector's index cap, so the mount provisions no HNSW index."""
+
+NARROW_SCOPE: Final = tuple(f"/d{n:02d}/**" for n in range(10, 22))
+"""Twelve named directories of twenty files: an allow-list for the narrow rung, wider than twice the window."""
+
+DUPLICATES: Final = 300
+"""Files of one body, whose chunks share one distance to any query: a tie wider than the window."""
+
+DUPLICATED_BODY: Final = "w001 w002 w003 w004 w005"
+
+Captured = tuple[str, Any, tuple[str, ...]]
+"""A vector statement as the driver received it, its parameters, and the ``SET LOCAL`` settings run before it."""
+
+
+def _planned_entries() -> list[Entry]:
+    words = [f"w{n:03d}" for n in range(600)]
+    return [
+        Entry(path=Path(f"/d{n % 100:02d}/f{n}.txt"), content=" ".join(words[(n * k) % 600] for k in (1, 7, 13, 31)))
+        for n in range(PLANNED_FILES)
+    ]
+
+
+async def _load(storage: DatabaseStorage, entries: list[Entry], *, grants: bool = False) -> None:
+    """Write *entries*, optionally grant ``bob`` the even directories under posture ``none``, rebuild, analyze."""
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    if grants:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for n in range(0, 100, 2):
+            granted = await storage.grant(path=Path(f"/d{n:02d}"), principal="bob", level="read", authority=SYSTEM)
+            assert granted.success is True, granted.errors
+    assert (await storage.rebuild()).success is True
+    async with storage._host.engine.begin() as conn:
+        await conn.exec_driver_sql("ANALYZE")
+
+
+async def _vector_statements(storage: DatabaseStorage, searches: list[dict[str, Any]]) -> list[Captured]:
+    """Every vector statement the *searches* issue, with the settings each ran after."""
+    captured: list[Captured] = []
+    settings: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+        if "<=>" in statement:
+            captured.append((statement, parameters, tuple(settings)))
+        elif statement.startswith("SET LOCAL") and statement not in settings:
+            settings.append(statement)
+
+    engine = storage._host.engine
+    event.listen(engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        for options in searches:
+            settings.clear()
+            assert (await storage.search(query="w010 w070 w130", limit=10, **options)).success is True
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture)
+    return captured
+
+
+async def _explain(storage: DatabaseStorage, captured: Captured, *, extra: tuple[str, ...] = ()) -> dict[str, Any]:
+    """*captured* run under ``EXPLAIN (ANALYZE, FORMAT JSON)`` after its settings and *extra*: the plan's root."""
+    statement, parameters, settings = captured
+    async with storage._host.engine.begin() as conn:
+        for setting in (*settings, *extra):
+            await conn.exec_driver_sql(setting)
+        raw = (await conn.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)).scalar_one()
+    return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+
+
+def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [node, *(found for child in node.get("Plans", ()) for found in _nodes(child))]
+
+
+def _unbounded_sorts(plan: dict[str, Any]) -> list[str]:
+    """Each sort that ordered more than twice the window in full, or spilled to disk: a sort no bound kept small."""
+    faults = []
+    for node in _nodes(plan):
+        if node["Node Type"] != "Sort":
+            continue
+        child = node["Plans"][0]
+        rows = child["Actual Rows"] * child["Actual Loops"]
+        method = node.get("Sort Method", "")
+        if method == "external merge" or (method != "top-N heapsort" and rows > 2 * PLANNED_WINDOW):
+            faults.append(f"{method} over {rows:.0f} rows")
+    return faults
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+class TestPostgresVectorPlan:
+    async def test_the_vector_statement_reads_the_hnsw_index(self) -> None:
+        """Guards: a second sort key on the leg's own statement, which keeps it off the index before Postgres 17."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            await _load(storage, _planned_entries())
+            captured = await _vector_statements(storage, [{}, {"ext": ("txt",)}])
+            assert len(captured) == 2
+            for found in captured:
+                plan = json.dumps(await _explain(storage, found))
+                assert HNSW_INDEX in plan, plan
+
+    async def test_a_statement_off_the_index_keeps_a_bounded_sort(self) -> None:
+        """Guards: a cut with ties above a sort the index does not serve, which sorts every candidate in full.
+
+        Off the index are a partial caller's statements, the narrow rung's, and
+        every statement on a mount whose embeddings are too wide for the index.
+        """
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            await _load(storage, _planned_entries(), grants=True)
+            searches = [{"globs": NARROW_SCOPE}, {"authority": BOB}, {"authority": BOB, "ext": ("txt",)}]
+            found = await _vector_statements(storage, searches)
+            assert "vfs_entries.id IN" in found[0][0]
+            faults = [_unbounded_sorts(await _explain(storage, one, extra=INDEX_SCANS_OFF)) for one in found]
+        async with server_storage(
+            "VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(WIDER_THAN_THE_INDEX)
+        ) as wide:
+            await _load(wide, _planned_entries())
+            found = await _vector_statements(wide, [{}, {"ext": ("txt",)}])
+            faults += [_unbounded_sorts(await _explain(wide, one, extra=INDEX_SCANS_OFF)) for one in found]
+        assert len(faults) == 5
+        assert faults == [[]] * 5, faults
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+class TestPostgresVectorTies:
+    async def test_a_tie_at_the_window_edge_is_broken_by_chunk_id(self) -> None:
+        """Guards: the index's order, not the chunk id, choosing which of a tie wider than the window answer."""
+        duplicates = [Entry(path=Path(f"/dup/c{n}.txt"), content=DUPLICATED_BODY) for n in range(DUPLICATES)]
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            await _load(storage, [*_planned_entries(), *duplicates])
+            tables = storage._host.tables
+            joined = tables.chunks.join(tables.entry, tables.entry.c.entry_id == tables.chunks.c.entry_id)
+            async with storage._host.engine.connect() as conn:
+                tied = sorted(
+                    (
+                        await conn.execute(
+                            select(tables.chunks.c.id).select_from(joined).where(tables.entry.c.path.like("/dup/%"))
+                        )
+                    ).scalars()
+                )
+            captured: list[Captured] = []
+            settings: list[str] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+                if "<=>" in statement:
+                    captured.append((statement, parameters, tuple(settings)))
+                elif statement.startswith("SET LOCAL"):
+                    settings.append(statement)
+
+            engine = storage._host.engine
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                assert (await storage.search(query=DUPLICATED_BODY, limit=10)).success is True
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            statement, parameters, ran_after = captured[0]
+            async with engine.begin() as conn:
+                for setting in ran_after:
+                    await conn.exec_driver_sql(setting)
+                rows = (await conn.exec_driver_sql(statement, parameters)).mappings().all()
+        assert len(tied) == DUPLICATES and len(rows) == PLANNED_WINDOW
+        assert [row["chunk_id"] for row in rows] == tied[:PLANNED_WINDOW]
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:
