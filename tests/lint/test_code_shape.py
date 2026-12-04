@@ -58,7 +58,9 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.authority", "vfs.paths", "vfs.vid"),
+    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid"),
+    ("vfs.result_errors",),
+    ("vfs.authority",),
     ("vfs.models",),
     ("vfs.results",),
     ("vfs.pattern_matching",),
@@ -80,6 +82,7 @@ LAYERS: Ladder = (
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
     ("vfs.sync",),
+    ("vfs.mcp",),
     ("vfs",),
 )
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.

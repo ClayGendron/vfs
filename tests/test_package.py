@@ -65,3 +65,33 @@ def test_the_docs_import_the_etl_names_from_the_package() -> None:
     assert offending == []
     how_to = (ROOT / "docs/how-to/bulk-load-as-the-system-actor.md").read_text()
     assert "await etl.write((Entry(" in how_to and "for i in range(3)), parents=True)" in how_to
+
+
+def test_core_identity_imports_without_the_serving_extra() -> None:
+    """The core install turns verified claims into an authority with no JWT library and no ``vfs.mcp`` present."""
+    probe = (
+        "import sys\n"
+        "for name in ('jwt', 'mcp', 'joserfc', 'vfs.mcp', 'cryptography'):\n"
+        "    sys.modules[name] = None\n"
+        "import vfs\n"
+        "good = vfs.authority_from_token({'sub': 'member-7'})\n"
+        "bad = vfs.authority_from_token({'sub': 'system'})\n"
+        "print(good.provenance, good.source_identity, bad.kind)\n"
+        "print(sorted(n for n in ('jwt', 'mcp', 'joserfc', 'vfs.mcp') if sys.modules.get(n) is not None))\n"
+    )
+    assert _fresh_interpreter_prints(probe) == "edge member-7 vfs.invalid\n[]"
+
+
+def test_the_serving_package_names_its_extra_when_the_library_is_missing() -> None:
+    """Without the token library, importing ``vfs.mcp`` says which extra to install."""
+    probe = (
+        "import sys\n"
+        "sys.modules['jwt'] = None\n"
+        "try:\n"
+        "    import vfs.mcp\n"
+        "except ImportError as exc:\n"
+        "    print(type(exc).__name__, exc, '|', type(exc.__cause__).__name__)\n"
+    )
+    printed = _fresh_interpreter_prints(probe)
+    assert printed.startswith("ImportError ") and "install vfs-py[mcp]" in printed
+    assert printed.endswith("| ModuleNotFoundError")

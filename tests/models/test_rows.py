@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
 from ulid import ULID
 
+import vfs.authority
 from vfs.models import Chunk, Edge, Entry, Version
 from vfs.models.lexical import MAX_TERM_BYTES
 from vfs.models.links import MAX_LINK_CONTEXT_LENGTH
@@ -712,3 +713,19 @@ class TestFamilySharing:
         # A host placing thousands of tenants in their own schemas must not
         # hold every family forever; cold shapes rebuild.
         assert build_vfs_tables.cache_info().maxsize == TABLE_FAMILY_CACHE
+
+
+def test_every_identity_column_takes_the_one_principal_id_length(tables: VFSTables) -> None:
+    """A column that spells its own width, or a second declaration of the length, fails here."""
+    assert MAX_PRINCIPAL_ID_LENGTH is vfs.authority.MAX_PRINCIPAL_ID_LENGTH
+    columns = (
+        tables.entry.c.owner_id,
+        tables.versions.c.actor,
+        tables.versions.c.source_identity,
+        tables.version_subjects.c.principal_id,
+        tables.grants.c.principal_id,
+        tables.memberships.c.principal_id,
+        tables.memberships.c.group_id,
+    )
+    widths = [getattr(column.type, "length", None) for column in columns]
+    assert widths == [vfs.authority.MAX_PRINCIPAL_ID_LENGTH] * len(columns)
