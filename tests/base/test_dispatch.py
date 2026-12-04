@@ -32,7 +32,7 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
 from vfs.models import MEASURE_OFFLOAD_BYTES, Edge, Entry, Observation
-from vfs.ops import ALL_OPS, Op, TwoPathOperation
+from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
@@ -41,6 +41,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
+from vfs.sync import VirtualFileSystem
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -2228,3 +2229,26 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         listed = (await root.stat(trash)).one()
         assert (await root.restore(observations=[listed], if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+def _served(result: Result) -> list[tuple[str | None, int | None, int | None]]:
+    return [(row.content, row.range_start, row.range_length) for row in result.observations]
+
+
+def test_all_read_faces_serve_the_same_range() -> None:
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        assert fs.write(path="/a.txt", content="a😀z").success
+        assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+        with fs.open_session(Authority.system()) as session:
+            assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+
+
+async def test_both_async_read_faces_serve_the_same_range() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.write(path="/a.txt", content="a😀z")).success
+        assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
+        async with fs.open_session(Authority.system()) as session:
+            assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
+    finally:
+        await fs.close()

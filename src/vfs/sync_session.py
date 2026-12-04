@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
-    from vfs.ops import CaseMode, GrepOutputMode, Op, TwoPathOperation
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import Result
     from vfs.shell import LineResult
@@ -83,8 +83,9 @@ class Session:
         observations: list[Observation] | None = None,
         *,
         columns: frozenset[str] | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
-        return self._result("read", self._session.read, path, observations, columns=columns)
+        return self._result("read", self._session.read, path, observations, columns=columns, range=range)
 
     def stat(
         self,

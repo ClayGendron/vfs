@@ -326,3 +326,26 @@ async def test_run_arguments_dict_passes_through() -> None:
     op, kwargs = fs.calls[0]
     assert op == "run"
     assert kwargs["arguments"] == {"a": 1}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"path": "/a", "range": (1,)},
+        {"path": "/a", "range": (True, 1)},
+        {"path": "/a", "range": (1, 2.0)},
+        {"path": "/a", "range": (-1, 2)},
+        {"path": "/a", "range": (0, INT_CEILING + 1)},
+        {"path": "/a", "range": "0,4"},
+        {"path": "/a", "range": (0, 4), "columns": frozenset({"content", "data"})},
+        {"path": "/a", "range": (0, 4), "columns": frozenset({"size_bytes"})},
+    ],
+)
+def test_bad_read_ranges_refuse_before_dispatch(params: dict[str, object]) -> None:
+    problem = param_violation("read", params)
+    assert problem is not None and "read range" in problem
+
+
+@pytest.mark.parametrize("value", [(0, 0), [INT_CEILING, INT_CEILING], (3, 4)])
+def test_good_read_ranges_pass(value: object) -> None:
+    assert param_violation("read", {"path": "/a", "range": value, "columns": frozenset({"data", "size_bytes"})}) is None

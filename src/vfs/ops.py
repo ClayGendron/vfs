@@ -81,6 +81,17 @@ class TwoPathOperation(NamedTuple):
     dest: str
 
 
+class ByteRange(NamedTuple):
+    """The bytes ``[offset, offset + length)`` of a body that a ranged read asks for, counted from zero.
+
+    ``read(path, range=ByteRange(0, 4096))`` asks for the first 4,096 bytes; a
+    plain pair ``(0, 4096)`` reads the same.
+    """
+
+    offset: int
+    length: int
+
+
 READ_OPS: Final[frozenset[Op]] = frozenset(
     {"read", "stat", "ls", "tree", "glob", "grep", "search", "traverse"},
 )

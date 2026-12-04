@@ -45,6 +45,7 @@ from vfs.storage.backends.database.dialects import GENERIC, SQLITE, StaleSnapsho
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.likes import folded_like, glob_like
 from vfs.storage.backends.database.pathterms import compile_channel
+from vfs.storage.backends.database.point_reads import render_notes
 from vfs.storage.backends.database.reads import (
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
@@ -54,7 +55,6 @@ from vfs.storage.backends.database.reads import (
     channel_facts,
     effective_columns,
     ext_membership,
-    render_notes,
     scope_facts,
     side_scope,
 )
