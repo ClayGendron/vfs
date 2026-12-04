@@ -59,9 +59,9 @@ search indexes no longer cover a row. The indexes catch up later, in
 the transactions of ``rebuild`` and ``refresh``, and until then the
 search verbs scan the dirty rows. The log and lock footprint of a
 whole-batch call grows with its bytes, and vfs declares no batch cap.
-A resumable call commits in more than one transaction, each phase
-whole, behind a durable mark, and the next call finishes what one left.
-:data:`METHOD_ATOMICITY` names the model of each mutating method. The ``atomic_unit`` trait
+A resumable call commits in more than one transaction behind a durable
+mark, and the next call finishes what one left. :data:`METHOD_ATOMICITY`
+names the model of each mutating method. The ``atomic_unit`` trait
 lets a storage that cannot keep the promise say so. A batch that spans
 two :term:`mounts <mount>` is atomic per mount only, because the
 :term:`kernel` sends the rows of each mount as that mount's own call.
@@ -122,7 +122,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
 Atomicity = Literal["whole_batch", "resumable"]
-"""How one call of a mutating seam method commits: one transaction, or several, each phase whole, behind a mark."""
+"""How one call of a mutating seam method commits: one transaction, or several behind a mark."""
 
 METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "write": "whole_batch",
@@ -146,15 +146,15 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
 """Each mutating seam method's model, keyed by its name.
 
 ``whole_batch`` commits the call as one transaction, or nothing.
-``resumable`` commits in more than one transaction, each phase whole,
-behind a durable mark, so a call that fails part way leaves what it
-committed, and the next call finishes the rest. A phase is not bounded
-by itself: ``rebuild`` builds and publishes an epoch over the whole
-corpus in one transaction each, and ``refresh`` builds its delta in one. ``set_posture`` commits its posture row, then
-relabels one chunk a transaction behind its relabel mark. ``rebuild``
-and ``refresh`` take the index lease, then run each phase in its own
-transactions. A method with more than one arm carries the model of
-its weakest arm.
+``resumable`` commits in more than one transaction behind a durable
+mark, so a call that fails part way leaves what it committed, and the
+next call finishes the rest. A phase is not bounded by itself:
+``rebuild`` builds and publishes an epoch over the whole corpus in one
+transaction each, and ``refresh`` builds its delta in one.
+``set_posture`` commits its posture row, then relabels one chunk a
+transaction behind its relabel mark. ``rebuild`` and ``refresh`` take
+the index lease, then run each phase in its own transactions. A method
+with more than one arm carries the model of its weakest arm.
 """
 
 
