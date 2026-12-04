@@ -69,6 +69,7 @@ from vfs.models import (
 )
 from vfs.mounts import (
     EdgeLocation,
+    Kernel,
     Location,
     Mount,
     MountJudgement,
@@ -245,7 +246,7 @@ def _rebase_grant_rows(result: Result, mount: Path) -> Result:
     return result.model_copy(update={"grants": rebased})
 
 
-class AsyncVirtualFileSystem:
+class AsyncVirtualFileSystem(Kernel):
     """The :term:`kernel` of VFS, with calls you ``await``.
 
     ``VirtualFileSystem`` is the same kernel with plain calls.
@@ -260,7 +261,7 @@ class AsyncVirtualFileSystem:
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check, so the kernel logs one warning on ``vfs.authority``.
 
-    A ``storage`` that cannot be read, or a reranker with no ``rerank`` method, raises ``TypeError``. A
+    A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
     ``deny_ops`` that masks a read operation raises ``ValueError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
@@ -392,7 +393,7 @@ class AsyncVirtualFileSystem:
         somewhere else, and when another call is mounting the same storage object. One storage object has
         one path. It also raises ``ValueError`` when a mount above was added or removed while rights were checked,
         because they were judged for a place that has changed. Retry in that case. It raises
-        ``TypeError`` when ``storage`` cannot be read, before anything is made. If the call fails after
+        ``TypeError`` when ``storage`` cannot be read or is a kernel, before anything is made. If the call fails after
         the directory was made, the directory stays. A plain empty directory is a valid mount point for
         later. If the call fails after the posture was set, the posture stays.
         """

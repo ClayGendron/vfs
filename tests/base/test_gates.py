@@ -241,6 +241,154 @@ async def test_writable_mount_dispatches_every_mutation_once(op: str) -> None:
     assert child.calls[0][0] == op
 
 
+# ----------------------------------------------------------------------
+# a path through `..` meets the gate of the mount it lies in
+# ----------------------------------------------------------------------
+
+
+async def _mine_and_read_only_course() -> tuple[AsyncVirtualFileSystem, RecorderStorage, RecorderStorage]:
+    fs = AsyncVirtualFileSystem()
+    mine, course = RecorderStorage(name="mine"), RecorderStorage(name="course")
+    await fs.add_mount(mine, "/mine")
+    await fs.add_mount(course, "/course", permissions="read")
+    return fs, mine, course
+
+
+@pytest.mark.parametrize("op", sorted(MUTATING_OPS))
+async def test_a_dot_dot_mutation_into_a_read_only_sibling_is_refused_at_the_siblings_path(op: str) -> None:
+    """Kills: ``resolved.pop()`` deleted from normalize_path, which routes the path to the writable mount."""
+    fs, mine, course = await _mine_and_read_only_course()
+    result = await _mutate(fs, op, "/mine/../course")
+    assert result.success is False
+    assert [(e.kind, e.path.startswith("/course/")) for e in result.errors] == [(ErrorKind.read_only, True)]
+    assert (mine.calls, course.calls) == ([], [])
+
+
+async def test_a_dot_dot_batch_write_into_a_read_only_sibling_is_refused_at_the_siblings_path() -> None:
+    fs, mine, course = await _mine_and_read_only_course()
+    result = await fs.write(entries=[Entry(path="/mine/../course/y.md", content="y")])
+    assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.read_only, "/course/y.md")]
+    assert (mine.calls, course.calls) == ([], [])
+
+
+@pytest.mark.parametrize("op", sorted(MUTATING_OPS))
+async def test_a_dot_dot_mutation_out_of_a_read_only_mount_lands_in_the_writable_sibling(op: str) -> None:
+    """Kills: a gate that judges the path as typed, which refuses what the canonical path allows."""
+    fs, mine, course = await _mine_and_read_only_course()
+    result = await _mutate(fs, op, "/course/../mine")
+    assert result.success is True
+    assert [call[0] for call in mine.calls] == [op]
+    assert course.calls == []
+
+
+async def test_a_dot_dot_write_lands_at_the_writable_siblings_local_path() -> None:
+    fs, mine, _ = await _mine_and_read_only_course()
+    assert (await fs.write(path="/course/../mine/x.md", content="x")).success is True
+    [(op, kwargs)] = mine.calls
+    assert (op, [entry.path for entry in kwargs["entries"]]) == ("write", ["/x.md"])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fs: fs.grant("/mine/../course/x", "ada", "read", authority=Authority.system()),
+        lambda fs: fs.revoke("/mine/../course/x", "ada", authority=Authority.system()),
+        lambda fs: fs.set_posture("/mine/../course/x", "none", authority=Authority.system()),
+        lambda fs: fs.add_member("group:g", "ada", path="/mine/../course/x", authority=Authority.system()),
+        lambda fs: fs.remove_member("group:g", "ada", path="/mine/../course/x", authority=Authority.system()),
+    ],
+    ids=["grant", "revoke", "set_posture", "add_member", "remove_member"],
+)
+async def test_a_dot_dot_grant_write_into_a_read_only_sibling_is_refused(call: Any) -> None:
+    fs, mine, course = await _mine_and_read_only_course()
+    result = await call(fs)
+    assert [(e.kind, e.path.startswith("/course")) for e in result.errors] == [(ErrorKind.read_only, True)]
+    assert (mine.calls, course.calls) == ([], [])
+
+
+async def _ada_holds_mine_and_nothing_of_course() -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem()
+    system = Authority.system()
+    await fs.add_mount(InMemoryStorage(name="mine"), "/mine", posture="none", authority=system)
+    await fs.add_mount(InMemoryStorage(name="course"), "/course", posture="none", authority=system)
+    assert (await fs.write(path="/course/secret.md", content="secret", authority=system)).success is True
+    assert (await fs.write(path="/mine/note.md", content="note", authority=system)).success is True
+    assert (await fs.grant("/mine", "ada", "read_write", authority=system)).success is True
+    return fs
+
+
+ADA = Authority.of(Principal("ada"))
+
+
+async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
+    async with fs.open_session(ADA) as session:
+        return await session.write(path="/mine/../course/x.md", content="x")
+
+
+@pytest.mark.parametrize(
+    ("call", "kind", "path"),
+    [
+        (lambda fs: fs.read("/mine/../course/secret.md", authority=ADA), ErrorKind.not_found, "/course/secret.md"),
+        (lambda fs: fs.stat("/mine/../course/secret.md", authority=ADA), ErrorKind.not_found, "/course/secret.md"),
+        (
+            lambda fs: fs.write(path="/mine/../course/x.md", content="x", authority=ADA),
+            ErrorKind.permission_denied,
+            "/course/x.md",
+        ),
+        (lambda fs: fs.mkdir("/mine/../course/d", authority=ADA), ErrorKind.permission_denied, "/course/d"),
+        (
+            lambda fs: fs.edit(path="/mine/../course/secret.md", old="secret", new="leak", authority=ADA),
+            ErrorKind.not_found,
+            "/course/secret.md",
+        ),
+        (
+            lambda fs: fs.delete(path="/mine/../course/secret.md", authority=ADA),
+            ErrorKind.not_found,
+            "/course/secret.md",
+        ),
+        (lambda fs: fs.grant("/mine/../course", "ada", "read_write", authority=ADA), ErrorKind.not_found, "/course"),
+        (lambda fs: _session_write(fs), ErrorKind.permission_denied, "/course/x.md"),
+    ],
+    ids=["read", "stat", "write", "mkdir", "edit", "delete", "grant", "session-write"],
+)
+async def test_a_dot_dot_point_call_into_a_sibling_without_a_grant_is_refused(
+    call: Any, kind: ErrorKind, path: str
+) -> None:
+    """Kills: ``resolved.pop()`` deleted, which judges the call against the caller's grant on /mine."""
+    fs = await _ada_holds_mine_and_nothing_of_course()
+    result = await call(fs)
+    assert [(e.kind, e.path) for e in result.errors] == [(kind, path)]
+    system = Authority.system()
+    assert (await fs.read("/course/secret.md", authority=system)).observations[0].content == "secret"
+    assert (await fs.stat("/course/x.md", authority=system)).success is False
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fs, who: fs.ls("/mine/../course", authority=who),
+        lambda fs, who: fs.tree("/mine/../course", authority=who),
+        lambda fs, who: fs.glob("*.md", paths=("/mine/../course",), authority=who),
+        lambda fs, who: fs.grep("secret", paths=("/mine/../course",), authority=who),
+    ],
+    ids=["ls", "tree", "glob", "grep"],
+)
+async def test_a_dot_dot_listing_of_a_sibling_without_a_grant_shows_nothing(call: Any) -> None:
+    """Kills: ``resolved.pop()`` deleted; the system caller's answer shows the path reaches the sibling."""
+    fs = await _ada_holds_mine_and_nothing_of_course()
+    assert (await call(fs, Authority.system())).paths == ("/course/secret.md",)
+    assert (await call(fs, ADA)).paths == ()
+
+
+async def test_a_dot_dot_shell_line_into_a_sibling_without_a_grant_is_refused() -> None:
+    fs = await _ada_holds_mine_and_nothing_of_course()
+    result = await fs.cli(
+        "cd /mine; cat ../course/secret.md; echo r=$?; echo x > ../course/x.md; echo w=$?", authority=ADA
+    )
+    assert (result.stdout, "secret" in result.stdout) == ("r=1\nw=1\n", False)
+    assert (await fs.stat("/course/x.md", authority=Authority.system())).success is False
+
+
 @pytest.mark.parametrize("op", sorted(MUTATING_OPS))
 @pytest.mark.parametrize("target", ["/", "/.vfs"])
 async def test_root_and_reserved_targets_rejected(op: str, target: str) -> None:
