@@ -43,7 +43,7 @@ Autonomous mode is the agent working alone, before or after a guided session. Be
 - Code, security and structural reviews of the code and of the feature. It may question whether the feature is the right thing to build.
 - End-to-end tests and deeper spikes.
 - A check of the documentation: whether the change needs a docstring, a page for users, a Maintainers page or a glossary term. The answer and its reason go in the review record and in the pull request, also when the answer is no.
-- The full gate: `scripts/ci.sh`, `scripts/docs.sh check` and the database engine legs.
+- The full gate: `scripts/ci.sh`, `scripts/docs.sh check` and the database engine legs. On a machine where that takes more than a few minutes, the pull request's CI is the gate: the pull request opens as a draft and is marked ready when CI is green and the review says "Lands".
 
 What it may do alone: fix anything that keeps the behaviour of the feature and the project. What it reports instead of doing: a big finding, and any fix that would change behaviour significantly.
 
