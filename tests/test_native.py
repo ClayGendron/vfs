@@ -37,7 +37,7 @@ from tests.support.oracles.lexical import (
     select_blocks as oracle_select_blocks,
 )
 from tests.support.oracles.postings import PurePostingsBuilder, decode_postings
-from vfs import _native
+from vfs import _native, native
 from vfs.models.code_grams import (
     distinct_gram_count,
     folded_bytes,
@@ -56,7 +56,6 @@ from vfs.models.lexical import (
     tokenize,
 )
 from vfs.models.postings import MAX_DOC_ID, encode_postings, postings_builder
-from vfs import native
 from vfs.native import EXPECTED_PROTOCOL, chunk_spans, python_imports, structure_grammars
 
 # The oracle tokenizer follows the interpreter's Unicode tables; the engine's
@@ -385,7 +384,10 @@ _PYTHON_DEEP_BODIES: dict[str, tuple[str, list[str]]] = {
         "'import first\\n' + ''.join(' ' * i + 'if x:\\n' for i in range(2000)) + ' ' * 2000 + 'import deep\\n'",
         ["first", "deep"],
     ),
-    "parens-10000": ("'import first\\nx = ' + '(' * 10000 + '1' + ')' * 10000 + '\\nimport last\\n'", ["first", "last"]),
+    "parens-10000": (
+        "'import first\\nx = ' + '(' * 10000 + '1' + ')' * 10000 + '\\nimport last\\n'",
+        ["first", "last"],
+    ),
 }
 
 
@@ -421,12 +423,12 @@ class TestPythonImports:
     def test_the_kernel_matches_the_oracle_on_this_repository(self) -> None:
         package = Path(native.__file__).parent
         tests = Path(__file__).parent
-        paths = sorted(
-            path for root in (package, tests) for path in root.rglob("*.py") if "fixtures" not in path.parts
-        )
+        paths = sorted(path for root in (package, tests) for path in root.rglob("*.py") if "fixtures" not in path.parts)
         texts = [path.read_text(encoding="utf-8") for path in paths]
         engine = python_imports([text.encode() for text in texts])
-        differences = [str(path) for path, text, rows in zip(paths, texts, engine, strict=True) if rows != _as_rows(text)]
+        differences = [
+            str(path) for path, text, rows in zip(paths, texts, engine, strict=True) if rows != _as_rows(text)
+        ]
         assert differences == []
         assert len(paths) >= 100
         assert sum(map(len, engine)) >= 1
