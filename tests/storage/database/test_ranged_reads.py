@@ -353,16 +353,24 @@ async def test_a_range_exposes_only_what_a_whole_read_exposes(env_var: str | Non
             assert (await root.write(path=path, content="secret")).success
         assert (await root.grant("/m/shown.txt", "bob", "read")).success
         assert (await root.grant("/m/listed.txt", "bob", "list")).success
+        # Everyone holds nothing, so only a grant lets a caller in.
+        assert (await root.set_posture("/m", "none")).success
         bob, eve = Authority.of(Principal("bob")), Authority.of(Principal("eve"))
-        callers = [Authority.system(), bob, eve, Authority.anonymous()]
-        for caller in callers:
+        callers = {"system": Authority.system(), "bob": bob, "eve": eve, "anonymous": Authority.anonymous()}
+        served: dict[tuple[str, str], int] = {}
+        for who, caller in callers.items():
             for path in ("/m/shown.txt", "/m/listed.txt", "/m/hidden.txt", "/m/absent.txt"):
                 whole = await root.read(path, authority=caller)
                 ranged = await root.read(path, authority=caller, range=(0, 0))
                 assert [(e.kind, e.path) for e in ranged.errors] == [(e.kind, e.path) for e in whole.errors]
-                assert len(ranged.observations) == len(whole.observations), (caller, path)
+                assert len(ranged.observations) == len(whole.observations), (who, path)
                 for row in ranged.observations:
                     assert (row.content, row.range_start, row.range_length) == ("", 0, 0)
+                served[who, path] = len(ranged.observations)
+        # The matrix denies: a list grant, no grant and no identity each serve no slice.
+        assert [served["bob", path] for path in ("/m/shown.txt", "/m/listed.txt", "/m/hidden.txt")] == [1, 0, 0]
+        assert sum(count for (who, _), count in served.items() if who in {"eve", "anonymous"}) == 0
+        assert sum(count for (who, _), count in served.items() if who == "system") == 3
 
 
 def _status(storage: DatabaseStorage, status: str) -> Any:
