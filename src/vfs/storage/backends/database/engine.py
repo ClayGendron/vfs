@@ -533,7 +533,7 @@ class EngineHost(EngineCore):
         outcome = await self._provisioning_pass(schema_step_ran=False)
         if outcome is not SchemaStep.DUE:
             return outcome
-        refusal = await ensure_schema(self.session_factory, self.profile, self.tables.entry.schema)
+        refusal = await ensure_schema(self.session_factory, self.profile, self._dialect, self.tables.entry.schema)
         if refusal is not None:
             return refusal
         outcome = await self._provisioning_pass(schema_step_ran=True)
@@ -553,7 +553,7 @@ class EngineHost(EngineCore):
             # An existing mount is verified, never repaired: its meta row is
             # the contract. A fresh one's tables join the serialized transaction.
             if not await conn.run_sync(self._has_meta_table):
-                if not schema_step_ran and schema_step_due(self.profile, self.tables.entry.schema):
+                if not schema_step_ran and schema_step_due(self.profile, conn.dialect, self.tables.entry.schema):
                     # Leaving rolls the pass back: the schema commits on its own before the tables.
                     return SchemaStep.DUE
                 try:

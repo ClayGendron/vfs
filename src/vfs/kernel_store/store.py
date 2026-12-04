@@ -763,7 +763,9 @@ class KernelStore:
         await core.apply_file_settings()
         found = await self._making_pass(at_close, schema_step_ran=False)
         if found is SchemaStep.DUE:
-            refusal = await ensure_schema(core.session_factory, core.profile, self.tables.meta.schema)
+            refusal = await ensure_schema(
+                core.session_factory, core.profile, core.engine.dialect, self.tables.meta.schema
+            )
             if refusal is not None:
                 raise KernelStoreUnavailable(refusal)
             found = await self._making_pass(at_close, schema_step_ran=True)
@@ -778,7 +780,7 @@ class KernelStore:
             connection = await transaction.connection(execution_options=options)
             await self._serialization_point(connection)
             if not await connection.run_sync(self._has_meta_table):
-                if not schema_step_ran and schema_step_due(core.profile, meta.schema):
+                if not schema_step_ran and schema_step_due(core.profile, connection.dialect, meta.schema):
                     # Leaving rolls the pass back: the schema commits on its own before the tables.
                     return SchemaStep.DUE
                 await connection.run_sync(self.tables.metadata.create_all, checkfirst=True)

@@ -35,6 +35,10 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
+# Postgres as SQLAlchemy models it before a connection, its identifier limit 63 bytes.
+_POSTGRES = postgresql.dialect()
+
+
 class _Connection:
     """A connection that records the step's statements and runs its existence test on SQLite."""
 
@@ -116,16 +120,27 @@ async def test_no_schema_or_no_declaration_opens_nothing(sync: Connection) -> No
     cases = [(POSTGRESQL, None), (SQLITE, "vfs"), (GENERIC, "vfs")]
     for profile, schema in cases:
         sessions = _Sessions(sync)
-        assert await ensure_schema(sessions, profile, schema) is None
+        assert await ensure_schema(sessions, profile, _POSTGRES, schema) is None
         assert sessions.opened == []
-    assert [schema_step_due(profile, schema) for profile, schema in cases] == [False] * 3
-    assert schema_step_due(POSTGRESQL, "vfs") is True
+    assert [schema_step_due(profile, _POSTGRES, schema) for profile, schema in cases] == [False] * 3
+    assert schema_step_due(POSTGRESQL, _POSTGRES, "vfs") is True
+
+
+async def test_a_name_longer_than_the_engines_identifier_limit_is_never_made(sync: Connection) -> None:
+    """Guards: a schema made under the engine's truncation of its name, which the tables never reach."""
+    limit = _POSTGRES.max_identifier_length
+    assert schema_step_due(POSTGRESQL, _POSTGRES, "x" * limit) is True
+    assert schema_step_due(POSTGRESQL, _POSTGRES, "x" * (limit + 1)) is False
+    assert schema_step_due(POSTGRESQL, _POSTGRES, "é" * (limit // 2 + 1)) is False
+    sessions = _Sessions(sync)
+    assert await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "x" * (limit + 1)) is None
+    assert sessions.opened == []
 
 
 async def test_a_present_schema_is_tested_and_never_made(sync: Connection) -> None:
     """Guards: an unconditional ``CREATE SCHEMA``, which Postgres refuses a role without database ``CREATE``."""
     sessions = _Sessions(sync)
-    assert await ensure_schema(sessions, POSTGRESQL, "main") is None
+    assert await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "main") is None
     (session,) = sessions.opened
     assert (len(session.conn.run_syncs), session.conn.executed, session.commits) == (1, [], 0)
 
@@ -133,7 +148,7 @@ async def test_a_present_schema_is_tested_and_never_made(sync: Connection) -> No
 async def test_an_absent_schema_gets_one_quoted_statement_and_one_commit(sync: Connection) -> None:
     """Guards: a schema statement vfs formats itself, a step that never commits, or one inside a savepoint."""
     sessions = _Sessions(sync)
-    assert await ensure_schema(sessions, POSTGRESQL, "Mixed Case") is None
+    assert await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "Mixed Case") is None
     (session,) = sessions.opened
     (statement,) = session.conn.executed
     assert str(statement.compile(dialect=postgresql.dialect())) == 'CREATE SCHEMA IF NOT EXISTS "Mixed Case"'
@@ -143,16 +158,18 @@ async def test_an_absent_schema_gets_one_quoted_statement_and_one_commit(sync: C
 async def test_a_rival_that_made_the_schema_first_is_benign(sync: Connection) -> None:
     """Guards: a rival's committed schema failing this first touch, or any integrity failure swallowed with it."""
     sessions = _Sessions(sync, raises=asyncpg_error("23505", "CREATE SCHEMA"))
-    assert await ensure_schema(sessions, POSTGRESQL, "Mixed Case") is None
+    assert await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "Mixed Case") is None
     assert sessions.opened[0].commits == 0
     with pytest.raises(IntegrityError):
-        await ensure_schema(_Sessions(sync, raises=asyncpg_error("23503", "CREATE SCHEMA")), POSTGRESQL, "Mixed Case")
+        await ensure_schema(
+            _Sessions(sync, raises=asyncpg_error("23503", "CREATE SCHEMA")), POSTGRESQL, _POSTGRES, "Mixed Case"
+        )
 
 
 async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_create(sync: Connection) -> None:
     """Guards: a refused ``CREATE SCHEMA`` read as an internal defect, as retryable, or naming no schema."""
     sessions = _Sessions(sync, raises=asyncpg_error("42501", "CREATE SCHEMA"))
-    refusal = await ensure_schema(sessions, POSTGRESQL, "Mixed Case")
+    refusal = await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "Mixed Case")
     assert refusal is not None
     assert (refusal.kind, refusal.retryable) == (ErrorKind.unavailable, False)
     assert refusal.data == {"schema": "Mixed Case", "privilege": "CREATE"}
@@ -163,7 +180,9 @@ async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_crea
 async def test_any_other_failure_of_the_statement_propagates(sync: Connection) -> None:
     """Guards: a statement defect swallowed by the step instead of reaching the classifier."""
     with pytest.raises(ProgrammingError):
-        await ensure_schema(_Sessions(sync, raises=asyncpg_error("42601", "CREATE SCHEMA")), POSTGRESQL, "Mixed Case")
+        await ensure_schema(
+            _Sessions(sync, raises=asyncpg_error("42601", "CREATE SCHEMA")), POSTGRESQL, _POSTGRES, "Mixed Case"
+        )
 
 
 # ---------------------------------------------------------------------------

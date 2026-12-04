@@ -22,7 +22,7 @@ headed for, and ``data["privilege"]`` is ``CREATE`` where the missing
 right is to create. Only first touch reads these codes; a verb's own
 failure keeps the engine core's classification.
 
-    refusal = await ensure_schema(host.session_factory, host.profile, "vfs_demo")
+    refusal = await ensure_schema(host.session_factory, host.profile, host.engine.dialect, "vfs_demo")
 """
 
 from __future__ import annotations
@@ -65,13 +65,19 @@ class SchemaStep(Enum):
 # ---------------------------------------------------------------------------
 
 
-def schema_step_due(profile: DialectProfile, schema: str | None) -> bool:
-    """Whether first touch on *profile* makes *schema* when it is absent: a declaring engine and a named schema."""
-    return profile.creates_schema and schema is not None
+def schema_step_due(profile: DialectProfile, dialect: Dialect, schema: str | None) -> bool:
+    """Whether first touch on *profile* makes *schema* when it is absent.
+
+    It does for a declaring engine and a named schema whose name, counted
+    in bytes, fits *dialect*'s identifier limit. A longer name is never
+    made: the engine would make it under a truncated name the tables never
+    reach, so first touch meets the name as it would with no step at all.
+    """
+    return profile.creates_schema and schema is not None and len(schema.encode()) <= dialect.max_identifier_length
 
 
 async def ensure_schema(
-    sessions: Callable[[], AsyncSession], profile: DialectProfile, schema: str | None
+    sessions: Callable[[], AsyncSession], profile: DialectProfile, dialect: Dialect, schema: str | None
 ) -> ResultError | None:
     """Make *schema* when it is absent, in a transaction of its own; the refusal of a role that may not, else ``None``.
 
@@ -84,7 +90,7 @@ async def ensure_schema(
     refusal, and the session's exit rolls the step back, so no schema is
     left. Any other failure propagates to first touch's classifier.
     """
-    if schema is None or not schema_step_due(profile, schema):
+    if schema is None or not schema_step_due(profile, dialect, schema):
         return None
     async with sessions() as session:
         connection = await session.connection()

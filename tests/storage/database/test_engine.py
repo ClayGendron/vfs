@@ -429,6 +429,8 @@ def _refusals(result: Result) -> list[tuple[object, bool, object]]:
     return [(error.kind, error.retryable, error.data) for error in result.errors]
 
 
+# Every schema whose name begins a given name, the truncations an engine makes of it among them.
+_SCHEMAS_PREFIXING = text("SELECT nspname FROM pg_namespace WHERE starts_with(:name, nspname)")
 # The bytes column's storage mode, and how many vector indexes the chunks table holds.
 _SHAPED_BY_THE_POSTGRES_DDL = text(
     "SELECT a.attstorage::text, (SELECT count(*) FROM pg_indexes WHERE schemaname = :schema "
@@ -448,7 +450,7 @@ class TestSchemaAtFirstTouch:
     ) -> None:
         """Guards: the step run inside the provisioning transaction or while it holds a connection, the step on a
         reopened mount, or a refused call that marks the step as run so the next call skips it."""
-        monkeypatch.setattr(engine_module, "schema_step_due", lambda _profile, _schema: True)
+        monkeypatch.setattr(engine_module, "schema_step_due", lambda *_args: True)
         url = _fresh_url(tmp_path)
         storage = DatabaseStorage(url=url)
         trace = trace_of(storage.engine)
@@ -602,6 +604,25 @@ class TestSchemaAtFirstTouch:
                     assert shaped.one() == ("e", 1)
             finally:
                 await engine.dispose()
+
+    @pytest.mark.postgres
+    async def test_a_schema_name_over_the_identifier_limit_is_never_made_under_a_truncated_name(self) -> None:
+        """Guards: a schema made under the engine's truncation of an over-long name, which the tables never reach."""
+        async with absent_schema(POSTGRES_URL, "_" + "a" * 60) as (url, name):
+            storage = PostgresStorage(url=url, schema=name)
+            try:
+                refused = await storage.write(entries=_a_file())
+            finally:
+                await storage.close()
+            engine = create_async_engine(url)
+            try:
+                async with engine.connect() as conn:
+                    prefixes = await conn.execute(_SCHEMAS_PREFIXING, {"name": name})
+                    assert prefixes.scalars().all() == []
+            finally:
+                await engine.dispose()
+        assert [error.kind for error in refused.errors] == [ErrorKind.unavailable]
+        assert "exceeds maximum length" in refused.errors[0].message
 
     @pytest.mark.postgres
     async def test_a_pre_made_schema_gets_no_schema_statement(self) -> None:

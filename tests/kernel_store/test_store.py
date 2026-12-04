@@ -477,7 +477,7 @@ async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reo
 ) -> None:
     """Guards: the store's step run inside its provisioning transaction or while that holds a connection, the step
     on a store whose tables exist, or a refusal of the step swallowed or rewritten."""
-    monkeypatch.setattr(store_module, "schema_step_due", lambda _profile, _schema: True)
+    monkeypatch.setattr(store_module, "schema_step_due", lambda *_args: True)
     place = SQLiteStorage(path=str(tmp_path / "knowledge.db")).record_place
     assert place is not None
     store = KernelStore(place)
