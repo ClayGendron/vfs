@@ -47,7 +47,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
-from vfs.storage.backends.database.dialects import bulk_insert
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
