@@ -102,7 +102,7 @@ The docstrings only: the `body_slice` paragraph of `DialectProfile` and the modu
 
 - Postgres 15, 17 and 18. The Postgres figures were run on 16.15 in a scratch cluster and on 19.0 on 2026-12-04; CI's leg runs the others. The default compression was read on 15.20 (`pglz`), not measured.
 - That SQLite's `substr` loads the whole value before it cuts. It is carried from the source, which read it in SQLite's source; no SQLite checkout was read here, and no count of SQLite page reads was taken.
-- A Postgres database in an encoding other than UTF8, `LATIN1` and `SQL_ASCII`; those two are decision 3's evidence.
+- A Postgres database in any encoding beyond the three that were run: UTF8, and the `LATIN1` and `SQL_ASCII` that decision 3 cites.
 - The text-prefix profile on 17 and 18. Postgres 19 changed the default compression to `lz4` (decision 9). The test pins the `data` path, which `EXTERNAL` fixes, and pins the text prefix only by its rendering.
 - The bind counts of a ranged read at 10,000 paths. The base is executed on `dev` (10,002 membership keys and no other bind) and the slice's binds on a full chunk are executed as a prototype on SQLite (decision 7); the ranged statement does not exist on `dev`, and 178-2's `tests/storage/database/test_reads.py::test_ten_thousand_ranged_paths_keep_the_membership_budget` counts it when it is built.
 - The sibling specs were read as they stood on 2026-11-25: units 178-2, 178-3, 175-1 (its decisions 6, 16, 18, 24 and 25 as amended that day) and 180-2 are written, not reviewed and not built. What this spec says of their decisions is read from their text; none of that code exists on `dev`.
