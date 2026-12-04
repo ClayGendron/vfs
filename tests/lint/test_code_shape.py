@@ -422,6 +422,17 @@ def test_the_readme_tells_the_truth_after_the_yank() -> None:
     assert "how-to/install.md" in (REPO / "mkdocs.yml").read_text(), "the install guide is not in the docs nav"
 
 
+def test_the_readme_says_neither_face_can_be_mounted_and_points_at_no_spec() -> None:
+    """The Known limits bullet states the kernel refusal as built and links no specification."""
+    readme = (REPO / "README.md").read_text()
+    bullet = (
+        "- **Neither face is a storage and neither can be mounted.** `add_mount` and `storage=` take a storage"
+        " backend, and either face handed to them raises a `TypeError`; mount the storages a kernel holds instead.\n"
+    )
+    assert bullet in readme, "the README's Known limits bullet on mounting a face is not the built refusal"
+    assert "156-mount-admission" not in readme, "the README still links the mount admission specification"
+
+
 def test_the_review_skills_write_review_files() -> None:
     assert (SKILLS / "spec_review" / "SKILL.md").exists(), "no spec_review skill"
     code_review = (SKILLS / "code_review" / "SKILL.md").read_text()
@@ -731,6 +742,36 @@ def test_get_started_names_the_postgres_extra_and_no_other() -> None:
     declared = set(tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["optional-dependencies"])
     assert named == {"postgres"}
     assert named <= declared, f"the page names extras pyproject.toml does not declare: {sorted(named - declared)}"
+
+
+def test_no_gram_stream_is_folded_by_the_interpreter() -> None:
+    """``casefold`` is called only by the search fold's module: the gram stream folds through the matcher's table.
+
+    Guards a gram fold routed back through ``str.casefold``, whose tables move with the interpreter.
+    """
+    callers = {
+        f"src/vfs/{path.relative_to(SRC)}"
+        for path in sorted(SRC.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "casefold"
+    }
+    assert callers == {"src/vfs/models/lexical.py"}
+
+
+def test_the_gram_plan_has_one_parser() -> None:
+    """The gram module imports nothing from ``re``: the plan is read off the parse the matcher compiles.
+
+    Guards a second parser of a grep pattern beside the matcher's, which can read a pattern otherwise and rule out
+    a file the matcher returns.
+    """
+    tree = ast.parse((SRC / "models" / "code_grams.py").read_text())
+    imported = [
+        node
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.Import) and any(alias.name.split(".")[0] == "re" for alias in node.names))
+        or (isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "re")
+    ]
+    assert imported == []
 
 
 # ---------------------------------------------------------------------------

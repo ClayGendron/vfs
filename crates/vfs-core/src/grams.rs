@@ -8,6 +8,11 @@
 
 pub const GRAM_SIZE: usize = 3;
 
+/// The packed key of one gram: its three bytes big-endian in the low 24 bits of a `u32`.
+pub fn gram_key(window: &[u8]) -> u32 {
+    (u32::from(window[0]) << 16) | (u32::from(window[1]) << 8) | u32::from(window[2])
+}
+
 const GRAM_SPACE: usize = 1 << 24;
 
 pub struct GramExtractor {
@@ -84,7 +89,7 @@ mod tests {
 
     fn reference(data: &[u8]) -> Vec<u32> {
         data.windows(GRAM_SIZE)
-            .map(|w| (u32::from(w[0]) << 16) | (u32::from(w[1]) << 8) | u32::from(w[2]))
+            .map(gram_key)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -107,8 +112,7 @@ mod tests {
         let mut extractor = GramExtractor::new();
         let mut out = Vec::new();
         extractor.unique_grams(b"abcbca", &mut out);
-        let key = |w: &[u8]| (u32::from(w[0]) << 16) | (u32::from(w[1]) << 8) | u32::from(w[2]);
-        assert_eq!(out, vec![key(b"abc"), key(b"bcb"), key(b"cbc"), key(b"bca")]);
+        assert_eq!(out, vec![gram_key(b"abc"), gram_key(b"bcb"), gram_key(b"cbc"), gram_key(b"bca")]);
     }
 
     #[test]
