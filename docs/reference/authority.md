@@ -59,6 +59,30 @@ A frozen, hashable dataclass. Equality and hashing are by value; subject order d
 | `narrowing` | `Narrowing` | `Narrowing.NONE` |
 | `source_identity` | `str \| None` | `None` |
 
+### Construction
+
+The constructor is not for callers. Its keyword-only parameter `door` takes a token private to `vfs.authority`, which only the doors pass. Each of these raises `TypeError`, whatever fields it passes:
+
+| Call | Raises |
+|---|---|
+| `Authority(...)` | `TypeError` naming every door |
+| `dataclasses.replace(authority, ...)`, and from Python 3.13 `copy.replace(authority, ...)` | `TypeError` naming every door |
+| a class statement that names `Authority` as a base | `TypeError` naming every door, when the class is defined, unless a base listed before `Authority` has an `__init_subclass__` that does not call `super()` |
+
+The token guards against a mistake, not against code that sets out to forge an authority; [Where the trust boundary is](../explanation/identity-is-a-value.md#where-the-trust-boundary-is) names the ways that remain. The token is checked before the rules below. `copy.copy`, `copy.deepcopy` and `pickle` return an equal authority.
+
+```python
+from vfs import Authority, Principal
+
+alice = Principal("alice")
+try:
+    Authority(subjects=frozenset({alice}), actor=alice, provenance="edge")
+except TypeError as refusal:
+    assert "Authority.of" in str(refusal)
+else:
+    raise AssertionError("a bare constructor call built an authority")
+```
+
 ### Doors
 
 | Door | Signature | Result |
@@ -70,7 +94,7 @@ A frozen, hashable dataclass. Equality and hashing are by value; subject order d
 
 ### Rules
 
-Checked at every construction. Each raises `ValueError`.
+Checked whenever a door builds an authority. Each raises `ValueError`.
 
 | Rule | Message |
 |---|---|

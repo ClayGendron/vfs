@@ -38,10 +38,15 @@ class PostgresStorage(DatabaseStorage):
     """A ``DatabaseStorage`` on Postgres, the engine for a shared deployment.
 
     ``url`` names the server and the driver, as in
-    ``postgresql+asyncpg://app@db/vfs``. ``schema`` is the Postgres
-    schema the storage's tables live in, so several storages can share
-    one database. Every other argument is the one ``DatabaseStorage``
-    takes.
+    ``postgresql+asyncpg://app@db/vfs`` or
+    ``postgresql+psycopg://app@db/vfs`` for psycopg 3. ``schema`` is the
+    Postgres schema the storage's tables live in, so several storages can
+    share one database. Every other argument is the one
+    ``DatabaseStorage`` takes.
+
+    The ``postgres`` extra installs asyncpg and pgvector. An application
+    on psycopg 3 still installs the extra, for the pgvector types native
+    vectors need, and so has asyncpg beside its own driver.
 
     A ``url`` of another dialect raises a ``ValueError`` before any
     engine is built, and the error names both dialects.

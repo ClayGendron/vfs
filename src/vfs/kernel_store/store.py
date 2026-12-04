@@ -288,7 +288,10 @@ class KernelStore:
         return number
 
     async def insert_rows(self, transaction: Transaction, table: Table, rows: Sequence[Mapping[str, object]]) -> None:
-        """Insert *rows* into *table*, paged under the live parameter budget: ``COPY`` on Postgres."""
+        """Insert *rows* into *table*, paged under the live parameter budget.
+
+        ``COPY`` on Postgres over asyncpg, Core's executemany on any other driver.
+        """
         await bulk_insert(transaction, table, rows)
 
     async def upsert_rows(
@@ -324,7 +327,9 @@ class KernelStore:
                 statement = statement.on_conflict_do_update(index_elements=list(key), set_=fields, where=newer)
             else:
                 statement = statement.on_conflict_do_nothing(index_elements=list(key))
-            written += (await transaction.execute(statement)).rowcount  # ty: ignore[unresolved-attribute]
+            # Read before the cursor closes: psycopg's close resets the count to -1.
+            counted = statement.execution_options(preserve_rowcount=True)
+            written += (await transaction.execute(counted)).rowcount  # ty: ignore[unresolved-attribute]
         return written
 
     def key_chunks(self, keys: Sequence[K], *, width: int = 1) -> Iterator[Sequence[K]]:
