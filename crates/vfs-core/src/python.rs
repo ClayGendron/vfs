@@ -642,6 +642,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
+    m.add("SHELL_BUDGETS", crate::shell_binding::default_budgets())?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
