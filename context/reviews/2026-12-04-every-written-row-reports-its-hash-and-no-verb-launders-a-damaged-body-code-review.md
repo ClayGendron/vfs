@@ -69,11 +69,11 @@ Executed attacks, each a scratch file outside the repository: a create absorbed 
 
 ## Disposition
 
-H1: fixed in the commit after `9a57f55f`: `IntegrityContract::test_a_transfer_reports_the_hash_it_carried` adds the pairs `/p.txt → /pp.txt`, `/pp.txt → /pq.txt`, `/q.txt → /pp.txt` and expects `/q.txt`'s hash on both `/pp.txt` rows and `/p.txt`'s on `/pq.txt`; with the mutant `written(pending.content_hash, ...)` it fails on the memory and SQLite legs (EXECUTED: 2 failed), and unmutated it passes on memory, SQLite and Postgres 19 (EXECUTED: 3 passed).
-M1: fixed in the same commit: no baseline rises; the docstring sentences of `src/vfs/base.py` are reworded so the module stays at 3,222 lines, and a written row's observation moves out of `_finish` into `observe_staged` and `observe_settled` in `serialized.py`, so `writes.py` falls to 1,446 lines and its entry in `tests/lint/allowlist.py` falls with it; the spec's choice 5 says so.
-L1: fixed in the same commit: the comment on the copy arm reads "The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.", and the spec's choice 4 carries the fix text.
-L2: fixed in the same commit: K3 criterion 3 in `context/standards/roadmap.md` carries the fix text, which decision 2 asked for.
-L3: run in the same session: `scripts/docs.sh check` exported 60 names, built the site, passed `svelte-check` with no error and 23 build tests, and stopped at Playwright, whose Chromium is not installed on the machine; the browser tests are left to CI's `Docs site` workflow.
+- H1: fixed in `857ff675`: `IntegrityContract::test_a_transfer_reports_the_hash_it_carried` adds the pairs `/p.txt → /pp.txt`, `/pp.txt → /pq.txt`, `/q.txt → /pp.txt` and expects `/q.txt`'s hash on both `/pp.txt` rows and `/p.txt`'s on `/pq.txt`; with the mutant `written(pending.content_hash, ...)` it fails on the memory and SQLite legs (EXECUTED: 2 failed), and unmutated it passes on memory, SQLite and Postgres 19 (EXECUTED: 3 passed).
+- M1: fixed in `857ff675`: no baseline rises; the docstring sentences of `src/vfs/base.py` are reworded so the module stays at 3,222 lines, and a written row's observation moves out of `_finish` into `observe_staged` and `observe_settled` in `serialized.py`, so `writes.py` falls to 1,446 lines and its entry in `tests/lint/allowlist.py` falls with it; the spec's choice 5 says so.
+- L1: fixed in `857ff675`: the comment on the copy arm reads "The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.", and the spec's choice 4 carries the fix text.
+- L2: fixed in `857ff675`: K3 criterion 3 in `context/standards/roadmap.md` carries the fix text, which decision 2 asked for.
+- L3: run in the same session: `scripts/docs.sh check` exported 60 names, built the site, passed `svelte-check` with no error and 23 build tests, and stopped at Playwright, whose Chromium is not installed on the machine; the browser tests are left to CI's `Docs site` workflow.
 
 ## Verdict
 
