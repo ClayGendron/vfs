@@ -1375,7 +1375,9 @@ class TestScale:
         finally:
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
         assert walked.success is True and "/d/a.txt" not in {str(o.path) for o in walked.observations}
-        [(subtree, params)] = [(s, p) for s, p in statements if "deleted_at IS NULL" in s and "LIKE" in s]
+        [(subtree, params)] = [
+            (s, p) for s, p in statements if "deleted_at IS NULL" in s and "vfs_entries.path < ?" in s
+        ]
         literal = subtree
         for value in params or ():
             literal = literal.replace("?", f"'{value}'", 1)

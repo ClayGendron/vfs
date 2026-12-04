@@ -67,10 +67,10 @@ from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists
 from vfs.results.kinds import TRASH_ROOT_KEY
 from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, left_nothing_live, live_beneath
 from vfs.storage.backends.database.descent import (
-    LIKE_ESCAPE,
     ancestor_chain,
+    bound_descendants,
     classify_miss,
-    descendant_pattern,
+    descendant_binds,
     hinted,
     newest_deleted,
     rows_by_path,
@@ -624,7 +624,7 @@ async def _tombstone_descendants(
         return
     stmt = (
         update(entry)
-        .where(entry.c.path.like(bindparam("b_pattern"), escape=LIKE_ESCAPE), tombstone_side(entry, trashed=False))
+        .where(bound_descendants(entry.c.path, profile), tombstone_side(entry, trashed=False))
         .values(
             deleted_at=now,
             trash_root_id=bindparam("b_root"),
@@ -632,7 +632,7 @@ async def _tombstone_descendants(
             encoded=_encoded_once_deleted(entry),
         )
     )
-    params = [{"b_pattern": descendant_pattern(row["path"], profile), "b_root": row["entry_id"]} for row in roots]
+    params = [{**descendant_binds(row["path"], profile), "b_root": row["entry_id"]} for row in roots]
     for chunk in chunked(params, membership_budget):
         await session.execute(stmt, chunk)
 

@@ -14,7 +14,14 @@ from pathlib import Path
 
 from sqlalchemy import Boolean, Column, Index, MetaData, String, Table, create_engine
 
-from tests.support.plan_store import DIRTY_INDEXES, PATH_KEYS, bounded_access, dirty_indexes, entry_access
+from tests.support.plan_store import (
+    DIRTY_INDEXES,
+    PATH_KEYS,
+    bounded_access,
+    dirty_indexes,
+    entry_access,
+    reads_a_root,
+)
 from vfs.models.rows import build_vfs_tables
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "plan_store"
@@ -99,3 +106,9 @@ def test_the_sqlite_path_key_is_the_first_autoindex_on_path_and_generation() -> 
         columns = [row[2] for row in raw.execute(f"PRAGMA index_info('{PATH_KEYS[0]}')")]
     engine.dispose()
     assert columns == ["path", "name_generation"]
+
+
+def test_a_meta_exclusion_alone_is_not_a_scope_roots_clause() -> None:
+    excluded = "SELECT vfs_entries.path FROM vfs_entries WHERE NOT (vfs_entries.path > ? AND vfs_entries.path < ?)"
+    assert not reads_a_root(excluded + " AND vfs_entries.name LIKE ?")
+    assert reads_a_root(excluded + " AND vfs_entries.path > ? AND vfs_entries.path < ?")

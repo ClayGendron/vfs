@@ -402,10 +402,10 @@ async def _descendant_rewrites(
     deleted descendant stays at the path it was deleted at: rewriting it
     by path prefix is sound only while a path holds one row.
     """
-    like = descendant_filter(entry, old_prefix, profile)
+    beneath = descendant_filter(entry, old_prefix, profile)
     found = await session.execute(
         select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(
-            like, tombstone_side(entry, trashed=False)
+            beneath, tombstone_side(entry, trashed=False)
         )
     )
     return [

@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from sqlalchemy import create_engine, event, insert, select, update
+from sqlalchemy import create_engine, event, insert, inspect, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool, QueuePool
@@ -592,6 +592,28 @@ class TestFirstTouch:
         await host._serialization_point(cast("AsyncConnection", conn))
         assert len(conn.statements) == 1
         assert "pg_advisory_xact_lock" in str(conn.statements[0])
+        await storage.close()
+
+
+class TestServerFloor:
+    async def test_a_server_older_than_the_oldest_supported_is_refused_at_first_touch(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Guards: the floor never read, a refusal that provisions anyway, or one that latches."""
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: replace(SQLITE, oldest_server=(99,)))
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        refused = await storage.first_touch()
+        running = ".".join(str(part) for part in sqlite3.sqlite_version_info)
+        [error] = refused.errors
+        assert error.kind == ErrorKind.unavailable
+        assert (
+            f"this sqlite server is version {running}, older than 99, the oldest vfs supports; "
+            "the oldest supported version follows the PostgreSQL project's support window"
+        ) in error.message
+        async with storage._host.engine.connect() as conn:
+            assert await conn.run_sync(lambda sync: inspect(sync).get_table_names()) == []
+        monkeypatch.setattr(storage._host, "_profile", replace(SQLITE, oldest_server=(3,)))
+        assert (await storage.first_touch()).success is True
         await storage.close()
 
 

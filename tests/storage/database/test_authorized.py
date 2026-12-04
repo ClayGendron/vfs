@@ -691,11 +691,14 @@ async def _tombstone_history(storage: DatabaseStorage) -> None:
 
 
 async def _seek_of(storage: DatabaseStorage, verb: str) -> tuple[str, tuple[Any, ...]]:
-    """The one seek beneath ``/a`` that a cascade delete or a move of ``/a`` issues, as the driver received it."""
+    """The one seek beneath ``/a`` that a cascade delete or a move of ``/a`` issues, as the driver received it.
+
+    The stamp and the rewrite bind the same range, so the seek is told from them by its limit.
+    """
     seen: list[tuple[str, tuple[Any, ...]]] = []
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if not executemany and "/a0" in tuple(parameters or ()):
+        if not executemany and " LIMIT " in statement and "/a0" in tuple(parameters or ()):
             seen.append((statement, tuple(parameters)))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
