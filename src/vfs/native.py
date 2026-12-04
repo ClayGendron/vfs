@@ -12,7 +12,7 @@ implementations live in ``tests/support/oracles`` as parity referees.
 
 Per-surface dispatch lives with each surface's **owner**, never here —
 this module imports nothing from the rest of vfs, so any module may
-import it without ordering hazards. ``vfs.models.code_grams`` owns the
+import it without ordering hazards. ``vfs.models.code_grams`` owns the gram fold and the
 gram gate, ``vfs.models.postings`` the builder, ``vfs.models.lexical``
 the tokenizer, lexical builder and scorer, ``vfs.models.vector`` the
 cosine top-k, ``vfs.pattern_matching`` the match law. Four surfaces are served directly here: chunk spans,
