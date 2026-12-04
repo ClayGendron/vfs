@@ -41,6 +41,7 @@ from vfs.results import ErrorKind, Result, ResultError
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import trash as trash_module
 from vfs.storage.backends.database import versions as versions_module
@@ -48,6 +49,7 @@ from vfs.storage.backends.database.descent import subtree_filter
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
     StaleSnapshot,
+    arm_budget,
     membership_budget,
     op_execution_options,
     rows_per_statement,
@@ -1215,7 +1217,8 @@ class TestScale:
         files = [Entry(path=Path(f"/m0/f{i:04d}.txt"), content="x\n") for i in range(100)]
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 10, 15, 10, 11, 14, 18)
+        # A directory's move ends with one seek for a live row left beneath its old path.
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 10, 15, 10, 11, 14, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1241,6 +1244,31 @@ class TestScale:
 
         # One chunk either way on this engine: the counts are identical, not merely bounded.
         assert await statements_for(1_000) == await statements_for(10)
+        await storage.close()
+
+    @pytest.mark.slow
+    async def test_a_cascade_checks_beneath_its_directories_in_one_statement_per_arm_chunk(self, tmp_path) -> None:
+        # After its stamp a cascade seeks one live row beneath its directories: one statement per chunk of arms.
+        storage = DatabaseStorage(url=_url(tmp_path))
+        engine = storage._host.engine.sync_engine
+
+        async def statements_for(count: int) -> int:
+            folders = [Path(f"/c{count}/d{i:05}") for i in range(count)]
+            files = [Entry(path=Path(f"{folder}/f.txt"), content="x") for folder in folders]
+            assert (await storage.write(entries=files, parents=True)).success is True
+            seen: list[str] = []
+            record = _spy(storage, seen)
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                result = await storage.delete(observations=[Observation(path=folder) for folder in folders])
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+            assert result.success is True, result.errors
+            return len(seen)
+
+        arms = arm_budget(storage._host.profile, storage._host.parameter_budget, authorized_module._PROBE_ARM_BINDS)
+        few, many = await statements_for(10), await statements_for(10_000)
+        assert many - few == ceil(10_000 / arms) - 1, (few, many, arms)
         await storage.close()
 
     async def test_a_retention_pass_issues_a_flat_number_of_statements_in_roots(self, tmp_path) -> None:
@@ -1735,7 +1763,8 @@ class TestRequiredVid:
 
     @pytest.mark.parametrize(
         ("shape", "count"),
-        [("file", 4), ("cascade", 5), ("empty-without-cascade", 6)],
+        # A cascade's count holds the seek for a live row left beneath its stamp.
+        [("file", 4), ("cascade", 6), ("empty-without-cascade", 6)],
     )
     async def test_a_required_vid_adds_no_statement(self, shape: str, count: int, tmp_path) -> None:
         """Mutation guarded: a key that reads the row again, or binds itself into the claim."""

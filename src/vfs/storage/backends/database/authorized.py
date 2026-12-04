@@ -52,6 +52,7 @@ from sqlalchemy import and_, case, select, union_all
 from vfs.authority import EVERYONE_NAME
 from vfs.ops import VERB_RUNGS
 from vfs.paths import ROOT, Path
+from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.labels import hold_postures, label_of, posture_beneath
 from vfs.storage.backends.database.membership import membership
@@ -347,17 +348,53 @@ async def admit_landed(
 
 
 async def live_beneath(
-    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, directories: Sequence[str]
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    parameter_budget: int,
+    directories: Sequence[str],
+    *,
+    served: bool = False,
 ) -> str | None:
     """The least path of a live row strictly beneath any of *directories*, or ``None``.
 
     One ordered, limited seek a directory, chunked under the arm budget;
-    no directory, no statement.
+    no directory, no statement. By default the liveness term is one no
+    index serves, so each seek walks the path key and filters the deleted
+    rows in its range. *served* spells the term the live path index
+    holds, so a seek beneath a subtree with a long deletion history reads
+    the live rows alone.
     """
     if not directories:
         return None
     region = normalise([(path + "/", path + "0") for path in directories])
-    return await _least_inside(session, entry, profile, parameter_budget, region)
+    return await _least_inside(session, entry, profile, parameter_budget, region, served=served)
+
+
+async def left_nothing_live(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    parameter_budget: int,
+    directories: Sequence[str],
+    what: str,
+) -> None:
+    """Prove a cascade left no live row beneath *directories*; one found raises :class:`StaleSnapshot`.
+
+    A create inserts its rows, then bumps its parent, and holds that
+    row lock until it commits. A delete's stamp or a move's rewrite that
+    reaches the parent waits on the lock and then changes only the rows
+    its own statement could see, so the create's rows stay live at the
+    old path. This seek runs as a statement of its own, after the stamp
+    or the rewrite, and at the topology verbs' READ COMMITTED it sees
+    every create that statement waited on; the verb redrives and carries
+    them. On SQLite the writer lock keeps the create out of the window,
+    and the seek finds nothing. One seek of the live path index per
+    directory, one statement per chunk of arms; *what* names the
+    statement the seek follows in the redrive's reason.
+    """
+    if (late := await live_beneath(session, entry, profile, parameter_budget, directories, served=True)) is not None:
+        raise StaleSnapshot(f"a rival create committed {late} beneath the {what}")
 
 
 async def admit_beneath(session: AsyncSession, roots: Sequence[Path]) -> None:
@@ -417,14 +454,20 @@ def _closed_region(postures: PostureRows, rights: Rights, dest: str) -> RangeSet
 
 
 async def _least_inside(
-    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, region: RangeSet
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    parameter_budget: int,
+    region: RangeSet,
+    *,
+    served: bool = False,
 ) -> str | None:
     """The least path of a live row inside *region*: one ordered, limited seek per piece, under the arm budget."""
     found = pieces(region)
     terms: list[ColumnElement[bool]] = [entry.c.path == point for point in found.points]
     terms += [and_(entry.c.path > lo, entry.c.path < hi) for lo, hi in found.opens]
-    # A liveness term no index serves: bare, a planner with no statistics seeks the tombstone index instead.
-    alive = [case((entry.c.deleted_at.is_(None), 1), else_=0) == 1]
+    # Unserved, a planner with no statistics may seek the tombstone index; served, the live path index holds it.
+    alive = [tombstone_side(entry, trashed=False) if served else case((entry.c.deleted_at.is_(None), 1), else_=0) == 1]
     least: str | None = None
     for chunk in chunked(terms, arm_budget(profile, parameter_budget, _PROBE_ARM_BINDS)):
         arms = [
