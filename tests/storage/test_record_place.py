@@ -57,10 +57,10 @@ def connects() -> Iterator[list[object]]:
 
 class TestSqlite:
     async def test_a_sqlite_storage_names_its_own_file(self, tmp_path: pathlib.Path, connects: list[object]) -> None:
-        """Guards a place of another file, a place that drops the application's creator, and one that keeps its pool."""
+        """Guards a place of another file, a place that drops the application's arguments, or keeps its pool."""
         path = tmp_path / "knowledge.db"
         pool = AsyncAdaptedQueuePool(_creator)
-        arguments = {"creator": _creator, "connect_args": {"timeout": 3}}
+        arguments = {"pool_size": 2, "connect_args": {"timeout": 3}}
         storage = SQLiteStorage(path=path, engine_arguments=arguments)
         pooled = SQLiteStorage(path=path, engine_arguments={"pool": pool})
         place = storage.record_place
@@ -68,7 +68,7 @@ class TestSqlite:
         assert isinstance(storage, SupportsRecordPlace)
         assert (place.url, place.label, place.schema, place.durable) == (storage.engine.url, str(path), None, True)
         assert isinstance(place.url, URL) and place.url.database == str(path)
-        assert place.engine_arguments == {"creator": _creator, "connect_args": {"timeout": 3}}
+        assert place.engine_arguments == {"pool_size": 2, "connect_args": {"timeout": 3}}
         assert pooled.record_place is not None
         assert pooled.record_place.engine_arguments == {}
         schemed = SQLiteStorage(path=tmp_path / "s.db", schema="aux")
