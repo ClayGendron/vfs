@@ -78,7 +78,7 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+M1: fixed in `75915815`, the rope walk, read in the third read. L1, L2, L3: fixed in `75915815`.
 
 ## Verdict
 

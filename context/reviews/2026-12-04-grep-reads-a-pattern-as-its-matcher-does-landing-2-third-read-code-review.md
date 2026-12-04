@@ -63,7 +63,7 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author. The findings of the earlier reads, confirmed in this read: the first read's M1, fixed in `0769b92b` and `75915815`, confirmed EXECUTED (linear work on its shapes, no plan changed); its L1, fixed, confirmed READ (`tests/test_native.py:273-283` pins 17 and both caps); its L2, fixed, confirmed READ (one `gram_key` in `grams.rs:12`); its L3, fixed, confirmed READ (`src/vfs/storage/backends/database/grep.py:1-10`). The second read's M1, fixed in `75915815`, confirmed EXECUTED above; its L1 to L3, fixed in `75915815`, confirmed READ and EXECUTED. Nothing from the first two reads is open.
+L1, L2, L3: fixed in `b43aba70`, the three pins added to the walk's tests. L4: fixed, both earlier Dispositions filled in. The findings of the earlier reads, confirmed in this read: the first read's M1, fixed in `0769b92b` and `75915815`, confirmed EXECUTED (linear work on its shapes, no plan changed); its L1, fixed, confirmed READ (`tests/test_native.py:273-283` pins 17 and both caps); its L2, fixed, confirmed READ (one `gram_key` in `grams.rs:12`); its L3, fixed, confirmed READ (`src/vfs/storage/backends/database/grep.py:1-10`). The second read's M1, fixed in `75915815`, confirmed EXECUTED above; its L1 to L3, fixed in `75915815`, confirmed READ and EXECUTED. Nothing from the first two reads is open.
 
 ## Verdict
 

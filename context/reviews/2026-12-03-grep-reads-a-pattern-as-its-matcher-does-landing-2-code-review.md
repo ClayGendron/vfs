@@ -67,7 +67,7 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+M1: fixed in `0769b92b`, read in the second read; its remaining half fixed in `75915815`, read in the third read. L1: fixed in `12c4794a`: `test_the_protocol_version_names_the_binding_surface` pins 17 and the two caps. L2: fixed in `12c4794a`: one `gram_key` in `grams.rs`; the newline normalization keeps two owners, pinned in `75915815`. L3: fixed in `12c4794a`.
 
 ## Verdict
 
