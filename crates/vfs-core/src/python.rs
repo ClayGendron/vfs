@@ -22,6 +22,7 @@ use crate::gram_fold::{
 };
 use crate::gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH};
 use crate::grams::GramExtractor;
+use crate::imports::python_imports_batch;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::links::markdown_refs_batch;
 use crate::postings::{DrainedPostings, PostingsAccumulator, candidate_ids as candidates};
@@ -352,6 +353,23 @@ fn markdown_refs(py: Python<'_>, bodies: Vec<PyBackedBytes>) -> Vec<Vec<(String,
         markdown_refs_batch(&slices)
             .into_iter()
             .map(|refs| refs.into_iter().map(|r| (r.dest, r.context)).collect())
+            .collect()
+    })
+}
+
+/// One import-statement row: module paths, imported names, dot count, folded line.
+type ImportRow = (Vec<String>, Vec<String>, usize, String);
+
+/// Python import statements per UTF-8 body, parsed in parallel off the GIL:
+/// one row per statement in source order, a statement with a syntax error
+/// skipped and its neighbours kept.
+#[pyfunction]
+fn python_imports(py: Python<'_>, bodies: Vec<PyBackedBytes>) -> Vec<Vec<ImportRow>> {
+    let slices: Vec<&[u8]> = bodies.iter().map(|body| body.as_ref()).collect();
+    py.detach(|| {
+        python_imports_batch(&slices)
+            .into_iter()
+            .map(|rows| rows.into_iter().map(|r| (r.modules, r.names, r.level, r.context)).collect())
             .collect()
     })
 }
@@ -695,6 +713,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
+    m.add_function(wrap_pyfunction!(python_imports, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(overlay_postings, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;

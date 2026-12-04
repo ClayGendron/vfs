@@ -38,6 +38,8 @@ from vfs.native import extension
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results.projection import validate_projection
+from vfs.results.render import render_errors
 from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
@@ -182,8 +184,13 @@ class LineResult(Result):
     """The instructions the line executed inside the machine's module, a function of the line and its replies."""
 
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
-        """The line's standard output, then its standard error, then its facts after a blank line."""
-        facts = Result(ops=self.ops, errors=self.errors).to_str(projection=projection)
+        """The line's standard output, then its standard error, then its facts after a blank line.
+
+        A line prints what bash prints: no word for an empty answer and no
+        mark on a directory. A bad *projection* raises, as on any result.
+        """
+        validate_projection(projection)
+        facts = render_errors(self.errors)
         printed = self.stdout + self.stderr
         return f"{printed}\n{facts}" if facts else printed
 

@@ -115,6 +115,16 @@ class TestDialectPolicy:
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
 
+    def test_each_tuned_profile_declares_its_body_slice_and_the_floor_none(self) -> None:
+        """Guards: an unknown dialect sent a slice spelling, or a tuned engine left to cut a body in Python."""
+        assert (SQLITE.body_slice, POSTGRESQL.body_slice) == ("blob_cast", "convert_to")
+        assert GENERIC.body_slice is None and profile_for("duckdb").body_slice is None
+
+    def test_a_blob_cast_slice_rests_on_the_content_bytes_fact(self) -> None:
+        """Guards: a reinterpreting cast declared where the content column is not stored as UTF-8 bytes."""
+        for profile in PROFILES.values():
+            assert profile.body_slice != "blob_cast" or profile.content_bytes, profile.name
+
     def test_serialization_sqlstates_are_retryable(self) -> None:
         assert is_retryable(POSTGRESQL, _PgError("40001")) is True
         assert is_retryable(POSTGRESQL, _PgError("40P01")) is True

@@ -1,6 +1,6 @@
 # The test databases listen outside the ephemeral port range
 
-A draft, written on 2026-12-04 from one failed check on pull request 64. It is not reviewed, and nothing is built.
+Built on 2026-12-04, from one failed check on pull request 64. The spec was not reviewed before it was built.
 
 ## The outcome wanted
 
@@ -14,20 +14,27 @@ Seen once, in GitHub Actions run 47263680743, job `conformance (postgres 18)`: `
 
 ## Decisions
 
-1. **The published ports move below 32768.** Recommended: 15415 to 15420, keeping the last two digits as the Postgres version. Refused: retrying `docker compose up`, which hides the cause and still fails when the port is held for longer than the retry.
-2. **Every place that names a port changes in the same commit:** `docker/compose.test.yml`, `.github/workflows/test-dialects.yml`, `docker/README.md`, `.claude/skills/db_test/SKILL.md` and `tests/storage/test_named_storages.py`.
+1. **The published ports move below 32768.** Each host port is 15400 plus the Postgres major version, from 15 on 15415 to 19 on 15419. Refused: retrying `docker compose up`, which hides the cause and still fails when the port is held for longer than the retry.
+2. **Every place that names a port changes in the same commit:** `docker/compose.test.yml`, `.github/workflows/test-dialects.yml`, `docker/README.md`, `.claude/skills/db_test/SKILL.md`, `context/standards/testing.md` and `tests/storage/test_named_storages.py`.
+3. **The numbers are 15415 to 15419, one rule from version to port.** The draft recommended 15415 to 15420, which carried the old layout's one exception: Postgres 19 on 54320 rather than 54319. Without the exception a reader derives every port from the version alone, and the guard can state the rule. The range 15415 to 15419 holds no commonly used or well-known service port, sits clear of 5432, and lies below 32768 on every Linux default.
 
 ## Tests
 
-`tests/lint` gains a check that every host port published in `docker/compose.test.yml` is below 32768.
+`tests/lint` gains a check that every host port published in `docker/compose.test.yml` is below 32768 and is 15400 plus the major version its image names, and that the workflow's matrix names the same port for each service.
 
 ## Scope
 
-In: the six ports and the five files that name them. Out: the containers' own port, 5432.
+In: the five ports and the six files that name them. Out: the containers' own port, 5432.
 
-## Choices left for the owner
+## As built
 
-1. The new numbers. A local environment that has `VFS_TEST_POSTGRES_URL` set to port 54320 must change it, so the numbers are worth choosing once. Recommended: 15415 to 15420.
+- `docker/compose.test.yml` publishes 15415 to 15419, and its header states the rule and its reason; `docker/README.md` carries the same rule above its table.
+- `.github/workflows/test-dialects.yml`, `.claude/skills/db_test/SKILL.md`, `context/standards/testing.md` and `tests/storage/test_named_storages.py` name the new ports.
+- `tests/lint/test_code_shape.py` gains `test_the_test_databases_listen_below_the_ephemeral_range_on_one_rule`, which failed on 54320 before the ports moved and passes after.
+- `docker compose config` renders 15415 to 15419; Postgres 17, started under a separate compose project, answered `pg_isready` inside its container and a connection from the host on 15417.
+- A local environment that has `VFS_TEST_POSTGRES_URL` set to port 54320 changes it to 15419, and a running container on 54320 is recreated from the new file.
+- Dated records under `context/research/`, `context/reviews/`, `context/specifications/` and other work directories under `agents/` keep the old numbers as history.
+- The workflow change is proven only by the pull request's own dialect run.
 
 ## Not checked
 
