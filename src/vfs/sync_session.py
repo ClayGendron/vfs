@@ -8,7 +8,7 @@ identity argument the session already holds.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.session import CLOSED_SESSION_DETAIL, AsyncSession, closed_refusal
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from vfs.authority import Authority
+    from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Edge, Entry, Observation
     from vfs.ops import CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
@@ -26,11 +27,30 @@ if TYPE_CHECKING:
     from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
-    from vfs.sync import VirtualFileSystem
 
 # ---------------------------------------------------------------------------
 # The session twin
 # ---------------------------------------------------------------------------
+
+
+class SessionFacade(Protocol):
+    """The facade a :class:`~vfs.Session` forwards through, as the session reads it.
+
+    :class:`~vfs.VirtualFileSystem` is the one facade, and ``open_session`` is how a
+    session is made. The session reads only the facade's kernel, its verb hop and
+    its shell's hop, so it sits beneath the facade and imports nothing above it.
+    """
+
+    @property
+    def _fs(self) -> AsyncVirtualFileSystem: ...
+
+    def _result(
+        self, op: Op, call: Callable[..., Coroutine[Any, Any, Result]], /, *args: Any, **kwargs: Any
+    ) -> Result: ...
+
+    def _line(
+        self, call: Callable[..., Coroutine[Any, Any, LineResult]], /, *args: Any, **kwargs: Any
+    ) -> LineResult: ...
 
 
 class Session:
@@ -44,7 +64,7 @@ class Session:
 
     __slots__ = ("_facade", "_session")
 
-    def __init__(self, fs: VirtualFileSystem, authority: Authority) -> None:
+    def __init__(self, fs: SessionFacade, authority: Authority) -> None:
         self._facade = fs
         self._session = AsyncSession(fs._fs, authority)
 

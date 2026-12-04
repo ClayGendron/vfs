@@ -39,6 +39,8 @@ REPO = FsPath(__file__).resolve().parents[1]
 
 # A return or parameter annotation that names the async family maps to the sync one.
 FAMILY = {"AsyncSession": "Session", "AsyncVirtualFileSystem": "VirtualFileSystem"}
+# The protocol the session twin types its facade by reads as the facade it stands for.
+STANDS_FOR = {"SessionFacade": "VirtualFileSystem"}
 
 SCRIPT = """\
 from vfs import VirtualFileSystem
@@ -80,7 +82,8 @@ def _loop_threads() -> list[threading.Thread]:
 
 def _normalized(signature: inspect.Signature) -> tuple[list[tuple[str, Any, Any, Any]], Any]:
     params = [
-        (name, p.kind, p.default, FAMILY.get(p.annotation, p.annotation)) for name, p in signature.parameters.items()
+        (name, p.kind, p.default, (FAMILY | STANDS_FOR).get(p.annotation, p.annotation))
+        for name, p in signature.parameters.items()
     ]
     return params, FAMILY.get(signature.return_annotation, signature.return_annotation)
 

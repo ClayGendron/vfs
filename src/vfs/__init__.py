@@ -28,6 +28,7 @@ from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
+from vfs.sync_session import SessionFacade
 from vfs.vid import ABSENT, Vid, VidMint
 
 # The one copy of the number is pyproject.toml; the installed metadata carries it here.
@@ -78,6 +79,7 @@ __all__ = [
     "SQLiteStorage",
     "ScopeChannel",
     "Session",
+    "SessionFacade",
     "Severity",
     "Source",
     "StorageBackend",

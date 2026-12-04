@@ -9,3 +9,5 @@ from vfs import AsyncSession, Session
 ::: vfs.AsyncSession
 
 ::: vfs.Session
+
+::: vfs.SessionFacade
