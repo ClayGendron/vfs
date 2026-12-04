@@ -306,25 +306,25 @@ async def test_restore_addressing_a_bind_site_is_busy() -> None:
     assert a.calls == []
 
 
-async def test_sweep_addressing_a_bind_site_is_busy() -> None:
-    # The guard fires on the address before storage's purge arm could
-    # accept it — a bound region is never sweep's to destroy.
+async def test_destroy_addressing_a_bind_site_is_busy() -> None:
+    # The guard fires on the stored path a trash path names, before storage
+    # could accept it — a bound region is never destroy's to remove.
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/m")
-    result = await root.sweep("/m")
+    result = await root.destroy("/.vfs/trash/m")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.busy
     assert a.calls == []
 
 
-async def test_sweep_region_containing_bind_site_is_busy() -> None:
-    # The purge arm takes arbitrary addresses, so the subtree form of
-    # the guard matters: a mount point inside the target refuses busy.
+async def test_destroy_region_containing_bind_site_is_busy() -> None:
+    # A deleted directory's set may lie above a mount point, so the subtree
+    # form of the guard matters: a mount point inside the target refuses busy.
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/data/a", parents=True)
-    result = await root.sweep("/data")
+    result = await root.destroy("/.vfs/trash/data")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.busy
     assert a.calls == []
@@ -2177,3 +2177,82 @@ async def test_both_async_read_faces_serve_the_same_range() -> None:
 async def _lost_reply() -> None:
     """A commit's reply lost: the connection SQLAlchemy reported gone, raised at ``mutate:after-commit``."""
     raise DBAPIError("COMMIT", None, Exception("lost"), connection_invalidated=True)
+
+
+async def test_a_trash_path_key_reaches_the_storage_as_it_was_named() -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage()
+    await root.add_mount(child, "/m")
+    await root.restore("/m/.vfs/trash/f.txt", if_vid=VID)
+    [(op, kwargs)] = child.calls
+    assert (op, kwargs["path"], kwargs["if_vids"]) == ("restore", "/.vfs/trash/f.txt", {"/.vfs/trash/f.txt": VID})
+    listed = Observation(path=Path("/m/.vfs/trash/f.txt"))
+    mixed = await root.restore(observations=[listed], if_vids={"/m/f.txt": VID})
+    assert [error.kind for error in mixed.errors] == [ErrorKind.invalid]
+    keyed = await root.delete(observations=[Observation(path=Path("/m/f.txt"))], if_vids={"/m/.vfs/trash/f.txt": VID})
+    assert [error.kind for error in keyed.errors] == [ErrorKind.invalid]
+    assert len(child.calls) == 1
+
+
+async def test_a_trash_listing_handed_back_reaches_the_deleted_rows() -> None:
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await root.mkdir("/d")).success is True
+    for name in "abc":
+        assert (await root.write(path=f"/d/{name}.txt", content=f"deleted {name}")).success is True
+        assert (await root.delete(f"/d/{name}.txt")).success is True
+    assert (await root.write(path="/d/a.txt", content="live a")).success is True
+    listed = list((await root.ls("/.vfs/trash")).observations)
+    assert [str(row.path) for row in listed] == [f"/.vfs/trash/d/{name}.txt" for name in "abc"]
+
+    async def live_version() -> int | None:
+        return (await root.stat("/d/a.txt")).one().version
+
+    read = await root.read(observations=listed)
+    assert sorted(row.content or "" for row in read.observations) == [f"deleted {name}" for name in "abc"]
+    version = await live_version()
+    edited = await root.edit(observations=listed, old="deleted", new="changed")
+    deleted = await root.delete(observations=listed)
+    for refused in (edited, deleted):
+        assert [error.kind for error in refused.errors] == [ErrorKind.invalid]
+        assert refused.observations == []
+    assert await live_version() == version
+    blocked = await root.restore(observations=listed)
+    assert [error.kind for error in blocked.errors] == [ErrorKind.exists]
+    assert len((await root.ls("/.vfs/trash")).observations) == 3
+    assert (await root.move("/d/a.txt", "/d/aside.txt")).success is True
+    restored = await root.restore(observations=listed)
+    assert restored.success is True and len(restored.observations) == 3
+    assert (await root.read("/d/a.txt")).one().content == "deleted a"
+
+
+async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
+    for mount in ("", "/m"):
+        root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        if mount:
+            await root.add_mount(InMemoryStorage(), mount)
+        own, trash = f"{mount}/f.txt", f"{mount}/.vfs/trash/f.txt"
+
+        async def alive(path: str = own, face: AsyncVirtualFileSystem = root) -> int:
+            return len((await face.stat(path)).observations)
+
+        assert (await root.write(path=own, content="body")).success is True
+        deleted = await root.delete(own)
+        listed = (await root.stat(trash)).one()
+        vid = vid_in(await root.stat(trash))
+        assert str(listed.path) == trash
+        refused = await root.restore(trash, if_vid=OTHER_VID)
+        assert [error.kind for error in refused.errors] == [ErrorKind.conflict], mount
+        handed = await root.restore(observations=[listed], if_vids={trash: OTHER_VID})
+        assert [error.kind for error in handed.errors] == [ErrorKind.conflict], mount
+        crossed = await root.restore(observations=[listed], if_vids={own: vid})
+        assert [error.kind for error in crossed.errors] == [ErrorKind.invalid], mount
+        assert await alive() == 0
+        both = await root.restore(observations=[deleted.one(), listed])
+        assert [error.kind for error in both.errors] == [ErrorKind.exists], mount
+        assert await alive() == 0
+        assert (await root.restore(trash, if_vid=vid)).success is True, mount
+        assert (await root.delete(own)).success is True
+        vid = vid_in(await root.stat(trash))
+        listed = (await root.stat(trash)).one()
+        assert (await root.restore(observations=[listed], if_vids={trash: vid})).success is True, mount
+        assert await alive() == 1

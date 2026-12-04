@@ -12,12 +12,13 @@ Move and copy share one pair ladder, pinned row for row by the
 conformance suite: batch-shape refusals against the committed snapshot, live
 per-pair reads, no-replace ``exists`` before the cycle checks, cycle
 before occupant kind translation (the Linux rename-trap ordering), and
-a byte-budget overflow refusing the pair before any statement runs. A
-tombstoned source is absent; a tombstoned occupant holds its address
-and refuses ``exists`` with the trashed hint. A move is a reparent of
-the root plus descendant path rewrites, tombstoned descendants riding
-with their tree. A copy mints fresh ULIDs at version 1 for the live rows
-alone, never copies edges or ``external_id``, and an overwritten
+a byte-budget overflow refusing the pair before any statement runs.
+Every check reads the live side: a deleted source is absent, and a name
+that holds only deleted rows is free, so a transfer lands there beside
+them. A move is a reparent of the root plus the path rewrites of its
+live descendants; a deleted row stays at the path it was deleted at,
+and is restored there. A copy mints fresh ULIDs at version 1 for the
+live rows alone, never copies edges or ``external_id``, and an overwritten
 occupant keeps its identity as a material update. Any per-pair error
 fails the batch whole; the runner never commits a failed result. Every
 row a transfer acts on and every path it creates are judged against the
@@ -47,8 +48,9 @@ from vfs.storage.backends.database.descent import (
     classify_miss,
     classify_misses,
     descendant_filter,
+    hinted,
     subtree_filter,
-    trashed_hint,
+    tombstone_side,
 )
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, StaleSnapshot, chunked, rows_per_statement
 from vfs.storage.backends.database.edges import insert_fs_rows, repoint_fs_row
@@ -135,15 +137,15 @@ async def transfer_rows(
     snapshot so the outcome is order-independent; every other check
     reads live state inside the serialized transaction, so later pairs
     see earlier pairs' effects. The per-pair ladder runs in the order
-    the conformance suite pins: overlap, source miss (a tombstoned
-    source is absent, with the trashed hint), root, the source's
-    required vid from *if_vids* (``conflict`` where the live source has
-    another vid, or any vid under the mark ``ABSENT``), rename-to-self,
-    destination parent gate, an occupied destination refuses ``exists``
-    before the cycle check (no transfer replaces an occupant, a
-    tombstoned one included — displacement is the caller's delete, then
-    the transfer again; an ancestor is an occupant before it is a
-    cycle), the into-itself cycle as ``invalid``, then destination
+    the conformance suite pins: overlap, source miss (a deleted source
+    is absent, with the trashed hint), root, the source's required vid
+    from *if_vids* (``conflict`` where the live source has another vid,
+    or any vid under the mark ``ABSENT``), rename-to-self, destination
+    parent gate, a live occupant at the destination refuses ``exists``
+    before the cycle check (no transfer replaces an occupant —
+    displacement is the caller's delete, then the transfer again; an
+    ancestor is an occupant before it is a cycle; a name holding only
+    deleted rows is free), the into-itself cycle as ``invalid``, then destination
     byte-overflow — no statement runs for a pair until every check has
     passed.
     """
@@ -155,8 +157,7 @@ async def transfer_rows(
     committed: dict[str, RowMapping] = {}
     if op == "move":
         committed = await fetch_snapshot(session, entry, profile, membership_budget, list(move_srcs))
-    committed_kinds = {path: row["kind"] for path, row in committed.items() if row["deleted_at"] is None}
-    tombstones = {path: row["deleted_at"] for path, row in committed.items() if row["deleted_at"] is not None}
+    committed_kinds = {path: row["kind"] for path, row in committed.items()}
     await seam("transfer:post-snapshot")
     now = datetime.now(UTC)
     # The ids this call's earlier pairs minted or moved: rows a later pair carries that no rival made.
@@ -169,10 +170,11 @@ async def transfer_rows(
     for pair in operations:
         src, dest = pair.src, pair.dest
         if src != ROOT and (move_srcs[src] > 1 or _covering_ancestor(src, move_srcs) is not None):
-            errors.append(_overlap_error(src, move_srcs, committed_kinds, tombstones))
+            overlap = _overlap_error(src, move_srcs, committed_kinds)
+            errors.extend(await hinted(session, entry, [overlap], profile, membership_budget))
             continue
         src_row = await point_row(session, entry, str(src), _SOURCE_COLUMNS)
-        if src_row is None or src_row["deleted_at"] is not None:
+        if src_row is None:
             errors.append((await classify_misses(session, entry, [src], profile, membership_budget))[0])
             continue
         if src == ROOT or dest == ROOT:
@@ -193,17 +195,14 @@ async def transfer_rows(
             continue
         # The rename ladder: exists first (an ancestor destination always
         # exists), then the into-itself cycle — no arm replaces an occupant.
-        occupant = await point_row(session, entry, str(dest))
-        if occupant is not None:
-            errors.append(_occupied(dest, occupant, target=src))
+        if await point_row(session, entry, str(dest)) is not None:
+            errors.append(already_exists(dest, target=src))
             continue
         if dest.startswith(src + "/"):
             errors.append(classified(ErrorKind.invalid, src, target=dest, detail=f"{op} of a directory into itself"))
             continue
         subtree = await _fetch_subtree(session, tables, profile, str(src))
         if op == "copy":
-            # A copy reproduces the live tree: a tombstoned descendant stays where it is, restorable.
-            subtree = [row for row in subtree if row["deleted_at"] is None]
             admit(judging(session, needs.passing or needs.primary), subtree)
         new_paths = {row["entry_id"]: str(dest) + row["path"][len(str(src)) :] for row in subtree}
         if any(byte_length(path) > MAX_PATH_LENGTH for path in new_paths.values()):
@@ -272,16 +271,14 @@ def _covering_ancestor(src: Path, move_srcs: Counter[Path]) -> Path | None:
     return next((ancestor for ancestor in ancestor_chain(src) if move_srcs[ancestor] > 0), None)
 
 
-def _overlap_error(
-    src: Path, move_srcs: Counter[Path], committed_kinds: dict[str, str], tombstones: dict[str, datetime]
-) -> ResultError:
+def _overlap_error(src: Path, move_srcs: Counter[Path], committed_kinds: dict[str, str]) -> ResultError:
     """Classify an overlapping move source against the committed snapshot.
 
     The miss outranks the batch-shape conflict: a duplicated or covered
     source that never existed classifies its own miss, order-independent.
     """
     if str(src) not in committed_kinds:
-        return classify_miss(src, committed_kinds, tombstones)
+        return classify_miss(src, committed_kinds)
     if move_srcs[src] > 1:
         return classified(ErrorKind.invalid, src, detail="duplicate move source in batch")
     ancestor = _covering_ancestor(src, move_srcs)
@@ -289,27 +286,21 @@ def _overlap_error(
     return classified(ErrorKind.invalid, src, target=ancestor, detail=detail)
 
 
-def _occupied(dest: Path, occupant: RowMapping, *, target: Path) -> ResultError:
-    """The ``exists`` refusal for a transfer onto *dest*; a tombstoned occupant holds its address and says so."""
-    deleted_at = occupant["deleted_at"]
-    if deleted_at is None:
-        return already_exists(dest, target=target)
-    return classified(ErrorKind.exists, dest, target=target, data=trashed_hint(deleted_at))
-
-
 async def _fetch_subtree(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, src: str
 ) -> list[RowMapping]:
-    """The source row and every descendant, with the metadata columns a copy reproduces.
+    """The live source row and every live descendant, with the metadata columns a copy reproduces.
 
-    Narrow rows only — never a body: a copy reads bodies afterwards in
+    A deleted descendant stays where it is, restorable there: neither a
+    move nor a copy carries it. Narrow rows only — never a body: a copy reads bodies afterwards in
     bytes-bounded pages (:func:`_copy_bodies`), each guarded on the
     version read here, so a rival's commit between the two reads is a
     redrive rather than a torn ``content_hash``.
     """
     entry = tables.entry
     columns: list[Any] = [entry.c[name] for name in (*_SUBTREE_COLUMNS, "owner_id", "everyone_level")]
-    return list((await session.execute(select(*columns).where(subtree_filter(entry, src, profile)))).mappings())
+    stmt = select(*columns).where(subtree_filter(entry, src, profile), tombstone_side(entry, trashed=False))
+    return list((await session.execute(stmt)).mappings())
 
 
 async def _execute_move(
@@ -378,15 +369,18 @@ async def _execute_move(
 async def _descendant_rewrites(
     session: AsyncSession, entry: Table, profile: DialectProfile, old_prefix: str, new_prefix: str
 ) -> list[dict[str, Any]]:
-    """Each descendant's id, old path, recomputed path cache under the new prefix, and what its rights judge it by.
+    """Each live descendant's id, old path, recomputed path cache under the new prefix, and its rights' fields.
 
     Raw ``str`` slicing, no ``Path`` minted — the caller may still refuse
     the whole set on the byte budget before anything is applied. A
-    tombstoned descendant rides along: its tree moves whole.
+    deleted descendant stays at the path it was deleted at: rewriting it
+    by path prefix is sound only while a path holds one row.
     """
     like = descendant_filter(entry, old_prefix, profile)
     found = await session.execute(
-        select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(like)
+        select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(
+            like, tombstone_side(entry, trashed=False)
+        )
     )
     return [
         {

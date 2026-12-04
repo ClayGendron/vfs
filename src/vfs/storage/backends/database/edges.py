@@ -14,8 +14,8 @@ wrong.
 A delete moves nothing — the row stays at its path with a tombstone —
 so the fs mirror needs no repoint and authored edges need no cascade:
 an edge whose endpoint is tombstoned is hidden with it by the liveness
-term every edge reader carries, and it returns with ``restore`` or a
-revive. Authored edges (every non-``fs`` row) die in exactly two ways:
+term every edge reader carries, and it returns with ``restore``.
+Authored edges (every non-``fs`` row) die in exactly two ways:
 ``rmedge`` removes them by triple, or the purge destroys an endpoint.
 ``mkedge`` resolves its endpoints among the live rows under row locks,
 so a rival delete serializes behind the insert and no verb lands an
@@ -47,7 +47,7 @@ from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
 from vfs.storage.backends.database.bulk import bulk_insert
-from vfs.storage.backends.database.descent import classify_misses
+from vfs.storage.backends.database.descent import classify_misses, tombstone_side
 from vfs.storage.backends.database.dialects import chunked, statement_budget
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
@@ -114,6 +114,22 @@ async def repoint_fs_row(session: AsyncSession, edges: Table, entry_id: str, new
         .values(source_id=new_parent_id)
     )
     await session.execute(stmt)
+
+
+async def rehome_fs_rows(
+    session: AsyncSession, edges: Table, profile: DialectProfile, pairs: Sequence[tuple[str, str]]
+) -> None:
+    """Write the fs mirror row of each ``(parent_id, entry_id)`` in *pairs* afresh, whatever stood before.
+
+    A restored root's stored parent may be gone, so its in-edge is not
+    re-sourced but replaced: one delete of the entries' fs in-edges and
+    one insert, for a non-empty chunk the caller bounds.
+    """
+    targets = [entry_id for _, entry_id in pairs]
+    await session.execute(
+        delete(edges).where(membership(edges.c.target_id, targets, profile), edges.c.edge_type == RESERVED_EDGE_TYPE)
+    )
+    await insert_fs_rows(session, edges, pairs)
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +300,10 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
     repair pass's guard; edge rows of any type naming an endpoint with
     no entry row are recorded as dangling (their guard is that absence,
     permanent — an entry id never returns). A tombstoned endpoint is an
-    entry like any other here: its edges wait with it for the restore.
+    entry like any other here: its edges wait with it for the restore. A
+    row's mirror edge is held to its ``parent_id`` only while that id names
+    a row: a deleted row whose parent was destroyed keeps it as a record,
+    reports no drift, and is pointed again by its restore.
     """
     entry, edges = tables.entry, tables.edges
     parents: dict[str, str | None] = {}
@@ -303,7 +322,7 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
     for entry_id, parent_id in parents.items():
         rows = held.get(entry_id, [])
         wrong = [row_id for row_id, source_id in rows if parent_id is None or source_id != parent_id]
-        missing = parent_id is not None and not any(source_id == parent_id for _, source_id in rows)
+        missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
         if wrong or missing:
             state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
     return Result(ops=("rebuild",))
@@ -358,8 +377,9 @@ async def _endpoint_rows(
 ) -> dict[str, RowMapping]:
     """``path → row`` for every distinct live endpoint in the batch, with what the caller's rights judge it by.
 
-    A tombstoned row at an endpoint's path reads as absent: no verb
-    lands an edge on it, and the one it has waits for the restore. With
+    The lookup reads the live side, so a deleted row at an endpoint's
+    path is never read: no verb lands an edge on it, and the one it has
+    waits for the restore. With
     *lock* the resolve is also the liveness proof: the rows stay locked
     until the caller's transaction commits, so a rival delete cannot
     tombstone an endpoint inside the window — it serializes behind the
@@ -377,8 +397,8 @@ async def _endpoint_rows(
             stmt = locked_lookup(entry.c.path, chunk, columns, profile)
         else:
             stmt = select(*columns).where(membership(entry.c.path, chunk, profile))
-        result = await session.execute(stmt)
-        found.update({row["path"]: row for row in result.mappings() if row["deleted_at"] is None})
+        result = await session.execute(stmt.where(tombstone_side(entry, trashed=False)))
+        found.update({row["path"]: row for row in result.mappings()})
     return found
 
 

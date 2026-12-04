@@ -245,13 +245,13 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
         _AUTHORITY,
     ),
-    "sweep": (
+    "destroy": (
         ParamSpec(
             "path",
             "path",
             nullable=False,
             default="/.vfs/trash",
-            doc="a trash-root address runs retention over expired buckets; any other address purges wholesale",
+            doc="the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there",
         ),
         _AUTHORITY,
     ),

@@ -70,7 +70,7 @@ SCENARIOS: dict[str, Scenario] = {
     "rmedge": Scenario(lambda s: s.mkedge(edges=[EDGE]), lambda s: s.rmedge(edges=[EDGE])),
     "delete": Scenario(_nothing, lambda s: s.delete(path=A)),
     "restore": Scenario(lambda s: s.delete(path=A), lambda s: s.restore(path=A)),
-    "sweep": Scenario(_nothing, lambda s: s.sweep(path=A)),
+    "destroy": Scenario(lambda s: s.delete(path=A), lambda s: s.destroy(path=Path("/.vfs/trash/d/a.txt"))),
     "grant": Scenario(_nothing, lambda s: s.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)),
     "revoke": Scenario(
         lambda s: s.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM),
