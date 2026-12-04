@@ -28,8 +28,9 @@ The suite's own standard is that a performance or liveness pin never asserts on 
 
 ## Decisions
 
-1. **The span from deadline to backstop is a named quantity, `hang_grace(deadline)` in `tests/conftest.py`.** It is the seconds the environment variable `VFS_TEST_HANG_GRACE` names, else half the deadline. Reason: the span is a liveness bound for a run of the suite and a thing a child run must set, and one function is where both read it. The default keeps every existing run as it is: 300 seconds.
-2. **A child run names its grace, and the default is `QUIET_DEADLINE_SECONDS`, 120.** `_run_child` gains `grace`, passed in the child's environment. Reason: a child whose backstop must not fire gets the same bound the file already uses for "past any machine's load".
+1. **The span from deadline to backstop is a named quantity, `hang_grace(deadline)` in `tests/conftest.py`.** It is the seconds the environment variable `VFS_TEST_HANG_GRACE` names, else half the deadline; an unset or empty variable is the default. Reason: the span is a liveness bound for a run of the suite and a thing a child run must set, and one function is where both read it. The default keeps every existing run as it is: 300 seconds.
+2. **A child run names its grace, and the default is `QUIET_GRACE_SECONDS`, 60.** `_run_child` gains `grace`, passed in the child's environment. Reason: a child whose backstop must not fire gets a liveness bound, sixty times the second that was overrun. It is 60 and not the 120 of `QUIET_DEADLINE_SECONDS` so that the hanging child still ends inside `RUN_BACKSTOP_SECONDS` should a regression stop the deadline from failing a hung test: four hung tests at 2 + 60 seconds are 248 seconds, under 300, and the test then fails by its own assertions; at 120 they are 488, and the run would end by the outer timeout.
+2a. **A named grace that is not a finite number above zero is a `pytest.UsageError`.** Reason: at zero the backstop fires with the deadline, and below zero before it, so a hung test would end its worker instead of failing alone; a word that is no number would otherwise stop the run as an internal error.
 3. **The child whose backstop must fire names 2 seconds, `SWALLOW_GRACE_SECONDS`.** Reason: that test waits for the backstop, so a long grace is its running time. A short one is safe there in both directions: on a slow machine the backstop fires as the test expects. The dump's own line then reads `Timeout (0:00:04)!`, which the test holds, and which shows the named grace was used and not half the deadline.
 4. **Rejected: a floor on the grace for every run.** It would make the swallowing child wait the floor, about 30 seconds of a test tier that costs about eleven. **Rejected: reading several hang files in the test.** That gives up the claim the test is named for, that the worker runs on.
 5. **Rejected: arming the backstop again from the handler.** It removes the handler's delivery from the span and leaves the failure report and the teardown in it, so the span stays a measure.
@@ -37,8 +38,9 @@ The suite's own standard is that a performance or liveness pin never asserts on 
 ## Tests
 
 - `tests/test_suite_guards.py::test_a_test_that_swallows_its_deadline_is_ended_with_its_worker`, amended: grace 2, `Timeout (0:00:04)!`. Seen failing before the guard read the variable, with `Timeout (0:00:03)!` in the file.
-- `tests/test_suite_guards.py::test_the_backstop_follows_the_deadline_by_half_of_it_unless_the_run_names_a_grace`, new: 300 for a deadline of 600 with the variable unset, 7 with it set to 7.
-- `tests/test_suite_guards.py::test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file`, unchanged in what it asserts, now run with a grace of 120.
+- `tests/test_suite_guards.py::test_the_backstop_follows_the_deadline_by_half_of_it_unless_the_run_names_a_grace`, new: 300 for a deadline of 600 with the variable unset or empty, 7 with it set to 7.
+- `tests/test_suite_guards.py::test_a_grace_that_is_not_a_number_of_seconds_above_zero_is_a_usage_error`, new: `0`, `-1`, `inf`, `nan` and `soon`.
+- `tests/test_suite_guards.py::test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file`, unchanged in what it asserts, now run with a grace of 60.
 - Run, not a test: the reproduction above, four child runs under eight busy loops with the change in place, each leaving one file.
 
 ## Scope

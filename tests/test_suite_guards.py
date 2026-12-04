@@ -195,6 +195,8 @@ HANG_DEADLINE_SECONDS: Final = 2
 """The deadline of a child test that hangs on purpose."""
 QUIET_DEADLINE_SECONDS: Final = 120
 """The deadline of a child test that hangs on nothing: a liveness bound past any machine's load."""
+QUIET_GRACE_SECONDS: Final = 60
+"""From deadline to backstop where the backstop must not fire: four such hung tests still end inside the run's own."""
 SWALLOW_GRACE_SECONDS: Final = 2
 """From deadline to backstop in the child whose backstop must fire; with the deadline, four seconds."""
 RUN_BACKSTOP_SECONDS: Final = 300
@@ -251,6 +253,17 @@ def test_the_backstop_follows_the_deadline_by_half_of_it_unless_the_run_names_a_
     assert hang_grace(600) == 300
     monkeypatch.setenv(HANG_GRACE_VAR, "7")
     assert hang_grace(600) == 7
+    monkeypatch.setenv(HANG_GRACE_VAR, "")
+    assert hang_grace(600) == 300
+
+
+@pytest.mark.parametrize("named", ["0", "-1", "inf", "nan", "soon"])
+def test_a_grace_that_is_not_a_number_of_seconds_above_zero_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    monkeypatch.setenv(HANG_GRACE_VAR, named)
+    with pytest.raises(pytest.UsageError, match=HANG_GRACE_VAR):
+        hang_grace(600)
 
 
 @pytest.mark.slow
@@ -347,13 +360,14 @@ def _run_child(
     source: str,
     *arguments: str,
     deadline: int = HANG_DEADLINE_SECONDS,
-    grace: int = QUIET_DEADLINE_SECONDS,
+    grace: int = QUIET_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     """Run *source* as a test file in a child pytest under this suite's hooks, each test under *deadline*.
 
     A child that tests a hang takes the short deadline; one that hangs on nothing takes the run's own bound,
-    so no machine is slow enough to fire it. The backstop follows the deadline by *grace*: the same bound,
-    so a slow machine's failed test is never taken for a swallowed one, and short only where it must fire.
+    so no machine is slow enough to fire it. The backstop follows the deadline by *grace*: a bound of the
+    same kind, so a slow machine's failed test is never taken for a swallowed one, and short only where it
+    must fire.
     """
     (tmp_path / "test_hanging.py").write_text(source, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text(CHILD_INI.format(deadline=deadline), encoding="utf-8")

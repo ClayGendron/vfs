@@ -287,8 +287,22 @@ def _engine_leg_without_url(item: pytest.Item) -> bool:
 
 
 def hang_grace(deadline: float) -> float:
-    """Seconds from a test's *deadline* to its backstop: what the run names, else half the deadline."""
-    return float(os.environ.get(HANG_GRACE_VAR) or deadline / 2)
+    """Seconds from a test's *deadline* to its backstop: what the run names, else half the deadline.
+
+    A named grace is a finite number above zero. Anything else is a usage error, because at zero
+    or below the backstop would end the worker before the deadline could fail the test alone.
+    """
+    named = os.environ.get(HANG_GRACE_VAR)
+    if not named:
+        return deadline / 2
+    try:
+        grace = float(named)
+    except ValueError:
+        grace = math.nan
+    if not (math.isfinite(grace) and grace > 0):
+        msg = f"{HANG_GRACE_VAR} must be a number of seconds above zero, not {named!r}"
+        raise pytest.UsageError(msg)
+    return grace
 
 
 @pytest.hookimpl(tryfirst=True)
