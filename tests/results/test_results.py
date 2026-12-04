@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -420,6 +421,21 @@ def rich_result() -> Result:
     )
 
 
+PNG = b"\x89PNG\r\n\x1a\nxyz"
+PNG_VID = "d214a24130b57ef3d64b"
+
+
+def bytes_result(**extra: Any) -> Result:
+    """A read of a PNG carrying its bytes and a text row whose mask names an unfetched-null ``data``."""
+    png = obs("/a.png", source="bytes", mime_type="image/png", size_bytes=11, version=3, vid=PNG_VID, data=PNG)
+    text = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+    return Result(ops=("read",), observations=[png, text], **extra)
+
+
+def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in keys}
+
+
 class TestWireContract:
     def test_payload_round_trip_is_lossless(self) -> None:
         result = rich_result()
@@ -470,6 +486,65 @@ class TestWireContract:
     def test_str_delegates_to_render(self) -> None:
         result = Result(ops=("glob",), observations=[obs("/b.md"), obs("/a.md")])
         assert str(result) == "/a.md\n/b.md"
+
+    def test_the_default_payload_carries_no_bytes(self) -> None:
+        result = bytes_result()
+        rows = result.to_payload()["observations"]
+        full = result.to_payload(include_bytes=True)["observations"]
+        assert all("data" not in row and "data" not in row["populated"] for row in rows)
+        for row, whole in zip(rows, full, strict=True):
+            assert without(row, "populated") == without(whole, "data", "populated")
+            assert set(row["populated"]) == set(whole["populated"]) - {"data"}
+        assert rows[0]["vid"] == PNG_VID
+        assert result.observations[0].data == PNG and "data" in result.observations[1].populated
+
+    def test_the_default_payload_restores_rows_whose_data_was_not_fetched(self) -> None:
+        result = bytes_result()
+        unfetched = [o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) for o in result]
+        assert Result.from_payload(result.to_payload()) == Result(ops=("read",), observations=unfetched)
+        assert [row["data"] for row in result.to_payload(exclude_none=False)["observations"]] == [None, None]
+
+    def test_the_bytes_are_stripped_before_the_serializer_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        receivers: list[Result] = []
+        serialize = Result.model_dump_json
+
+        def spy(self: Result, **kwargs: Any) -> str:
+            receivers.append(self)
+            return serialize(self, **kwargs)
+
+        monkeypatch.setattr(Result, "model_dump_json", spy)
+        bytes_result().to_payload()
+        plain = Result(ops=("read",), observations=[obs("/b.md", content="bee")])
+        plain.to_payload()
+        assert [o.data for o in receivers[0].observations] == [None, None]
+        assert receivers[1] is plain
+
+    @pytest.mark.parametrize("exclude_none", [True, False])
+    def test_include_bytes_round_trips_with_equality(self, exclude_none: bool) -> None:
+        result = bytes_result()
+        assert Result.from_payload(result.to_payload(include_bytes=True, exclude_none=exclude_none)) == result
+
+    @pytest.mark.slow
+    def test_include_bytes_carries_every_body_of_a_ten_thousand_row_result(self) -> None:
+        rows = [obs(f"/b/{i:05d}.bin", source="bytes", version=1, data=i.to_bytes(6, "big")) for i in range(10_000)]
+        payload = Result(ops=("read",), observations=rows).to_payload(include_bytes=True)
+        carried = payload["observations"]
+        assert [row["data"] for row in carried] == [base64.urlsafe_b64encode(o.data or b"").decode() for o in rows]
+        assert all("data" in row["populated"] for row in carried) and payload["errors"] == []
+
+    def test_to_json_follows_to_payload_for_a_bytes_row(self) -> None:
+        result = bytes_result()
+        assert json.loads(result.to_json()) == result.to_payload()
+        assert json.loads(result.to_json(include_bytes=True)) == result.to_payload(include_bytes=True)
+
+    def test_the_strip_keeps_the_extras_and_composes_with_the_rollup(self) -> None:
+        errors = [ResultError(kind=ErrorKind.timeout, message="slow", path=Path(f"/e{i}")) for i in range(5)]
+        result = bytes_result(errors=errors, trace="t-1")
+        assert result.to_payload()["trace"] == "t-1"
+        rolled = result.to_payload(max_errors=2)
+        assert rolled["trace"] == "t-1" and len(rolled["errors"]) == 2
+        assert "vfs.rollup" in rolled["errors"][1]["data"]
+        assert all("data" not in row for row in rolled["observations"])
 
 
 class TestRetryableFlag:
