@@ -81,7 +81,7 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
@@ -189,7 +189,7 @@ async def test_tree_lists_what_ls_repeated_lists_in_every_world() -> None:
                     expected = await derived.tree(
                         storage, Path("/"), max_depth=max_depth, limit=limit, authority=authority
                     )
-                    kept = derived.without_roads_past_the_bound(expected.observations, held)
+                    kept = derived.without_roads_past_the_bound(expected.observations, held, Path("/"), max_depth)
                     assert max_depth is not None or kept == expected.observations
                     assert [row.model_dump() for row in rows] == [row.model_dump() for row in kept], (world, subjects)
                     compared += 1
@@ -759,15 +759,14 @@ def _held_in(world: GrantWorld, subjects: tuple[str, ...] | None) -> Callable[[P
 async def _drained_tree(
     storage: InMemoryStorage, authority: Authority, max_depth: int | None, limit: int | None
 ) -> list[Observation]:
-    """``tree /`` asked whole when *limit* is ``None``, else page after page until ``next_after`` is ``None``."""
-    page = await storage.tree(path=Path("/"), max_depth=max_depth, limit=limit, authority=authority)
-    rows = list(page.observations)
-    while page.next_after is not None:
-        page = await storage.tree(
-            path=Path("/"), max_depth=max_depth, after=page.next_after, limit=limit, authority=authority
-        )
-        rows += page.observations
-    return rows
+    """``tree /`` asked whole when *limit* is ``None``, else drained page after page by the oracle's drain."""
+
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Result]:
+        return storage.tree(path=Path("/"), max_depth=max_depth, after=after, limit=limit, authority=authority)
+
+    result = await derived.drain(listing, limit)
+    assert result.success is True, result.errors
+    return result.observations
 
 
 async def _answers(storage: InMemoryStorage, authority: Authority) -> list[object]:
