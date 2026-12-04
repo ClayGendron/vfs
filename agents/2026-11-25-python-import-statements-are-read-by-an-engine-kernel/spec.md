@@ -96,7 +96,7 @@ In `crates/vfs-core/src/imports.rs`, `mod tests`, run by `cargo test -p vfs-core
 
 In `tests/test_native.py`, which imports `python_imports` from `vfs.native`, `python_imports as oracle_imports` from `tests.support.oracles.imports`, and `pathlib.Path`, at the top of the file:
 
-18. `TestSeamGate::test_the_protocol_version_is_18`, renamed from `test_the_protocol_version_is_15`: `_native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 18`, and `callable(_native.python_imports)` beside the assertions the node holds today.
+18. `TestSeamGate::test_the_protocol_version_names_the_binding_surface`, the name the node carries since the gram plan's landing took the number out of it, built as `test_the_protocol_version_is_18`: `_native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 18`, and `callable(_native.python_imports)` beside the assertions the node holds today.
 19. `TestPythonImports::test_rows_are_typed_and_aligned_with_their_bodies`: `python_imports([b"import a\n", b"x = 1\n", b"from . import b\nimport c, d\n"])` equals `[[(["a"], [], 0, "import a")], [], [([""], ["b"], 1, "from . import b"), (["c", "d"], [], 0, "import c, d")]]`, built of lists, tuples, strings and integers.
 20. `TestPythonImports::test_the_kernel_matches_the_oracle_on_the_shapes`, parametrised over the 33 parity bodies below: the seam's rows equal the oracle's as tuples.
 21. `TestPythonImports::test_a_broken_statement_is_skipped_and_nothing_raises`: `python_imports([b"import os\nfrom a import (b, c\nimport sys\n"])` returns `[[(["os"], [], 0, "import os")]]`.
