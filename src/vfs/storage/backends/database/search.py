@@ -596,10 +596,12 @@ async def _vector_leg(
     One statement shape on every dialect: the chunk table joined to its
     entry, ``embedding IS NOT NULL`` and the kind and pushdown predicates
     (the liveness term rides in the pushdown) inside, ordered by the
-    engine's cosine distance then chunk id, limited — on an engine whose
-    index is approximate, read by the distance alone with the edge's
-    ties kept and ordered outside (:func:`~vfs.storage.backends.database.distance.nearest`),
-    so the index serves it. A narrow allow-list runs it once per id chunk
+    engine's cosine distance then chunk id, limited, so a sort the index
+    does not serve keeps its bound. On a mount whose tier is ``native_ann``
+    the wide rung of a caller with no visibility clause is instead read by
+    the distance alone with the edge's ties kept and ordered outside
+    (:func:`~vfs.storage.backends.database.distance.nearest`), so the index
+    serves it on every version. A narrow allow-list runs it once per id chunk
     and merges the lists client-side (a per-chunk top-k is not the
     union's, so every chunk's list is kept whole); a wide scope runs
     it once, gates the rows it fetched, and deepens once when the
@@ -630,9 +632,11 @@ async def _vector_leg(
             *scope.pushdown.terms,
         )
     )
-    window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=profile.vector_distance == "ann")
+    window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=False)
     clauses: list[Clause] | None = None if view is None else view.clauses()
     statements = [base] if clauses is None else [base.where(clause.predicate) for clause in clauses]
+    # The index's shape only where the index serves the read; a clause or an allow-list keeps a bounded sort.
+    walked = vector.tier == "native_ann" and clauses is None
     spend = max((clause.binds for clause in clauses or ()), default=0)
 
     verdicts: dict[EntryId, int | None] = {}
@@ -654,7 +658,7 @@ async def _vector_leg(
         window = depth
         for _probe in range(2):
             lists = [
-                list((await session.execute(window_of(statement, window=window))).mappings().all())
+                list((await session.execute(window_of(statement, window=window, approximate=walked))).mappings().all())
                 for statement in statements
             ]
             ranked = _nearest([mapping for found in lists for mapping in found], window)
