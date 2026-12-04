@@ -19,6 +19,7 @@ from tests.support.oracles import glob as oracle
 from vfs import deadline as deadline_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
+from vfs.native import glob_program, glob_set
 from vfs.paths import ROOT, Path, address_of, extract_extension
 from vfs.pattern_matching import (
     GLOB_CHANNEL_LABELS,
@@ -36,6 +37,7 @@ from vfs.pattern_matching import (
     effective_pattern,
     escape_glob,
     expand_pattern,
+    folds,
     glob_defect,
     residuals,
 )
@@ -1010,7 +1012,7 @@ class TestScopeChannel:
             for path, want, got in zip(paths, expected, actual, strict=True):
                 admitted = composed.admits(want, None), composed.admits(want, None, marked_only=True)
                 assert (law.admits(got, None), law.admits(got, None, marked_only=True)) == admitted, (root, arm, path)
-                matched += admitted[0]
+                matched += any(admitted)
                 verdicts += 1
             assert matched > 0, (root, arm)
         assert verdicts == 1_600_704
@@ -1150,3 +1152,95 @@ async def test_a_lone_surrogate_pattern_answers_invalid_through_grep() -> None:
     result = await fs.grep("x", globs=("a\udc80",), allow_scan=True)
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.invalid
+
+
+class TestCaseMode:
+    def test_smart_folds_only_a_pattern_without_an_uppercase_letter(self) -> None:
+        assert folds("insensitive", "README.md") is True
+        assert folds("sensitive", "readme.md") is False
+        assert folds("smart", "readme*") is True
+        assert folds("smart", "README*") is False
+        assert folds("smart", "*.\u00c9") is False
+        assert folds("smart", "*.\u00e9") is True
+
+
+# The fold's declared sample: ASCII in both cases, the letters with a partner
+# outside ASCII, a few orbits outside ASCII, digits and punctuation.
+FOLD_SAMPLE = ("a", "A", "k", "K", "\u212a", "s", "S", "\u017f", "\u00e9", "\u00c9", "\u03c3", "\u03c2", "\u03a3")
+FOLD_SAMPLE_REST = ("\u00df", "\u1e9e", "1", "_", ".")
+
+
+class TestFoldedGlob:
+    def test_a_folded_program_matches_across_case(self) -> None:
+        atoms = glob_module._program("/docs/readme.md", recursive=True)
+        assert not glob_program(atoms).is_match("/Docs/README.MD")
+        assert glob_program(atoms, fold=True).is_match("/Docs/README.MD")
+        rows = [("/Docs/README.MD", "README.MD"), ("/docs/readme.md", "readme.md")]
+        exact = glob_set([(atoms, True)], [[0]], budget=None)
+        folded = glob_set([(atoms, True)], [[0]], budget=None, fold=True)
+        assert exact is not None and folded is not None
+        assert exact.judge(rows, budget=None) == ([0, 1], True)
+        assert folded.judge(rows, budget=None) == ([1, 1], True)
+
+    def test_folded_verdicts_match_the_oracle(self) -> None:
+        """Guards: a literal, a class or a negated class folded short of its orbit, or a wildcard folded."""
+        sample = (*FOLD_SAMPLE, *FOLD_SAMPLE_REST)
+        subjects = ["".join(pair) for pair in product(sample, repeat=2)]
+        patterns = [*sample, *(f"{one}?" for one in sample), "[a-c]*", "[!a]*", "[!k]?", "*s", "[\u00e9]?", "?\u03a3"]
+        compared = 0
+        for pattern in patterns:
+            program = glob_program(glob_module._program(pattern, recursive=True), fold=True)
+            expected = re.compile(oracle._translate(pattern, recursive=True), re.IGNORECASE)
+            for subject in subjects:
+                assert program.is_match(subject) is (expected.match(subject) is not None), (pattern, subject)
+                compared += 1
+        assert compared == 42 * 324
+
+
+class TestFoldedGates:
+    PATHS = (*TestGlobGates.PARITY_PATHS, "/DOCS/README.md", "/SRC/App/Main.PY", "/.VFS/state/s.txt")
+
+    def test_folded_verdicts_agree_with_the_per_row_oracle(self) -> None:
+        """Guards: an exclusion left case-exact in a folded call, or the ext facts folded twice."""
+        paths = [Path(text) for text in self.PATHS]
+        rows = [(str(path), path.name) for path in paths]
+        admission_sets = [subset for size in range(3) for subset in combinations(TestGlobGates.PARITY_PATTERNS, size)]
+        exclusion_sets = [(), ("DOCS/*",), ("*.PY",), ("readme*",)]
+        compared = 0
+        for admissions, exclusions, (ext, ext_not) in product(admission_sets, exclusion_sets, TestGlobGates.EXT_CHANNELS):
+            gates = compile_gates(admissions, exclusions, ext=ext, ext_not=ext_not, marked=_is_marked, fold=True)
+            native = gates.native(Deadline.never())
+            assert native is not None
+            verdicts, completed = native.judge(rows, budget=None)
+            assert completed
+            canonical_admissions = [canonical_pattern(pattern) for pattern in admissions]
+            canonical_exclusions = [canonical_pattern(pattern) for pattern in exclusions]
+            for (path, verdict), marked_only in product(zip(paths, verdicts, strict=True), (False, True)):
+                expected = oracle.passes_filters(
+                    str(path),
+                    path.name,
+                    path.ext,
+                    canonical_admissions,
+                    canonical_exclusions,
+                    frozenset(ext),
+                    frozenset(ext_not),
+                    marked=_is_marked,
+                    marked_only=marked_only,
+                    fold=True,
+                )
+                assert gates.admits(verdict, path.ext, marked_only=marked_only) is expected, (str(path), admissions)
+                compared += 1
+        assert compared == 46 * 4 * 4 * 13 * 2
+
+    def test_a_marked_admission_never_admits_a_row_outside_the_meta_root(self) -> None:
+        for fold in (False, True):
+            gates = compile_gates(("/.vfs/**",), marked=_is_marked, fold=fold)
+            native = gates.native(Deadline.never())
+            assert native is not None
+            (outside, inside), _ = native.judge([("/.VFS/x", "x"), ("/.vfs/x", "x")], budget=None)
+            assert gates.admits(outside, None) is False
+            assert gates.admits(inside, None, marked_only=True) is True
+
+    def test_a_folded_component_consumes_a_bind_segment_of_another_case(self) -> None:
+        assert residuals("/data/*.csv", Path("/Data"), fold=True) == {("*.csv",)}
+        assert residuals("/data/*.csv", Path("/Data")) == frozenset()

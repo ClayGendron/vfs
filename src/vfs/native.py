@@ -87,17 +87,18 @@ def chunk_spans(
 # ---------------------------------------------------------------------------
 
 
-def glob_program(atoms: list[tuple[str, list[tuple[str, str]]]]) -> Any:
+def glob_program(atoms: list[tuple[str, list[tuple[str, str]]]], *, fold: bool = False) -> Any:
     """The engine's matcher for one glob pattern, built from its atoms.
 
     Each atom is ``(op, ranges)`` in pattern order: ``lit`` with its one
     character as the range ``(c, c)``, ``class`` and ``nclass`` with
     sorted, disjoint ranges, and ``one``, ``star``, ``dot``, ``never``,
     ``sep``, ``mid`` and ``tail`` with none. The returned program's
-    ``is_match(subject)`` answers whether the whole subject matches. A
-    malformed program raises ``ValueError``.
+    ``is_match(subject)`` answers whether the whole subject matches. With
+    *fold*, the program matches under Unicode simple case folding, the
+    fold grep's verifier uses. A malformed program raises ``ValueError``.
     """
-    return _ext.GlobProgram(atoms)
+    return _ext.GlobProgram(atoms, fold=fold)
 
 
 def glob_set(
@@ -105,6 +106,7 @@ def glob_set(
     groups: list[list[int]],
     *,
     budget: float | None,
+    fold: bool = False,
 ) -> Any:
     """The engine's matcher for one call's glob programs, in groups.
 
@@ -117,9 +119,10 @@ def glob_set(
     answers one verdict word per row, bit ``g`` set when a program of
     group ``g`` matches, with whether every row was judged; rows judged
     in parallel off the GIL, a row the budget stopped answering ``None``.
+    With *fold*, every program matches under Unicode simple case folding.
     A malformed program or group raises ``ValueError``.
     """
-    return _ext.glob_set(programs, groups, budget=budget)
+    return _ext.glob_set(programs, groups, budget=budget, fold=fold)
 
 
 # ---------------------------------------------------------------------------

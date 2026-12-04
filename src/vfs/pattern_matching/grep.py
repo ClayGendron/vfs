@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
 from vfs.models import Match
 from vfs.native import extension
-from vfs.pattern_matching.glob import PatternError
+from vfs.pattern_matching.glob import PatternError, folds
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -164,7 +164,7 @@ def compile_verifier(pattern: str, *, fixed_strings: bool, word_regexp: bool, ca
     text = _escape_fixed(pattern) if fixed_strings else pattern
     if word_regexp:
         text = rf"\b(?:{text})\b"
-    insensitive = case_mode == "insensitive" or (case_mode == "smart" and not any(ch.isupper() for ch in pattern))
+    insensitive = folds(case_mode, pattern)
     _gate(text)
     try:
         return _RustMatcher(extension().ContentMatcher(text, insensitive))
