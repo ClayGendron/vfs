@@ -64,6 +64,7 @@ from sqlalchemy import (
 )
 from ulid import ULID
 
+from vfs.authority import MAX_PRINCIPAL_ID_LENGTH
 from vfs.models.lexical import MAX_TERM_BYTES
 from vfs.models.links import MAX_LINK_CONTEXT_LENGTH
 from vfs.models.media import MAX_RENDER_DETAIL_LENGTH, MAX_RENDER_GENERATION_LENGTH
@@ -139,9 +140,6 @@ SCHEMA_FORMAT_VERSION: Final = 29
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
-
-# The widest principal id a grant, membership, or owner column stores.
-MAX_PRINCIPAL_ID_LENGTH: Final = 255
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -457,7 +455,7 @@ def build_vfs_tables(
         Column("render_units", _body_text()),
         Column("media_width", Integer),
         Column("media_height", Integer),
-        Column("owner_id", String(255), index=True),
+        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH), index=True),
         # The everyone level at this path, the rank of the deepest covering
         # posture row's rung (0 none … 5 read_write), stamped with the row.
         # No default on purpose — a mint site that forgets it fails loudly.
@@ -555,9 +553,9 @@ def build_vfs_tables(
         Column("content_hash", String(64), nullable=False),
         Column("lines", Integer, nullable=False, default=0),
         Column("size_bytes", Integer, nullable=False, default=0),
-        Column("actor", String(255)),
+        Column("actor", String(MAX_PRINCIPAL_ID_LENGTH)),
         Column("provenance", String(16)),
-        Column("source_identity", String(255)),
+        Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH)),
         # The grant revision in force when the version was written: which
         # grants allowed it, answerable without replaying history.
         Column("grant_revision", BigInteger),
@@ -577,7 +575,7 @@ def build_vfs_tables(
         metadata,
         Column("entry_id", ULIDKey(), primary_key=True),
         Column("version_number", Integer, primary_key=True, autoincrement=False),
-        Column("principal_id", String(255), primary_key=True),
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         schema=schema,
     )
 

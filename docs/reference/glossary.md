@@ -14,7 +14,7 @@ Terms used across the identity and permission surface, in alphabetical order. A 
 
 **Attribution.** The record of who made a version: actor, subjects, provenance, and source identity, stored on the version row and its subject side table. Distinct from ownership.
 
-**Authority.** The frozen value every call carries: subjects, actor, provenance, narrowing, and source identity. Built only through the four doors. See [Authority and Principal](authority.md).
+**Authority.** The frozen value every call carries: subjects, actor, provenance, narrowing, and source identity. Built only through the five doors, the fifth turning verified token claims into an authority with provenance `edge`. See [Authority and Principal](authority.md).
 
 **Default authority.** The `default_authority` argument to `AsyncVirtualFileSystem` and to `VirtualFileSystem`. Used for any call that passes no authority. An explicit authority on a call always wins over it.
 

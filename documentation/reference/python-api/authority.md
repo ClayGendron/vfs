@@ -10,6 +10,40 @@ from vfs import Authority, Principal
 
 ::: vfs.Principal
 
+## From a Verified Token
+
+A serving front checks a bearer token with a verifier, then passes the verifier's claims, and nothing else, to `authority_from_token`. The authority it returns names the token's `sub` as its one subject, the outer `act` object as its actor when there is one, and `edge` as its provenance. A claim that names no lawful principal gives one `vfs.invalid` refusal; a failed proof is the verifier's one `vfs.unauthenticated` refusal, and the door is never called.
+
+```python
+from vfs import authority_from_token
+
+verified = {
+    "iss": "https://issuer.example",
+    "aud": "https://files.example/mcp",
+    "exp": 4000000000,
+    "sub": "member-7",
+}
+authority = authority_from_token(verified)
+assert authority.provenance == "edge"
+assert authority.source_identity == "member-7"
+```
+
+The verifier is optional. It needs the `vfs-py[mcp]` extra, which brings PyJWT, and it lives in `vfs.mcp`:
+
+```python
+from vfs.mcp import PyJWTVerifier
+
+verifier = PyJWTVerifier(
+    issuer="https://issuer.example",
+    audience="https://files.example/mcp",
+    public_key=pem,
+)
+```
+
+It accepts RS256 alone, with one RSA public key of at least 2048 bits given as PEM and parsed once. It requires `iss`, `exp` and `aud`, compares the issuer exactly, and allows no clock leeway. One issuer serves one principal space, because the signed `sub` is stored unchanged. A token longer than 16 KiB is refused before it is parsed. It makes no network request.
+
+::: vfs.authority_from_token
+
 ## Field Types
 
 These are the types of some of the fields above.
