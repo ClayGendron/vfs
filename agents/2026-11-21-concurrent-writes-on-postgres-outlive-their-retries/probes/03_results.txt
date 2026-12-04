@@ -1,0 +1,21 @@
+# probe 03 on dev bd9bc4d1, PostgreSQL 19.0, pool sized to N, 5 rounds; no INVARIANT line was printed
+rc      new-one-dir        N=8   calls=40   refused=0 retries=0 max_attempts=1
+rc      new-one-dir        N=32  calls=160  refused=0 retries=0 max_attempts=1
+rc      new-shared-parent  N=8   calls=40   refused=0 retries=0 max_attempts=1
+rc      new-shared-parent  N=32  calls=160  refused=0 retries=0 max_attempts=1
+rc      new-own-new-dir    N=8   calls=40   refused=0 retries=0 max_attempts=1
+rc      new-own-new-dir    N=32  calls=160  refused=0 retries=0 max_attempts=1
+rc      overwrite-same     N=8   calls=40   refused=35 retries=0 max_attempts=1
+          refusal vfs.conflict retryable: Conflict: concurrent modification
+rc      overwrite-same     N=32  calls=160  refused=155 retries=0 max_attempts=1
+          refusal vfs.conflict retryable: Conflict: concurrent modification
+rc      edit-same          N=8   calls=40   refused=35 retries=0 max_attempts=1
+          refusal vfs.conflict retryable: Conflict: concurrent modification
+rc      edit-same          N=32  calls=160  refused=155 retries=0 max_attempts=1
+          refusal vfs.conflict retryable: Conflict: concurrent modification
+nobump  new-one-dir        N=8   calls=40   refused=0 retries=0 max_attempts=1
+nobump  new-one-dir        N=32  calls=160  refused=0 retries=0 max_attempts=1
+nobump  new-shared-parent  N=8   calls=40   refused=0 retries=35 max_attempts=2
+nobump  new-shared-parent  N=32  calls=160  refused=0 retries=155 max_attempts=2
+nobump  new-own-new-dir    N=8   calls=40   refused=0 retries=0 max_attempts=1
+nobump  new-own-new-dir    N=32  calls=160  refused=0 retries=0 max_attempts=1
