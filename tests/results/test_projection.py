@@ -12,6 +12,7 @@ from vfs.results.projection import (
     FALLBACK_PROJECTION,
     KNOWN_FUNCTIONS,
     OBSERVATION_FIELDS,
+    RENDER_ONLY_FIELDS,
     default_projection,
     is_known_function,
     resolve_projection,
@@ -35,7 +36,7 @@ class TestVocabulary:
     def test_every_default_projection_uses_real_fields(self) -> None:
         for function in KNOWN_FUNCTIONS:
             for field in default_projection(function):
-                assert field in OBSERVATION_FIELDS, f"{function}: {field}"
+                assert field in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS, f"{function}: {field}"
 
     def test_is_known_function(self) -> None:
         assert is_known_function("grep")
@@ -44,6 +45,9 @@ class TestVocabulary:
 
 
 class TestDefaultProjection:
+    def test_search_defaults_to_rank(self) -> None:
+        assert default_projection("search") == ("path", "rank", "matches")
+
     def test_grep_default_is_matches_not_content(self) -> None:
         assert default_projection("grep") == ("path", "matches")
 
@@ -52,6 +56,10 @@ class TestDefaultProjection:
 
 
 class TestValidateProjection:
+    def test_rank_is_admitted_as_a_render_only_name(self) -> None:
+        assert validate_projection(("path", "rank")) == ("path", "rank")
+        assert "rank" not in OBSERVATION_FIELDS and "rank" not in Observation.model_fields
+
     def test_none_passes_through(self) -> None:
         assert validate_projection(None) is None
 
@@ -113,4 +121,8 @@ class TestResolveProjection:
         assert resolve_projection(("all",), "glob", rows) == ("path",)
 
     def test_duplicates_drop_first_win(self) -> None:
-        assert resolve_projection(("score", "default"), "search", []) == ("score", "path", "matches")
+        assert resolve_projection(("score", "default"), "search", []) == ("score", "path", "rank", "matches")
+
+    def test_all_never_expands_to_rank(self) -> None:
+        row = Observation(path=Path("/a.md"), score=0.5, populated=frozenset({"path", "score"}))
+        assert "rank" not in resolve_projection(("all",), "search", [row])

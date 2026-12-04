@@ -426,7 +426,7 @@ class TestSearchRendering:
     def test_default_projection_prints_rank_order_with_locators_and_quoted_previews(self) -> None:
         # /z ranks first: a ranked result never renders path-sorted.
         result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9, self.HIT), _search_hit("/a.md", 0.4)])
-        assert str(result) == "/z.md  score=0.9000\n/z.md:10-30\n> **needle** here\n> more\n/a.md  score=0.4000"
+        assert str(result) == "/z.md  #1\n/z.md:10-30\n> **needle** here\n> more\n/a.md  #2"
 
     def test_path_only_projection_keeps_rank_order(self) -> None:
         result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9), _search_hit("/a.md", 0.4)])
@@ -465,6 +465,29 @@ class TestSearchRendering:
         lines = out.split("\n")
         assert lines[0].startswith("| path") and lines[2].startswith("| /z.md") and lines[3].startswith("| /a.md")
         assert "10-30" in lines[2]
+
+    def test_default_hits_read_as_ranks_and_never_as_a_zero_score(self) -> None:
+        result = Result(ops=("search",), observations=[_search_hit("/z.md", 1.0), _search_hit("/a.md", 0.0)])
+        assert str(result) == "/z.md  #1\n/a.md  #2"
+        assert "0.0000" not in str(result)
+
+    def test_the_scaled_score_prints_only_when_projected(self) -> None:
+        result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9)])
+        assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
+        assert result.to_str(projection=("default", "score")) == "/z.md  #1  score=0.9000"
+
+    def test_rank_in_a_table_and_on_an_unranked_op(self) -> None:
+        hits = [obs("/z.md", size_bytes=7), obs("/a.md", size_bytes=3)]
+        table = Result(ops=("search",), observations=hits).to_str(projection=("path", "rank", "size_bytes"))
+        assert table.split("\n")[1:] == [
+            "| ----- | ---: | ---------: |",
+            "| /z.md |   #1 |          7 |",
+            "| /a.md |   #2 |          3 |",
+        ]
+        listing = Result(ops=("ls",), observations=[obs("/a.md")]).to_str(projection=("path", "rank"))
+        assert listing == (
+            "| path  | rank |\n| ----- | ---: |\n| /a.md |      |\n\nNOTE: rank not populated for any observations."
+        )
 
     def test_an_empty_result_says_no_matches(self) -> None:
         assert Result(ops=("search",), observations=[]).to_str() == "(no matches)"

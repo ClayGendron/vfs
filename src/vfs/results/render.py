@@ -28,6 +28,7 @@ from vfs.results.projection import (
     ACTION_FUNCTIONS,
     GRANT_FUNCTIONS,
     OBSERVATION_FIELDS,
+    RENDER_ONLY_FIELDS,
     resolve_projection,
     validate_projection,
 )
@@ -231,7 +232,7 @@ def _render_unpopulated_projection_note(result: Result, projection: tuple[str, .
     missing: list[str] = []
     seen: set[str] = set()
     for name in projection:
-        if name not in OBSERVATION_FIELDS or name in seen:
+        if name not in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS or name in seen:
             continue
         seen.add(name)
         if _field_unpopulated(result.op, name, observations):
@@ -258,6 +259,8 @@ def _field_unpopulated(function: str | None, field: str, observations: list[Obse
         return all(o.content is None and not any(m.content for m in (o.matches or [])) for o in observations)
     if field == "data":
         return not any(is_bytes_sourced(o) for o in observations)
+    if field == "rank":
+        return function != "search"
     return all(getattr(o, field) is None for o in observations)
 
 
@@ -300,13 +303,20 @@ def _format_field(name: str, value: Any) -> str:
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "in_degree", "out_degree", "depth", "version"},
+    {"size_bytes", "score", "rank", "in_degree", "out_degree", "depth", "version"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
-def _row_field(observation: Observation, name: str, *, mark_directories: bool = False) -> str:
-    """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise."""
+def _row_field(
+    observation: Observation, name: str, *, mark_directories: bool = False, rank: int | None = None
+) -> str:
+    """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise.
+
+    ``rank`` is ``#N`` for a row of a ranked result and empty on any other.
+    """
+    if name == "rank":
+        return "" if rank is None else f"#{rank}"
     if name == "data":
         return render_placeholder(observation) if is_bytes_sourced(observation) else ""
     if name == "path" and mark_directories:
@@ -337,16 +347,24 @@ def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
 
 
 def _render_rows(
-    observations: list[Observation], projection: tuple[str, ...], *, mark_directories: bool = False
+    observations: list[Observation],
+    projection: tuple[str, ...],
+    *,
+    mark_directories: bool = False,
+    ranked: bool = False,
 ) -> str:
     """*observations* in the order given — one path per line, or a Markdown table.
 
     With *mark_directories*, a row whose own ``kind`` is ``directory`` prints
-    its path with a trailing ``/``; the row's ``path`` is unchanged.
+    its path with a trailing ``/``; the row's ``path`` is unchanged. With
+    *ranked*, a ``rank`` cell is the row's one-based position.
     """
     if projection == ("path",):
         return "\n".join(_marked_path(o) if mark_directories else o.path for o in observations)
-    rows = [[_row_field(o, f, mark_directories=mark_directories) for f in projection] for o in observations]
+    rows = [
+        [_row_field(o, f, mark_directories=mark_directories, rank=index if ranked else None) for f in projection]
+        for index, o in enumerate(observations, start=1)
+    ]
     return _markdown_table(list(projection), rows)
 
 
@@ -548,15 +566,17 @@ def _region_lines(
     return None
 
 
-_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "score", "matches"})
+_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", "matches"})
 """Fields search prints as ranked lines; anything else switches to the table."""
 
 
 def _render_search(result: Result, projection: tuple[str, ...]) -> str:
     """Rank-ordered output — a ranked list never renders path-sorted.
 
-    With the native vocabulary (``path`` / ``score`` / ``matches``) each
-    entry prints in rank order: a header line ``path  score=0.8731``,
+    With the native vocabulary (``path`` / ``rank`` / ``score`` /
+    ``matches``) each entry prints in rank order: a header line, the path
+    then ``#N`` when ``rank`` is projected then ``score=0.8731`` when the
+    scaled score is projected, as ``path  #1  score=0.8731``,
     then per region a ``path:start-end`` locator and the preview as
     quoted lines (``> …``) — quoted, never fenced, so the bold markers
     style. A region without a preview but with text shows the head of
@@ -567,12 +587,13 @@ def _render_search(result: Result, projection: tuple[str, ...]) -> str:
     spans.
     """
     if not set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS):
-        return _render_rows(result.observations, projection)
+        return _render_rows(result.observations, projection, ranked=True)
+    include_rank = "rank" in projection
     include_score = "score" in projection
     include_matches = "matches" in projection
     lines_out: list[str] = []
-    for o in result.observations:
-        header = str(o.path)
+    for index, o in enumerate(result.observations, start=1):
+        header = f"{o.path}  #{index}" if include_rank else str(o.path)
         if include_score and o.score is not None:
             header = f"{header}  score={_format_field('score', o.score)}"
         lines_out.append(header)
