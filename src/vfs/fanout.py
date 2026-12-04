@@ -21,10 +21,10 @@ as :func:`walks` says, and a test runs it with no router at all.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.deadline import CHECK_EVERY, WALL_TIME_BUDGET, Deadline
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import call_offloaded, offload_pool, wall_truncation
 from vfs.paths import ROOT, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern, escape_glob, render_residual, residuals
 
@@ -32,6 +32,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from vfs.paths import Path
+    from vfs.results import ResultError
+
+# The truncation advice of a fan-out's planning walk.
+PLANNING_REFINE_GUIDANCE: Final = "scope with fewer paths, or send fewer patterns or brace arms"
 
 
 class ScopePlan(NamedTuple):
@@ -82,14 +86,15 @@ class _Walk:
     residuates is.
     """
 
-    def __init__(self, deadline: Deadline) -> None:
+    def __init__(self, deadline: Deadline, *, fold: bool = False) -> None:
         self._deadline = deadline
+        self._fold = fold
         self._count = 0
 
     def residuals(self, pattern: str, bind_path: Path) -> frozenset[tuple[str, ...]]:
-        """:func:`~vfs.pattern_matching.residuals`, or :class:`_WallReached` past the deadline."""
+        """:func:`~vfs.pattern_matching.residuals`, folded when the call folds, or :class:`_WallReached` past the deadline."""
         self._step()
-        return residuals(pattern, bind_path)
+        return residuals(pattern, bind_path, fold=self._fold)
 
     def rewritten(self, root: Path, key: Path) -> Path:
         """*root* in the coordinates of the entry bound at *key*, or :class:`_WallReached` past the deadline."""
@@ -113,6 +118,7 @@ def plan_scope(
     reach: tuple[str, ...],
     literals: frozenset[Path],
     deadline: Deadline,
+    fold: bool = False,
 ) -> ScopePlan:
     """A fan-out's residual walk: every capable entry's members, as plain data in and out.
 
@@ -147,9 +153,10 @@ def plan_scope(
     plan whole, its exclusions with it, and every skip not yet decided
     is kept: a coverage record never hides. Pure Python on its worker,
     the walk holds the GIL in turns, and the loop serves between them;
-    the native residual walk is the direction.
+    the native residual walk is the direction. Under *fold* a pattern
+    component consumes a bind segment it matches under case folding.
     """
-    walk = _Walk(deadline)
+    walk = _Walk(deadline, fold=fold)
     members: dict[Path, set[str] | None] = {key: set() for key in keys} if roots else {}
     excluded: dict[Path, set[str]] = {key: set() for key in keys} if roots else {}
     channeled: dict[Path, list[Path]] = {key: [] for key in keys}
@@ -203,18 +210,31 @@ async def planned_scope(
     exclusions: tuple[str, ...],
     reach: tuple[str, ...],
     literals: frozenset[Path],
+    fold: bool = False,
 ) -> ScopePlan:
-    """Return the plan of which patterns each mount receives.
+    """Return the plan of which patterns each mount receives, folded when the call folds case.
 
     A call with no root, no path arm and no skipped mount only copies its name arms to each mount.
     That costs one step for each arm, so it is planned in place. Every other plan is worked out in
     one hop to the process pool, within the time budget.
     """
     if not walks(roots, patterns, exclusions, skip_paths):
-        return plan_scope(owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, Deadline.never())
+        return plan_scope(owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, Deadline.never(), fold)
     deadline = Deadline.after(WALL_TIME_BUDGET)
-    walk = partial(plan_scope, owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, deadline)
+    walk = partial(plan_scope, owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, deadline, fold)
     return await call_offloaded(offload_pool(), walk)
+
+
+def scope_skips(skips: Sequence[ResultError], scope: ScopePlan, records: list[ResultError]) -> list[ResultError]:
+    """Return the records a search carries about what it did not cover.
+
+    They are the skipped mounts that the patterns could reach, the records that the stages made,
+    and one more when the planning stopped at its time budget.
+    """
+    kept = [skip for skip in skips if skip.path is None or skip.path in scope.skips]
+    if not scope.completed:
+        kept.append(wall_truncation(PLANNING_REFINE_GUIDANCE))
+    return [*kept, *records]
 
 
 def scope_argument(plan: ScopePlan, key: Path) -> dict[str, ScopeChannel]:

@@ -73,6 +73,7 @@ async def glob_rows_in_hand(
     kind: ObjectKind | None,
     deadline: Deadline,
     authority: Authority | None,
+    fold: bool = False,
 ) -> Result:
     """Chained glob: filter rows in hand, fetching only a missing kind fact.
 
@@ -85,9 +86,10 @@ async def glob_rows_in_hand(
     against a row that carries no kind stats exactly those rows in one
     batch — the load-bearing fact is fetched, never guessed — and a row
     that cannot be statted classifies loudly beside the healthy rows.
-    The row cap is the caller's to apply.
+    The row cap is the caller's to apply. Under *fold* the arms and
+    exclusions match under case folding.
     """
-    gates = compile_gates(arms, globs_not, ext=ext, ext_not=ext_not)
+    gates = compile_gates(arms, globs_not, ext=ext, ext_not=ext_not, fold=fold)
     kept, completed = await judge_in_hand(gates, rows, deadline)
     errors: list[ResultError] = []
     if not completed:

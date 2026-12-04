@@ -160,3 +160,30 @@ async def test_judging_in_hand_keeps_order_and_duplicates() -> None:
     assert (len(kept), completed) == (2, True)
     assert kept[0] is first
     assert kept[1] is third
+
+
+async def test_chained_glob_folds_case_and_reads_no_storage() -> None:
+    """Guards: a folded call left case-exact over rows in hand, or a fold that reaches storage."""
+    rows = [_row(path, kind="file") for path in ("/docs/readme.md", "/Docs/README.MD", "/.VFS/x", "/todo.md")]
+    kept = {}
+    for case_mode in ("insensitive", "sensitive"):
+        for arms in (("readme.md",), ("/.vfs/**",)):
+            source = _Source()
+            result = await glob_rows_in_hand(
+                source,
+                rows,
+                arms=arms,
+                ext=(),
+                ext_not=(),
+                globs_not=(),
+                kind=None,
+                deadline=Deadline.never(),
+                authority=AUTHORITY,
+                fold=case_mode == "insensitive",
+            )
+            assert source.calls == []
+            kept[case_mode, arms] = [str(row.path) for row in result.observations]
+    assert kept["insensitive", ("readme.md",)] == ["/docs/readme.md", "/Docs/README.MD"]
+    assert kept["sensitive", ("readme.md",)] == ["/docs/readme.md"]
+    assert kept["insensitive", ("/.vfs/**",)] == ["/.VFS/x"]
+    assert kept["sensitive", ("/.vfs/**",)] == []
