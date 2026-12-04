@@ -88,4 +88,4 @@ The arithmetic of decision 5 over all nine edge pairs on both engines (EXECUTED)
 
 Not yet: M1, the engine-side read of a text slice on Postgres 19 is promised as a prefix and measured as the whole compressed value. On `bd9bc4d1`.
 
-2026-12-04, re-read on the amended draft over `bd9bc4d1`: Fit to build. M1 is closed in decisions 3 and 9, the Cost and Not checked; the four write-ins are applied; no decision changed its design, and the choices taken in the build are recorded with the options not taken.
+2026-12-04, re-read on `f714b3ee` and on the build's later amendment (choice 4 reworded, one rendering test added to the Tests list): Fit to build. M1 is closed in decisions 3 and 9, the Cost and Not checked; the four write-ins are applied; no decision changed its design, and the choices taken in the build are recorded with the options not taken.
