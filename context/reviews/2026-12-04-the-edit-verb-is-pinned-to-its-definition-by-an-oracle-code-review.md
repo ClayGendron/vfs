@@ -90,7 +90,13 @@ Tooling: `ruff check`, `ruff format --check`, `ty` at zero over the touched file
 
 ## Disposition
 
-Awaits the author.
+M1: fixed in `04db0a0b`: the case `an-old-that-matches-twice` (`EditOperation("o", "0")` on `hello world`, answered `invalid`, body unchanged) joins `EDIT_CASES` beside `replace-all` over two matches; every case that edits a file carries its body as a literal (`hi there`, `hello world`, `hell0 w0rld`, `hi world`) asserted on both sides; the module docstring of `derived.py` names the shared edit semantics as the oracle's starting assumption, pinned by those bodies and that case; `edited_entry` forced to `replace_all=True` turns the six `an-old-that-matches-twice` rows red, two a leg on the memory, SQLite-file and Postgres 19 legs (EXECUTED), and restored they pass.
+
+L1: fixed in `04db0a0b`: decision 6 and the test's docstring scope the difference to a deleted file whose directory is live, and say both answer `not_found` when the directory is deleted too.
+
+L2: fixed in `04db0a0b`: the docstring reads "Guards: the write judging the vid before the body, which would answer `conflict`, as the native `edit` answers a stale vid".
+
+L3: fixed in `04db0a0b`: the spec's Not checked names the anonymous caller, whom `edit` answers `unauthenticated` before any row is judged, where the oracle's `read` answers it as any caller below the rung.
 
 ## Verdict
 
