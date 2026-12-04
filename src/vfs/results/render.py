@@ -4,7 +4,9 @@ One entry point, :func:`render_result`, dispatches on the result's ``op``
 into a per-arrangement renderer: ripgrep-style lines for grep, an ASCII
 tree, the walk's hierarchy with its edge types for traverse, verbatim content
 for read, Markdown tables for everything tabular, one-liners for actions,
-and a dedicated write formatter. Errors render one
+and a dedicated write formatter. A bytes body is never printed: one
+placeholder line, ``[binary <path> <mime> <size>B v<version>]``, names it
+wherever its body or its ``data`` would print. Errors render one
 agent-facing line each — severity, locus, cause, contract hint, retry
 directive — grouped errors, then warnings, then info. Rendering is pure —
 it reads what is on the envelope and never performs I/O.
@@ -72,6 +74,43 @@ def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | N
     more = "" if result.next_after is None else f"more: after={result.next_after}"
     blocks = [block for block in (body, note, more, _render_errors(result.errors)) if block]
     return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------------------
+# The binary placeholder
+# ---------------------------------------------------------------------------
+
+
+def is_bytes_sourced(observation: Observation) -> bool:
+    """Whether *observation*'s body is bytes: its source says so, or it carries bytes.
+
+    ``data`` counts by its value, never by the mask: a text row read with
+    ``data`` projected holds ``None`` there and is not bytes-sourced, while an
+    empty bytes body ``b""`` is. Only the row is read; nothing is fetched.
+    """
+    return observation.source == "bytes" or observation.data is not None
+
+
+def render_placeholder(observation: Observation) -> str:
+    """The one line that names a bytes body: ``[binary <path> <mime> <size>B v<version>]``.
+
+    A part the row does not carry prints as ``?``: the media type is never
+    sniffed, and the size is ``size_bytes``, the whole body, never the length
+    of ``data``. Every line break a peer put in a part collapses to a space,
+    so the placeholder is always one line, and any other character that does
+    not print, a terminal escape or a NUL, prints as ``?``. Any row is
+    formatted and nothing raises; the caller decides with
+    :func:`is_bytes_sourced` when to print it.
+    """
+    mime = _UNKNOWN_PART if observation.mime_type is None else observation.mime_type
+    size = _UNKNOWN_PART if observation.size_bytes is None else str(observation.size_bytes)
+    version = _UNKNOWN_PART if observation.version is None else str(observation.version)
+    line = f"[binary {observation.path} {mime} {size}B v{version}]"
+    return "".join(c if c.isprintable() else "?" for c in " ".join(line.splitlines()))
+
+
+_UNKNOWN_PART = "?"
+"""The mark for a placeholder part the row does not carry."""
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +213,8 @@ def _field_unpopulated(function: str | None, field: str, observations: list[Obse
         if field == "matches":
             return all(not o.matches for o in observations)
         return all(o.content is None and not any(m.content for m in (o.matches or [])) for o in observations)
+    if field == "data":
+        return not any(is_bytes_sourced(o) for o in observations)
     return all(getattr(o, field) is None for o in observations)
 
 
@@ -221,6 +262,13 @@ _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
+def _row_field(observation: Observation, name: str) -> str:
+    """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise."""
+    if name == "data":
+        return render_placeholder(observation) if is_bytes_sourced(observation) else ""
+    return _format_field(name, getattr(observation, name, None))
+
+
 def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
     """One path per line for a path-only projection; a Markdown table otherwise.
 
@@ -238,7 +286,7 @@ def _render_rows(observations: list[Observation], projection: tuple[str, ...]) -
         return "\n".join(o.path for o in observations)
     if not observations:
         return ""
-    rows = [[_format_field(f, getattr(o, f, None)) for f in projection] for o in observations]
+    rows = [[_row_field(o, f) for f in projection] for o in observations]
     return _markdown_table(list(projection), rows)
 
 
@@ -292,11 +340,11 @@ def _render_block(result: Result, projection: tuple[str, ...]) -> str:
     head, *rest = projection
     blocks = []
     for o in sorted(result.observations, key=lambda x: x.path):
-        lines = [_format_field(head, getattr(o, head, None))]
+        lines = [_row_field(o, head)]
         for field in rest:
-            value = getattr(o, field, None)
-            if value is not None:
-                lines.append(_format_block_field(field, _format_field(field, value)))
+            shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
+            if shown:
+                lines.append(_format_block_field(field, _row_field(o, field)))
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -318,9 +366,18 @@ def _render_read(result: Result, projection: tuple[str, ...]) -> str:
         # If the caller asks for more than content, fall back to block format.
         return _render_block(result, projection)
     if len(result.observations) == 1:
-        return result.one().content or ""
-    blocks = [f"==> {o.path} <==\n{o.content or ''}" for o in sorted(result.observations, key=lambda x: x.path)]
+        return _read_body(result.one())
+    blocks = [f"==> {o.path} <==\n{_read_body(o)}" for o in sorted(result.observations, key=lambda x: x.path)]
     return "\n\n".join(blocks)
+
+
+def _read_body(observation: Observation) -> str:
+    """A row's body in the verbatim read: its text, or the placeholder then any rendering."""
+    if not is_bytes_sourced(observation):
+        return observation.content or ""
+    if observation.content:
+        return f"{render_placeholder(observation)}\n{observation.content}"
+    return render_placeholder(observation)
 
 
 _GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "matches", "content"})
