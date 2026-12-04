@@ -349,6 +349,17 @@ class CursorContract:
         assert rows == sorted(whole), patterns
         assert all(page.result.next_after is None or page.result.next_after in page.result.paths for page in pages)
 
+    async def test_a_folded_glob_drains_whole(self, storage: DatabaseStorage) -> None:
+        upper = [Entry(path=Path(f"/G/F{index:05d}.TXT"), content="x") for index in range(12)]
+        ok(await storage.write(entries=[*files("/g", 13), *upper], parents=True, authority=SYSTEM))
+        for kwargs in ({"patterns": ("/g/*.txt",)}, {"patterns": (), "scope": ScopeChannel(roots=(Path("/G"),), arms=("*.txt",))}):
+            whole = list(ok(await storage.glob(case_mode="insensitive", authority=SYSTEM, **kwargs)).paths)
+            assert len(whole) == (25 if kwargs["patterns"] else 12)
+            rows, pages = await drain(storage, storage.glob, 7, case_mode="insensitive", authority=SYSTEM, **kwargs)
+            assert rows == sorted(whole)
+            for page in pages:
+                assert all(8 in (p.values() if isinstance(p, dict) else p) for _sql, p in paged_selects(page))
+
     async def test_a_glob_page_is_a_bounded_statement_per_chunk(self, storage: DatabaseStorage) -> None:
         ok(await storage.write(entries=files("/g", 60), parents=True, authority=SYSTEM))
         _rows, pages = await drain(storage, storage.glob, 20, patterns=("/g/*.txt",), authority=SYSTEM)
