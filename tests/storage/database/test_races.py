@@ -60,7 +60,7 @@ from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result
 from vfs.storage import ResolvedPair
-from vfs.storage.backends.database import DatabaseStorage, dialects, indexing, seams
+from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import search as search_module
@@ -1387,7 +1387,7 @@ class TestLeaseFence:
                 async with storage._host.session_factory() as session:
                     await begin_as_writer(session)
                     with pytest.raises(IntegrityError) as raised:
-                        await dialects.bulk_insert(session, chunks, [row])
+                        await bulk.bulk_insert(session, chunks, [row])
                     assert dialects.is_unique_violation(raised.value) is unique, raised.value
                     await session.rollback()
 
