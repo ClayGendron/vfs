@@ -874,11 +874,11 @@ def test_a_private_docstring_that_marks_an_unknown_term_refuses_the_export(tmp_p
 
 def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
     """A real term whose summary or type did not survive the export shows an empty entry on the site."""
-    terms = ["Arm", "Entry", "Interrupt", "Job", "Kernel", "Mount", "Page", "Policy", "Session", "Stamp", "Step"]
-    assert list(real_export["glossary"]) == [*terms, "Storage", "Turn", "Vid"]
+    terms = ["Arm", "Deleted row", "Destroy", "Entry", "Interrupt", "Job", "Kernel", "Mount", "Page", "Policy"]
+    assert list(real_export["glossary"]) == [*terms, "Session", "Stamp", "Step", "Storage", "Trash", "Turn", "Vid"]
     assert all(term["summary"] for term in real_export["glossary"].values())
-    assert real_export["glossary"]["Entry"]["related"] == ["Arm", "Mount", "Storage", "Vid"]
-    assert real_export["glossary"]["Mount"]["related"] == ["Entry", "Kernel", "Page", "Storage"]
+    assert real_export["glossary"]["Entry"]["related"] == ["Arm", "Deleted row", "Mount", "Storage", "Vid"]
+    assert real_export["glossary"]["Mount"]["related"] == ["Destroy", "Entry", "Kernel", "Page", "Storage", "Trash"]
     listings = ["AsyncVirtualFileSystem.glob", "AsyncVirtualFileSystem.ls", "AsyncVirtualFileSystem.tree"]
     assert [cited["name"] for cited in real_export["glossary"]["Page"]["code"]] == listings
     assert real_export["glossary"]["Page"]["related"] == ["Mount"]

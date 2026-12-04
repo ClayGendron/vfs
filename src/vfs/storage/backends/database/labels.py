@@ -340,8 +340,10 @@ class Relabeller:
     Each :meth:`step` is one transaction: take the admin lock, read the
     marks, and rewrite the next chunk of the first one — at most
     ``in_list_budget`` pieces in a statement and ``relabel_rows`` rows in
-    the chunk — then move the mark's cursor past it, or clear the mark
-    and bump the revision when the region is done. The region is the
+    the chunk, and past the cap only by the deleted rows that share its
+    points and its boundary path, since a chunk is cut at a path — then
+    move the mark's cursor past it, or clear the mark and bump the
+    revision when the region is done. The region is the
     marked path's cover minus every deeper posture row's, sized by the
     posture rows under the path and never by the mount; the posture rows
     are read under the lock, so a chunk never writes a level a rival
@@ -434,7 +436,9 @@ class Relabeller:
         """The path a chunk of the one open range in *spans* may run through; ``None`` when the rest fits.
 
         The probe offsets past ``relabel_rows`` less the two edge points a
-        span may add, so the chunk through the boundary never exceeds it.
+        span may add. The chunk runs through every row at the boundary
+        path, so it exceeds the cap by the other rows there, deleted rows
+        that share the path; a cut inside a path would change the cursor.
         """
         entry = self._tables.entry
         [(lo, hi)] = pieces(spans).opens
@@ -549,8 +553,10 @@ def _batched(spans: RangeSet, counts: Mapping[Open, int], piece_cap: int, row_ca
     """*spans* grouped in path order so no chunk carries more pieces or rows than its cap.
 
     A span's rows are its open ranges' counts plus one per edge point.
-    A span alone over the row cap is walked by keyset at execution; the
-    rest fill chunks greedily.
+    An edge point is counted as one row, so a chunk exceeds the row cap
+    by the deleted rows that share its points' paths. A span alone over
+    the row cap is walked by keyset at execution; the rest fill chunks
+    greedily.
     """
     batches: list[_Batch] = []
     current: list[Span] = []

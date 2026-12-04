@@ -241,6 +241,13 @@ async def test_a_command_never_runs_before_its_refused_redirection() -> None:
     assert (await fs.stat("/w/keep.txt", authority=SYSTEM)).success is True
 
 
+async def test_a_folder_removed_is_made_again() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/f.txt", content="f", parents=True, authority=ADA))
+    result = await fs.cli("rm -r /d && mkdir /d; echo status=$?; ls /d", authority=ADA)
+    assert (result.stdout, result.exit_code) == ("status=0\n", 0), result.stderr
+
+
 async def test_two_authorities_see_different_listings() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
@@ -457,7 +464,7 @@ async def test_a_body_given_way_is_not_read_again_from_another_file_at_its_versi
 async def test_two_opens_of_one_version_share_one_body_past_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_module, "READING_BYTES", 150_000)
     fs = AsyncVirtualFileSystem()
-    ok(await fs.write(path="/a.txt", content="a\n" * 100_000, authority=SYSTEM))
+    ok(await fs.write(path="/a.txt", content=("a" * 999 + "\n") * 200, authority=SYSTEM))
     reads = _counted_reads(monkeypatch, fs)
     line = "while read -r x <&3 && read -r y <&4; do :; done 3</a.txt 4</a.txt; echo done"
     result = await fs.cli(line, authority=ADA)

@@ -902,12 +902,16 @@ class TestBuildAgreement:
             overwrite = update(entry).where(entry.c.path == "/a.txt")
             await session.execute(overwrite.values(chunked=False, encoded=False, **bump))
             restore = update(entry).where(entry.c.path == "/b.txt")
-            await session.execute(restore.values(deleted_at=None, trash_root_id=None, **bump))
+            await session.execute(restore.values(deleted_at=None, trash_root_id=None, name_generation=0, **bump))
             root = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
             directory = update(entry).where(entry.c.path == "/d")
-            await session.execute(directory.values(deleted_at=now, trash_root_id=root, **bump))
+            await session.execute(
+                directory.values(deleted_at=now, trash_root_id=root, name_generation=entry.c.id, **bump)
+            )
             member = update(entry).where(entry.c.path == "/d/x.txt")
-            await session.execute(member.values(deleted_at=now, trash_root_id=root, encoded=False))
+            await session.execute(
+                member.values(deleted_at=now, trash_root_id=root, name_generation=entry.c.id, encoded=False)
+            )
             return await real(session, *args, **kwargs)
 
         monkeypatch.setattr(indexing, "build_lexical_delta", rivals_first)

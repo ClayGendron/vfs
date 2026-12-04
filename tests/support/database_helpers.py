@@ -22,7 +22,7 @@ from sqlalchemy import Select, event, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from vfs.paths import Path
+from vfs.paths import Path, trash_path_of
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.staging import StagedEntry
 
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     import pytest
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
+    from vfs.authority import Authority
+    from vfs.results import Result
     from vfs.storage.backends.database.staging import PersistenceState
 
 
@@ -58,6 +60,18 @@ def _url(tmp_path: pathlib.Path) -> str:
 def _fresh_url(tmp_path: pathlib.Path) -> str:
     """A mount URL under *tmp_path* with no file behind it: first touch provisions from nothing."""
     return f"sqlite+aiosqlite:///{tmp_path}/vfs.sqlite"
+
+
+# ---------------------------------------------------------------------------
+# Removing for good
+# ---------------------------------------------------------------------------
+
+
+async def purge(storage: DatabaseStorage, path: str, *, authority: Authority | None = None) -> Result:
+    """Delete the live row at *path* and destroy its trash path: the two calls that remove a live tree for good."""
+    deleted = await storage.delete(path=Path(path), authority=authority)
+    assert deleted.success is True, deleted.errors
+    return await storage.destroy(path=Path(trash_path_of(path)), authority=authority)
 
 
 @functools.cache

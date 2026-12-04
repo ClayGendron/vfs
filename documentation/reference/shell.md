@@ -107,7 +107,7 @@ vfs runs these programs itself. Each is one call of its verb, as the caller. Eac
 
 | Program | What it prints |
 |---|---|
-| `glob [-t f\|d] [-n MAX] PATTERN [PATH...]` | The matching paths, one a line, in path order. |
+| `glob [-t f\|d] [-n MAX] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
 | `search [-n LIMIT] QUERY [PATH...]` | The paths `search` ranks first, best first. |
 | `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] METHOD PATH...` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
 | `grants PATH` | `PATH`, `PRINCIPAL` and `LEVEL` for each grant that decides access at `PATH`, separated by tabs. |

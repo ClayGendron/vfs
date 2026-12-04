@@ -23,7 +23,7 @@ a genuine rival on a server engine. Five small worlds hold the shapes:
 
 ``attempts`` records the session of every gate call, so its length is
 the attempt count and its last item the live attempt's session; ``land``,
-``replace`` and ``stamp`` model a rival's committed create, its sweep
+``replace`` and ``stamp`` model a rival's committed create, its removal
 and write, and its admin write, each run on a session it is handed.
 """
 
@@ -32,7 +32,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, insert, select, update
 from ulid import ULID
 
 from vfs.authority import Authority, Principal
@@ -175,10 +175,12 @@ async def land(
         "everyone_level": LEVEL_RANK[level],
         "created_at": now,
         "updated_at": now,
-        "deleted_at": now if deleted else None,
-        "trash_root_id": entry_id if deleted else None,
     }
     await session.execute(insert(entry).values(**values))
+    if deleted:
+        # The generation is the row's own id, which the insert has only now assigned.
+        tombstone = {"deleted_at": now, "trash_root_id": entry_id, "name_generation": entry.c.id}
+        await session.execute(update(entry).where(entry.c.entry_id == entry_id).values(**tombstone))
     await session.execute(insert(tables.content).values(entry_id=entry_id, created_at=now, content=body))
     # The side rows a create writes beside a fresh row: its fs mirror row and its segment postings.
     await insert_fs_rows(session, tables.edges, [(parent, entry_id)])
@@ -189,7 +191,7 @@ async def land(
 async def replace(
     session: AsyncSession, tables: VFSTables, path: str, owner: str, level: GrantLevel, *, body: str = LANDED_BODY
 ) -> str:
-    """Remove the row at *path* and land another there: a rival's committed sweep and write."""
+    """Remove the row at *path* and land another there: a rival's committed removal and write."""
     entry = tables.entry
     gone = (await session.execute(select(entry.c.entry_id).where(entry.c.path == path))).scalar_one()
     edges, segments = tables.edges, tables.segments
@@ -222,10 +224,16 @@ def clearing(name: str, act: Callable[[], Awaitable[object]]) -> Callable[[], Aw
 
 
 async def row_at(storage: DatabaseStorage, path: str) -> dict[str, Any] | None:
-    """The entry row at *path*, live or tombstoned, with its text body, read on a session of its own."""
+    """The live row at *path*, else its newest deleted row, with its text body, read on a session of its own."""
     tables = storage._host.tables
     entry, content = tables.entry, tables.content
-    stmt = select(entry, content.c.content).select_from(tables.content_joined()).where(entry.c.path == path)
+    stmt = (
+        select(entry, content.c.content)
+        .select_from(tables.content_joined())
+        .where(entry.c.path == path)
+        .order_by(entry.c.deleted_at.is_not(None), entry.c.deleted_at.desc(), entry.c.id.desc())
+        .limit(1)
+    )
     async with storage._host.session_factory() as session:
         found = (await session.execute(stmt)).mappings().one_or_none()
     return None if found is None else dict(found)

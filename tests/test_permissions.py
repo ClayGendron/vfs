@@ -101,7 +101,7 @@ def test_explicit_metadata_rule_outranks_the_alias() -> None:
 
 def test_a_read_rule_beneath_refuses_a_subtree_op() -> None:
     rules = read_write(read=["/p/locked"])
-    for op in ("delete", "sweep", "move", "copy"):
+    for op in ("delete", "move", "copy"):
         refused = check_writable(rules, op, Path("/p"), subtree=True)
         assert refused is not None, op
         error = refused.errors[0]

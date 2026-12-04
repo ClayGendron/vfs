@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import delete, insert, select
 from ulid import ULID
 
-from tests.support.database_helpers import _url, begin_as_writer
+from tests.support.database_helpers import _url, begin_as_writer, purge
 from vfs.models import Entry, Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity
@@ -223,15 +223,15 @@ class TestTopologyMirror:
         assert restored.success is True
         await _assert_mirror(storage)
 
-    async def test_sweep_purge_drops_the_subtree_postings(self, storage: DatabaseStorage) -> None:
+    async def test_destroy_drops_the_deleted_sets_postings(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
-        assert (await storage.sweep(path=Path("/a/x"))).success is True
+        assert (await purge(storage, "/a/x")).success is True
         await _assert_mirror(storage)
 
-    async def test_sweep_at_the_trash_root_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
+    async def test_a_retention_pass_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         assert (await storage.delete(path=Path("/a/y"))).success is True
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         await _assert_mirror(storage)
 
 

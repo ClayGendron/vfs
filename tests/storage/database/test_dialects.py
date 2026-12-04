@@ -20,7 +20,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from tests.support.database_helpers import _SqliteError, _url
+from tests.support.database_helpers import _SqliteError, _url, purge
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -135,6 +135,12 @@ class TestDialectPolicy:
         reads none."""
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
+
+    def test_postgres_seeks_by_lateral_and_every_other_profile_by_scalar_join(self) -> None:
+        """Guards: the lateral join sent to an engine that cannot spell it, or Postgres losing the driven seek."""
+        seeks = [profile.target_seek for profile in (SQLITE, POSTGRESQL, GENERIC)]
+        assert seeks == ["scalar_join", "lateral", "scalar_join"]
+        assert profile_for("mysql").target_seek == "scalar_join"
 
     def test_each_tuned_profile_declares_its_body_slice_and_the_floor_none(self) -> None:
         """Guards: an unknown dialect sent a slice spelling, or a tuned engine left to cut a body in Python."""
@@ -685,9 +691,10 @@ class TestMembershipChunking:
         assert deleted.success is True, deleted.errors
         assert len(deleted.observations) == 40
         assert (await storage.ls(path=Path("/src"))).observations == []
-        purged = await storage.sweep(path=Path("/dst"))
+        purged = await purge(storage, "/dst")
         assert purged.success is True, purged.errors
         assert (await storage.stat(path=Path("/dst"))).success is False
+        assert (await storage.stat(path=Path("/.vfs/trash/dst"))).success is False
         await storage.close()
 
     @pytest.mark.parametrize("batch", BATCH_SIZES)

@@ -34,9 +34,9 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `edit` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `delete`, `move`, `restore` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `grant`, `revoke`, `set_posture` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
-| `sweep` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
+| `destroy` of a deleted file | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes, where everyone holds `read_write` |
 
-`sweep` destroys a file for good, and `delete` moves it to the trash.
+`destroy` removes a deleted file for good, and `delete` moves a file to the trash. **Only the system actor destroys a file that everyone does not hold `read_write` on.** Any other caller is refused there with "Permission denied", whatever level it holds and even when it owns the file. The retention pass, `destroy` of `/.vfs/trash`, is refused to any other caller wherever a posture of the mount is below `read_write`.
 
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 

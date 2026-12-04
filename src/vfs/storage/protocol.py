@@ -136,7 +136,7 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "rmedge": "whole_batch",
     "delete": "whole_batch",
     "restore": "whole_batch",
-    "sweep": "whole_batch",
+    "destroy": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
     "grant": "whole_batch",
@@ -304,7 +304,7 @@ class SupportsMutation(Protocol):
         authority: Authority | None = None,
     ) -> Result: ...
 
-    async def sweep(
+    async def destroy(
         self,
         *,
         path: Path,

@@ -92,9 +92,10 @@ def resumes(op: Literal["ls", "tree"], target: str, key: Path) -> bool:
     """
     if op == "ls" and target == TRASH_ROOT:
         return True
-    stored = address_of(target).stored
-    inside = key.parent_dir == stored if op == "ls" else stored == "/" or key.startswith(stored + "/")
-    return inside and key != stored
+    stored, held = address_of(target).stored, address_of(str(key)).stored
+    parent = held.rsplit("/", 1)[0] or "/"
+    inside = parent == stored if op == "ls" else stored == "/" or held.startswith(stored + "/")
+    return inside and held != stored
 
 
 def paged(result: Result, stream_keys: Iterable[Path | None], *, after: Path | None, limit: int | None) -> Result:

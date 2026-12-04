@@ -416,8 +416,8 @@ class VirtualFileSystem(Kernel):
             "restore", self._fs.restore, path, observations, if_vid=if_vid, if_vids=if_vids, authority=authority
         )
 
-    def sweep(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
-        return self._result("sweep", self._fs.sweep, path, authority=authority)
+    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
+        return self._result("destroy", self._fs.destroy, path, authority=authority)
 
     def mkdir(
         self,

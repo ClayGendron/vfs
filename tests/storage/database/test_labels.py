@@ -9,6 +9,7 @@ label from the posture rows alone.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -186,6 +187,29 @@ async def test_a_relabel_walks_a_large_subtree_in_bounded_chunks(storage: InMemo
         levels = set((await session.execute(select(entry.c.everyone_level))).scalars())
         pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).all()
     assert levels == {0} and pending == []
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_relabel_chunk_passes_its_cap_only_by_rows_that_share_a_path(env_var: str | None) -> None:
+    # The cap is 7 over 20 live files, one of whose paths also holds 30 deleted rows: a chunk is cut at a
+    # path, so the one chunk that reaches that path holds all 31 rows there and at most 6 before them.
+    async with _leg_storage(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=SYSTEM)).success is True
+        entries = [Entry(path=Path(f"/d/f{n:02}.md"), content="x") for n in range(20)]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        for n in range(30):
+            assert (await storage.delete(path=Path("/d/f10.md"), authority=SYSTEM)).success is True
+            made = await storage.write(entries=[Entry(path=Path("/d/f10.md"), content=f"{n}")], authority=SYSTEM)
+            assert made.success is True
+        steps = await _relabel_root_to_none(storage, relabel_rows=7)
+        over = [step.rows for step in steps if step.rows > 7]
+        assert len(over) == 1 and over[0] <= 37, [step.rows for step in steps]
+        host = storage._host
+        entry = host.tables.entry
+        async with host.session_factory() as session:
+            levels = list((await session.execute(select(entry.c.everyone_level))).scalars())
+            pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).all()
+        assert len(levels) == 52 and set(levels) == {0} and pending == []
 
 
 async def test_a_dead_relabel_resumes_and_reads_stay_exact_meanwhile(storage: InMemoryStorage) -> None:
@@ -590,3 +614,39 @@ class TestProof:
                     posture_write.cancel()
             async with factory() as session:
                 assert (await session.execute(stamp_of_everyone)).scalar_one() == revision
+
+
+@asynccontextmanager
+async def _leg_storage(env_var: str | None) -> AsyncIterator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage()
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
+async def _relabel_root_to_none(storage: DatabaseStorage, *, relabel_rows: int) -> list[Relabel]:
+    """Set the root's posture row to ``none``, mark it, and drive the relabel to its end at *relabel_rows*."""
+    host = storage._host
+    profile = replace(host.profile, relabel_rows=relabel_rows)
+    grants = host.tables.grants
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        revision = await bump_revision(session, host.tables)
+        posture = update(grants).where(grants.c.principal_id == "*", grants.c.path_prefix == "/")
+        await session.execute(posture.values(level="none", revision=revision))
+        await mark_relabel(session, host.tables, "/", revision)
+    relabeller = Relabeller(host.tables, profile, host.membership_budget)
+    steps: list[Relabel] = []
+    while True:
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            done = await relabeller.step(session)
+        if done is None:
+            return steps
+        steps.append(done)

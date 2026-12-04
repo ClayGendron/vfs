@@ -486,6 +486,20 @@ class TestFirstTouch:
         assert "stores text as UTF-16le" in error.message and "vfs stores text as UTF-8" in error.message
         assert error.data == {"found": "UTF-16le", "expected": "UTF-8"}
 
+    async def test_a_database_at_format_28_is_refused_at_first_touch(self, tmp_path) -> None:
+        """Guards: a database whose name keys hold no generation served as if they did."""
+        seeded = DatabaseStorage(url=_fresh_url(tmp_path))
+        await seeded.first_touch()
+        meta = seeded._host.tables.meta
+        async with writer_engine(seeded._host.engine).begin() as conn:
+            await conn.execute(update(meta).values(schema_format_version=28))
+        await seeded.close()
+        stale = DatabaseStorage(url=_fresh_url(tmp_path))
+        result = await stale.first_touch()
+        assert [error.kind for error in result.errors] == [ErrorKind.schema_mismatch]
+        assert result.errors[0].data == {"found": 28, "expected": SCHEMA_FORMAT_VERSION}
+        await stale.close()
+
     async def test_the_first_routed_op_triggers_first_touch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.stat(path=Path("/"))

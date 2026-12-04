@@ -36,7 +36,8 @@ from tests.support.commit_worlds import (
     stamp,
 )
 from tests.support.database_helpers import _url, _waits_out_every_lock
-from tests.support.statements import is_statistics_statement
+from tests.support.plan_store import PATH_KEYS
+from tests.support.statements import is_statistics_statement, sqlite_steps
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.ops import MUTATING_OPS
@@ -88,7 +89,7 @@ def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaita
         "restore": ("restore:post-resolve", lambda: storage.restore(path=Path("/g/old.txt"), authority=BOB)),
         "move": ("transfer:post-collect", lambda: storage.move(operations=moved, authority=BOB)),
         "copy": ("transfer:post-collect", lambda: storage.copy(operations=copied, authority=BOB)),
-        "sweep": ("purge:post-collect", lambda: storage.sweep(path=Path("/g/d"), authority=BOB)),
+        "destroy": ("purge:post-collect", lambda: storage.destroy(path=Path("/.vfs/trash/g/d"), authority=BOB)),
     }
 
 
@@ -105,8 +106,14 @@ async def _effect(storage: DatabaseStorage, verb: str) -> bool:
         return row is not None and row["deleted_at"] is not None
     if verb == "copy":
         return await paths_under(storage, "/g/c") == {"/g/c", "/g/c/f.txt", "/g/c/sub", "/g/c/sub/g.txt"}
-    moved = verb == "sweep" or await row_at(storage, "/g/e/f.txt") is not None
+    moved = verb == "destroy" or await row_at(storage, "/g/e/f.txt") is not None
     return await paths_under(storage, "/g/d") == set() and moved
+
+
+async def _open_set(storage: DatabaseStorage, path: str) -> None:
+    """Open *path* to everyone and delete it as the system actor: a deleted set a named caller may destroy."""
+    assert (await storage.set_posture(path=Path(path), posture="read_write", authority=SYSTEM)).success is True
+    assert (await storage.delete(path=Path(path), authority=SYSTEM)).success is True
 
 
 async def _authored(storage: DatabaseStorage) -> set[tuple[str, str]]:
@@ -176,6 +183,8 @@ class TestRightsFence:
         """
         storage = InMemoryStorage()
         await grant_world(storage)
+        if verb == "destroy":
+            await _open_set(storage, "/g/d")
         sessions = attempts(monkeypatch, storage)
         seam_name, call = _verbs(storage)[verb]
         with installed(seam_name, clearing(seam_name, lambda: stamp(sessions[-1], storage._host.tables, "bob"))):
@@ -336,7 +345,7 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [],
             lambda: s.write(entries=[Entry(path=Path("/drop/e/x/y/z.txt"), content="z")], parents=True, authority=EVE),
         ),
-        "write-revive": (
+        "write-at-a-deleted-path": (
             [lambda: s.delete(path=f, authority=EVE)],
             lambda: s.write(entries=[Entry(path=f, content="back")], authority=EVE),
         ),
@@ -371,9 +380,13 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
             lambda: s.copy(operations=[ResolvedPair(src=Path("/drop/e"), dest=Path("/drop/c"))], authority=EVE),
         ),
-        "sweep-with-a-deleted-descendant": (
-            [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
-            lambda: s.sweep(path=Path("/drop/e"), authority=EVE),
+        "destroy-with-a-deleted-descendant": (
+            [
+                lambda: s.set_posture(path=Path("/drop/e"), posture="read_write", authority=SYSTEM),
+                lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE),
+                lambda: s.delete(path=Path("/drop/e"), authority=EVE),
+            ],
+            lambda: s.destroy(path=Path("/.vfs/trash/drop/e"), authority=EVE),
         ),
     }
     return cases[case]
@@ -383,7 +396,7 @@ _AGREEMENT_CASES = [
     "write-overwrite",
     "write-new-no-overwrite",
     "write-parents",
-    "write-revive",
+    "write-at-a-deleted-path",
     "edit",
     "mkdir-parents",
     "mkdir-exist-ok",
@@ -395,7 +408,7 @@ _AGREEMENT_CASES = [
     "restore",
     "move-with-a-deleted-descendant",
     "copy-with-a-deleted-descendant",
-    "sweep-with-a-deleted-descendant",
+    "destroy-with-a-deleted-descendant",
 ]
 
 
@@ -586,9 +599,12 @@ class TestCost:
                 for verb, (sql, parameters) in probes.items():
                     plan = await asyncio.to_thread(_plan, database, sql, parameters)
                     seeks = [line for line in plan if line.startswith("SEARCH vfs_entries USING")]
-                    assert sum(1 for line in seeks if "ix_vfs_entries_path" in line) == 200, (state, verb)
+                    assert sum(1 for line in seeks if any(f"INDEX {key} " in line for key in PATH_KEYS)) == 200, (
+                        state,
+                        verb,
+                    )
                     assert not any(line.startswith("SCAN vfs_entries") for line in plan)
-                    measured[verb] = await asyncio.to_thread(_steps, database, sql, parameters)
+                    measured[verb] = await asyncio.to_thread(sqlite_steps, database, sql, parameters)
                 steps[state].append(measured)
             more = [Entry(path=Path(f"/src/e{n % 10}/f{n}.txt"), content="f") for n in range(10_000)]
             assert (await storage.write(entries=more, parents=True, authority=SYSTEM)).success is True
@@ -645,20 +661,6 @@ def _on_file(database: str, sql: str) -> None:
 def _plan(database: str, sql: str, parameters: tuple[Any, ...]) -> list[str]:
     with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
         return [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
-
-
-def _steps(database: str, sql: str, parameters: tuple[Any, ...]) -> int:
-    """Hundreds of SQLite virtual-machine steps the statement takes: an operation count, never a clock."""
-    ticks = [0]
-
-    def tick() -> int:
-        ticks[0] += 1
-        return 0
-
-    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
-        connection.set_progress_handler(tick, 100)
-        connection.execute(sql, parameters).fetchall()
-    return ticks[0]
 
 
 # ---------------------------------------------------------------------------

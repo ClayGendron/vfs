@@ -217,12 +217,12 @@ async def resolve_seeds(
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS | {"deleted_at"})
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
     wanted = list(dict.fromkeys(str(seed) for seed in seeds))
-    found = await rows_by_path(session, entry, wanted, columns, site.profile, site.membership_budget)
+    found = await rows_by_path(session, entry, wanted, columns, site.profile, site.membership_budget, side="live")
     resolved: dict[str, Node] = {}
     doors: list[RowMapping] = []
     for path in wanted:
         mapping = found.get(path)
-        if mapping is None or mapping["deleted_at"] is not None:
+        if mapping is None:
             continue
         if view is None or view.holds(mapping, "list"):
             resolved[path] = _node_of(mapping, view, 0)
