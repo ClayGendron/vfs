@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
     from vfs.mounts import EdgeLocation, Location, Mount
-    from vfs.ops import CaseMode, GrepOutputMode, Op, TwoPathOperation
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
@@ -245,6 +245,10 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
+    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+        """Run the extension install of the storage of the mount at ``path``, as the async method does."""
+        return self._await("install_extensions", self._fs.install_extensions, path, authority=authority)
+
     def mounts(self) -> tuple[Mount, ...]:
         return self._fs.mounts()
 
@@ -274,8 +278,11 @@ class VirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
-        return self._result("read", self._fs.read, path, observations, columns=columns, authority=authority)
+        return self._result(
+            "read", self._fs.read, path, observations, columns=columns, authority=authority, range=range
+        )
 
     def stat(
         self,
@@ -493,6 +500,7 @@ class VirtualFileSystem(Kernel):
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         kind: ObjectKind | None = None,
         max_count: int | None = None,
         after: str | None = None,
@@ -509,6 +517,7 @@ class VirtualFileSystem(Kernel):
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
+            case_mode=case_mode,
             kind=kind,
             max_count=max_count,
             after=after,

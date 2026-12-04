@@ -51,6 +51,20 @@ and snapshot per entry, with root assertions on the router's probe.
 A backend reads the law from the scope and chooses its own
 prefilter. Chained rows are filtered by the router without
 reaching storage at all.
+
+**The atomic unit.** One mutation call on one mount commits whole or
+not at all, at any batch size. That covers every row the call writes,
+in every table of the :term:`storage`, and the dirty flag that says the
+search indexes no longer cover a row. The indexes catch up later, in
+the transactions of ``rebuild`` and ``refresh``, and until then the
+search verbs scan the dirty rows. The log and lock footprint of a
+whole-batch call grows with its bytes, and vfs declares no batch cap.
+A resumable call commits in more than one transaction behind a durable
+mark, and the next call finishes what one left. :data:`METHOD_ATOMICITY`
+names the model of each mutating method. The ``atomic_unit`` trait
+lets a storage that cannot keep the promise say so. A batch that spans
+two :term:`mounts <mount>` is atomic per mount only, because the
+:term:`kernel` sends the rows of each mount as that mount's own call.
 """
 
 from __future__ import annotations
@@ -67,7 +81,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
-    from vfs.ops import CaseMode, GrepOutputMode, Op, Rung
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
     from vfs.results import Result
@@ -89,6 +103,9 @@ TraitKey = Literal[
     "arbitration",
     "listing_cursor",
     "vid",
+    "read_check",
+    "read_range",
+    "atomic_unit",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -102,8 +119,47 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "arbitration": frozenset({"upsert", "catch_retry"}),
     "listing_cursor": frozenset({"keyset"}),
     "vid": frozenset({"entry_version"}),
+    "read_check": frozenset({"content_hash"}),
+    "read_range": frozenset({"engine"}),
+    "atomic_unit": frozenset({"call", "mount", "row"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
+
+Atomicity = Literal["whole_batch", "resumable"]
+"""How one call of a mutating seam method commits: one transaction, or several behind a mark."""
+
+METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
+    "write": "whole_batch",
+    "edit": "whole_batch",
+    "mkdir": "whole_batch",
+    "mkedge": "whole_batch",
+    "rmedge": "whole_batch",
+    "delete": "whole_batch",
+    "restore": "whole_batch",
+    "destroy": "whole_batch",
+    "move": "whole_batch",
+    "copy": "whole_batch",
+    "grant": "whole_batch",
+    "revoke": "whole_batch",
+    "add_member": "whole_batch",
+    "remove_member": "whole_batch",
+    "set_posture": "resumable",
+    "rebuild": "resumable",
+    "refresh": "resumable",
+}
+"""Each mutating seam method's model, keyed by its name.
+
+``whole_batch`` commits the call as one transaction, or nothing.
+``resumable`` commits in more than one transaction behind a durable
+mark, so a call that fails part way leaves what it committed, and the
+next call finishes the rest. A phase is not bounded by itself:
+``rebuild`` builds and publishes an epoch over the whole corpus in one
+transaction each, and ``refresh`` builds its delta in one.
+``set_posture`` commits its posture row, then relabels one chunk a
+transaction behind its relabel mark. ``rebuild`` and ``refresh`` take
+the index lease, then run each phase in its own transactions. A method
+with more than one arm carries the model of its weakest arm.
+"""
 
 
 class TransportError(Exception):
@@ -144,6 +200,17 @@ class SupportsRead(Protocol):
     and sets ``next_after`` to the last of them while more follow. Any
     other storage is asked for its whole listing and the kernel cuts the
     page, so a storage that cannot page never sees the two arguments.
+
+    A backend that declares the ``read_check`` trait never serves from
+    ``read`` a whole body that fails its recorded hash: it reports the
+    failure as ``vfs.unavailable.integrity`` at the path the caller named.
+
+    The kernel passes ``range`` only to a storage that declares the
+    ``read_range`` trait as ``engine``, which then serves each body's
+    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``
+    and ``range_length``. Any other storage is asked for one ordinary
+    read and the kernel cuts it. The ``read_check`` promise covers a whole
+    body: a slice the engine cut is not compared with the hash.
     """
 
     async def read(
@@ -153,6 +220,7 @@ class SupportsRead(Protocol):
         observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | None = None,
     ) -> Result: ...
 
     async def stat(
@@ -312,6 +380,7 @@ class SupportsPatternSearch(Protocol):
         *,
         patterns: tuple[str, ...],
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         kind: ObjectKind | None = None,
@@ -526,11 +595,33 @@ class SupportsTraits(Protocol):
 
     ``capabilities()`` says which ops a backend answers; ``traits()`` says
     with what qualities — grep's tier and staleness window, the version
-    encoding, the durability tier, the create-arbitration mode. Keys come
+    encoding, the durability tier, the atomic unit, the create-arbitration mode. Keys come
     from :data:`TRAIT_KEYS`, values from :data:`TRAIT_VALUES`; an absent
     key is "not declared," never an implied default. Declaration beats
     discovery: staleness and durability are contracts a caller must be
     able to read, not surprises to probe for.
+
+    ``durability`` says what a commit that returned survives: ``full``, a
+    crash of the engine's host, process, operating system or power;
+    ``relaxed``, such a crash may lose it. A database storage reads it
+    from the engine's own settings on its live connection once, at first
+    touch: SQLite's ``synchronous`` of the mount's database, ``full`` at
+    FULL or EXTRA; Postgres's ``synchronous_commit`` and ``fsync``, ``full``
+    only when the first is not ``off`` and the second is ``on``. It reports
+    the engine's own commit-flush settings, not whether the platform's flush
+    reaches the disk (macOS without ``fullfsync``), nor Postgres's
+    ``full_page_writes``, which is safely off on storage that never tears a
+    page. The key is absent before first touch, in memory and on an engine
+    vfs does not tune, and a setting changed later is not seen.
+
+    ``atomic_unit`` says how much of one mutation call commits whole or
+    not at all: ``call``, the whole call at any batch size; ``mount``,
+    the part of the call on each mount, for a storage that wraps another
+    kernel; ``row``, each row by itself, for a peer with no batch
+    transaction. A database storage declares ``call`` on SQLite and
+    Postgres, whose rollback the conformance legs prove, and nothing on
+    an engine vfs does not tune. An absent key is not declared, and a
+    caller then assumes no more than ``row``.
 
     ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
@@ -543,6 +634,11 @@ class SupportsTraits(Protocol):
     a change that requires a vid there with ``unsupported`` before the
     backend is called. A backend that wants to declare it may mint with
     :class:`vfs.vid.VidMint` over any identity that is its own.
+
+    ``read_check``, declared as ``content_hash``, promises that a read
+    that serves a whole body with a recorded hash checks it, and refuses
+    one that fails as ``integrity`` once a second read agrees. A backend
+    that does not declare it serves its bodies unchecked.
     """
 
     def traits(self) -> Mapping[str, str]: ...
@@ -600,6 +696,19 @@ class SupportsClose(Protocol):
     """
 
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class SupportsInstallExtensions(Protocol):
+    """Optional install: a backend whose database needs software put in place exposes ``install_extensions``.
+
+    The router's ``install_extensions(path)`` reaches it through this. It is a developer's act, not an
+    operation: no capability declares it and no mask hides it. The contract: the call is idempotent,
+    first touch never makes it, and every outcome, a role that may not install among them, is a
+    ``Result`` and never a raise.
+    """
+
+    async def install_extensions(self) -> Result: ...
 
 
 @dataclass(frozen=True, slots=True)

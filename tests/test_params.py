@@ -245,6 +245,7 @@ GARBAGE = [
     ("glob-zero-cap", lambda fs: fs.glob("*", max_count=0)),
     ("glob-columns", lambda fs: fs.glob("*", columns=123)),
     ("grep-bogus-case-mode", lambda fs: fs.grep("x", case_mode="bogus")),
+    ("glob-bogus-case-mode", lambda fs: fs.glob("x", case_mode="bogus")),
     ("grep-bogus-output-mode", lambda fs: fs.grep("x", output_mode="bogus")),
     ("grep-negative-context", lambda fs: fs.grep("x", before_context=-1)),
     ("grep-str-context", lambda fs: fs.grep("x", after_context="2")),
@@ -254,6 +255,7 @@ GARBAGE = [
     ("glob-null-ext", lambda fs: fs.glob("*", ext=None)),
     ("grep-null-context", lambda fs: fs.grep("x", before_context=None)),
     ("grep-null-case-mode", lambda fs: fs.grep("x", case_mode=None)),
+    ("glob-null-case-mode", lambda fs: fs.glob("x", case_mode=None)),
     ("grep-null-paths", lambda fs: fs.grep("x", paths=None)),
     ("delete-null-cascade", lambda fs: fs.delete("/f.txt", cascade=None)),
     ("search-null-limit", lambda fs: fs.search("q", limit=None)),
@@ -324,3 +326,26 @@ async def test_run_arguments_dict_passes_through() -> None:
     op, kwargs = fs.calls[0]
     assert op == "run"
     assert kwargs["arguments"] == {"a": 1}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"path": "/a", "range": (1,)},
+        {"path": "/a", "range": (True, 1)},
+        {"path": "/a", "range": (1, 2.0)},
+        {"path": "/a", "range": (-1, 2)},
+        {"path": "/a", "range": (0, INT_CEILING + 1)},
+        {"path": "/a", "range": "0,4"},
+        {"path": "/a", "range": (0, 4), "columns": frozenset({"content", "data"})},
+        {"path": "/a", "range": (0, 4), "columns": frozenset({"size_bytes"})},
+    ],
+)
+def test_bad_read_ranges_refuse_before_dispatch(params: dict[str, object]) -> None:
+    problem = param_violation("read", params)
+    assert problem is not None and "read range" in problem
+
+
+@pytest.mark.parametrize("value", [(0, 0), [INT_CEILING, INT_CEILING], (3, 4)])
+def test_good_read_ranges_pass(value: object) -> None:
+    assert param_violation("read", {"path": "/a", "range": value, "columns": frozenset({"data", "size_bytes"})}) is None

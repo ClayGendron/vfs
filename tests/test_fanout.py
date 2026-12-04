@@ -36,9 +36,9 @@ def _counted(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]
     calls: list[tuple[Any, ...]] = []
     real = getattr(fanout_module, name)
 
-    def counted(*args: Any) -> Any:
+    def counted(*args: Any, **kwargs: Any) -> Any:
         calls.append(args)
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(fanout_module, name, counted)
     return calls

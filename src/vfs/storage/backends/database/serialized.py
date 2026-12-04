@@ -41,11 +41,11 @@ re-read after the batch (:class:`PendingRow`, :func:`final_rows`,
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import Update, bindparam, column, select, update, values
 
-from vfs.models import Observation
+from vfs.models import CONTENT_KINDS, Observation
 from vfs.models.rows import vid_at
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage.backends.database.descent import (
@@ -67,7 +67,6 @@ from vfs.storage.backends.database.membership import membership
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from typing import Any
 
     from sqlalchemy import Column, ColumnElement, Delete, Table
     from sqlalchemy.engine import CursorResult, RowMapping
@@ -76,6 +75,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind, Path
     from vfs.storage.backends.database.descent import Admits
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.staging import StagedEntry
     from vfs.vid import VidMint
 
 # The pre-batch committed snapshot: classification and observation state.
@@ -104,7 +104,8 @@ class PendingRow(NamedTuple):
     The captured values are the fallback: after the loop every pending
     path is re-read in one chunked pass and the final values win — a
     later target may have bumped an earlier one — but a path a later
-    target moved away falls back to these.
+    target moved away falls back to these. *content_hash* is the hash
+    recorded on the body a transfer carried; a restore leaves it unset.
     """
 
     path: Path
@@ -113,6 +114,7 @@ class PendingRow(NamedTuple):
     version: int
     size_bytes: int
     entry_id: str
+    content_hash: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -254,9 +256,11 @@ async def fetch_snapshot(
     return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
 
 
-async def point_row(session: AsyncSession, entry: Table, path: str) -> RowMapping | None:
+async def point_row(
+    session: AsyncSession, entry: Table, path: str, names: Sequence[str] = SNAPSHOT_COLUMNS
+) -> RowMapping | None:
     """The live row at *path*, which the key holds to one."""
-    stmt = select(*snapshot_columns(entry)).where(entry.c.path == path, tombstone_side(entry, trashed=False))
+    stmt = select(*snapshot_columns(entry, names)).where(entry.c.path == path, tombstone_side(entry, trashed=False))
     return (await session.execute(stmt)).mappings().first()
 
 
@@ -305,29 +309,49 @@ async def final_rows(
     session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, paths: list[str]
 ) -> dict[str, RowMapping]:
     """One bounded re-read of the live row at every pending path after the batch."""
-    columns = [entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version, entry.c.size_bytes]
+    columns = [entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version, entry.c.size_bytes, entry.c.content_hash]
     return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
 
 
-def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint) -> Observation:
-    """The observation of one executed target: the re-read row where it still stands, else the captured values."""
-    if final is None:
-        return Observation(
-            path=pending.path,
-            kind=pending.kind,
-            size_bytes=pending.size_bytes,
-            version=pending.version,
-            vid=vid_at(mint, pending.entry_id, pending.version),
-            status=pending.status,
-        )
-    return Observation(
-        path=pending.path,
-        kind=final["kind"],
-        size_bytes=final["size_bytes"],
-        version=final["version"],
-        vid=vid_at(mint, final["entry_id"], final["version"]),
-        status=pending.status,
-    )
+def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint, *, hashed: bool = False) -> Observation:
+    """The observation of one executed target: the re-read row where it still stands, else the captured values.
+
+    *hashed* reports the recorded hash beside them, as a transfer does.
+    """
+    row: Mapping[Any, Any] = pending._asdict() if final is None else final
+    fields: dict[str, Any] = {
+        "path": pending.path,
+        "kind": row["kind"],
+        "size_bytes": row["size_bytes"],
+        "status": pending.status,
+    }
+    fields |= {"version": row["version"], "vid": vid_at(mint, row["entry_id"], row["version"])}
+    return written(row["content_hash"], **fields) if hashed else Observation(**fields)
+
+
+def observe_staged(path: Path, status: str, staged: StagedEntry, mint: VidMint) -> Observation:
+    """The observation of a write's staged row: its final material, at the version the batch gave it."""
+    vid = vid_at(mint, staged.entry_id, staged.version)
+    fields = {"kind": staged.kind, "size_bytes": staged.size_bytes, "version": staged.version, "vid": vid}
+    return written(staged.content_hash, path=path, status=status, **fields)
+
+
+def observe_settled(path: Path, status: str, row: RowMapping, version: int, mint: VidMint) -> Observation:
+    """The observation of a write's settled row: the committed row at *version*, a later bump included."""
+    vid = vid_at(mint, row["entry_id"], version)
+    return written(row["content_hash"], path=path, kind=row["kind"], version=version, vid=vid, status=status)
+
+
+def written(content_hash: str | None, **fields: Any) -> Observation:
+    """A written row's observation: a file carries its recorded hash in its mask, a null one included.
+
+    A directory has no body, so its mask never names the hash. A write,
+    an edit, an append, a copy and a move report through this one rule.
+    """
+    row = Observation(**fields, content_hash=content_hash)
+    if row.kind in CONTENT_KINDS and "content_hash" not in row.populated:
+        return row.model_copy(update={"populated": row.populated | {"content_hash"}})
+    return row
 
 
 # ---------------------------------------------------------------------------

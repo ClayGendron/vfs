@@ -15,7 +15,8 @@ destroy in ``trash.py``, over the kit in ``serialized.py``; and
 A storage builds and owns its engine, and ``close()`` disposes it. First touch runs at the
 first routed op or at ``first_touch``, on the caller's loop. Each protocol method runs in one
 session under retry: a retryable outcome restarts it from its first read, and a driver failure
-that escapes retry returns a classified ``Result``, never an exception.
+that escapes retry returns a classified ``Result``, never an exception. A commit whose outcome
+is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the caller reads first.
 """
 
 from __future__ import annotations
@@ -32,16 +33,16 @@ from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
 from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
-from vfs.pattern_matching import PatternError, ScopeChannel
+from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
+from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
     PGVECTOR_ITERATIVE_SCAN,
-    PROFILES,
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
@@ -52,18 +53,13 @@ from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.grep import grep_rows
+from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
-from vfs.storage.backends.database.reads import (
-    AdmittedScope,
-    admit_scope,
-    effective_columns,
-    glob_rows,
-    read_rows,
-    stat_rows,
-)
+from vfs.storage.backends.database.point_reads import read_rows, stat_rows
+from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -79,7 +75,7 @@ from vfs.storage.backends.database.rights import (
     unauthenticated_refusals,
 )
 from vfs.storage.backends.database.rights_reads import held, listed_grants
-from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_refusals
+from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
@@ -99,7 +95,7 @@ if TYPE_CHECKING:
     from vfs.embedding import EmbeddingProvider
     from vfs.models import Edge, Entry, Observation
     from vfs.models.vector import NativeEmbeddingConfig
-    from vfs.ops import CaseMode, GrepOutputMode, Needs, Op, Rung
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.storage import RecordPlace, ResolvedPair
     from vfs.storage.backends.database.rights import Resolution
@@ -269,11 +265,12 @@ class DatabaseStorage:
             "search_staleness": "overlay",
             "listing_cursor": "keyset",
             "vid": "entry_version",
+            "read_check": "content_hash",
+            "read_range": "engine" if self._host.profile.body_slice is not None else None,
+            "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
+            "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
         }
-        # Tuned engines are the measured ones, and only they claim full durability: an unknown dialect is not one.
-        if self._host.profile.name in PROFILES:
-            declared["durability"] = "full"
-        return declared
+        return {key: value for key, value in declared.items() if value is not None}
 
     # -------------------------------------------------------------------
     # Read family
@@ -286,9 +283,9 @@ class DatabaseStorage:
         observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | None = None,
     ) -> Result:
-        targets = targets_of(path, observations)
-        host = self._host
+        targets, host, check = targets_of(path, observations), self._host, BodyCheck(offload_pool())
         return await self._execute(
             "read",
             self._viewed(
@@ -296,7 +293,16 @@ class DatabaseStorage:
                 authority,
                 [str(target) for target in targets],
                 lambda session, view: read_rows(
-                    session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.membership_budget,
+                    targets,
+                    columns,
+                    view,
+                    mint=host.mint,
+                    check=check,
+                    span=range,
                 ),
             ),
         )
@@ -460,6 +466,7 @@ class DatabaseStorage:
         *,
         patterns: tuple[str, ...],
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         kind: ObjectKind | None = None,
@@ -477,13 +484,16 @@ class DatabaseStorage:
         except PatternError as exc:
             return Result(ops=("glob",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
         host = self._host
-        gate = self._scoped_gate(authority, patterns, admitted, (), self._glob_wall_seconds)
+        # Smart case reads the caller's own text: the patterns and the scope's arms, never its roots.
+        fold = folds(case_mode, "".join((*patterns, *(() if scope is None else scope.arms))))
+        anonymous = self._named(authority).is_anonymous
+        gate = scoped_gate(anonymous, patterns, admitted, (), self._glob_wall_seconds, fold=fold)
         return await self._execute(
             "glob",
             self._viewed(
                 "glob",
                 authority,
-                addressed_by(patterns) if gate is None else (),
+                addressed_by(patterns, fold=fold) if gate is None else (),
                 lambda session, view: glob_rows(
                     session,
                     host.tables,
@@ -504,6 +514,7 @@ class DatabaseStorage:
                     view=view,
                     scope=admitted,
                     mint=host.mint,
+                    fold=fold,
                 ),
                 scoped=gate,
             ),
@@ -535,7 +546,7 @@ class DatabaseStorage:
         except PatternError as exc:
             return Result(ops=("grep",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
         host = self._host
-        gate = self._scoped_gate(authority, globs, admitted, (), self._grep_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, (), self._grep_wall_seconds)
         return await self._execute(
             "grep",
             self._viewed(
@@ -602,7 +613,7 @@ class DatabaseStorage:
         vector, records = await self._vector_leg_for(query, scoped=scoped)
         host = self._host
         piped = tuple(str(row.path) for row in observations or ())
-        gate = self._scoped_gate(authority, globs, admitted, piped, self._search_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, piped, self._search_wall_seconds)
         return await self._execute(
             "search",
             self._viewed(
@@ -1299,24 +1310,6 @@ class DatabaseStorage:
 
         return run
 
-    def _scoped_gate(
-        self,
-        authority: Authority | None,
-        patterns: tuple[str, ...],
-        scope: AdmittedScope | None,
-        piped: tuple[str, ...],
-        wall_seconds: float,
-    ) -> ScopedGate | None:
-        """The posture gate of an anonymous call with a scope channel; ``None`` for every other call.
-
-        Only a caller judged by posture needs the scope's judged paths, so
-        a named caller builds none and is judged, as ever, over the
-        entry-wide patterns alone.
-        """
-        if scope is None or not self._named(authority).is_anonymous:
-            return None
-        return ScopedGate(patterns, scope.channel, piped, wall_seconds)
-
     async def _gate(
         self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True
     ) -> WriteGate | ResultError:
@@ -1403,10 +1396,7 @@ class DatabaseStorage:
             return Result(ops=(op,), errors=[refusal])
         try:
             return await self._rows(op, fn)
-        except StaleSnapshot as exc:
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
             # SQLAlchemyError and not just DBAPIError: pool exhaustion is an operating condition, never a raise.
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
 
@@ -1531,7 +1521,9 @@ class DatabaseStorage:
         the mount's indexed tables; the analysis of a crossing runs
         after the write returns, in the host's own task, out of the
         caller's reach. The runner never reports a statistics failure;
-        the public runner that returns next does, as an advisory.
+        the public runner that returns next does, as an advisory. A
+        commit whose outcome is unknown answers in doubt after one
+        attempt and requests no analysis.
         """
         refusal = await self._host.ensure_ready()
         if refusal is not None:
@@ -1547,16 +1539,12 @@ class DatabaseStorage:
                 if result.success:
                     if self._host.statistics_enabled:
                         due = await self._host.detect_due(await session.connection())
-                    await session.commit()
+                    await commit(session, self._host.profile, self._host.engine.dialect)
                 return result
 
         try:
             result = await self._host.with_retry(attempt)
-        except StaleSnapshot as exc:
-            # Guards kept proving the snapshot stale through every redrive: a transient outcome, never a torn commit.
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, CommitInDoubt, SQLAlchemyError, OSError) as exc:
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
         if isinstance(due, frozenset) and due:
             self._host.request_analysis()

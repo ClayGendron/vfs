@@ -66,12 +66,14 @@ class PathFilters(NamedTuple):
     written beside the roots that lie beneath the mount. For the few roots that lie above it, they are
     joined to the root and cut down to the part inside the mount. The two ``ext`` channels reach the
     storage unchanged. The kernel reads them only to judge a root's own row and the mount points.
+    ``fold`` is whether a ``glob`` folds case; ``grep``'s globs never do.
     """
 
     admissions: tuple[str, ...]
     exclusions: tuple[str, ...]
     ext: tuple[str, ...]
     ext_not: tuple[str, ...]
+    fold: bool = False
 
 
 def bare_directory(path: Path) -> Observation:
@@ -363,14 +365,15 @@ class MountListing:
         """
         if not self.points or kind not in (None, "directory"):
             return Result()
-        arms, exclusions, ext, ext_not = filters
+        arms, exclusions, ext, ext_not, fold = filters
         whole, named = not roots or ROOT in roots, set(roots)
         points = list(self.points) if whole else [row for row in self.points if self._beneath(row.path, named)]
         if not points:
             return Result()
         beneath = tuple(root for root in roots if root != ROOT)
         scope = ScopeChannel(roots=beneath, arms=arms, arms_not=exclusions) if beneath else None
-        gates = compile_gates(arms if whole else (), exclusions if whole else (), ext=ext, ext_not=ext_not, scope=scope)
+        admitted, excluded = (arms, exclusions) if whole else ((), ())
+        gates = compile_gates(admitted, excluded, ext=ext, ext_not=ext_not, scope=scope, fold=fold)
         kept, completed = await judge_in_hand(gates, points, Deadline.after(WALL_TIME_BUDGET))
         return Result(observations=kept, errors=[] if completed else [wall_truncation(_POINTS_REFINE_GUIDANCE)])
 

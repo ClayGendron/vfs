@@ -537,9 +537,9 @@ def _spy_sets(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     built: list[list[Any]] = []
     real = glob_module.glob_set
 
-    def spied(programs: list[Any], groups: Any, *, budget: float | None) -> Any:
+    def spied(programs: list[Any], groups: Any, *, budget: float | None, fold: bool = False) -> Any:
         built.append(programs)
-        return real(programs, groups, budget=budget)
+        return real(programs, groups, budget=budget, fold=fold)
 
     monkeypatch.setattr(glob_module, "glob_set", spied)
     return built
@@ -783,9 +783,9 @@ async def test_one_large_root_stops_inside_its_walk(monkeypatch: pytest.MonkeyPa
     real_residuals = fanout_module.residuals
     real_clock = deadline_module.monotonic
 
-    def counted(pattern: str, bind_path: Path) -> Any:
+    def counted(pattern: str, bind_path: Path, *, fold: bool = False) -> Any:
         residuations[0] += 1
-        return real_residuals(pattern, bind_path)
+        return real_residuals(pattern, bind_path, fold=fold)
 
     monkeypatch.setattr(fanout_module, "residuals", counted)
     monkeypatch.setattr(deadline_module, "monotonic", lambda: 1e12 if residuations[0] else real_clock())
@@ -1089,3 +1089,58 @@ async def test_a_view_ancestor_root_reads_its_joined_text_at_every_size() -> Non
     assert head.observations == []
     assert [(error.kind, error.path) for error in head.errors] == [*probe, (ErrorKind.invalid, None)]
     await fs.close()
+
+
+async def _cased_world() -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem()
+    await fs.write(path="/docs/readme.md", content="a", parents=True)
+    await fs.write(path="/repo/README.md", content="b", parents=True)
+    await fs.write(path="/Repo/readme.MD", content="c", parents=True)
+    await fs.add_mount(InMemoryStorage(), "/Data")
+    await fs.write(path="/Data/x.CSV", content="d")
+    return fs
+
+
+async def test_case_insensitive_glob_reaches_a_mount_of_another_case_and_keeps_roots_exact() -> None:
+    fs = await _cased_world()
+    try:
+        folded = await fs.glob("readme.md", case_mode="insensitive")
+        assert sorted(folded.paths) == ["/Repo/readme.MD", "/docs/readme.md", "/repo/README.md"]
+        assert (await fs.glob("readme.md")).paths == ("/docs/readme.md",)
+        assert (await fs.glob("/data/*.csv", case_mode="insensitive")).paths == ("/Data/x.CSV",)
+        assert (await fs.glob("/data/*.csv")).paths == ()
+        rooted = await fs.glob("readme.md", paths=("/Repo",), case_mode="insensitive")
+        assert rooted.paths == ("/Repo/readme.MD",)
+        held = await fs.glob("README.MD", observations=list((await fs.tree("/")).observations), case_mode="insensitive")
+        assert sorted(held.paths) == ["/Repo/readme.MD", "/docs/readme.md", "/repo/README.md"]
+    finally:
+        await fs.close()
+
+
+async def test_smart_case_is_resolved_from_the_pattern_before_any_root_is_joined() -> None:
+    fs = await _cased_world()
+    try:
+        smart = await fs.glob("readme*", paths=("/Repo",), case_mode="smart")
+        assert smart.paths == ("/Repo/readme.MD",)
+        assert (await fs.glob("README*", case_mode="smart")).paths == ("/repo/README.md",)
+    finally:
+        await fs.close()
+
+
+async def test_a_root_row_and_a_mount_point_are_judged_under_the_calls_case_mode() -> None:
+    fs = await _cased_world()
+    try:
+        assert (await fs.glob("data", case_mode="insensitive")).paths == ("/Data",)
+        assert (await fs.glob("data")).paths == ()
+        assert (await fs.glob("repo", paths=("/Repo",), case_mode="insensitive")).paths == ("/Repo",)
+    finally:
+        await fs.close()
+
+
+async def test_grep_globs_stay_case_exact() -> None:
+    fs = await _cased_world()
+    try:
+        result = await fs.grep("A", globs=("*.md",), case_mode="insensitive", allow_scan=True)
+        assert [str(o.path) for o in result.observations] == ["/docs/readme.md"]
+    finally:
+        await fs.close()
