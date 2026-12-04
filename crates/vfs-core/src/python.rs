@@ -16,6 +16,11 @@ use pyo3::types::PyBytes;
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
 use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, judge_batch};
+use crate::gram_fold::{
+    GRAM_FOLD_LARGEST_ORBIT, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
+    gram_fold_into as fold_into,
+};
+use crate::gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH};
 use crate::grams::GramExtractor;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::links::markdown_refs_batch;
@@ -26,7 +31,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 15;
+const PROTOCOL_VERSION: u32 = 17;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -36,6 +41,37 @@ static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 fn distinct_gram_count(data: &[u8], cap: usize) -> usize {
     let gate = GATE.get_or_init(|| Mutex::new(GramExtractor::new()));
     gate.lock().expect("gate poisoned").distinct_capped(data, cap)
+}
+
+/// The gram index's case fold over newline-normalized UTF-8 bytes: every
+/// code point to its case orbit's image, other bytes unchanged.
+///
+/// The fold is written straight into a bytes object the input's size. An
+/// image shorter than its source leaves it short, and only then is the
+/// folded prefix copied into a bytes object of its own length.
+#[pyfunction]
+fn gram_fold<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let mut written = 0;
+    let folded = PyBytes::new_with(py, data.len(), |out| {
+        written = py.detach(|| fold_into(data, out));
+        Ok(())
+    })?;
+    if written == data.len() {
+        return Ok(folded);
+    }
+    Ok(PyBytes::new(py, &folded.as_bytes()[..written]))
+}
+
+/// The fold table's digest, which changes exactly when the table does.
+#[pyfunction]
+fn gram_fold_digest() -> &'static str {
+    fold_digest()
+}
+
+/// The fold table as `(source, image)` code point pairs, ascending by source.
+#[pyfunction]
+fn gram_fold_entries() -> Vec<(u32, u32)> {
+    fold_entries().to_vec()
 }
 
 /// Streaming posting-set builder: feed (doc_id, folded bytes) in strictly
@@ -108,6 +144,12 @@ impl ContentMatcher {
         Matcher::new(pattern, case_insensitive)
             .map(|matcher| Self { matcher })
             .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    /// The gram plan read off the parse this matcher compiles: `None` when a body need hold no
+    /// gram, else branches of packed grams in ascending order, every gram of one branch required.
+    fn gram_plan(&self) -> Option<Vec<Vec<u32>>> {
+        self.matcher.gram_plan().map(<[Vec<u32>]>::to_vec)
     }
 
     /// Matched-line counts per body (non-matching lines when `invert`),
@@ -642,7 +684,13 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
+    m.add("GRAM_FOLD_LARGEST_ORBIT", GRAM_FOLD_LARGEST_ORBIT)?;
+    m.add("GRAM_MAX_CLASS_MEMBERS", MAX_CLASS_MEMBERS)?;
+    m.add("GRAM_MAX_VARIANT_WIDTH", MAX_VARIANT_WIDTH)?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_fold_entries, m)?)?;
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;

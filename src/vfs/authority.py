@@ -15,17 +15,21 @@ gives everyone.
     Authority.system()                                 # the marked exception
     Authority.anonymous()                              # nobody in particular, by name
 
-Four construction doors exist — the classmethods above — plus the edge
-factory that turns a verified token into an authority. Nothing else in
-``src/`` builds one, and the invariants below are checked at
-construction: a violation is a ``ValueError`` because it can only come
-from vfs's own code, never from a caller.
+Four construction doors exist, the classmethods above, and no ordinary
+call builds one otherwise. The constructor demands the module's own token, which only
+the doors pass: called without it, or through ``dataclasses.replace``, it
+raises ``TypeError`` naming the doors. A class statement that subclasses
+it raises ``TypeError``.
+``copy`` and ``pickle`` keep working, since a restore calls no
+constructor. The six invariants below are checked at construction: a
+violation is a ``ValueError`` because it can only come from vfs's own
+code, never from a caller.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
 from typing import Final, Literal
 
@@ -115,6 +119,11 @@ class Principal:
 # ---------------------------------------------------------------------------
 
 
+_DOOR: Final = object()
+_DOORS: Final = ("Authority.of", "Authority.on_behalf_of", "Authority.system", "Authority.anonymous")
+_REBUILD_DOORS: Final[tuple[str, ...]] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class Authority:
     """The subjects, the actor, the narrowing, and how the proof was made.
@@ -122,6 +131,12 @@ class Authority:
     Frozen and hashable: an authority is a value the funnel carries, never
     a session that caches a decision. Rights are re-derived from it on
     every call.
+
+    The constructor is not for callers: an authority is built through
+    :meth:`of`, :meth:`on_behalf_of`, :meth:`system` or :meth:`anonymous`,
+    and a call without the module's own token raises ``TypeError`` naming
+    them. ``door`` is that token and no caller's argument. A class
+    statement that subclasses it raises ``TypeError``.
     """
 
     subjects: frozenset[Principal]
@@ -129,8 +144,18 @@ class Authority:
     provenance: Provenance
     narrowing: Narrowing = Narrowing.NONE
     source_identity: str | None = None
+    _: KW_ONLY
+    door: InitVar[object] = None
 
-    def __post_init__(self) -> None:
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Refuse a subclass when it is defined, with ``TypeError``, so no override of the check builds one."""
+        msg = f"Authority takes no subclass; an Authority is built through a door: {', '.join(_DOORS)}"
+        raise TypeError(msg)
+
+    def __post_init__(self, door: object) -> None:
+        if door is not _DOOR:
+            msg = f"an Authority is built through a door, never by its constructor: {', '.join(_DOORS)}"
+            raise TypeError(msg)
         if any(p.is_system for p in self.subjects):
             msg = "the system principal is never a subject"
             raise ValueError(msg)
@@ -159,6 +184,7 @@ class Authority:
             actor=principal,
             provenance="constructed",
             source_identity=source_identity,
+            door=_DOOR,
         )
 
     @classmethod
@@ -175,18 +201,19 @@ class Authority:
             actor=actor,
             provenance="constructed",
             source_identity=source_identity,
+            door=_DOOR,
         )
 
     @classmethod
     def system(cls) -> Authority:
         """The marked exception: the system actor, no subject, no proof needed."""
-        return cls(subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="system")
+        return cls(subjects=frozenset(), actor=Principal(SYSTEM_NAME, kind="system"), provenance="system", door=_DOOR)
 
     @classmethod
     def anonymous(cls) -> Authority:
         """Nobody in particular, by name: holds only what a mount gives everyone."""
         nobody = Principal(ANONYMOUS_NAME, kind="anonymous")
-        return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed")
+        return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed", door=_DOOR)
 
     @property
     def is_system(self) -> bool:

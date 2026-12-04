@@ -34,7 +34,8 @@ from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.models.signals import NO_PARENT, centrality_prior
 from vfs.offload import call_offloaded
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
-from vfs.storage.backends.database.dialects import bulk_insert, chunked
+from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.ranking import PathShape
 

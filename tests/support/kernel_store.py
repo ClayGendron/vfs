@@ -52,12 +52,13 @@ TASK_NAME: Final = "vfs-kernel-store"
 IN_A_FILE = pytest.param("file", id="file")
 IN_MEMORY = pytest.param("memory", id="memory")
 ON_POSTGRES = pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")
+ON_POSTGRES_PSYCOPG = pytest.param("postgres_psycopg", marks=pytest.mark.postgres_psycopg, id="postgres_psycopg")
 
 SQLITE_PLACES: Final = [IN_A_FILE, IN_MEMORY]
 """Every test that names no engine: a SQLite file and a store in memory."""
-BOTH_ENGINES: Final = [IN_A_FILE, ON_POSTGRES]
-"""A test of both engines: a SQLite file and the Postgres leg."""
-EVERY_PLACE: Final = [IN_A_FILE, IN_MEMORY, ON_POSTGRES]
+BOTH_ENGINES: Final = [IN_A_FILE, ON_POSTGRES, ON_POSTGRES_PSYCOPG]
+"""A test of both engines: a SQLite file and the Postgres leg, on asyncpg and on psycopg 3."""
+EVERY_PLACE: Final = [IN_A_FILE, IN_MEMORY, ON_POSTGRES, ON_POSTGRES_PSYCOPG]
 
 
 class SteppedClock:
