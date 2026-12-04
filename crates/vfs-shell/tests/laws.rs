@@ -237,11 +237,19 @@ fn a_width_or_precision_past_the_formatters_limit_is_written_not_a_panic() {
 
 #[test]
 fn a_regex_search_that_spends_its_budget_fails_and_never_answers_no_match() {
-    let line = "x=$(printf 'a%.0s' {1..5000}); [[ $x =~ ^a*$ ]]; echo $?; echo $x > big; grep -c '^a*$' big; echo $?";
+    // Past the program limit an expression is walked, and the walk can spend its budget.
+    let line = "x=$(printf 'a%.0s' {1..5000}); [[ $x =~ ((a{255}){255}){2} ]]; echo $?; echo $x > big; grep -cE '((a{255}){255}){2}' big; echo $?";
     let outcome = run(line, Limits::default(), |_| {});
     assert_eq!(String::from_utf8_lossy(&outcome.stdout), "2\n2\n");
     let stderr = String::from_utf8_lossy(&outcome.stderr);
     assert!(stderr.contains("too complex"), "{stderr}");
+}
+
+#[test]
+fn a_long_text_matches_a_repetition_without_spending_the_budget() {
+    let line = "x=$(printf 'a%.0s' {1..5000}); [[ $x =~ ^a*$ ]]; echo $?; echo $x > big; grep -c '^a*$' big; echo $?";
+    let outcome = run(line, Limits::default(), |_| {});
+    assert_eq!(String::from_utf8_lossy(&outcome.stdout), "0\n1\n0\n");
 }
 
 // ---------------------------------------------------------------------------

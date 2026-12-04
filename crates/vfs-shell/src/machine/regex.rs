@@ -1,7 +1,17 @@
-//! POSIX extended regular expressions, for `[[ s =~ re ]]`. The match is
-//! the leftmost one, and the longest from that start, as POSIX asks; the
-//! search is a backtracking walk under a step budget, so no expression can
-//! run unbounded.
+//! POSIX extended regular expressions, for `[[ s =~ re ]]`, `grep` and `sed`.
+//! The match is the leftmost one, and the longest from that start, as POSIX
+//! asks. An expression compiles to a program of instructions, and the search
+//! runs it as a list of live threads stepped once per text character, so a
+//! search costs at most the program's size times the text's length in steps
+//! and stacks nothing per character. Among the paths that reach the longest
+//! end, the groups are those of the first path in the order a backtracking
+//! walk tries them: greedy repetition, alternatives left to right.
+//!
+//! The walk is kept beside the run as its reference, and serves an expression
+//! whose counted repetitions expand past `PROGRAM_LIMIT` instructions, under
+//! its step budget.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::pattern::named_class;
 
@@ -12,6 +22,8 @@ const DEPTH: u32 = 100;
 /// Frames one search may stack: each matched character of a repetition takes
 /// one, so a match longer than this ends the search instead of the stack.
 const SEARCH_DEPTH: u32 = 4_000;
+/// Instructions a compiled program may hold; `(a{255}){255}` holds 65,027.
+const PROGRAM_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug)]
 enum Re {
@@ -40,6 +52,7 @@ pub struct Regex {
     re: Re,
     groups: usize,
     nocase: bool,
+    program: Option<Program>,
 }
 
 impl Regex {
@@ -65,10 +78,12 @@ impl Regex {
         if parser.pos < chars.len() {
             return Err("unmatched ( or \\(".to_owned());
         }
+        let program = Program::compile(&re, parser.groups);
         Ok(Regex {
             re,
             groups: parser.groups,
             nocase,
+            program,
         })
     }
 
@@ -81,6 +96,39 @@ impl Regex {
     /// The first match that starts at or after `from`, in `chars`: group 0 is the whole match.
     /// A search that spends its budget is `Spent`, never a false "no match".
     pub fn find_at(&self, chars: &[char], from: usize) -> Result<Option<Captures>, Spent> {
+        let mut steps = 0u64;
+        self.find_at_counted(chars, from, &mut steps)
+    }
+
+    /// `find_at`, adding the steps it takes to `steps`.
+    pub fn find_at_counted(
+        &self,
+        chars: &[char],
+        from: usize,
+        steps: &mut u64,
+    ) -> Result<Option<Captures>, Spent> {
+        let before = *steps;
+        let found = match &self.program {
+            Some(program) => Ok(self.run(program, chars, from, steps)),
+            None => self.find_at_by_walk(chars, from, steps),
+        };
+        WORK.fetch_add(steps.saturating_sub(before), Ordering::Relaxed);
+        found
+    }
+
+    /// The backtracking walk, kept as the reference the run is compared with.
+    pub fn find_at_by_walk(
+        &self,
+        chars: &[char],
+        from: usize,
+        counted: &mut u64,
+    ) -> Result<Option<Captures>, Spent> {
+        let found = self.walk_from(chars, from);
+        *counted = counted.saturating_add(found.1);
+        found.0
+    }
+
+    fn walk_from(&self, chars: &[char], from: usize) -> (Result<Option<Captures>, Spent>, u64) {
         let mut steps = 0u64;
         for start in from..=chars.len() {
             let mut search = Search {
@@ -97,14 +145,430 @@ impl Regex {
                 if let Some(first) = caps.first_mut() {
                     *first = Some((start, end));
                 }
-                return Ok(Some(caps));
+                return (Ok(Some(caps)), steps);
             }
             if steps > STEP_BUDGET {
-                return Err(Spent);
+                return (Err(Spent), steps);
             }
         }
-        Ok(None)
+        (Ok(None), steps)
     }
+}
+
+/// Every step the matcher has taken in this process, for laws that run a whole line.
+static WORK: AtomicU64 = AtomicU64::new(0);
+
+/// The steps counted in `WORK` so far.
+pub fn work_done() -> u64 {
+    WORK.load(Ordering::Relaxed)
+}
+
+// ---------------------------------------------------------------------------
+// The program and its run
+// ---------------------------------------------------------------------------
+
+/// A zero-width test at a position.
+#[derive(Clone, Copy, Debug)]
+enum Test {
+    Start,
+    End,
+    Boundary(bool),
+    Edge(bool),
+}
+
+/// One instruction: the first three take a character, the rest take none.
+#[derive(Clone, Debug)]
+enum Inst {
+    Char(char),
+    Any,
+    Class(bool, Vec<Item>),
+    Test(Test),
+    Save(usize),
+    /// Keep the position where an iteration starts, in a slot past the groups.
+    Mark(usize),
+    /// End an iteration: a thread whose iteration took nothing ends here.
+    Check(usize),
+    Split(usize, usize),
+    Jump(usize),
+    Match,
+}
+
+/// An expression as instructions; `slots` is two per group, the whole match
+/// first, then one per repetition from `groups_end` on.
+#[derive(Debug)]
+struct Program {
+    insts: Vec<Inst>,
+    slots: usize,
+    groups_end: usize,
+}
+
+/// Per instruction, the generation it was last reached in and the sets of
+/// iterations begun at this position that reached it there.
+type Marks = Vec<(u64, Vec<Vec<usize>>)>;
+
+/// A thread: the instruction it waits at and the positions its groups saved.
+type Thread = (usize, Vec<Option<usize>>);
+
+impl Program {
+    /// The program of `re`, or `None` when it would pass `PROGRAM_LIMIT`.
+    fn compile(re: &Re, groups: usize) -> Option<Program> {
+        let mut builder = Builder {
+            insts: Vec::new(),
+            over: false,
+            slots: groups.saturating_add(1).saturating_mul(2),
+        };
+        builder.emit(re);
+        builder.push(Inst::Match);
+        (!builder.over).then_some(Program {
+            insts: builder.insts,
+            slots: builder.slots,
+            groups_end: groups.saturating_add(1).saturating_mul(2),
+        })
+    }
+}
+
+struct Builder {
+    insts: Vec<Inst>,
+    over: bool,
+    slots: usize,
+}
+
+impl Builder {
+    fn push(&mut self, inst: Inst) -> usize {
+        let at = self.insts.len();
+        if at >= PROGRAM_LIMIT {
+            self.over = true;
+        } else {
+            self.insts.push(inst);
+        }
+        at
+    }
+
+    fn here(&self) -> usize {
+        self.insts.len()
+    }
+
+    fn patch(&mut self, at: usize, inst: Inst) {
+        if let Some(slot) = self.insts.get_mut(at) {
+            *slot = inst;
+        }
+    }
+
+    /// A split tries its first target before its second, as the walk does.
+    fn emit(&mut self, re: &Re) {
+        if self.over {
+            return;
+        }
+        match re {
+            Re::Empty => {}
+            Re::Char(ch) => {
+                self.push(Inst::Char(*ch));
+            }
+            Re::Any => {
+                self.push(Inst::Any);
+            }
+            Re::Class(negated, items) => {
+                self.push(Inst::Class(*negated, items.clone()));
+            }
+            Re::Start => {
+                self.push(Inst::Test(Test::Start));
+            }
+            Re::End => {
+                self.push(Inst::Test(Test::End));
+            }
+            Re::WordBoundary(want) => {
+                self.push(Inst::Test(Test::Boundary(*want)));
+            }
+            Re::WordEdge(start) => {
+                self.push(Inst::Test(Test::Edge(*start)));
+            }
+            Re::Group(inner, index) => {
+                let open = index.saturating_mul(2);
+                self.push(Inst::Save(open));
+                self.emit(inner);
+                self.push(Inst::Save(open.saturating_add(1)));
+            }
+            Re::Concat(items) => items.iter().for_each(|item| self.emit(item)),
+            Re::Alt(alternatives) => {
+                let mut jumps = Vec::new();
+                let mut rest = alternatives.iter().peekable();
+                while let Some(alternative) = rest.next() {
+                    if rest.peek().is_none() {
+                        self.emit(alternative);
+                        break;
+                    }
+                    let split = self.push(Inst::Split(0, 0));
+                    self.emit(alternative);
+                    jumps.push(self.push(Inst::Jump(0)));
+                    let next = self.here();
+                    self.patch(split, Inst::Split(split.saturating_add(1), next));
+                }
+                let end = self.here();
+                for jump in jumps {
+                    self.patch(jump, Inst::Jump(end));
+                }
+            }
+            Re::Repeat(inner, min, max) => {
+                // As in the walk, an iteration from the min-th on that takes nothing fails.
+                let register = self.slots;
+                self.slots = self.slots.saturating_add(1);
+                for done in 1..=*min {
+                    self.iteration(inner, register, done == *min);
+                }
+                match max {
+                    None => {
+                        let head = self.push(Inst::Split(0, 0));
+                        self.iteration(inner, register, true);
+                        self.push(Inst::Jump(head));
+                        let exit = self.here();
+                        self.patch(head, Inst::Split(head.saturating_add(1), exit));
+                    }
+                    Some(max) => {
+                        let mut splits = Vec::new();
+                        for _ in *min..*max {
+                            splits.push(self.push(Inst::Split(0, 0)));
+                            self.iteration(inner, register, true);
+                        }
+                        let exit = self.here();
+                        for split in splits {
+                            self.patch(split, Inst::Split(split.saturating_add(1), exit));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Builder {
+    fn iteration(&mut self, inner: &Re, register: usize, checked: bool) {
+        if checked {
+            self.push(Inst::Mark(register));
+        }
+        self.emit(inner);
+        if checked {
+            self.push(Inst::Check(register));
+        }
+    }
+}
+
+impl Regex {
+    /// The leftmost-longest match from `from`, by one pass of live threads.
+    ///
+    /// The thread list is kept in priority order, and a list holds each
+    /// instruction once: a later arrival at the same instruction and position
+    /// has the same future as the earlier one, so dropping it loses no match
+    /// and changes no group of the first path. New starts join the list last,
+    /// so earlier starts come first, and a start later than a match found
+    /// is dropped. A step is counted per mark set up, per closure visit, per
+    /// thread visited and per saved position copied.
+    fn run(
+        &self,
+        program: &Program,
+        chars: &[char],
+        from: usize,
+        steps: &mut u64,
+    ) -> Option<Captures> {
+        let size = program.insts.len();
+        let mut marks: Marks = vec![(0, Vec::new()); size];
+        count(steps, size);
+        let mut generation = 1u64;
+        let mut current: Vec<Thread> = Vec::new();
+        let mut stack: Vec<Thread> = Vec::new();
+        // The start, end and saved positions of the best match so far.
+        let mut best: Option<(usize, usize, Vec<Option<usize>>)> = None;
+        let mut pos = from;
+        loop {
+            if best.is_none() && pos <= chars.len() {
+                let mut slots = vec![None; program.slots];
+                count(steps, program.slots);
+                if let Some(first) = slots.first_mut() {
+                    *first = Some(pos);
+                }
+                let seed = (0, slots);
+                self.close(
+                    program,
+                    chars,
+                    pos,
+                    seed,
+                    generation,
+                    &mut marks,
+                    &mut current,
+                    &mut stack,
+                    steps,
+                );
+            }
+            if current.is_empty() && (best.is_some() || pos >= chars.len()) {
+                break;
+            }
+            generation = generation.saturating_add(1);
+            let mut next: Vec<Thread> = Vec::new();
+            let ch = chars.get(pos).copied();
+            for (pc, slots) in current.drain(..) {
+                count(steps, 1);
+                let start = slots.first().copied().flatten().unwrap_or(pos);
+                if best.as_ref().is_some_and(|(known, _, _)| start > *known) {
+                    continue;
+                }
+                match program.insts.get(pc) {
+                    Some(Inst::Match) => {
+                        let better = best.as_ref().is_none_or(|(known, end, _)| {
+                            start < *known || (start == *known && pos > *end)
+                        });
+                        if better {
+                            best = Some((start, pos, slots));
+                        }
+                    }
+                    Some(inst) if ch.is_some_and(|c| self.takes(inst, c)) => {
+                        let thread = (pc.saturating_add(1), slots);
+                        let after = pos.saturating_add(1);
+                        self.close(
+                            program, chars, after, thread, generation, &mut marks, &mut next,
+                            &mut stack, steps,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            current = next;
+            if pos >= chars.len() {
+                break;
+            }
+            pos = pos.saturating_add(1);
+        }
+        let (start, end, slots) = best?;
+        let mut caps: Captures = vec![Some((start, end))];
+        for group in 1..=self.groups {
+            let open = slots.get(group.saturating_mul(2)).copied().flatten();
+            let close = slots
+                .get(group.saturating_mul(2).saturating_add(1))
+                .copied()
+                .flatten();
+            caps.push(open.zip(close));
+        }
+        Some(caps)
+    }
+
+    /// Follow the instructions that take no character from `thread` at `at`,
+    /// adding each thread that waits on a character, or on the match, to `list`.
+    /// Two threads at one instruction share a future when the same iterations
+    /// began at `at` in both, so that set is part of what a mark remembers.
+    #[allow(clippy::too_many_arguments)]
+    fn close(
+        &self,
+        program: &Program,
+        chars: &[char],
+        at: usize,
+        thread: Thread,
+        generation: u64,
+        marks: &mut Marks,
+        list: &mut Vec<Thread>,
+        stack: &mut Vec<Thread>,
+        steps: &mut u64,
+    ) {
+        stack.push(thread);
+        while let Some((pc, mut slots)) = stack.pop() {
+            count(steps, 1);
+            let Some((seen, keys)) = marks.get_mut(pc) else {
+                continue;
+            };
+            if *seen != generation {
+                *seen = generation;
+                keys.clear();
+            }
+            let registers = slots.get(program.groups_end..).unwrap_or_default();
+            count(steps, registers.len().saturating_add(keys.len()));
+            let key: Vec<usize> = registers
+                .iter()
+                .enumerate()
+                .filter(|(_, begun)| **begun == Some(at))
+                .map(|(index, _)| index)
+                .collect();
+            if keys.contains(&key) {
+                continue;
+            }
+            keys.push(key);
+            match program.insts.get(pc) {
+                Some(Inst::Jump(to)) => stack.push((*to, slots)),
+                Some(Inst::Split(first, second)) => {
+                    count(steps, slots.len());
+                    stack.push((*second, slots.clone()));
+                    stack.push((*first, slots));
+                }
+                Some(Inst::Save(slot)) => {
+                    if let Some(saved) = slots.get_mut(*slot) {
+                        *saved = Some(at);
+                    }
+                    stack.push((pc.saturating_add(1), slots));
+                }
+                Some(Inst::Mark(slot)) => {
+                    if let Some(saved) = slots.get_mut(*slot) {
+                        *saved = Some(at);
+                    }
+                    stack.push((pc.saturating_add(1), slots));
+                }
+                Some(Inst::Check(slot)) => {
+                    if let Some(begun) = slots.get_mut(*slot)
+                        && *begun != Some(at)
+                    {
+                        *begun = None;
+                        stack.push((pc.saturating_add(1), slots));
+                    }
+                }
+                Some(Inst::Test(test)) => {
+                    if holds(*test, chars, at) {
+                        stack.push((pc.saturating_add(1), slots));
+                    }
+                }
+                Some(_) => list.push((pc, slots)),
+                None => {}
+            }
+        }
+    }
+
+    fn takes(&self, inst: &Inst, ch: char) -> bool {
+        match inst {
+            Inst::Char(want) => same(self.nocase, ch, *want),
+            Inst::Any => true,
+            Inst::Class(negated, items) => class(self.nocase, items, ch) != *negated,
+            _ => false,
+        }
+    }
+}
+
+fn count(steps: &mut u64, n: usize) {
+    *steps = steps.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+}
+
+fn holds(test: Test, chars: &[char], at: usize) -> bool {
+    let before = at
+        .checked_sub(1)
+        .and_then(|p| chars.get(p))
+        .is_some_and(|c| is_word(*c));
+    let after = chars.get(at).is_some_and(|c| is_word(*c));
+    match test {
+        Test::Start => at == 0,
+        Test::End => at == chars.len(),
+        Test::Boundary(want) => (before != after) == want,
+        Test::Edge(true) => !before && after,
+        Test::Edge(false) => before && !after,
+    }
+}
+
+fn same(nocase: bool, a: char, b: char) -> bool {
+    if nocase {
+        a.to_lowercase().eq(b.to_lowercase())
+    } else {
+        a == b
+    }
+}
+
+fn class(nocase: bool, items: &[Item], ch: char) -> bool {
+    items.iter().any(|item| match item {
+        Item::Char(c) => same(nocase, *c, ch),
+        Item::Range(low, high) => *low <= ch && ch <= *high,
+        Item::Named(name) => named_class(name, ch),
+    })
 }
 
 /// A search that ran out of steps or depth before it could answer.
@@ -454,19 +918,11 @@ impl Search<'_> {
     }
 
     fn same(&self, a: char, b: char) -> bool {
-        if self.nocase {
-            a.to_lowercase().eq(b.to_lowercase())
-        } else {
-            a == b
-        }
+        same(self.nocase, a, b)
     }
 
     fn class(&self, items: &[Item], ch: char) -> bool {
-        items.iter().any(|item| match item {
-            Item::Char(c) => self.same(*c, ch),
-            Item::Range(low, high) => *low <= ch && ch <= *high,
-            Item::Named(name) => named_class(name, ch),
-        })
+        class(self.nocase, items, ch)
     }
 }
 
