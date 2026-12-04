@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-from typing import Any
+import inspect
+from pathlib import Path as FilePath
+from typing import Any, get_args
 
 import pytest
 
 import vfs.storage
-from vfs.ops import ALL_OPS, GRANT_OPS, MUTATING_OPS
+from vfs.ops import ALL_OPS, GRANT_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
 from vfs.results import Result
 from vfs.storage import (
@@ -29,12 +31,18 @@ from vfs.storage import (
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
+    SupportsRebuild,
     SupportsTraits,
     SupportsTraversal,
     TransportError,
     storage_ops,
 )
+from vfs.storage import protocol as protocol_module
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
+
+SRC = FilePath(vfs.__file__).parent
+ATOMIC_UNIT_SENTENCE = "One mutation call on one mount commits whole or not at all"
 
 
 def _ok(op: str) -> Result:
@@ -380,3 +388,43 @@ def test_traits_does_not_affect_capability_derivation() -> None:
             return {"grep_tier": "scan"}
 
     assert storage_ops(DeclaringReader()) == storage_ops(ReadOnly())
+
+
+def test_the_atomic_unit_trait_has_three_values() -> None:
+    assert "atomic_unit" in TRAIT_KEYS
+    assert TRAIT_VALUES["atomic_unit"] == frozenset({"call", "mount", "row"})
+
+
+# ----------------------------------------------------------------------
+# METHOD_ATOMICITY — each mutating seam method's model
+# ----------------------------------------------------------------------
+
+
+def test_method_atomicity_names_every_mutating_seam_method_and_nothing_else() -> None:
+    passes = {name for name, value in vars(SupportsRebuild).items() if inspect.iscoroutinefunction(value)}
+    assert passes == {"rebuild", "refresh"}
+    assert set(METHOD_ATOMICITY) == set(WRITE_GATED_OPS) | passes
+    assert set(METHOD_ATOMICITY.values()) <= set(get_args(Atomicity))
+
+
+def test_the_resumable_methods_are_posture_and_the_two_index_passes() -> None:
+    resumable = {name for name, model in METHOD_ATOMICITY.items() if model == "resumable"}
+    assert resumable == {"set_posture", "rebuild", "refresh"}
+
+
+def test_the_atomicity_table_is_not_exported() -> None:
+    assert (protocol_module.METHOD_ATOMICITY, protocol_module.Atomicity) == (METHOD_ATOMICITY, Atomicity)
+    for name in ("METHOD_ATOMICITY", "Atomicity"):
+        assert name not in vfs.storage.__all__
+        assert name not in vfs.__all__
+
+
+def test_the_seam_docstring_states_the_atomic_unit_once() -> None:
+    assert protocol_module.__doc__ is not None and SupportsTraits.__doc__ is not None
+    assert protocol_module.__doc__.count("**The atomic unit.**") == 1
+    assert "atomic unit" in SupportsTraits.__doc__
+
+
+def test_the_atomic_unit_sentence_is_written_once_under_src() -> None:
+    found = sum(" ".join(module.read_text().split()).count(ATOMIC_UNIT_SENTENCE) for module in SRC.rglob("*.py"))
+    assert found == 1

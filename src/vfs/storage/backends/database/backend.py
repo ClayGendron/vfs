@@ -266,8 +266,8 @@ class DatabaseStorage:
             "listing_cursor": "keyset",
             "vid": "entry_version",
             "read_check": "content_hash",
-            # The engine's own commit setting, read at first touch: absent before it, in memory and on the floor.
-            "durability": self._host.durability,
+            "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
+            "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
         } | ({"read_range": "engine"} if self._host.profile.body_slice is not None else {})
         return {key: value for key, value in declared.items() if value is not None}
 

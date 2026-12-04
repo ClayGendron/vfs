@@ -199,7 +199,7 @@ class EngineHost(EngineCore):
             retry_attempts=retry_attempts,
             retry_base_delay=retry_base_delay,
         )
-        if self._profile.name not in PROFILES:
+        if not self.tuned:
             _log.warning(_UNSUPPORTED_DIALECT, self._profile.name)
         # Before first touch the schema-qualified table name is the handle,
         # so mounts in two schemas never share the provisioning lock.
@@ -228,6 +228,11 @@ class EngineHost(EngineCore):
         self._replaces = self._profile.statistics_listing is not None
         if self._replaces:
             event.listen(self.engine.sync_engine, "checkout", self._replace_stale)
+
+    @property
+    def tuned(self) -> bool:
+        """Whether a tuned profile serves this engine: SQLite or Postgres, never the generic floor."""
+        return self.profile.name in PROFILES
 
     @property
     def embedding_stale(self) -> bool:
