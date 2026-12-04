@@ -482,12 +482,29 @@ mod tests {
         assert_eq!(plan(folding, false), one(&["abcdefghijklmnop"]));
         let closing = "(?:aq.br|AQ.BR)(?:cq.dr|CQ.DR)(?:eq.fr|EQ.FR)(?:gq.hr|GQ.HR)(?:iq.jr|IQ.JR)(?:kq.lr|KQ.LR)(?:mq.nr|MQ.NR)(?:oq.pr|OQ.PR)";
         assert_eq!(plan(closing, false), one(&["aq", "brcq", "dreq", "frgq", "hriq", "jrkq", "lrmq", "nroq", "pr"]));
+        assert_eq!(plan("[0-3](?:x|xy)(?:yz|z)[a-e]qqq", false).expect("a plan").len(), 60);
     }
 
     #[test]
     fn a_product_past_the_ceiling_breaks_its_last_part() {
         assert_eq!(plan("[0-7][0-7]abcd", false).expect("a plan").len(), 64);
         assert_eq!(plan("[0-7][0-7][01]abcd", false), one(&["abcd"]));
+        assert_eq!(plan("[0-7][0-7](?:abc|ABC)", false), None);
+    }
+
+    #[test]
+    fn the_comparison_decides_where_the_hash_collides() {
+        let mut walk = Walk::new();
+        let (abc, abd, ab) = (walk.text(b"abc".to_vec()), walk.text(b"abd".to_vec()), walk.text(b"ab".to_vec()));
+        let broken = walk.join(ab, BROKEN);
+        let (a, bc, c) = (walk.text(b"a".to_vec()), walk.text(b"bc".to_vec()), walk.text(b"c".to_vec()));
+        let (left, right) = (walk.join(a, bc), walk.join(ab, c));
+        for (x, y, equal) in [(abc, abd, false), (abc, broken, false), (left, right, true)] {
+            walk.nodes[y].hash = walk.nodes[x].hash;
+            assert_eq!(walk.same(x, y), equal);
+        }
+        let mut seen = HashMap::new();
+        assert!(walk.first_seen(&mut seen, abc) && walk.first_seen(&mut seen, abd));
     }
 
     #[test]
