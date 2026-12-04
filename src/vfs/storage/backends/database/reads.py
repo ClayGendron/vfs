@@ -325,13 +325,13 @@ def entry_columns(entry: Table, fetched: frozenset[str]) -> list[ColumnElement[A
 # ---------------------------------------------------------------------------
 
 # Ceiling of one arm's non-ext bind slots: the root-row exclusion, the
-# prefilter LIKE, the derived-ext pair, the meta-liveness pair, and the
-# kind fact.
-ARM_FIXED_BINDS: Final = 7
+# prefilter LIKE, the derived-ext pair, the meta-liveness three (its row and
+# its subtree's pair), and the kind fact.
+ARM_FIXED_BINDS: Final = 8
 
-# Ceiling of one scope root clause's fixed bind slots: the root-row
-# exclusion, the strict-descendant LIKE, the kind fact, the meta-liveness pair.
-ROOT_ARM_BINDS: Final = 5
+# Ceiling of one scope root clause's fixed bind slots: the root-row exclusion,
+# the strict-descendant pair, the kind fact, the meta-liveness three.
+ROOT_ARM_BINDS: Final = 7
 
 # The bind a page's key adds to each arm and each root clause; charged only on a paged call.
 PAGE_KEY_BINDS: Final = 1
@@ -662,12 +662,12 @@ def scope_root_arm(
 ) -> ColumnElement[bool]:
     """One scope root's clause: the rows strictly beneath *root*, with the call's per-row facts.
 
-    The root-row exclusion, the strict-descendant ``LIKE`` on the
-    escaped root, the kind fact, the caller's wanted-ext membership and
-    the liveness terms, the meta exclusion lifted when the root names
-    the meta subtree: :func:`pattern_arm`'s facts without a pattern to
-    translate. The ``LIKE`` prefix, not a byte range, because bytewise
-    order is not a contract on every engine.
+    The root-row exclusion, the root's strict descendants, the kind
+    fact, the caller's wanted-ext membership and the liveness terms, the
+    meta exclusion lifted when the root names the meta subtree:
+    :func:`pattern_arm`'s facts without a pattern to translate. The
+    descendants are a key range where the engine orders keys bytewise,
+    so a plan cached without the root's value still seeks the path index.
     """
     terms: list[ColumnElement[bool]] = [entry.c.path != "/", descendant_filter(entry, root, profile)]
     if after is not None:

@@ -26,7 +26,7 @@ from ulid import ULID
 from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, writer_engine
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles import glob as glob_oracle
-from tests.support.plan_store import PATH_INDEXES
+from tests.support.plan_store import PATH_INDEXES, reads_a_root
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
@@ -47,6 +47,7 @@ from vfs.storage.backends.database.likes import folded_like, glob_like
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.point_reads import render_notes
 from vfs.storage.backends.database.reads import (
+    ARM_FIXED_BINDS,
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
     NO_SCOPE_FACTS,
@@ -512,6 +513,25 @@ class TestExtPushdown:
 
 class TestPatternFan:
     """The batched executor: pure-OR arms, dead-arm drops, one session."""
+
+    async def test_every_pattern_arm_statement_fits_the_budget(self, tmp_path, monkeypatch) -> None:
+        """Guards: an arm's fixed binds charged below what the arm sends (its meta exclusion's
+        subtree pair among them), so a chunk of arms overruns the parameter budget."""
+        budget = 1_000  # tight enough that the chunk stays under the arm ceiling
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: budget))
+        storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+        await _seed(storage, [("/part00042/a.parquet", "file", "x")])
+        statements = _recorded(storage)
+        patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
+        result = await storage.glob(patterns=patterns, kind="file")
+        assert [str(o.path) for o in result.observations] == ["/part00042/a.parquet"]
+        host = storage._host
+        ride = ext_membership(host.tables.entry, frozenset(), host.membership_budget)
+        chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
+        fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+        assert len(fan) == math.ceil(len(patterns) / chunk)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (ARM_FIXED_BINDS + ride.binds)
+        await storage.close()
 
     async def test_a_contradicted_arm_is_dead_before_sql(self, tmp_path) -> None:
         # A derived ext contradicting the caller's set is provably empty:
@@ -1091,8 +1111,8 @@ def _recorded(storage: DatabaseStorage) -> list[tuple[str, Any]]:
 
 
 def _scope_statements(statements: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
-    """The recorded root-clause fan statements: each strict-descendant LIKE of a scope root."""
-    return [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+    """The recorded root-clause fan statements: each strict-descendant key range of a scope root."""
+    return [(s, p) for s, p in statements if s.startswith("SELECT") and reads_a_root(s)]
 
 
 def _literal(statement: str, parameters: Sequence[Any]) -> str:
@@ -1534,7 +1554,7 @@ class TestFoldedFan:
             result = await storage.glob(patterns=("/2024/11/report.md",), case_mode="insensitive")
             assert [str(o.path) for o in result.observations] == ["/2024/11/Report.MD"]
             [(_fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
-            assert "/2024/11/%" in params
+            assert {"/2024/11/", "/2024/110"} <= set(params)
         finally:
             await storage.close()
 
@@ -1568,9 +1588,10 @@ class TestFoldedFan:
             scope = ScopeChannel(roots=(Path("/r0"), Path("/r1"), Path("/r2")), arms=("src/*.py", "*.py"))
             result = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
             assert sorted(str(o.path) for o in result.observations) == [f"/r{i}/src/A.PY" for i in range(3)]
-            selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
-            likes = [value for _, params in selects for value in params if isinstance(value, str) and value[:2] == "/r"]
-            assert sorted(likes) == ["/r0/%", "/r1/%", "/r2/%"]
+            selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and reads_a_root(s)]
+            sent = [value for _, params in selects for value in params if isinstance(value, str)]
+            bounds = sorted(value for value in sent if value[:2] == "/r")
+            assert bounds == ["/r0/", "/r00", "/r1/", "/r10", "/r2/", "/r20"]
         finally:
             await storage.close()
 
@@ -1587,7 +1608,8 @@ class TestFoldedFan:
         assert tuned is not None and floor is not None
         compiled = [str(arm.compile(compile_kwargs={"literal_binds": True})) for arm in (tuned, floor)]
         assert ["lower(" in text for text in compiled] == [True, False]
-        assert all("'/2024/%'" in text for text in compiled)
+        assert "'/2024/'" in compiled[0] and "'/20240'" in compiled[0]
+        assert "'/2024/%'" in compiled[1]
 
     @staticmethod
     async def _judged_rows(storage: DatabaseStorage, monkeypatch) -> int:

@@ -59,7 +59,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import Join
 from sqlalchemy.sql.visitors import InternalTraversal
 
-from vfs.paths import ROOT
+from vfs.storage.backends.database.descent import descendant_bounds
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -254,5 +254,5 @@ def _scoped(entry: Table, scope: str | None) -> list[ColumnElement[bool]]:
     """The strict descendants of *scope* as a path range, or nothing."""
     if scope is None:
         return []
-    lo, hi = (ROOT, "0") if scope == ROOT else (scope + "/", scope + "0")
+    lo, hi = descendant_bounds(scope)
     return [entry.c.path > lo, entry.c.path < hi]

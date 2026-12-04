@@ -485,8 +485,19 @@ class TestBuildVFSTables:
         assert vector_type.native is True
         assert vector_type.dimension == 8
         assert vector_type.model_name == "m"
-        assert vector_type.postgres_index_method == "hnsw"
         assert vector_type.postgres_operator_class == "vector_cosine_ops"
+
+    def test_the_native_column_is_indexed_by_hnsw_on_postgres(self) -> None:
+        native = build_vfs_tables(native_embedding=NativeEmbeddingConfig(dimension=8))
+        sent: list[str] = []
+
+        def record(sql: object, *args: object, **kwargs: object) -> None:
+            sent.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[unresolved-attribute]
+
+        engine = create_mock_engine("postgresql://", record)
+        native.metadata.create_all(engine, checkfirst=False)
+        [index] = [ddl for ddl in sent if "ix_vfs_chunks_embedding" in ddl]
+        assert "USING hnsw (embedding vector_cosine_ops)" in index
 
 
 # ---------------------------------------------------------------------------
