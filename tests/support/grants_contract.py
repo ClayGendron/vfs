@@ -255,6 +255,21 @@ class GrantsContract:
         assert [_kind(restored), _kind(read)] == [ErrorKind.not_found] * 2
         assert (await storage.read(path=own, authority=SYSTEM)).one().content == "sys"
 
+    @needs("write", "delete", "grant", "edit")
+    async def test_a_change_at_a_deleted_path_is_judged_as_a_restore_of_its_row(self, storage: GrantsBackend) -> None:
+        gone = Path("/p/f.txt")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=gone, content="x")], parents=True, authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/p"), principal="ann", level="read", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/p"), principal="bob", level="read_write", authority=SYSTEM)).success
+        assert (await storage.delete(path=gone, authority=SYSTEM)).success is True
+        # Ann may name the deleted row but not change it; bob may change it, and is told it is gone.
+        edits = [await storage.edit(path=gone, edits=[EditOperation("x", "y")], authority=who) for who in (ANN, BOB)]
+        assert [_kind(edit) for edit in edits] == [ErrorKind.permission_denied, ErrorKind.not_found]
+        assert (edits[1].errors[0].data or {}).get("vfs.trashed") is True
+        deletes = [await storage.delete(path=gone, authority=who) for who in (ANN, BOB)]
+        assert [_kind(delete) for delete in deletes] == [ErrorKind.permission_denied, ErrorKind.not_found]
+
     @needs("grant", "read")
     async def test_a_group_grant_shows_its_subtree(self, storage: GrantsBackend) -> None:
         await _world(storage)

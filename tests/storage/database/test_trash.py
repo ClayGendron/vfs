@@ -809,6 +809,25 @@ class TestDestroy:
         assert (await _rows(storage))["/d/a.txt"].deleted_at is not None
         await storage.close()
 
+    async def test_a_retention_pass_by_a_named_caller_stops_at_a_label_that_lags_its_posture(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _tree(storage)
+        assert (await storage.delete(path=Path("/d"))).success is True
+        entry = storage._host.tables.entry
+        # A relabel still in flight leaves a deleted row below read_write while every posture row is read_write.
+        async with storage._host.session_factory() as session, session.begin():
+            lagging = update(entry).where(entry.c.path == "/d/sub/b.txt").values(everyone_level=LEVEL_RANK["read"])
+            await session.execute(lagging)
+        refused = await storage.destroy(path=Path("/.vfs/trash"), authority=EVE)
+        assert [(error.kind, str(error.path)) for error in refused.errors] == [
+            (ErrorKind.permission_denied, "/.vfs/trash")
+        ]
+        assert refused.observations == []
+        assert {"/d", "/d/a.txt", "/d/sub", "/d/sub/b.txt"} <= set(await _rows(storage))
+        assert (await storage.destroy(path=Path("/.vfs/trash"), authority=Authority.system())).success is True
+        assert set(await _rows(storage)) == {"/", "/keep.txt"}
+        await storage.close()
+
     async def test_negative_trash_days_refuses_at_construction(self, tmp_path) -> None:
         with pytest.raises(ValueError, match="trash_days"):
             DatabaseStorage(url=_url(tmp_path), trash_days=-1)
