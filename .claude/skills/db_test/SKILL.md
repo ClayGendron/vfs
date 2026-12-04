@@ -86,7 +86,7 @@ The second driver leg runs the contract and the kernel store's tests
 on psycopg 3, against the same `postgres` service:
 
 ```sh
-VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:54320/vfs" \
+VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs" \
   uv run pytest -m postgres_psycopg --tb=short
 ```
 
@@ -111,7 +111,7 @@ time:
 ```sh
 ( VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15419/vfs" \
     uv run pytest -m postgres -q > leg_postgres.log 2>&1 ) &
-( VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:54320/vfs" \
+( VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs" \
     uv run pytest -m postgres_psycopg -q > leg_psycopg.log 2>&1 ) &
 ( scripts/ci.sh > leg_ci.log 2>&1 ) &
 wait; tail -n 1 leg_*.log
