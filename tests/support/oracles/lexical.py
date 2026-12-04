@@ -18,7 +18,6 @@ from collections import Counter
 from typing import TYPE_CHECKING, Final
 
 from tests.support.oracles.postings import decode_postings, decode_varints
-from vfs.models.code_grams import fold_content
 from vfs.models.lexical import (
     BLOCK_SIZE,
     MAX_TERM_BYTES,
@@ -27,6 +26,7 @@ from vfs.models.lexical import (
     ScoreBlock,
     SummaryRow,
     encode_summary,
+    fold_content,
     idf,
     term_weight,
 )
