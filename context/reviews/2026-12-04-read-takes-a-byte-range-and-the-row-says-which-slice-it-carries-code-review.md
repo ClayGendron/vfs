@@ -85,7 +85,12 @@ Executed repros only. Clean on both engines and both paths: 1,424 ranged reads p
 
 Filled in by the author, then confirmed by the reviewer.
 
-1. Awaits the author.
+1. H1 fixed in `f5c49d96`: a native ranged read hands a row whose source body key is null to `BodyCheck.screen` and returns the whole read's confirmed `vfs.unavailable.integrity` "the body is missing", with no added statement; decision 10 amended; pinned by `tests/storage/database/test_ranged_reads.py::test_a_missing_body_is_refused_alike_on_every_path` (whole, native and derived alike, SQLite and Postgres 19), seen failing on `39f9bbfc`.
+2. H2 fixed in `f5c49d96`: a ranged read stamps the empty string `render_notes` supplies with `range_start=offset` and `range_length=0`; pinned by `tests/storage/database/test_ranged_reads.py::test_ranged_body_masks_and_render_notes` (engine and generic, both engines), seen failing on `39f9bbfc`.
+3. H3 fixed in `f5c49d96`: each survivor now fails a test with the mutant applied and passes restored (`cp`, `cmp`): presence key forced true and the direct generic derive with `check=None`, by `tests/storage/database/test_ranged_reads.py::test_ranged_body_masks_and_render_notes` and `::test_a_direct_generic_ranged_read_refuses_a_damaged_body`; `range` dropped at `sync.py` and at `session.py`, by `tests/base/test_dispatch.py::test_all_read_faces_serve_the_same_range` and `::test_both_async_read_faces_serve_the_same_range`. Added beside them: `tests/storage/database/test_ranged_reads.py::test_paging_from_the_served_end_rebuilds_the_source`, `::test_a_reduced_budget_chunks_a_ranged_batch_as_a_whole_read` (a budget of 10 over 27 keys, `ceil(27/10)` slicing selects, statements equal to the whole read) and `::test_a_range_exposes_only_what_a_whole_read_exposes` (the system actor, a granted caller, an ungranted caller and anonymous over read-granted, list-granted, hidden and absent files).
+4. M1 fixed in `f5c49d96`: `read_rows` refuses `range_violation(span, SQL_INT_MAX)` and the one-body rule as `vfs.invalid` naming `read range` before any statement; recorded as choice 7; pinned by `tests/storage/database/test_ranged_reads.py::test_a_bad_range_never_touches_the_database` (zero statements, engine and generic, both engines), seen failing on `39f9bbfc`.
+5. L5 fixed in `f5c49d96`: `text_window` takes its ceiling with no default, and both callers pass `SQL_INT_MAX`; `tests/storage/test_slicing.py` passes `INT_CEILING`.
+6. L6 fixed in `f5c49d96`: the `vfs.paths` and `vfs.permissions` import blocks are restored, and the `base.py` baseline is raised from 3,222 to 3,235 with the reason recorded as choice 6 of the spec.
 
 ## Verdict
 
