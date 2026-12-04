@@ -159,6 +159,7 @@ Out:
 - A how-to for host-app provisioning, where the roadmap also puts the `engine_arguments` note: no unit of the map carries it.
 - Dropping a schema, `ALTER` migrations and a schema per mount: as the source left them.
 - `docker/`, `.github/workflows/test-dialects.yml` and `pyproject.toml`: unchanged.
+- A connect the driver refuses other than 42501 at first touch, and any refused connect after first touch: [its own draft](../2026-12-04-a-connect-the-driver-refuses-is-answered-as-vfs-and-never-escapes-raw/spec.md).
 
 ## Not checked
 
