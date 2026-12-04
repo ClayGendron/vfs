@@ -39,6 +39,9 @@ pub struct Hub {
     pub yielded: bool,
     pub loop_iterations: u64,
     pub loop_limit: u64,
+    /// Requests sent that the host may answer with a call of a verb, and how many may be.
+    pub verb_calls: u64,
+    pub verb_limit: u64,
     pub cancelled: bool,
     pub fatal: Option<Fatal>,
     /// The files open for writing, so a read of one writes its bytes first.
@@ -77,6 +80,8 @@ impl Hub {
             yielded: false,
             loop_iterations: 0,
             loop_limit,
+            verb_calls: 0,
+            verb_limit: u64::MAX,
             cancelled: false,
             fatal: None,
             writers: Vec::new(),
@@ -173,6 +178,14 @@ impl Future for HostCall {
             return Poll::Ready(Err(fatal));
         }
         if let Some(request) = this.request.take() {
+            if !matches!(request, Request::Value { .. } | Request::Feed { .. }) {
+                if hub.verb_calls >= hub.verb_limit {
+                    let spent = Fatal::Budget("verb_calls", hub.verb_limit);
+                    hub.fatal = Some(spent.clone());
+                    return Poll::Ready(Err(spent));
+                }
+                hub.verb_calls = hub.verb_calls.saturating_add(1);
+            }
             hub.outstanding.insert(this.key.clone(), ());
             hub.requests.push((this.key.clone(), request));
             hub.progress = true;

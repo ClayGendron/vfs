@@ -841,13 +841,13 @@ async def test_a_closed_storage_reads_as_permission_denied() -> None:
 
 async def test_a_refused_listing_reads_as_its_unix_error() -> None:
     fs = AsyncVirtualFileSystem()
-    host = host_module._Host(fs, ADA)
+    host = host_module._Host(fs, ADA, 10)
     assert await host.answer("list", {"path": "/missing"}) == ("error", "not_found")
     assert [e.severity for e in host.evidence] == [Severity.warning]
 
 
 async def test_an_unknown_request_is_unsupported() -> None:
-    host = host_module._Host(AsyncVirtualFileSystem(), ADA)
+    host = host_module._Host(AsyncVirtualFileSystem(), ADA, 10)
     assert await host.answer("chmod", {"path": "/x"}) == ("error", "unsupported")
 
 
