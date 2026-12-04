@@ -36,6 +36,7 @@ from vfs.storage.backends.database.dialects import (
     SQLITE,
     BulkInsertMode,
     DialectProfile,
+    DurabilityColumn,
     DurabilityProbe,
     ShareLock,
     arm_budget,
@@ -75,15 +76,17 @@ class _PgError(Exception):
 
 class TestDialectPolicy:
     def test_each_tuned_profile_reads_its_engines_commit_setting_and_the_floor_reads_none(self) -> None:
-        sqlite_full, sqlite_relaxed = frozenset({"2", "3"}), frozenset({"0", "1"})
-        assert SQLITE.durability_probe == DurabilityProbe("PRAGMA {schema}.synchronous", sqlite_full, sqlite_relaxed)
-        on_disk = frozenset({"on", "remote_apply", "remote_write", "local"})
-        assert POSTGRESQL.durability_probe == DurabilityProbe("SHOW synchronous_commit", on_disk, frozenset({"off"}))
+        synchronous = DurabilityColumn(full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"}))
+        assert SQLITE.durability_probe == DurabilityProbe("PRAGMA {schema}.synchronous", (synchronous,))
+        commit = DurabilityColumn(frozenset({"on", "remote_apply", "remote_write", "local"}), frozenset({"off"}))
+        fsync = DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"}))
+        both = "SELECT current_setting('synchronous_commit'), current_setting('fsync')"
+        assert POSTGRESQL.durability_probe == DurabilityProbe(both, (commit, fsync))
         assert GENERIC.durability_probe is None
         for profile in PROFILES.values():
             probe = profile.durability_probe
             assert probe is not None
-            assert not probe.full & probe.relaxed
+            assert all(not column.full & column.relaxed for column in probe.columns)
 
     def test_unknown_dialect_serves_on_the_generic_floor(self) -> None:
         profile = profile_for("duckdb")

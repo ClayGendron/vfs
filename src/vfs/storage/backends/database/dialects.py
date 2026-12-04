@@ -104,18 +104,25 @@ class VectorFunction(NamedTuple):
     install: str | None = None
 
 
-class DurabilityProbe(NamedTuple):
-    """The one statement that reads an engine's commit setting from a live connection, and how to read its answer.
+class DurabilityColumn(NamedTuple):
+    """One column of a durability probe's answer: the values, compared as text, that mean ``full`` and ``relaxed``."""
 
-    ``statement`` is the probe, with ``{schema}`` where the setting is kept
-    per database; ``full`` and ``relaxed`` are the answers, compared as
-    text, that mean each value of the ``durability`` trait. Any other
-    answer declares nothing.
+    full: frozenset[str]
+    relaxed: frozenset[str]
+
+
+class DurabilityProbe(NamedTuple):
+    """The one statement that reads an engine's commit settings from a live connection, and how to read its row.
+
+    ``statement`` is the probe, with ``{schema}`` where a setting is kept
+    per database, and it answers one row with one column per entry of
+    ``columns``. The row means ``relaxed`` when any column does, and
+    ``full`` when every column does; a value in neither set, or a row of
+    another length, declares nothing.
     """
 
     statement: str
-    full: frozenset[str]
-    relaxed: frozenset[str]
+    columns: tuple[DurabilityColumn, ...]
 
 
 class ShareLock(NamedTuple):
@@ -264,8 +271,10 @@ class DialectProfile:
     commit survives on this engine, which SQLAlchemy takes no position
     on: SQLite's ``synchronous`` of the mount's own database, formatted
     with its quoted schema, FULL and EXTRA meaning ``full``; Postgres's
-    ``synchronous_commit``, only ``off`` meaning ``relaxed``. The generic
-    floor declares none, so it never declares durability.
+    ``synchronous_commit`` and ``fsync`` in one statement, ``off`` in
+    either meaning ``relaxed``. ``full_page_writes`` is not read: it is
+    safely off on storage that never tears a page, and vfs cannot tell
+    which storage it runs on. The generic floor declares none.
 
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
@@ -423,7 +432,7 @@ SQLITE: Final = DialectProfile(
     ),
     # OFF and NORMAL may lose a returned commit in a power loss; FULL and EXTRA do not.
     durability_probe=DurabilityProbe(
-        "PRAGMA {schema}.synchronous", full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"})
+        "PRAGMA {schema}.synchronous", (DurabilityColumn(full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"})),)
     ),
     range_source="json_each",
     range_join="CROSS JOIN",
@@ -466,11 +475,15 @@ POSTGRESQL: Final = DialectProfile(
         ),
         install="CREATE EXTENSION IF NOT EXISTS vector",
     ),
-    # Only off returns before the commit's WAL is on disk; the rest differ in what a standby confirms.
+    # synchronous_commit = off returns before the WAL is on disk, and fsync = off never makes it wait for the disk.
     durability_probe=DurabilityProbe(
-        "SHOW synchronous_commit",
-        full=frozenset({"on", "remote_apply", "remote_write", "local"}),
-        relaxed=frozenset({"off"}),
+        "SELECT current_setting('synchronous_commit'), current_setting('fsync')",
+        (
+            DurabilityColumn(
+                full=frozenset({"on", "remote_apply", "remote_write", "local"}), relaxed=frozenset({"off"})
+            ),
+            DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
+        ),
     ),
     range_source="unnest",
     range_settings=("SET LOCAL jit = off",),

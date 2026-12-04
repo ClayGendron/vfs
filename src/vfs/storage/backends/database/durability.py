@@ -1,12 +1,13 @@
-"""What a commit that returned survives on the engine serving a mount, read once from the engine's own setting.
+"""What a commit that returned survives on the engine serving a mount, read once from the engine's own settings.
 
 A profile declares its probe (:class:`~vfs.storage.backends.database.dialects.DurabilityProbe`):
 SQLite's ``synchronous`` of the mount's own database, since each attached
 database has its own, and Postgres's ``synchronous_commit`` as the session
-sees it, which folds in the server, database and role settings. The answer is
-``full`` when a returned commit survives a crash of the engine's host and
-``relaxed`` when such a crash may lose it. Anything else declares nothing:
-no probe, an answer in neither set, or a driver error that is a verdict
+sees it, which folds in the server, database and role settings, beside its
+``fsync``, in one statement. The answer is ``full`` when every setting read
+waits for the flush and ``relaxed`` when one does not, so a crash may lose a
+returned commit. Anything else declares nothing: no probe, a value in
+neither set, a row of another length, or a driver error that is a verdict
 rather than a transient. An in-memory database is never probed; its caller
 skips it, since SQLite answers FULL for a database that keeps nothing.
 
@@ -40,7 +41,7 @@ Durability = Literal["full", "relaxed"]
 async def probe_durability(
     sessions: Callable[[], AsyncSession], profile: DialectProfile, schema: str
 ) -> Durability | None:
-    """Read the engine's commit setting once and judge it by *profile*'s two answer sets; ``None`` declares nothing.
+    """Read the engine's commit settings once and judge the row by *profile*'s columns; ``None`` declares nothing.
 
     *schema* is the quoted schema the mount's tables live in, for a probe
     whose setting is per database. The statement runs on a session of its
@@ -55,15 +56,16 @@ async def probe_durability(
     async with sessions() as session:
         conn = await session.connection(execution_options={"vfs_no_begin": True})
         try:
-            answer = (await conn.exec_driver_sql(probe.statement.format(schema=schema))).scalar_one_or_none()
+            row = (await conn.exec_driver_sql(probe.statement.format(schema=schema))).first()
         except DBAPIError as exc:
             if exc.connection_invalidated or is_retryable(profile, exc):
                 raise
             return None
-    if answer is None:
+    if row is None or len(row) != len(probe.columns):
         return None
-    if str(answer) in probe.full:
-        return "full"
-    if str(answer) in probe.relaxed:
+    answers = [str(value) for value in row]
+    if any(answer not in column.full | column.relaxed for answer, column in zip(answers, probe.columns, strict=True)):
+        return None
+    if any(answer in column.relaxed for answer, column in zip(answers, probe.columns, strict=True)):
         return "relaxed"
-    return None
+    return "full"

@@ -39,6 +39,7 @@ from vfs.storage.backends.database.attempts import AttemptSession
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
     SQLITE,
+    DurabilityColumn,
     DurabilityProbe,
     StaleSnapshot,
     VectorFunction,
@@ -165,7 +166,10 @@ class TestConstruction:
 # ---------------------------------------------------------------------------
 
 # The one statement each engine's probe sends, as the recorder sees it.
-_PROBES = {"sqlite": 'PRAGMA "main".synchronous', "postgresql": "SHOW synchronous_commit"}
+_PROBES = {
+    "sqlite": 'PRAGMA "main".synchronous',
+    "postgresql": "SELECT current_setting('synchronous_commit'), current_setting('fsync')",
+}
 
 
 def _sets_on_checkout(storage: DatabaseStorage, *statements: str) -> None:
@@ -271,8 +275,29 @@ class TestDurability:
         assert ("durability" in storage.traits(), sent) == (False, [])
         await storage.close()
 
+    async def test_a_mount_its_schema_check_refuses_sends_no_probe_and_declares_nothing(self, tmp_path) -> None:
+        """Guards the probe's place: after the schema check, so a mount refused there declares nothing."""
+        await _seed_another_schema_version(tmp_path)
+        stale = DatabaseStorage(url=_fresh_url(tmp_path))
+        sent = _probes_sent(stale)
+        refused = await stale.first_touch()
+        assert (refused.success, refused.errors[0].kind) == (False, ErrorKind.schema_mismatch)
+        assert ("durability" in stale.traits(), sent) == (False, [])
+        await stale.close()
+
+    async def test_a_mount_refused_on_its_next_first_touch_forgets_what_it_read(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        assert storage.traits()["durability"] == "full"
+        await storage.close()
+        await _seed_another_schema_version(tmp_path)
+        _sets_on_checkout(storage, "PRAGMA synchronous = OFF")
+        assert (await storage.first_touch()).errors[0].kind == ErrorKind.schema_mismatch
+        assert "durability" not in storage.traits()
+        await storage.close()
+
     async def test_a_probe_the_engine_refuses_leaves_the_mount_serving(self, tmp_path, monkeypatch) -> None:
-        refused = DurabilityProbe("SELECT no_such_function()", frozenset({"2"}), frozenset({"0"}))
+        refused = DurabilityProbe("SELECT no_such_function()", (DurabilityColumn(frozenset({"2"}), frozenset({"0"})),))
         monkeypatch.setattr(core_module, "profile_for", lambda _name: replace(SQLITE, durability_probe=refused))
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         assert (await storage.first_touch()).success is True
@@ -288,6 +313,15 @@ class TestDurability:
         assert (await storage.first_touch()).success is True
         assert ("durability" in storage.traits(), sent) == (False, [])
         await storage.close()
+
+
+async def _seed_another_schema_version(tmp_path) -> None:
+    """Provision the file at *tmp_path* if need be, then stamp its meta row with a schema version vfs refuses."""
+    seeded = DatabaseStorage(url=_fresh_url(tmp_path))
+    await seeded.first_touch()
+    async with writer_engine(seeded._host.engine).begin() as conn:
+        await conn.execute(update(seeded._host.tables.meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + 1))
+    await seeded.close()
 
 
 @asynccontextmanager

@@ -450,6 +450,8 @@ class EngineHost(EngineCore):
 
     async def _first_touch(self) -> ResultError | None:
         profile = self._profile
+        # Read again below once the mount serves; a refused touch declares nothing.
+        self.durability = None
         await self.apply_file_settings()
         if profile.statistics_listing is not None:
             self.in_memory = await self._read_in_memory()
