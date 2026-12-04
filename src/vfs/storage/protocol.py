@@ -380,6 +380,7 @@ class SupportsPatternSearch(Protocol):
         *,
         patterns: tuple[str, ...],
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         kind: ObjectKind | None = None,

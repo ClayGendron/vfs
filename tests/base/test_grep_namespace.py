@@ -679,9 +679,9 @@ async def test_grep_root_admissions_judge_once_per_call(monkeypatch: pytest.Monk
     built: list[list[Any]] = []
     real = glob_module.glob_set
 
-    def spied(programs: list[Any], groups: Any, *, budget: float | None) -> Any:
+    def spied(programs: list[Any], groups: Any, *, budget: float | None, fold: bool = False) -> Any:
         built.append(programs)
-        return real(programs, groups, budget=budget)
+        return real(programs, groups, budget=budget, fold=fold)
 
     monkeypatch.setattr(glob_module, "glob_set", spied)
     result = await fs.grep("needle", paths=tuple(roots), globs=("*.txt",))
