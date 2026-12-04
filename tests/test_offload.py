@@ -83,6 +83,9 @@ class _RecordingMatcher:
         self.budgets.append(budget)
         return [[] for _ in texts], True
 
+    def gram_plan(self) -> list[list[int]] | None:  # pragma: no cover - protocol completeness
+        return None
+
 
 class _GatedMatcher:
     """A matcher double that blocks until its gate opens, tracing its life; the test's teardown opens the gate too."""
@@ -112,6 +115,9 @@ class _GatedMatcher:
     ) -> tuple[list[list[MatchSpan]], bool]:  # pragma: no cover - protocol completeness
         self.gate.wait()
         return [[] for _ in texts], True
+
+    def gram_plan(self) -> list[list[int]] | None:  # pragma: no cover - protocol completeness
+        return None
 
 
 async def _until(predicate: Callable[[], bool]) -> None:
@@ -272,6 +278,9 @@ class _HoppingMatcher:
     ) -> tuple[list[list[MatchSpan]], bool]:  # pragma: no cover - protocol completeness
         self._ticker.hop()
         return [[] for _ in texts], True
+
+    def gram_plan(self) -> list[list[int]] | None:  # pragma: no cover - protocol completeness
+        return None
 
 
 class TestLoopResponsiveness:
@@ -627,6 +636,9 @@ class _TracingMatcher:
     def hit_lines(self, texts: Sequence[Body], **kwargs: Any) -> tuple[list[list[MatchSpan]], bool]:
         self._threads.append(_thread_name())
         return self._inner.hit_lines(texts, **kwargs)
+
+    def gram_plan(self) -> list[list[int]] | None:
+        return self._inner.gram_plan()
 
 
 def _trace_verifiers(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[str]:

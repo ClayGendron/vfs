@@ -1163,6 +1163,10 @@ class TestArbitration:
         await storage.close()
 
 
+# The RETURNING arm under a re-probing classifier: Postgres now redrives a miss, and the classifier is SQLite's too.
+_REPROBING_RETURNING = replace(POSTGRESQL, guard_miss="reprobe")
+
+
 class TestGuardedAttribution:
     """The statement-attribution ladder beyond what SQLite executes natively.
 
@@ -1187,7 +1191,7 @@ class TestGuardedAttribution:
         errors = await _update_materials(
             cast("AsyncSession", double),
             tables.entry,
-            POSTGRESQL,
+            _REPROBING_RETURNING,
             32_000,
             900,
             [won, lost],
@@ -1206,7 +1210,7 @@ class TestGuardedAttribution:
         errors = await _update_materials(
             cast("AsyncSession", double),
             tables.entry,
-            POSTGRESQL,
+            _REPROBING_RETURNING,
             32_000,
             900,
             [gone],
@@ -2172,11 +2176,11 @@ class TestRequiredVid:
             {"entry_id": lost.entry_id, "path": "/lost.txt", "version": 2, "content_hash": "the staged body"}
         ]
         double = _ReturningSession([], probed=probed)
-        with pytest.raises(StaleSnapshot):
+        with pytest.raises(StaleSnapshot, match="a rival wrote the body staged"):
             await _update_materials(
                 cast("AsyncSession", double),
                 tables.entry,
-                POSTGRESQL,
+                _REPROBING_RETURNING,
                 32_000,
                 900,
                 [lost],
@@ -2195,7 +2199,7 @@ class TestRequiredVid:
         errors = await _update_materials(
             cast("AsyncSession", double),
             tables.entry,
-            POSTGRESQL,
+            _REPROBING_RETURNING,
             32_000,
             900,
             [lost],

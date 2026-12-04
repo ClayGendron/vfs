@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 from tests.support.oracles.lexical import PureLexicalBuilder, pure_overlay_postings, pure_score_blocks, pure_tokenize
 from tests.support.oracles.postings import decode_postings, decode_varints
 from vfs.models import lexical
-from vfs.models.code_grams import fold_content
 from vfs.models.lexical import (
     BLOCK_SIZE,
     BM25_B,
@@ -43,6 +42,7 @@ from vfs.models.lexical import (
     encode_block,
     encode_postings,
     encode_summary,
+    fold_content,
     idf,
     options_fingerprint,
     overlay_postings,
@@ -115,9 +115,10 @@ class TestTokenizer:
     def test_punctuation_operators_and_whitespace_split_runs(self) -> None:
         assert pure_tokenize("foo.bar(baz, qux) -> a/b\n\tself.x += y2") == ["foo", "bar", "baz", "qux", "self", "y2"]
 
-    def test_folding_agrees_with_the_gram_index(self) -> None:
-        # Dotted I (U+0130) and dotless i (U+0131) both fold to ASCII i, as the gram index folds
-        # them; ß and É take casefold's spelling. No case change inside these.
+    def test_folding_is_the_search_fold(self) -> None:
+        # Dotted I (U+0130) and dotless i (U+0131) both fold to ASCII i; ß and É take
+        # casefold's spelling. No case change inside these.
+        assert fold_content("Stra\u00dfe") == "strasse"
         for word in ("İstanbul", "\u0131stanbul", "STRASSE", "Straße", "ÉCOLE"):
             assert pure_tokenize(word) == [fold_content(word)]
         assert pure_tokenize("İstanbul") == pure_tokenize("istanbul") == pure_tokenize("ISTANBUL")
