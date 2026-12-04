@@ -35,7 +35,8 @@ new text must split in the same run.
 Failure is a state, never a body: every status but ``ok``,
 ``truncated`` and ``partial`` lands with no content row, its reason in
 ``render_detail``, and the skip law keeps it from being retried until
-the bytes or the generation change.
+the bytes or the generation change. A search counts the pending rows
+among those it admitted by the same predicate, :func:`unrendered_records`.
 """
 
 from __future__ import annotations
@@ -49,8 +50,9 @@ from sqlalchemy import bindparam, case, delete, func, or_, select, update
 from vfs.batching import byte_chunked
 from vfs.models.media import RENDERED_STATUSES, SETTLED_STATUSES
 from vfs.rendering.seam import UNSUPPORTED_GENERATION, Rendering, RenderSource, units_from_json, units_to_json
-from vfs.results import Result
-from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, bulk_insert, chunked
+from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.membership import membership, rare
 
 if TYPE_CHECKING:
@@ -398,6 +400,29 @@ async def count_unrendered(session: AsyncSession, tables: VFSTables, profile: Di
     pending = rare(profile, entry.c.render_status == "pending")
     stmt = select(func.count()).select_from(entry).where(entry.c.source == "bytes", entry.c.deleted_at.is_(None))
     return (await session.execute(stmt.where(pending))).scalar_one()
+
+
+# ---------------------------------------------------------------------------
+# What a search says of the rows still pending
+# ---------------------------------------------------------------------------
+
+
+def unrendered_records(rows: Sequence[Mapping[Any, Any]], *, exact: bool) -> list[ResultError]:
+    """One retryable warning counting the pending binaries among *rows*, or none when none is pending.
+
+    *rows* are a verb's admitted scan-tier rows, each inside its scope and readable by its caller, so the
+    count never reaches a row the caller may not read. ``data`` holds ``reason`` (``pending_rendering``),
+    ``unrendered`` (the pass's word, the same rows) and ``exact``: false when the scan stopped short, so
+    the count is a floor.
+    """
+    unrendered = sum(1 for row in rows if row.get("render_status") == "pending")
+    if not unrendered:
+        return []
+    floor = "" if exact else "at least "
+    waiting = "binary in scope is" if unrendered == 1 else "binaries in scope are"
+    detail = f"{floor}{unrendered} {waiting} still pending a rendering and not searched; run refresh"
+    data = {"reason": "pending_rendering", "unrendered": unrendered, "exact": exact}
+    return [classified(ErrorKind.unavailable, severity=Severity.warning, retryable=True, detail=detail, data=data)]
 
 
 # ---------------------------------------------------------------------------

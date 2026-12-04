@@ -26,14 +26,13 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
-from sqlalchemy import Table, bindparam, insert
+from sqlalchemy import Table
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.schema import ColumnDefault
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -42,7 +41,6 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
     from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
     from sqlalchemy.engine import Dialect
-    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import ClauseElement
     from sqlalchemy.sql.compiler import SQLCompiler
 
@@ -76,6 +74,7 @@ class StaleSnapshot(Exception):  # noqa: N818 — a control-flow signal, not an 
 BulkInsertMode = Literal["driver", "copy", "core"]
 VectorDistance = Literal["none", "exact", "ann"]
 RangeSource = Literal["json_each", "unnest"]
+BodySlice = Literal["blob_cast", "convert_to"]
 
 RELABEL_ROWS: Final = 50_000
 """Entry rows per relabel chunk, the default every profile declares: the
@@ -130,10 +129,17 @@ class DialectProfile:
     count (the generic floor's 1,000 is the tightest vfs has met);
     ``arbitration`` names how concurrent create resolves (native upsert
     vs catch-and-retry — the portable fallback). ``session_settings``
-    run at every checkout of a connection (state that each connection
+    are sent once, when a connection opens (state that each connection
     must carry); ``file_settings`` run once at first
     touch (database-file state). Isolation pins are ``None`` where the
     engine's default is the declared choice.
+
+    ``write_isolation`` is the file-write verbs' level, apart from the
+    ``op_isolation`` reads and admin writes keep: two creates in one
+    directory queue on their parent's version bump where each statement
+    reads the latest commit, and fail where one snapshot is held. Which
+    verb takes which level is vfs's choice, a split SQLAlchemy, which
+    sets one level per connection, takes no position on.
 
     ``expression_depth_budget`` caps the parse depth of one statement's
     expression tree — a left-deep ``OR`` chain's depth tracks its term
@@ -171,7 +177,8 @@ class DialectProfile:
     takes no position on (asyncpg pipelines one execute per row but
     streams a COPY; sqlite3 has no round trips to lose), so the value is
     read from the bulk-insert benchmark and the engine legs; the generic
-    floor never assumes an unknown driver's executemany is a batch.
+    floor never assumes an unknown driver's executemany is a batch. It is
+    the preferred mode: ``"copy"`` is taken only on asyncpg, any other driver taking ``"core"``.
 
     ``vector_distance`` declares the engine's server-side cosine:
     ``exact`` (a distance function, no usable ANN index — SQLite through
@@ -187,6 +194,15 @@ class DialectProfile:
     grants: ``json_each`` (SQLite) or ``unnest`` of arrays (Postgres).
     SQLAlchemy takes no position on it. ``None`` keeps the literal OR of
     pieces — the generic floor.
+
+    ``body_slice`` declares how the engine cuts the UTF-8 bytes of the
+    content column for a byte slice: ``blob_cast`` reinterprets the text
+    as bytes (SQLite, resting on ``content_bytes``); ``convert_to``
+    transcodes a character prefix with ``convert_to(..., 'UTF8')``,
+    because Postgres's cast to ``bytea`` parses escapes; it assumes the
+    database's encoding converts to UTF-8, which ``SQL_ASCII`` does not (a
+    window ending inside a character raises there). SQLAlchemy takes no
+    position on it. ``None`` — the generic floor — is sent no slice.
 
     ``range_join`` declares the join keyword between the unpacked
     ranges and the entry table in a range branch — SQLAlchemy models
@@ -219,9 +235,10 @@ class DialectProfile:
     (``not_found`` vs ``conflict``). ``redrive``: the two disagree — an
     UPDATE that current-reads past the snapshot the probe would report —
     so the only honest move is :class:`StaleSnapshot`, retrying the
-    whole method from fresh state. The generic floor declares
-    ``redrive``: never classify off a probe an unknown engine may
-    contradict.
+    whole method from fresh state. Postgres declares it: a miss there is
+    a rival's commit inside the attempt, which the fresh plan judges. So
+    does the generic floor: never classify off a probe an unknown engine
+    may contradict.
 
     ``relabel_rows`` caps the entry rows one relabel chunk rewrites — a
     posture change's ``UPDATE`` over its subtree, one chunk per
@@ -328,6 +345,7 @@ class DialectProfile:
     guard_miss: Literal["reprobe", "redrive"] = "redrive"
     share_lock: ShareLock = ROW_SHARE
     op_isolation: str | None = None
+    write_isolation: str | None = None
     topology_isolation: str | None = None
     session_settings: tuple[str, ...] = ()
     file_settings: tuple[str, ...] = ()
@@ -341,6 +359,7 @@ class DialectProfile:
     vector_distance: VectorDistance = "none"
     ann_honours_scope: bool = False
     range_source: RangeSource | None = None
+    body_slice: BodySlice | None = None
     range_join: str = "JOIN"
     range_settings: tuple[str, ...] = ()
     range_fence: str | None = None
@@ -411,6 +430,7 @@ SQLITE: Final = DialectProfile(
         ),
     ),
     range_source="json_each",
+    body_slice="blob_cast",
     range_join="CROSS JOIN",
     range_fence="MATERIALIZED",
     # Plan-pinned: after ANALYZE every root clause still seeks the path index with the facts beside the OR.
@@ -431,9 +451,10 @@ POSTGRESQL: Final = DialectProfile(
     key_byte_budget=2_704,
     in_list_budget=65_535,
     arbitration="upsert",
-    guard_miss="reprobe",
+    guard_miss="redrive",
     share_lock=ShareLock(door=True),
     op_isolation="REPEATABLE READ",
+    write_isolation="READ COMMITTED",
     topology_isolation="READ COMMITTED",
     values_join=True,
     tuple_in=True,
@@ -453,6 +474,7 @@ POSTGRESQL: Final = DialectProfile(
         install="CREATE EXTENSION IF NOT EXISTS vector",
     ),
     range_source="unnest",
+    body_slice="convert_to",
     range_settings=("SET LOCAL jit = off",),
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
@@ -504,6 +526,14 @@ def op_execution_options(profile: DialectProfile, *, writer: bool) -> dict[str, 
         options["vfs_writer"] = True
     if profile.op_isolation is not None:
         options["isolation_level"] = profile.op_isolation
+    return options
+
+
+def write_execution_options(profile: DialectProfile) -> dict[str, str | bool]:
+    """Execution options for a file write's connection: writer marker, the declared write level or else the op pin."""
+    options = op_execution_options(profile, writer=True)
+    if profile.write_isolation is not None:
+        options["isolation_level"] = profile.write_isolation
     return options
 
 
@@ -661,85 +691,8 @@ def supports_values_update(profile: DialectProfile, dialect: Dialect) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Bulk inserts
+# Upserts — the dialect's ON CONFLICT insert
 # ---------------------------------------------------------------------------
-
-
-class _BulkStatement(NamedTuple):
-    """One dialect's rendering of a table insert over a fixed key set."""
-
-    sql: str
-    names: tuple[str, ...]
-    positional: tuple[str, ...] | None
-    processors: tuple[Callable[[Any], Any] | None, ...]
-    defaults: dict[str, object]
-
-
-# A statement the adapter must see before a raw COPY (see bulk_insert).
-_COPY_PROLOGUE: Final = "SELECT 1"
-
-# ISO 9075 class 23: integrity constraint violation — the class the
-# savepoint re-drives key on when a raw driver call raises it.
-_SQLSTATE_INTEGRITY_CLASS: Final = "23"
-
-# Compiled once per (dialect facts, table shape, key set): the key holds
-# strings only, so no mount's metadata is ever retained by this cache.
-_BulkKey = tuple[str, str, str, str | None, str, tuple[tuple[str, str], ...], tuple[str, ...]]
-_BULK_STATEMENTS: dict[_BulkKey, _BulkStatement] = {}
-
-
-async def bulk_insert(session: AsyncSession, table: Table, rows: Sequence[Mapping[str, object]]) -> None:
-    """Insert *rows* into *table* by the dialect's declared bulk mode.
-
-    The one owner of every bulk insert that learns nothing back — no
-    ``RETURNING``, no rowcount verification. ``"core"`` issues
-    SQLAlchemy's executemany (its insertmanyvalues pages); ``"copy"``
-    streams the rows as a binary ``COPY`` on this session's connection
-    and transaction (asyncpg); ``"driver"`` hands the driver its own
-    executemany there, with the statement compiled once per dialect,
-    table and key set, Core's own bind processors applied per column,
-    and Python-side scalar defaults filled for omitted columns — so the
-    driver receives exactly the values Core would have sent, minus
-    Core's per-row processing. Driver calls are paged by
-    :func:`rows_per_statement` under the live parameter budget, so a
-    driver that renders executemany as one multirow statement never
-    builds one Core would not have. Every row carries the first row's
-    keys; a callable Python-side default is refused (no bulk table
-    declares one). Empty *rows* is a no-op.
-    """
-    if not rows:
-        return
-    dialect = session.get_bind().dialect
-    mode = profile_for(dialect.name).bulk_insert
-    if mode == "core":
-        await session.execute(insert(table), list(rows))
-        return
-    keys = frozenset(rows[0])
-    statement = _bulk_statement(dialect, table, tuple(rows[0]))
-    processed = [_bulk_values(statement, row, keys) for row in rows]
-    page = rows_per_statement(dialect.insertmanyvalues_max_parameters, [dict.fromkeys(statement.names)])
-    connection = await session.connection()
-    if mode == "copy":
-        # The adapter opens the driver transaction lazily on its first
-        # statement; a raw COPY before that would run in autocommit.
-        await connection.exec_driver_sql(_COPY_PROLOGUE)
-        driver = (await connection.get_raw_connection()).driver_connection
-        assert driver is not None
-        for chunk in chunked([tuple(values[n] for n in statement.names) for values in processed], page):
-            try:
-                await driver.copy_records_to_table(
-                    table.name, records=list(chunk), columns=list(statement.names), schema_name=table.schema
-                )
-            except Exception as exc:
-                raise _wrap_driver_error(table, exc) from exc
-        return
-    params: list[tuple[Any, ...]] | list[dict[str, Any]]
-    if statement.positional is None:
-        params = processed
-    else:
-        params = [tuple(values[n] for n in statement.positional) for values in processed]
-    for chunk in chunked(params, page):
-        await connection.exec_driver_sql(statement.sql, list(chunk))
 
 
 def upsert_constructor(profile: DialectProfile) -> Callable[[Table], SQLiteInsert | PostgresInsert]:
@@ -909,46 +862,3 @@ def _sqlstate_of(origin: object) -> str | None:
     if isinstance(first, str) and len(first) == _SQLSTATE_LENGTH:
         return first
     return None
-
-
-def _bulk_statement(dialect: Dialect, table: Table, keys: tuple[str, ...]) -> _BulkStatement:
-    shape = tuple((column.key, repr(column.type)) for column in table.columns)
-    cache_key = (dialect.name, dialect.driver, dialect.paramstyle, table.schema, table.name, shape, keys)
-    cached = _BULK_STATEMENTS.get(cache_key)
-    if cached is not None:
-        return cached
-    defaults: dict[str, object] = {}
-    for column in table.columns:
-        default = column.default
-        if column.key in keys or default is None:
-            continue
-        if not isinstance(default, ColumnDefault) or not default.is_scalar:
-            raise TypeError(f"{table.name}.{column.key}: only a scalar Python-side default can ride a bulk insert")
-        defaults[column.key] = default.arg
-    names = keys + tuple(defaults)
-    # Inline: a bare one-row insert would pick up the dialect's implicit
-    # OUTPUT/RETURNING of the identity key, a pending result per array row.
-    compiled = insert(table).inline().values({name: bindparam(name) for name in names}).compile(dialect=dialect)
-    processors = tuple(table.c[name].type.dialect_impl(dialect).bind_processor(dialect) for name in names)
-    positional = tuple(compiled.positiontup or ()) if dialect.positional else None
-    statement = _BulkStatement(str(compiled), names, positional, processors, defaults)
-    _BULK_STATEMENTS[cache_key] = statement
-    return statement
-
-
-def _wrap_driver_error(table: Table, exc: BaseException) -> DBAPIError:
-    """A raw driver call bypasses SQLAlchemy's wrapping; restore the classes callers catch."""
-    statement = f"bulk insert {table.name}"
-    if (_sqlstate_of(exc) or "").startswith(_SQLSTATE_INTEGRITY_CLASS):
-        return IntegrityError(statement, None, cast("Exception", exc))
-    return DBAPIError(statement, None, cast("Exception", exc))
-
-
-def _bulk_values(statement: _BulkStatement, row: Mapping[str, object], keys: frozenset[str]) -> dict[str, Any]:
-    if row.keys() != keys:
-        raise TypeError(f"bulk insert rows must share one key set: {sorted(row)} != {sorted(keys)}")
-    values = {**statement.defaults, **row}
-    return {
-        name: (values[name] if processor is None else processor(values[name]))
-        for name, processor in zip(statement.names, statement.processors, strict=True)
-    }

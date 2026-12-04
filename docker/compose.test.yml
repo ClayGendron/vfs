@@ -3,7 +3,7 @@
 #   docker compose -f docker/compose.test.yml up -d --wait     # Postgres 19, the one a laptop runs
 #
 # A laptop tests on the newest version alone: `postgres`, Postgres 19, on
-# 54320, which starts by default. CI tests every version the PostgreSQL
+# 15419, which starts by default. CI tests every version the PostgreSQL
 # project supports, one matrix row each (.github/workflows/test-dialects.yml);
 # the older ones sit behind the `every-version` profile, each on its own
 # port, and naming one service starts it alone.
@@ -13,8 +13,10 @@
 # file, so images, env and health probes stay identical between a laptop
 # and a runner.
 #
-# Host ports are offset from 5432 so a container never collides with a
-# Homebrew/Postgres.app/local install already holding the default port.
+# Each host port is 15400 plus the Postgres major version: 15415 for 15,
+# 15419 for 19. It stays off 5432, which a local install may hold, and below
+# 32768, where Linux starts handing out ports to outgoing connections, so a
+# runner's own connection never holds a port a container must bind.
 
 name: vfs-test
 
@@ -39,7 +41,7 @@ services:
     <<: *postgres
     image: pgvector/pgvector:pg19
     ports:
-      - "54320:5432"
+      - "15419:5432"
     # Disposable test data; tmpfs skips disk I/O and leaves nothing behind.
     # From 18 the image keeps its data under /var/lib/postgresql/<version>/docker.
     tmpfs:
@@ -50,7 +52,7 @@ services:
     profiles: [every-version]
     image: pgvector/pgvector:pg15
     ports:
-      - "54315:5432"
+      - "15415:5432"
     tmpfs:
       - /var/lib/postgresql/data
 
@@ -59,7 +61,7 @@ services:
     profiles: [every-version]
     image: pgvector/pgvector:pg16
     ports:
-      - "54316:5432"
+      - "15416:5432"
     tmpfs:
       - /var/lib/postgresql/data
 
@@ -68,7 +70,7 @@ services:
     profiles: [every-version]
     image: pgvector/pgvector:pg17
     ports:
-      - "54317:5432"
+      - "15417:5432"
     tmpfs:
       - /var/lib/postgresql/data
 
@@ -77,6 +79,6 @@ services:
     profiles: [every-version]
     image: pgvector/pgvector:pg18
     ports:
-      - "54318:5432"
+      - "15418:5432"
     tmpfs:
       - /var/lib/postgresql

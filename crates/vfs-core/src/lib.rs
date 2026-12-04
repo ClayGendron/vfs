@@ -1,6 +1,6 @@
 //! The vfs engine: byte-trigram extraction, posting-list building, grep
-//! match verification, glob matching, structure-aware chunk spans, markdown reference
-//! extraction, the lexical (BM25) tokenizer, block-posting builder and
+//! match verification and the gram plan read off its parse, glob matching, structure-aware chunk spans, markdown reference
+//! extraction, Python import statements, the lexical (BM25) tokenizer, block-posting builder and
 //! scorer, the cosine top-k kernel, and the centrality prior over a
 //! reference graph.
 //!
@@ -16,7 +16,11 @@
 mod chunk;
 mod deadline;
 mod glob;
+mod gram_fold;
+mod gram_fold_table;
+mod gram_plan;
 mod grams;
+mod imports;
 mod lexical;
 mod lexical_tables;
 mod links;
@@ -33,7 +37,10 @@ mod shell_binding;
 pub use chunk::{GRAMMAR_NAMES, SpanRow, split_batch};
 pub use deadline::{BatchOutcome, CHECK_EVERY, Deadline, par_batch};
 pub use glob::{Atom, GlobProgram, GlobSet, MAX_GROUPS, ProgramError, judge_batch};
+pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into};
+pub use gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH, gram_plan};
 pub use grams::{GRAM_SIZE, GramExtractor};
+pub use imports::{PythonImport, PythonImportParser, python_imports, python_imports_batch};
 pub use links::{MAX_CONTEXT_CHARS, MarkdownRef, RefParser, fold_line, markdown_refs, markdown_refs_batch};
 pub use lexical::{
     BLOCK_SIZE, BM25_B, BM25_K1, BlockRow, DrainedLexical, LexicalAccumulator, LexicalError, OverlayOutcome,

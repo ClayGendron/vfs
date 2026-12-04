@@ -66,7 +66,10 @@ class ContentMatcher(Protocol):
     bounds hit lines per body. Per-body results are exact, except that
     an engine may skip a body it did not reach or leave a partial count
     on the body the budget interrupted — the incomplete flag is the
-    only partiality signal; no per-row marker exists.
+    only partiality signal; no per-row marker exists. ``gram_plan`` is
+    the plan read off the parse the matcher compiles: ``None`` when a
+    body need hold no gram, else branches of packed grams, every gram of
+    at least one branch required.
     """
 
     def count_lines(
@@ -83,6 +86,8 @@ class ContentMatcher(Protocol):
         invert: bool,
         budget: float | None,
     ) -> tuple[list[list[MatchSpan]], bool]: ...
+
+    def gram_plan(self) -> list[list[int]] | None: ...
 
 
 class GrepHit(NamedTuple):
@@ -368,3 +373,6 @@ class _RustMatcher:
         )
         decoded = [[(s, e, m, content.decode("utf-8", "surrogatepass")) for s, e, m, content in row] for row in rows]
         return decoded, completed
+
+    def gram_plan(self) -> list[list[int]] | None:
+        return self._inner.gram_plan()
