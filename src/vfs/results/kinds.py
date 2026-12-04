@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from vfs.result_errors import (
     DELETED_AT_KEY,
+    ENGINE_ERROR_KEY,
     KIND_CONTRACTS,
     TRASH_ROOT_KEY,
     TRASHED_KEY,
@@ -27,6 +28,7 @@ from vfs.result_errors import (
 
 __all__ = [
     "DELETED_AT_KEY",
+    "ENGINE_ERROR_KEY",
     "KIND_CONTRACTS",
     "TRASHED_KEY",
     "TRASH_ROOT_KEY",

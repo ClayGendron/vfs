@@ -6,7 +6,7 @@ This page says what VFS does when the caller of a call is cancelled, how that is
 
 A cancelled call leaves its [storage](../reference/glossary.md#storage) whole. Every row is there afterwards, and the next call works at once.
 
-A cancelled write has changed nothing or has landed whole. A write that is cancelled before its commit has begun changes nothing, and one that is cancelled at its commit or after has landed. The caller cannot know which of the two happened, and that is so on every database engine.
+A cancelled write has changed nothing or has landed whole. A write that is cancelled before its commit has begun changes nothing, and one that is cancelled at its commit or after has landed. The caller cannot know which of the two happened, and that is so on every database engine. A write whose connection is lost at its commit is the same case seen from the engine: it answers `vfs.unavailable.in_doubt`. A caller cancelled at that moment is raised its cancellation instead.
 
 The caller is raised a cancellation it was cancelled with. It is the same exception object, and not a new one.
 
