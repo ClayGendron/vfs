@@ -57,14 +57,8 @@ from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
-from vfs.storage.backends.database.reads import (
-    AdmittedScope,
-    admit_scope,
-    effective_columns,
-    glob_rows,
-    read_rows,
-    stat_rows,
-)
+from vfs.storage.backends.database.point_reads import read_rows, stat_rows
+from vfs.storage.backends.database.reads import AdmittedScope, admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -100,7 +94,7 @@ if TYPE_CHECKING:
     from vfs.embedding import EmbeddingProvider
     from vfs.models import Edge, Entry, Observation
     from vfs.models.vector import NativeEmbeddingConfig
-    from vfs.ops import CaseMode, GrepOutputMode, Needs, Op, Rung
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.storage import RecordPlace, ResolvedPair
     from vfs.storage.backends.database.rights import Resolution
@@ -271,7 +265,7 @@ class DatabaseStorage:
             "listing_cursor": "keyset",
             "vid": "entry_version",
             "read_check": "content_hash",
-        }
+        } | ({"read_range": "engine"} if self._host.profile.body_slice is not None else {})
         # Tuned engines are the measured ones, and only they claim full durability: an unknown dialect is not one.
         if self._host.profile.name in PROFILES:
             declared["durability"] = "full"
@@ -288,10 +282,9 @@ class DatabaseStorage:
         observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | None = None,
     ) -> Result:
-        targets = targets_of(path, observations)
-        host = self._host
-        check = BodyCheck(offload_pool())
+        targets, host, check = targets_of(path, observations), self._host, BodyCheck(offload_pool())
         return await self._execute(
             "read",
             self._viewed(
@@ -308,6 +301,7 @@ class DatabaseStorage:
                     view,
                     mint=host.mint,
                     check=check,
+                    span=range,
                 ),
             ),
         )

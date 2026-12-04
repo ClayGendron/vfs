@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Edge, Entry, Observation
-    from vfs.ops import CaseMode, GrepOutputMode, TwoPathOperation
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -100,10 +100,11 @@ class AsyncSession:
         observations: list[Observation] | None = None,
         *,
         columns: frozenset[str] | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
         if (refusal := self._refuse_closed("read")) is not None:
             return refusal
-        return await self._fs.read(path, observations, columns=columns, authority=self._authority)
+        return await self._fs.read(path, observations, columns=columns, authority=self._authority, range=range)
 
     async def stat(
         self,

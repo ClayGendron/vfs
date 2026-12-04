@@ -94,6 +94,7 @@ from vfs.ops import (
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
+    ByteRange,
     CaseMode,
     GrepOutputMode,
     TwoPathOperation,
@@ -135,6 +136,7 @@ from vfs.storage import (
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
+from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -825,6 +827,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
         """Read the content of one file, or of each file in ``observations``.
 
@@ -833,13 +836,23 @@ class AsyncVirtualFileSystem(Kernel):
         same time. ``columns`` names the fields of an observation to return. With none, the verb's
         usual fields are returned.
 
+        ``range=(offset, length)`` reads only the bytes ``[offset, offset + length)`` of each body, counted
+        from zero, and ``columns`` then names exactly one of ``content`` and ``data``. Raw ``data`` is served
+        as those bytes, cut short at the end. Text ``content`` is served as the whole UTF-8 characters they
+        touch, so each edge moves out by at most three bytes: ``range=(2, 1)`` of ``"a😀z"`` serves ``"😀"``.
+        Each served row carries ``range_start`` and ``range_length``, the bytes it holds; a read from past
+        the end serves an empty body at ``offset``, and the next page starts at ``range_start + range_length``.
+        ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
+        moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
+
         The call returns a :class:`Result` with an observation for each file that was read. A path that holds
         nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
         """
-        refusal = self._gate_params("read", path=path, observations=observations, columns=columns, authority=authority)
-        if refusal is not None:
+        asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
+        if (refusal := self._gate_params("read", path=path, observations=observations, **asked)) is not None:
             return refusal
-        return await self._route_single("read", path, observations, columns=columns, authority=authority)
+        asked["range"] = None if range is None else ByteRange(*range)
+        return await self._route_single("read", path, observations, **asked)
 
     async def stat(
         self,
@@ -3023,7 +3036,7 @@ class AsyncVirtualFileSystem(Kernel):
         try:
             match op:
                 case "read":
-                    return await storage.read(authority=authority, **kwargs)
+                    return await read_through(storage, authority, kwargs)
                 case "stat":
                     return await storage.stat(authority=authority, **kwargs)
                 case "ls":
