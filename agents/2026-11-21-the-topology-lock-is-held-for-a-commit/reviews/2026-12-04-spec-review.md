@@ -70,7 +70,18 @@ The spec manipulates Entry rows and the Mount's lock row; no sixth primitive. No
 
 ## Disposition
 
-Awaits the author.
+The spec was amended from this review on 2026-12-04. Per finding:
+
+1. **H1.** Taken. Decision 1 now locks anchors `FOR KEY SHARE` first, then roots `FOR UPDATE`, with the fix text's reason and probe 02 cases 1 and 2 as the evidence; decision 3 orders both statements and names the two cross cases as a deadlock that aborts one side and redrives; test 1 reads anchor then root; test 3 also counts no redrive on the frozen delete; the measurement section records probe 02.
+2. **H2.** Taken. Decision 2 now names the path term on the delete's root claim (`_tombstone_roots`) and its held covered targets (`_hold_covered`), lists the delete's and the restore's `bump_many` beside the move's and the copy's `bump`, and says conflict 3 is closed by the path term; conflict 2 under What the code does today now lists the delete's bump. Choice 1's over-claim is corrected: landing 1 closes the three conflicts and does not make the verbs sound without the lock, stated in Landings and in Choices taken.
+3. **M1.** Not folded in. The race is stated in one paragraph under The problem as a defect of the current tree that this design neither causes nor closes, and is specified and fixed in its own work directory, `agents/2026-12-04-a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it/`, on the branch `a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it`; Builds on, Scope and Landings say both landings are built after that fix.
+4. **M2.** Taken. Decision 3 now collects a move's and a copy's parent bumps and issues them once at the call's end in one `bump_many` per chunk, ids sorted, each parent incremented by its count; test 5 adds the crossing moves with zero redrives counted; Not checked says the fix is inferred and run by test 5.
+5. **M3.** Taken as a decision. Decision 6 lowers `mkedge`'s endpoint lock and the fs-edge repair's lock to `FOR SHARE`, and the segment repair's lock (`segments.py:215`) beside them, through a share-level sibling of `locked_lookup`; it is stated as inferred, and a new test 7 runs it in the build. An append's `FOR UPDATE` on its target (`writes.py:365`), read during the amendment, stays, and the Cost names it among the calls that wait on a copy's source anchor.
+6. **L1.** Taken. Terms states the `dev` key set and that the design holds through the explicit root lock; Builds on says both landings are built after pull request 65 is on `dev`.
+7. **L2.** Taken. Test 4 names the `monkeypatch.setattr` no-op of `serialize` in `trash` and `topology`.
+8. **L3.** Taken. The Cost carries the fix text's counts and durations at the reference figures.
+
+The three choices are taken as point 6 of this review supports, each (a), in the spec's section Choices taken.
 
 ## Verdict
 
