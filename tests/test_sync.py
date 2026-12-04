@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import gc
 import inspect
 import subprocess
 import sys
@@ -574,6 +575,37 @@ def test_an_interrupt_in_the_waiting_thread_cancels_the_call(monkeypatch: pytest
             fs.read("/a.txt")
         assert futures[0].cancelled()
         assert fs.ls("/").success is True
+
+
+def test_a_call_cancelled_before_its_loop_ran_it_leaves_no_coroutine_unawaited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards: the verb's coroutine built before its task starts, so a cancel ahead of the first step strands it."""
+    held, release = threading.Event(), threading.Event()
+    futures: list[concurrent.futures.Future[Any]] = []
+
+    def hold() -> None:
+        held.set()
+        release.wait(timeout=10)
+
+    def interrupted(future: concurrent.futures.Future[Any]) -> Any:
+        futures.append(future)
+        raise KeyboardInterrupt
+
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fs._loop.call_soon_threadsafe(hold)
+        try:
+            assert held.wait(timeout=10)
+            with monkeypatch.context() as patch:
+                patch.setattr(sync_module, "_wait", interrupted)
+                with pytest.raises(KeyboardInterrupt):
+                    fs.read("/a.txt")
+        finally:
+            release.set()
+        # The loop runs callbacks in order, so this answer comes after the cancelled task's one step.
+        assert fs.ls("/").success is True
+        gc.collect()
+    assert futures[0].cancelled()
+    assert [str(w.message) for w in caught if "never awaited" in str(w.message)] == []
 
 
 def test_one_thread_per_facade_not_per_call() -> None:
