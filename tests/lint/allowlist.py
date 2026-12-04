@@ -28,7 +28,7 @@ MODULE_LINE_BASELINE: dict[str, int] = {
     "src/vfs/storage/backends/database/backend.py": 1576,
     "src/vfs/storage/backends/database/rights.py": 1539,
     "src/vfs/storage/backends/database/reads.py": 1232,
-    "src/vfs/storage/backends/database/writes.py": 1455,
+    "src/vfs/storage/backends/database/writes.py": 1446,
 }
 
 OPEN_QUESTION_ALLOWANCE: dict[str, int] = {
