@@ -4,7 +4,7 @@ A draft, written on 2026-12-04. The facts were read or run on `dev` at `bd9bc4d1
 
 ## The outcome wanted
 
-`bulk_insert` and everything only it uses live in `src/vfs/storage/backends/database/bulk.py`. `dialects.py` keeps the per-dialect policy and the helpers the rest of the adapter shares, and drops to about 815 lines. Every bulk insert sends the same statements, with the same parameters, in the same order, as before. The four pieces of work in flight that grow `dialects.py` can then all land under the module ceiling, in any order.
+`bulk_insert` and everything only it uses live in `src/vfs/storage/backends/database/bulk.py`. `dialects.py` keeps the per-dialect policy and the helpers the rest of the adapter shares, and drops from 940 lines to 818; `bulk.py` holds 167. Every bulk insert sends the same statements, with the same parameters, in the same order, as before. The four pieces of work in flight that grow `dialects.py` can then all land under the module ceiling, in any order.
 
 ## Builds on
 
@@ -39,7 +39,7 @@ Each was run with `wc -l` on the file as each branch holds it.
 
 ## Tests
 
-No test is added and no assertion is edited. The proof that nothing changed is the moved tests passing as they stand, and the whole suite on SQLite and on the Postgres leg. A counted check, recorded with the build and not kept as a test, compares the statements a one-file write and a 200-file write send, on SQLite and on Postgres, before and after the move: the same statement texts, executemany flags and parameter counts, in the same order, and on Postgres the same `COPY` calls with the same record counts.
+No test is added and no assertion is edited. The proof that nothing changed is the moved tests passing as they stand, and the whole suite on SQLite and on the Postgres leg. A counted check, `probes/p01_statements_a_write_sends.py`, run with the build and not kept as a test, compares the statements a one-file write and a 200-file write send, on SQLite and on Postgres, before and after the move: the same statement texts, executemany flags and parameter counts, in the same order, and on Postgres the same `COPY` calls with the same record counts.
 
 ## Scope
 
