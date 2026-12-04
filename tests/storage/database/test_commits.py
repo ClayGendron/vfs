@@ -27,10 +27,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, InvalidRequestError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.storage.database.test_statistics import CROSSING_ROOTS, _entries, _fail_analyze
 from tests.support.commit_worlds import attempts, row_at, version_count
 from tests.support.database_helpers import _SqliteError, _url, backend_pid, end_backend, end_connection
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statistics_store import CROSSING_ROOTS, fail_analyze, plan_shaped_entries
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind, RetryClass, Severity
@@ -107,8 +107,10 @@ def guard() -> Iterator[CommitSeams]:
 
 
 @pytest.fixture
-async def storage(tmp_path: pathlib.Path) -> DatabaseStorage:
-    return DatabaseStorage(url=_url(tmp_path))
+async def storage(tmp_path: pathlib.Path) -> AsyncIterator[DatabaseStorage]:
+    mount = DatabaseStorage(url=_url(tmp_path))
+    yield mount
+    await mount.close()
 
 
 class TestAGuardedCommit:
@@ -135,6 +137,7 @@ class TestAGuardedCommit:
         [error] = result.errors
         assert (error.kind, error.retry_class, error.retryable) == (ErrorKind.in_doubt, RetryClass.refresh, False)
         assert (error.path, error.data, result.observations) == (None, None, [])
+        assert error.message.endswith("write failed at its commit: lost")
         assert guard.entered == 1
         assert (await storage.stat(path=Path("/f.txt"))).success is True
 
@@ -173,17 +176,21 @@ class TestAGuardedCommit:
     ) -> None:
         """Guards a guard that answers every commit failure in doubt: the engine said it rolled this one back.
 
-        A create keeps no version row, so a write applied twice would show
-        version 2 and one version row; the write that landed once shows neither.
+        The redriven call appends ``x`` to a file holding ``a``, so an append
+        applied once reads ``ax`` at version 2 with one version row, and one
+        applied twice would read ``axx``.
         """
+        assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="a")])).success is True
+        guard.entered = 0
         guard.stage(BEFORE, raising(DBAPIError("COMMIT", None, _SqliteError(5))))
-        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
+        result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")], append=True)
         assert result.success is True
         assert guard.entered == 2
+        assert (await storage.read(path=Path("/f.txt"))).one().content == "ax"
         row = await row_at(storage, "/f.txt")
         assert row is not None
-        assert row["version"] == 1
-        assert await version_count(storage, row["entry_id"]) == 0
+        assert row["version"] == 2
+        assert await version_count(storage, row["entry_id"]) == 1
 
     async def test_a_transient_code_on_a_lost_connection_is_in_doubt(
         self, storage: DatabaseStorage, guard: CommitSeams
@@ -232,8 +239,8 @@ class TestAGuardedCommit:
         self, storage: DatabaseStorage, guard: CommitSeams
     ) -> None:
         """Guards an advisory held back from an in-doubt answer, or delivered on it and again on the next write."""
-        failing = _fail_analyze(storage._host.engine, ordinal=2)
-        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        failing = fail_analyze(storage._host.engine, ordinal=2)
+        assert (await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         assert failing["seen"] == 2
         failing["armed"] = False
