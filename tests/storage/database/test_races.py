@@ -138,8 +138,10 @@ class TestForwardOrdering:
             assert victim.success is False
             assert {e.kind for e in victim.errors} <= _RACE_KINDS
             assert (await storage.stat(path=Path("/d/late.txt"))).success is False
-            # The bump's guard missed on the first attempt, the rival's gate ran once, and the second refused.
-            assert len(gates) == 3
+            # The bump's guard missed on the first attempt and the second refused: two gates, then the rival's.
+            # A destroy is the rival's two calls, the delete and the destroy of its trash path.
+            rival_gates = 2 if carrier == "destroy" else 1
+            assert len(gates) == 2 + rival_gates
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
