@@ -175,6 +175,20 @@ class TestDialectPolicy:
             assert profile.vector_distance in ("exact", "ann"), profile.name
         assert GENERIC.vector_distance == "none" and SQLITE.vector_distance == "exact"
 
+    def test_the_tuned_engines_order_their_keys_bytewise_and_the_floor_does_not(self) -> None:
+        assert [(p.name, p.bytewise_keys) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
+            ("sqlite", True),
+            ("postgresql", True),
+            ("generic", False),
+        ]
+
+    def test_postgres_alone_declares_the_oldest_server_it_serves(self) -> None:
+        assert [(p.name, p.oldest_server) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
+            ("sqlite", None),
+            ("postgresql", (15,)),
+            ("generic", None),
+        ]
+
     def test_every_lawful_path_fits_every_declared_key_budget(self) -> None:
         # The contract is byte-denominated, so the worst-case index key is
         # MAX_PATH_LENGTH bytes — the budget↔DDL gap closes by construction.

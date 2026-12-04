@@ -75,8 +75,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import and_, delete, func, insert, or_, select, text, update
 
 from vfs.authority import EVERYONE_NAME
-from vfs.paths import ROOT
-from vfs.storage.backends.database.descent import LIKE_ESCAPE, escape_like
+from vfs.storage.backends.database.descent import descendants
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked, lock_rows
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import open_rows, range_counts
@@ -577,11 +576,7 @@ async def _deeper_postures(
 ) -> dict[str, GrantLevel]:
     """The posture rows strictly beneath *root*, through the ``(principal_id, path_prefix)`` key."""
     grants = tables.grants
-    beneath = (
-        grants.c.path_prefix != ROOT
-        if root == ROOT
-        else grants.c.path_prefix.like(escape_like(root, profile) + "/%", escape=LIKE_ESCAPE)
-    )
+    beneath = descendants(grants.c.path_prefix, root, profile)
     stmt = select(grants.c.path_prefix, grants.c.level).where(grants.c.principal_id == EVERYONE_NAME, beneath)
     return {row.path_prefix: row.level for row in await session.execute(stmt)}
 

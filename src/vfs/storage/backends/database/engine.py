@@ -11,9 +11,10 @@ Construction binds nothing to a loop, so first touch may be on another.
 A dialect other than SQLite and Postgres is served the generic floor,
 and the host logs one ``WARNING`` on this module's logger saying so.
 First touch is idempotent and lazy, on the caller's loop:
-database-file settings, the profile's vector probe (the cosine distance
-function is a precondition vfs proves and never installs — sqlite-vec,
-pgvector), then — under the topology serialization point (``BEGIN
+database-file settings, the profile's oldest server version (a
+Postgres older than the project supports is refused), its vector
+probe (the cosine distance function is a precondition vfs proves and
+never installs — sqlite-vec, pgvector), then — under the topology serialization point (``BEGIN
 IMMEDIATE`` on SQLite via the core's transaction control; a per-mount
 advisory lock on Postgres; a plain transaction elsewhere, where the
 unique-violation arbitration is the correctness backstop) —
@@ -450,6 +451,10 @@ class EngineHost(EngineCore):
             if self._replaces and (self.in_memory or not self.statistics_enabled):
                 event.remove(self.engine.sync_engine, "checkout", self._replace_stale)
                 self._replaces = False
+        if profile.oldest_server is not None:
+            refusal = await self._refuse_old_server(profile.oldest_server)
+            if refusal is not None:
+                return refusal
         if profile.vector_function is not None:
             refusal = await self._probe_vector_function(profile.vector_function)
             if refusal is not None:
@@ -458,6 +463,23 @@ class EngineHost(EngineCore):
         if refusal is None:
             self._ready = True
         return refusal
+
+    async def _refuse_old_server(self, oldest: tuple[int, ...]) -> ResultError | None:
+        """Refuse the mount ``unavailable`` when the server is older than *oldest*, naming both versions.
+
+        The version is SQLAlchemy's own fact, set when the engine first
+        connects, so one connection is checked out before it is read.
+        """
+        async with self.session_factory() as session:
+            await session.connection(execution_options={"vfs_no_begin": True})
+        running = tuple(self._dialect.server_version_info or ())
+        if running >= oldest:
+            return None
+        detail = (
+            f"this {self._profile.name} server is version {_dotted(running)}, older than {_dotted(oldest)}, "
+            "the oldest vfs supports; the oldest supported version follows the PostgreSQL project's support window"
+        )
+        return classified(ErrorKind.unavailable, detail=detail)
 
     async def _install_vector_function(self, install: str) -> None:
         """Run the profile's install statement once, under a savepoint so a rival's earlier install is benign."""
@@ -842,6 +864,11 @@ def _failed_statement(exc: BaseException, fallback: str) -> str:
     """
     statement = getattr(exc, "statement", None)
     return fallback if statement is None else str(statement)
+
+
+def _dotted(version: tuple[int, ...]) -> str:
+    """A version tuple as its dotted spelling, ``(14, 11)`` as ``14.11``."""
+    return ".".join(str(part) for part in version)
 
 
 def _version_tuple(raw: str) -> tuple[int, ...]:

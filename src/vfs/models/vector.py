@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from pydantic_core import core_schema
 from sqlalchemy import LargeBinary
@@ -84,12 +84,11 @@ class NativeEmbeddingConfig:
     Passed to ``DatabaseStorage`` at construction, or synthesised from
     the embedder's width. The mount shapes the ``embedding`` column of
     its chunk table as the engine's own vector type of this
-    ``dimension`` where one exists, with the configured pgvector index
-    on PostgreSQL; SQLite keeps the packed portable column.
+    ``dimension`` where one exists, with a pgvector HNSW index on
+    PostgreSQL; SQLite keeps the packed portable column.
     """
 
     dimension: int
-    index_method: Literal["hnsw", "ivfflat"] = "hnsw"
     operator_class: str = "vector_cosine_ops"
     model_name: str | None = None
 
@@ -195,7 +194,6 @@ class VectorType(TypeDecorator[Vector]):
         model_name: str | None = None,
         *,
         native: bool = False,
-        postgres_index_method: str = "hnsw",
         postgres_operator_class: str = "vector_cosine_ops",
     ) -> None:
         super().__init__()
@@ -205,7 +203,6 @@ class VectorType(TypeDecorator[Vector]):
         self.dimension = dimension
         self.model_name = model_name
         self.native = native
-        self.postgres_index_method = postgres_index_method
         self.postgres_operator_class = postgres_operator_class
 
     def copy(self, **kw: object) -> VectorType:
@@ -213,7 +210,6 @@ class VectorType(TypeDecorator[Vector]):
             dimension=self.dimension,
             model_name=self.model_name,
             native=self.native,
-            postgres_index_method=self.postgres_index_method,
             postgres_operator_class=self.postgres_operator_class,
         )
 

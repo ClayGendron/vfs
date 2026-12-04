@@ -151,7 +151,7 @@ MAX_SIGNAL_NAME_LENGTH: Final = 32
 
 # The widest ``embedding_model`` the meta row stores (``provider/model@dim``).
 MAX_MODEL_ID_LENGTH: Final = 255
-# pgvector's HNSW and IVFFlat indexes accept at most this many components.
+# pgvector's HNSW index accepts at most this many components.
 PGVECTOR_INDEX_MAX_DIMENSION: Final = 2_000
 
 # Auto-named indexes take the bare table name: SQLAlchemy's default folds
@@ -394,7 +394,6 @@ def build_vfs_tables(
             dimension=native_embedding.dimension,
             model_name=native_embedding.model_name,
             native=True,
-            postgres_index_method=native_embedding.index_method,
             postgres_operator_class=native_embedding.operator_class,
         )
         if native_embedding is not None
@@ -928,6 +927,6 @@ def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbedd
         return
     index = DDL(
         f"CREATE INDEX IF NOT EXISTS ix_vfs_chunks_embedding ON {chunks.fullname} "
-        f"USING {config.index_method} (embedding {config.operator_class})"
+        f"USING hnsw (embedding {config.operator_class})"
     ).execute_if(dialect="postgresql")
     event.listen(chunks, "after_create", index)

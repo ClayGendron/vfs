@@ -125,8 +125,8 @@ DIRTY_INDEXES: Final = dirty_indexes(build_vfs_tables().entry)
 # The arms' facts beside the root OR, as any dialect spells them: a name or ext test.
 FACTS_CONJUNCT = re.compile(r"\bvfs_entries\.(name|ext)\s*(=|LIKE)", re.IGNORECASE)
 
-# A scope statement's root clause, as any dialect spells it: the path's strict-descendant LIKE.
-ROOT_CLAUSE = re.compile(r"\bvfs_entries\.path\s+LIKE", re.IGNORECASE)
+# A scope statement's root clause, as any dialect spells it: the path's strict-descendant key range.
+ROOT_CLAUSE = re.compile(r"\bvfs_entries\.path\s*>\s*\S+\s+AND\s+vfs_entries\.path\s*<", re.IGNORECASE)
 
 # A chunk page's join to the entry table, as any dialect spells it, schema-qualified or not.
 ENTRY_JOIN = re.compile(r"\bJOIN\s+(?:\w+\.)?vfs_entries\b", re.IGNORECASE)

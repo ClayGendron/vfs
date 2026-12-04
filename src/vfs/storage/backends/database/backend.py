@@ -40,6 +40,7 @@ from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
+    PGVECTOR_ANN_VERSION,
     PGVECTOR_ITERATIVE_SCAN,
     PROFILES,
     StaleSnapshot,
@@ -643,9 +644,9 @@ class DatabaseStorage:
         embed the query each answer ``None`` with a record — the lexical
         leg alone serves, and the envelope says why. The tier is inferred
         from configuration: ``native_ann`` where the profile declares an
-        index the planner may use, one is provisioned, and the scope does
-        not defeat it; ``native_exact`` otherwise. pgvector 0.8+ gets the
-        iterative scan so a scoped ANN pass fills its window.
+        index the planner may use, one is provisioned, the scope does not
+        defeat it and pgvector is 0.8 or later, whose iterative scan fills
+        the window past ``ef_search``; ``native_exact`` otherwise.
         """
         provider = self._host.embedder
         if provider is None:
@@ -686,10 +687,9 @@ class DatabaseStorage:
             return None, [note]
         profile = self._host.profile
         indexed = self._host.native_embedding is not None and self._ann_indexed()
-        ann = profile.vector_distance == "ann" and indexed and (not scoped or profile.ann_honours_scope)
-        prelude = None
-        if ann and profile.name == "postgresql" and (self._host.vector_version or ()) >= (0, 8):
-            prelude = PGVECTOR_ITERATIVE_SCAN
+        filled = (self._host.vector_version or ()) >= PGVECTOR_ANN_VERSION
+        ann = profile.vector_distance == "ann" and indexed and filled and (not scoped or profile.ann_honours_scope)
+        prelude = PGVECTOR_ITERATIVE_SCAN if ann else None
         return VectorLeg(embedded, provider.model_id, "native_ann" if ann else "native_exact", prelude), []
 
     def _ann_indexed(self) -> bool:

@@ -248,7 +248,7 @@ class DialectProfile:
 
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
-    ``LIKE`` on the path index) when one OR of the arms' leaf-name and
+    subtree on the path index) when one OR of the arms' leaf-name and
     extension facts rides beside it as a conjunct — a plan-quality fact
     SQLAlchemy takes no position on, and one a planner could break by
     making the facts the access path. A profile declares it only where
@@ -313,6 +313,19 @@ class DialectProfile:
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
+
+    ``bytewise_keys`` declares that the engine orders the path key columns
+    byte by byte: SQLite's ``BINARY`` collation, and the ``COLLATE "C"``
+    vfs pins on Postgres. There a subtree is the open range between
+    ``root/`` and ``root0``, exact because ``/`` sorts just before ``0``,
+    and a range keeps its index condition under a plan cached without its
+    values, where a bound ``LIKE`` loses it. The floor's key columns carry
+    no collation pin, so it keeps the escaped ``LIKE``.
+
+    ``oldest_server`` is the oldest server version vfs serves, which first
+    touch refuses below: on Postgres, the oldest major version the
+    PostgreSQL project supports, which moves each November with its
+    support window. ``None`` checks nothing.
     """
 
     name: str
@@ -349,6 +362,8 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    bytewise_keys: bool = False
+    oldest_server: tuple[int, ...] | None = None
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -356,6 +371,9 @@ SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
 
 PGVECTOR_ITERATIVE_SCAN: Final = "SET LOCAL hnsw.iterative_scan = relaxed_order"
 """pgvector 0.8+: keep scanning the HNSW index until a scoped query's window fills."""
+
+PGVECTOR_ANN_VERSION: Final = (0, 8)
+"""The first pgvector whose iterative scan fills a window past ``ef_search``; below it the exact tier serves."""
 
 PGVECTOR_PROBE: Final = "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
 """Proves pgvector is installed in the database; no row means it is not, and the answer is its version."""
@@ -412,6 +430,7 @@ SQLITE: Final = DialectProfile(
     # Plan-pinned: a live listing page reads its partial index on statistics that predate a mass delete.
     live_index_hint="INDEXED BY {index}",
     attempts_out_of_reach=True,
+    bytewise_keys=True,
 )
 
 POSTGRESQL: Final = DialectProfile(
@@ -446,6 +465,8 @@ POSTGRESQL: Final = DialectProfile(
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
     stored_length="octet_length",
+    bytewise_keys=True,
+    oldest_server=(15,),
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs

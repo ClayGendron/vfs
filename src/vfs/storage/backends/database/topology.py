@@ -383,9 +383,9 @@ async def _descendant_rewrites(
     the whole set on the byte budget before anything is applied. A
     tombstoned descendant rides along: its tree moves whole.
     """
-    like = descendant_filter(entry, old_prefix, profile)
+    beneath = descendant_filter(entry, old_prefix, profile)
     found = await session.execute(
-        select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(like)
+        select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(beneath)
     )
     return [
         {

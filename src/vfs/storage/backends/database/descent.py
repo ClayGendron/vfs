@@ -11,10 +11,14 @@ ahead, so ancestor errors dominate leaf errors structurally.
 
 :func:`rows_by_path` is the one bounded membership fetch — chunked
 ``path IN`` selects merged into a ``path → row`` map, so no statement
-grows with batch size on any engine. :func:`subtree_filter` and
-:func:`descendant_filter` are the one composition of the escaped
-subtree ``LIKE`` — ``escape=`` is always explicit, and the helper owns
-the ROOT branch, where naive prefix composition would produce ``//%``.
+grows with batch size on any engine. :func:`descendants` is the one
+subtree predicate, on any path-valued key column: the open range
+``root/ < path < root0`` where the profile declares bytewise keys, which
+keeps its index condition in a plan cached without its values, and the
+escaped ``LIKE`` on the generic floor. It owns the ROOT branch, where
+naive prefix composition would produce ``//%``. :func:`subtree_filter`
+and :func:`descendant_filter` apply it to the entry table, and
+:func:`bound_descendants` is its form for a statement run once per root.
 :func:`tombstone_side` is the one spelling of the tombstone term every
 predicate carries, and :func:`tombstoned_roots` names the rows a delete
 named.
@@ -36,7 +40,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, bindparam, or_, select
 
 from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
@@ -186,24 +190,56 @@ def targets_with_ancestors(targets: Iterable[Path]) -> set[str]:
 
 
 def subtree_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:
-    """*root* itself or any strict descendant, on the escaped path cache."""
+    """*root* itself or any strict descendant, on the entry table's path."""
     return or_(entry.c.path == root, descendant_filter(entry, root, profile))
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:
-    """Strict descendants of *root*, on the escaped path cache.
+    """Strict descendants of *root*, on the entry table's path."""
+    return descendants(entry.c.path, root, profile)
+
+
+def descendants(column: ColumnElement[Any], root: str, profile: DialectProfile) -> ColumnElement[bool]:
+    """Strict descendants of *root* on a path-valued key *column*: a key range, or the floor's ``LIKE``.
 
     Owns the ROOT branch: naive prefix composition would produce
     ``//%``, which matches nothing — under the root, every row but the
     root itself is a descendant.
     """
     if root == ROOT:
-        return entry.c.path != str(ROOT)
-    return entry.c.path.like(descendant_pattern(root, profile), escape=LIKE_ESCAPE)
+        return column != str(ROOT)
+    if profile.bytewise_keys:
+        low, high = descendant_bounds(root)
+        return and_(column > low, column < high)
+    return column.like(descendant_pattern(root, profile), escape=LIKE_ESCAPE)
+
+
+def bound_descendants(column: ColumnElement[Any], profile: DialectProfile) -> ColumnElement[bool]:
+    """:func:`descendants` with its root bound per execution, the values from :func:`descendant_binds`.
+
+    For a statement run once per root of a batch. The root is never
+    ``/``: that form is a comparison with no bound root.
+    """
+    if profile.bytewise_keys:
+        return and_(column > bindparam("b_lo"), column < bindparam("b_hi"))
+    return column.like(bindparam("b_pattern"), escape=LIKE_ESCAPE)
+
+
+def descendant_binds(root: str, profile: DialectProfile) -> dict[str, str]:
+    """The values :func:`bound_descendants` takes for *root*."""
+    if profile.bytewise_keys:
+        low, high = descendant_bounds(root)
+        return {"b_lo": low, "b_hi": high}
+    return {"b_pattern": descendant_pattern(root, profile)}
+
+
+def descendant_bounds(root: str) -> tuple[str, str]:
+    """The open key range of *root*'s strict descendants: ``/`` (0x2F) sorts just before ``0`` (0x30)."""
+    return (str(ROOT), "0") if root == ROOT else (root + "/", root + "0")
 
 
 def descendant_pattern(root: str, profile: DialectProfile) -> str:
-    """The escaped ``LIKE`` pattern of *root*'s strict descendants — the one composition, for a bound pattern too."""
+    """The escaped ``LIKE`` pattern of *root*'s strict descendants, the generic floor's form."""
     return escape_like(root, profile) + "/%"
 
 
@@ -235,8 +271,8 @@ def escape_like(text: str, profile: DialectProfile) -> str:
     """Escape LIKE metacharacters so *text* matches only itself as a prefix.
 
     The escape character, ``%`` and ``_`` are the metacharacters on both
-    supported engines. *profile* is the slot for the subtree predicate's
-    own form on an engine, which the callers of this chain pass through.
+    supported engines and the floor. *profile* is the slot for an
+    engine's own escaping, which the callers of this chain pass through.
     """
     del profile
     return (

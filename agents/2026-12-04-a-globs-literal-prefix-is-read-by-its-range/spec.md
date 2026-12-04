@@ -15,7 +15,7 @@ A glob or grep whose pattern starts with a literal prefix costs what that prefix
 - A pattern arm's prefilter is `path LIKE :prefix || '%'`, the prefix being the pattern's literal part escaped, or the arm's own translated `LIKE` (`src/vfs/storage/backends/database/reads.py:834-835`).
 - An arm's leaf-name fact is `name LIKE :prefix || '%'` (`reads.py:873-874`).
 - Both are bound values, so under a generic plan Postgres derives no index condition from either, as experiment X2 of [the drop's research memo](../2026-11-20-vfs-serves-sqlite-and-postgres-only/research.md) measured for the subtree `LIKE`.
-- SQLite needs `PRAGMA case_sensitive_like = ON` for these to seek the index (`dialects.py:372`), a pragma SQLite documents as deprecated.
+- SQLite needs `PRAGMA case_sensitive_like = ON` for these to seek the index (`dialects.py:375`), a pragma SQLite documents as deprecated.
 
 ## The problem
 
