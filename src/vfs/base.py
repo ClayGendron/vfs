@@ -75,16 +75,16 @@ from vfs.mounts import (
     MountJudgement,
     Removals,
     is_tombstoned_site,
-    mount_point_owner,
     mount_table_refusal,
     normalize_mount_path,
     require_gate_allows,
     require_judgement_stands,
+    require_mount,
+    require_mount_rights,
     require_mount_site,
     require_no_deeper_mount,
     require_posture_kept,
     require_storage,
-    rights_refusal,
     set_mount_posture,
     validate_deny_ops,
     validate_posture,
@@ -127,6 +127,7 @@ from vfs.storage import (
     StorageBackend,
     SupportsClose,
     SupportsGrants,
+    SupportsInstallExtensions,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -454,7 +455,7 @@ class AsyncVirtualFileSystem(Kernel):
         directory, which is easy to see and to recover from.
         """
         mount_path = normalize_mount_path(path)
-        self._require_mount(mount_path)
+        require_mount(self._mounts, mount_path)
         judged = await self._require_mount_rights("unmount", mount_path, authority)
         mount = await self._detach_mount(str(mount_path), judged=judged)
         try:
@@ -510,13 +511,13 @@ class AsyncVirtualFileSystem(Kernel):
         mount_path = normalize_mount_path(path, allow_root=True)
         mask = None if deny_ops is None else validate_deny_ops(deny_ops)
         new_map = None if permissions is None else coerce_permissions(permissions)
-        current = self._require_mount(mount_path)
+        current = require_mount(self._mounts, mount_path)
         judged = await self._require_mount_rights("update the mount at", mount_path, authority)
         # The one call to the mount's storage, taken before the lock is acquired.
         fresh_caps = frozenset(current.storage.capabilities()) if refresh_caps else None
 
         async with self._mount_lock:
-            mount = self._require_mount(mount_path)
+            mount = require_mount(self._mounts, mount_path)
             if refresh_caps and mount.storage is not current.storage:
                 msg = f"Mount at {mount_path} changed while it was being updated. Retry the update."
                 raise ValueError(msg)
@@ -533,6 +534,28 @@ class AsyncVirtualFileSystem(Kernel):
                 declared_caps=mount.declared_caps if fresh_caps is None else fresh_caps,
             )
             self._rebuild_sorted_mounts()
+
+    async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+        """Run the extension install of the storage of the :term:`mount` at ``path``, and return its outcome.
+
+        On Postgres the storage installs pgvector, where its role may create extensions, and proves the distance
+        function; on SQLite it installs nothing and proves it. First touch never installs, so this is the explicit
+        install. ``path`` is a mount point, the root included; a path with no mount, one below a mount point, one
+        through ``.vfs`` and a closed file system raise ``ValueError`` before any storage is asked.
+
+        ``authority`` names the caller. Without ``read_write`` at the mount point the call raises :class:`MountError`
+        and asks no storage. The mount's ``permissions`` and ``deny_ops`` do not stop the install, which changes a
+        database and no file. A mount removed or replaced while the rights were checked raises ``ValueError``. A storage
+        with no install succeeds with nothing done. The outcome, a refusal included, names the mount in ``source``.
+        """
+        mount_path = normalize_mount_path(path, allow_root=True)
+        require_mount(self._mounts, mount_path)
+        judged = await self._require_mount_rights("install the extensions of", mount_path, authority)
+        storage = require_mount(self._mounts, mount_path).storage
+        require_judgement_stands(judged, "install the extensions of", mount_path, self._mounts)
+        if not isinstance(storage, SupportsInstallExtensions):
+            return Result(ops=("install_extensions",))
+        return (await storage.install_extensions()).with_mount(str(mount_path))
 
     async def close(self) -> None:
         """Release every resource this process holds for the file tree.
@@ -762,7 +785,7 @@ class AsyncVirtualFileSystem(Kernel):
         """
         mount_path = normalize_mount_path(path)
         async with self._mount_lock:
-            mount = self._require_mount(mount_path)
+            mount = require_mount(self._mounts, mount_path)
             require_judgement_stands(judged, "unmount", mount_path, self._mounts)
             require_no_deeper_mount(mount_path, self._listing.beneath(mount_path))
             require_gate_allows(self._mounts, self._permission_layers(mount_path), "unmount", mount_path, "delete")
@@ -2908,36 +2931,12 @@ class AsyncVirtualFileSystem(Kernel):
             if mount.permissions is not None
         ]
 
-    def _require_mount(self, mount_path: Path) -> Mount:
-        """Return the :term:`mount` at ``mount_path``. Raise ``ValueError`` when there is none."""
-        mount = self._mounts.get(mount_path)
-        if mount is None:
-            msg = f"No mount at: {mount_path!r}"
-            raise ValueError(msg)
-        return mount
-
     async def _require_mount_rights(
         self, change: str, mount_path: Path, authority: Authority | None
     ) -> MountJudgement | None:
-        """Raise :class:`MountError` unless the caller holds ``read_write`` at the mount point ``mount_path``.
-
-        The storage that holds the mount point judges, through ``holds``. The system actor holds every
-        level, so no storage is asked for it. A storage that declares no grant verb keeps no rights to
-        go around. A storage that keeps grants and cannot answer refuses. ``change`` is the words the
-        error uses for the change. This is storage I/O, so it runs before the mount lock is taken and
-        before anything changes. The call returns what was judged, taken before the storage was asked,
-        or ``None`` for the system actor and for a closed kernel.
-        """
+        """Raise :class:`MountError` unless the caller holds ``read_write`` at the mount point ``mount_path``."""
         who = caller_for(authority, self._default_authority, op="a mount change")
-        if who.is_system or not self._mounts:
-            return None
-        judged = MountJudgement.of(self._mounts, mount_path)
-        owner = mount_point_owner(self._mounts, mount_path)
-        refusal = await rights_refusal(owner, mount_path, who)
-        if refusal is not None:
-            msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
-            raise MountError(msg, result=refusal)
-        return judged
+        return await require_mount_rights(self._mounts, mount_path, who, change)
 
     def _busy_guard(self, op: Op, full: Path, *, subtree: bool) -> Result | None:
         """Return a ``busy`` refusal when ``full`` is a mount point, or ``None``.
