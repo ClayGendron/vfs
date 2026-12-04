@@ -432,6 +432,8 @@ def test_a_management_call_after_close_raises() -> None:
     fs.close()
     with pytest.raises(RuntimeError, match="closed"):
         fs.add_mount(RecorderStorage(), "/m")
+    with pytest.raises(RuntimeError, match="closed"):
+        fs.install_extensions("/")
     assert fs.mounts() == ()
     assert fs.capabilities() == frozenset()
 
@@ -606,6 +608,9 @@ def test_the_management_twins_drive_the_mount_tree() -> None:
         split = fs.locate_edge("/a/x.md", "/m/y.md")
         assert split.same_storage is False
         assert (split.source.mount, split.target.mount) == ("/", "/m")
+        assert fs.install_extensions("/m").success is True
+        with pytest.raises(ValueError, match="No mount"):
+            fs.install_extensions("/nope")
         fs.update_mount("/m", permissions="read")
         assert fs.write(path="/m/x.md", content="x").errors[0].kind is ErrorKind.read_only
         mount = fs.remove_mount("/m")
@@ -763,7 +768,7 @@ def test_sync_closed_is_final() -> None:
 
 
 def test_the_management_allowlist_is_owned_by_ops() -> None:
-    expected = {"add_mount", "remove_mount", "update_mount", "close", "locate", "locate_edge"}
+    expected = {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS
     assert "MANAGEMENT_METHODS = " not in (REPO / "tests" / "test_ops.py").read_text()

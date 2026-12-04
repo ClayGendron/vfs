@@ -223,6 +223,15 @@ def mount_point_owner(mounts: Mapping[Path, Mount], mount_path: Path) -> Mount:
     return mounts[max((p for p in mounts if p == ROOT or mount_path.startswith(p + "/")), key=len)]
 
 
+def require_mount(mounts: Mapping[Path, Mount], mount_path: Path) -> Mount:
+    """Return the :term:`mount` in ``mounts`` at ``mount_path``. Raise ``ValueError`` when there is none."""
+    mount = mounts.get(mount_path)
+    if mount is None:
+        msg = f"No mount at: {mount_path!r}"
+        raise ValueError(msg)
+    return mount
+
+
 class MountJudgement(NamedTuple):
     """What a check of a caller's rights judged, which must still be so when the :term:`mount` change commits.
 
@@ -373,6 +382,28 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Resu
         detail = "the storage that holds the mount point keeps grants and cannot say what the caller holds"
         return Result(ops=(HOLDS,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
     return None
+
+
+async def require_mount_rights(
+    mounts: Mapping[Path, Mount], mount_path: Path, who: Authority, change: str
+) -> MountJudgement | None:
+    """Raise :class:`MountError` unless ``who`` holds ``read_write`` at the mount point ``mount_path``.
+
+    The storage that holds the mount point judges, through ``holds``. The system actor holds every
+    level, so no storage is asked for it. A storage that declares no grant verb keeps no rights to
+    go around. A storage that keeps grants and cannot answer refuses. ``change`` is the words the
+    error uses for the change. This is storage I/O, so it runs before the mount lock is taken and
+    before anything changes. The call returns what was judged, taken before the storage was asked,
+    or ``None`` for the system actor and for an empty table.
+    """
+    if who.is_system or not mounts:
+        return None
+    judged = MountJudgement.of(mounts, mount_path)
+    refusal = await rights_refusal(mount_point_owner(mounts, mount_path), mount_path, who)
+    if refusal is not None:
+        msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
+        raise MountError(msg, result=refusal)
+    return judged
 
 
 def is_tombstoned_site(result: Result, path: Path) -> bool:

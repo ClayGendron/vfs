@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.support.base_doubles import BindableStorage, ReadFamilyStorage, RecorderStorage
+from tests.support.base_doubles import BindableStorage, InstallingStorage, ReadFamilyStorage, RecorderStorage
 from vfs import AsyncVirtualFileSystem, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
@@ -23,7 +23,7 @@ SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
 GRACE = Authority.of(Principal("grace"))
 
-MOUNT_METHODS = ("add_mount", "remove_mount", "update_mount")
+MOUNT_METHODS = ("add_mount", "remove_mount", "update_mount", "install_extensions")
 
 
 async def closed() -> AsyncVirtualFileSystem:
@@ -214,6 +214,45 @@ async def test_a_mount_change_asks_one_question_and_the_system_actor_asks_none()
     await fs.update_mount("/m", no_overlay=True, authority=SYSTEM)
     await fs.remove_mount("/m", authority=SYSTEM)
     assert all(op != "holds" for op, _ in root.calls)
+
+
+async def test_a_caller_without_read_write_at_the_mount_point_installs_nothing() -> None:
+    fs = await closed()
+    # The root judges /data, so its grants are made before the mount covers the path.
+    assert (await fs.mkdir("/data", authority=SYSTEM)).success is True
+    assert (await fs.grant("/data", "ada", "contribute", authority=SYSTEM)).success is True
+    assert (await fs.grant("/data", "lin", "read_write", authority=SYSTEM)).success is True
+    data = InstallingStorage(name="data")
+    await fs.add_mount(data, "/data", authority=SYSTEM)
+    with pytest.raises(MountError, match="Cannot install the extensions of /data") as exc:
+        await fs.install_extensions("/data")
+    assert exc.value.errors[0].kind is ErrorKind.unauthenticated
+    # grace holds nothing at /data, so she is told no more than that the path is not there.
+    with pytest.raises(MountError) as exc:
+        await fs.install_extensions("/data", authority=GRACE)
+    assert (exc.value.errors[0].kind, str(exc.value.errors[0].path)) == (ErrorKind.not_found, "/data")
+    with pytest.raises(MountError) as exc:
+        await fs.install_extensions("/data", authority=ADA)
+    assert exc.value.errors[0].kind is ErrorKind.permission_denied
+    assert data.installs == 0
+
+    assert (await fs.install_extensions("/data", authority=Authority.of(Principal("lin")))).success is True
+    assert data.installs == 1
+
+
+async def test_an_install_asks_one_question_and_the_system_actor_asks_none() -> None:
+    root = InstallingStorage(name="root")
+    fs = AsyncVirtualFileSystem(storage=root)
+    await fs.add_mount(InstallingStorage(name="child"), "/m", authority=SYSTEM)
+    root.calls.clear()
+    assert (await fs.install_extensions("/m", authority=ADA)).success is True
+    assert [(op, str(kwargs.get("path")), kwargs.get("level")) for op, kwargs in root.calls] == [
+        ("holds", "/m", "read_write")
+    ]
+
+    root.calls.clear()
+    assert (await fs.install_extensions("/m", authority=SYSTEM)).success is True
+    assert root.calls == []
 
 
 class UnreachableRights(BindableStorage):

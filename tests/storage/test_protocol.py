@@ -25,6 +25,7 @@ from vfs.storage import (
     ResolvedPair,
     StorageBackend,
     SupportsClose,
+    SupportsInstallExtensions,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -33,6 +34,7 @@ from vfs.storage import (
     TransportError,
     storage_ops,
 )
+from vfs.storage.backends.memory import InMemoryStorage
 
 
 def _ok(op: str) -> Result:
@@ -311,6 +313,17 @@ def test_supports_close_is_optional_and_detected() -> None:
 
     assert isinstance(Disposable(), SupportsClose)
     assert not isinstance(ReadOnly(), SupportsClose)
+
+
+def test_supports_install_extensions_is_optional_and_detected() -> None:
+    class Installing(ReadOnly):
+        async def install_extensions(self) -> Result: ...
+
+    assert isinstance(Installing(), SupportsInstallExtensions)
+    assert not isinstance(ReadOnly(), SupportsInstallExtensions)
+    database = InMemoryStorage()
+    assert isinstance(database, SupportsInstallExtensions)
+    assert "install_extensions" not in storage_ops(database)
 
 
 # ----------------------------------------------------------------------
