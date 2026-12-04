@@ -88,14 +88,16 @@ engines (or separate schemas within one engine) — not two
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from vfs.ops import WRITE_GATED_OPS
-from vfs.paths import ROOT, Path, normalize_path
+from vfs.paths import ROOT, Path, is_trash_path, normalize_path
 from vfs.results import ErrorKind, Result, classified
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
+
+    from vfs.ops import Op
 
 # What a caller setting a mount's permissions needs. The rest serves the kernel's gate.
 __all__ = ["Permission", "PermissionMap", "PermissionsPayload", "read_only", "read_write"]
@@ -271,6 +273,20 @@ def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtr
         if denied is not None:
             return denied
     return None
+
+
+def reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
+    """Return whether ``op`` at ``rel`` acts on every path beneath it.
+
+    A delete that cascades does, and so do a move, a copy and a sweep outside a trash view. A delete
+    that does not cascade, a restore and a sweep of a trash view only finish or undo an earlier
+    delete, so a permission map judges them at their own path alone.
+    """
+    if op in ("move", "copy"):
+        return True
+    if op == "delete":
+        return bool(kwargs.get("cascade", True))
+    return op == "sweep" and not is_trash_path(str(rel))
 
 
 def check_writable(

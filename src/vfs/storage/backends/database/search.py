@@ -39,7 +39,8 @@ the call's wall and counted by the engine's overlay kernel (tokenized
 with the index's own rules, the query terms counted in place, no body
 kept past its batch), the postings encoded as blocks at query time and
 scored by the same engine with the epoch's statistics, so the two
-sides share one formula, one accumulation order and one scale. The
+sides share one formula, one accumulation order and one scale. A pending
+binary the gates admit is counted on one retryable record, never scored. The
 previews of the overlay entries that answer come from one bounded read
 of those entries' live bodies after the order is settled. The generation
 read is advisory and re-issued after the fetch (the two-read protocol);
@@ -119,6 +120,7 @@ from vfs.storage.backends.database.reads import (
     side_scope,
     vid_of,
 )
+from vfs.storage.backends.database.render import unrendered_records
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.backends.database.scope import (
     FETCH_RIDE,
@@ -274,7 +276,8 @@ async def search_rows(
     direct callers honest. *vector* is the embedded query and its tier,
     or ``None`` for a lexical-only answer; *ranker* names the fusion;
     *records* are the backend's per-call notes (an absent provider, a
-    stale space) that ride the envelope.
+    stale space) that ride the envelope; the admitted pending binaries add
+    one ``pending_rendering`` record (``unrendered``, ``exact``).
 
     Under a partial *view* the statistics are the visible set's — ``N``,
     mean length and every term's ``df`` counted over the rows the caller
@@ -411,7 +414,7 @@ async def search_rows(
 
     if deadline.expired():
         _record_wall(truncations)
-    skip_verified = False
+    skip_verified, pending = False, []
     if overlay_empty:
         again = await pointer_with_overlay(session, tables)
         if again.generation != snapshot.generation:
@@ -427,7 +430,7 @@ async def search_rows(
             (*gated.gates.admissions, *channels.prefilter),
             gated.gates.wanted,
             everything=False,
-            fetched=fetched,
+            fetched=fetched | {"render_status"},
             limit=SCAN_TIER_BUDGET,
             deadline=deadline,
             trashed=gated.trashed,
@@ -439,6 +442,8 @@ async def search_rows(
         if not completed:
             _record_wall(truncations)
         admitted = [m for m in nominees.rows if gated.admits(m, verdicts[m["entry_id"]])]
+        exact = completed and not nominees.overflow and not deadline.expired()
+        pending = [] if gated.trashed else unrendered_records(admitted, exact=exact)
         overlay, completed = await _overlay(
             session, tables, profile, membership_budget, executor, admitted, terms, stats, deadline
         )
@@ -484,6 +489,7 @@ async def search_rows(
         *records,
         *signals.records,
         *(_truncation_record(reason, data) for reason, data in truncations),
+        *pending,
     ]
     export = {
         "n_docs": stats.n_docs,
@@ -593,24 +599,17 @@ async def _vector_leg(
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
     """The *depth* nearest chunks by cosine, resolved to admitted entries and MaxP'd.
 
-    One statement shape on every dialect: the chunk table joined to its
-    entry, ``embedding IS NOT NULL`` and the kind and pushdown predicates
-    (the liveness term rides in the pushdown) inside, ordered by the
-    engine's cosine distance then chunk id, limited, so a sort the index
-    does not serve keeps its bound. On a mount whose tier is ``native_ann``
-    the wide rung of a caller with no visibility clause is instead read by
-    the distance alone with the edge's ties kept and ordered outside
-    (:func:`~vfs.storage.backends.database.distance.nearest`), so the index
-    serves it on every version. A narrow allow-list runs it once per id chunk
-    and merges the lists client-side (a per-chunk top-k is not the
-    union's, so every chunk's list is kept whole); a wide scope runs
-    it once, gates the rows it fetched, and deepens once when the
-    gate leaves fewer entries than asked. Scores are similarities
-    (``1 - distance``), best first. Under a partial *view* each
-    statement runs once per visibility clause — the distance is computed
-    only on rows a clause admits — and the lists merge by distance.
-    Each ranked set is judged against the gates in one hop, and the
-    flag says whether every hop judged all its entries before the wall.
+    One statement shape on every dialect: the chunk table joined to its entry, ``embedding IS NOT NULL`` and the kind
+    and pushdown predicates (the liveness term rides in the pushdown) inside, ordered by the engine's cosine distance
+    then chunk id, limited, so a sort the index does not serve keeps its bound. On a mount whose tier is ``native_ann``
+    the wide rung of a caller with no visibility clause is instead read by the distance alone with the edge's ties kept
+    and ordered outside (:func:`~vfs.storage.backends.database.distance.nearest`), so the index serves it on every
+    version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
+    the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
+    once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
+    partial *view* each statement runs once per visibility clause — the distance is computed only on rows a clause
+    admits — and the lists merge by distance. Each ranked set is judged against the gates in one hop, and the flag says
+    whether every hop judged all its entries before the wall.
     """
     chunks, entry = tables.chunks, tables.entry
     if vector.prelude is not None:

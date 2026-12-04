@@ -1893,3 +1893,152 @@ class TestLiveSet:
         assert seen[0][0], seen[0]
         for store in (alone, beside):
             await store.close()
+
+
+# A body no renderer claims: the row stays pending until a pass settles it as unsupported.
+PENDING_BODY = b"\x00\x01\x02 opaque payload "
+PENDING_REASON = "pending_rendering"
+
+
+def _pending_records(result: Result) -> list[Any]:
+    return [error for error in result.errors if (error.data or {}).get("reason") == PENDING_REASON]
+
+
+async def _write_pending(storage: DatabaseStorage, paths: Sequence[str]) -> None:
+    entries = [Entry(path=Path(path), data=PENDING_BODY + path.encode()) for path in paths]
+    assert (await storage.write(entries=entries, parents=True)).success is True
+
+
+class TestUnrendered:
+    async def test_pending_binaries_in_scope_add_one_record_with_their_count(self, tmp_path: Any) -> None:
+        """Guards: the pending records left out of the result's error list."""
+        storage = await _indexed(tmp_path)
+        before = await storage.search(query="tokens")
+        await _write_pending(storage, ["/bin/a.bin", "/bin/b.bin"])
+        result = await storage.search(query="tokens")
+        assert result.success is True
+        assert _ranked(result) == _ranked(before)
+        [record] = _pending_records(result)
+        assert (record.kind, record.severity, record.retryable, record.path) == (
+            ErrorKind.unavailable,
+            Severity.warning,
+            True,
+            None,
+        )
+        assert record.data == {"reason": PENDING_REASON, "unrendered": 2, "exact": True}
+        assert record.message.endswith("run refresh")
+        await storage.close()
+
+    async def test_the_count_adds_no_statement(self, tmp_path: Any) -> None:
+        """Guards: a statement added to count the pending rows (``count_unrendered`` called by the search),
+        on the path that holds pending rows or on the one that holds none."""
+        counts: dict[str, tuple[int, int]] = {}
+        reported: dict[str, int] = {}
+        for name, dirty in (
+            ("clean", []),
+            ("text", ["/dirty.txt"]),
+            ("one", ["/bin/a.bin"]),
+            ("many", [f"/bin/{n:02}.bin" for n in range(40)]),
+        ):
+            (tmp_path / name).mkdir()
+            storage = await _indexed(tmp_path / name)
+            for path in dirty:
+                if path.endswith(".txt"):
+                    assert (await storage.write(entries=[Entry(path=Path(path), content="other words\n")])).success
+                else:
+                    await _write_pending(storage, [path])
+            await storage.search(query="tokens")
+            with _recorded(storage) as statements:
+                result = await storage.search(query="tokens")
+            counts[name] = (len(statements), _overlay_legs(statements)[2])
+            reported[name] = len(_pending_records(result))
+            await storage.close()
+        # Today's counts: nothing awaiting the index skips the scan tier; a dirty row runs one nominee fetch.
+        assert counts == {"clean": (9, 0), "text": (12, 1), "one": (12, 1), "many": (12, 1)}, counts
+        assert reported == {"clean": 0, "text": 0, "one": 1, "many": 1}, reported
+
+    async def test_the_count_follows_the_scope_and_its_exclusions(self, tmp_path: Any) -> None:
+        """Guards: the nominee rows counted in place of the admitted rows the gates passed."""
+        storage = await _indexed(tmp_path)
+        await _write_pending(storage, ["/docs/a.bin", "/src/b.bin", "/src/c.bin"])
+        scoped = await storage.search(query="tokens", globs=("/docs/**",))
+        assert [r.data["unrendered"] for r in _pending_records(scoped)] == [1]
+        excluded = await storage.search(query="tokens", globs_not=("/docs/**",))
+        assert [r.data["unrendered"] for r in _pending_records(excluded)] == [2]
+        assert _pending_records(await storage.search(query="tokens", ext=("py",))) == []
+        await storage.close()
+
+    async def test_a_projected_search_counts_and_keeps_its_mask(self, tmp_path: Any) -> None:
+        """Guards: ``render_status`` left off the nominee fetch under a projection, or leaked into the mask."""
+        storage = await _indexed(tmp_path)
+        await _write_pending(storage, ["/bin/a.bin", "/bin/b.bin"])
+        result = await storage.search(query="tokens", columns=frozenset({"path"}))
+        assert [r.data["unrendered"] for r in _pending_records(result)] == [2]
+        assert result.observations
+        assert all("render_status" not in o.populated for o in result.observations)
+        await storage.close()
+
+    async def test_settled_binaries_and_text_stores_carry_no_record(self, tmp_path: Any) -> None:
+        """Guards: the predicate widened to every bytes row, so a settled binary is counted."""
+        storage = await _indexed(tmp_path)
+        assert (await storage.write(entries=[Entry(path=Path("/dirty.txt"), content="tokens\n")])).success
+        assert _pending_records(await storage.search(query="tokens")) == []
+        await _write_pending(storage, ["/bin/a.bin", "/bin/b.bin"])
+        assert (await storage.refresh()).success is True
+        for path in ("/bin/a.bin", "/bin/b.bin"):
+            stat = await storage.stat(path=Path(path))
+            assert stat.observations[0].render_status != "pending"
+        assert (await storage.write(entries=[Entry(path=Path("/dirty2.txt"), content="tokens\n")])).success
+        assert _pending_records(await storage.search(query="tokens")) == []
+        await storage.close()
+
+    async def test_a_cut_scan_reports_a_floor(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guards: ``exact`` fixed at true, or the overflow term dropped from it."""
+        storage = await _indexed(tmp_path)
+        await _write_pending(storage, ["/bin/a.bin", "/bin/b.bin", "/bin/c.bin"])
+        monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 2)
+        result = await storage.search(query="tokens")
+        [record] = _pending_records(result)
+        assert record.data == {"reason": PENDING_REASON, "unrendered": 2, "exact": False}
+        assert any("overlay budget" in e.message for e in result.errors if e.kind == ErrorKind.truncated), result.errors
+        await storage.close()
+
+    async def test_an_unfinished_gate_judgement_reports_a_floor(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the judgement's completion term dropped from ``exact``."""
+        storage = await _indexed(tmp_path)
+        await _write_pending(storage, ["/bin/a.bin"])
+        _SetSpy(monkeypatch, unfinished=True)
+        result = await storage.search(query="tokens", globs=("/bin/**",))
+        assert [r.data["exact"] for r in _pending_records(result)] == [False]
+        await storage.close()
+
+    async def test_a_scan_that_ends_past_the_wall_reports_a_floor(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the wall term dropped from ``exact``: a fetch past the wall may have stopped between statements."""
+        storage = await _indexed(tmp_path, search_wall_seconds=WALL_TIME_BUDGET)
+        await _write_pending(storage, ["/bin/a.bin"])
+        now = {"seconds": 0.0}
+        real = search_module.entries_for_scan
+
+        async def passing_the_wall(*args: Any, **kwargs: Any) -> Any:
+            fetched = await real(*args, **kwargs)
+            now["seconds"] = 1e6
+            return fetched
+
+        monkeypatch.setattr(deadline_module, "monotonic", lambda: now["seconds"])
+        monkeypatch.setattr(search_module, "entries_for_scan", passing_the_wall)
+        result = await storage.search(query="tokens")
+        assert [r.data["exact"] for r in _pending_records(result)] == [False]
+        await storage.close()
+
+    async def test_a_search_that_skips_the_scan_tier_reports_no_count(self, tmp_path: Any) -> None:
+        """Guards: the record built before the scan tier's guard, from rows it never fetched."""
+        storage = await _indexed(tmp_path, search_wall_seconds=1e-9)
+        await _write_pending(storage, ["/bin/a.bin"])
+        result = await storage.search(query="tokens")
+        assert _walls(result)
+        assert _pending_records(result) == []
+        await storage.close()
