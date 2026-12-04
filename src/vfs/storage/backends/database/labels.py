@@ -115,7 +115,7 @@ if TYPE_CHECKING:
 
 
 class Relabel(NamedTuple):
-    """What a relabel did: rows rewritten, update statements run, and chunk transactions committed."""
+    """What a relabel did: rows whose level it changed, update statements run, and chunk transactions committed."""
 
     rows: int
     statements: int
@@ -458,7 +458,10 @@ async def relabel_spans(
 ) -> Relabel:
     """Set every row judged inside *spans* to *rank*: exact paths by membership, open ranges by the dialect's seek.
 
-    Points travel in membership chunks; open ranges in chunks of at most
+    Only a row whose level is not already *rank* is written, so a row
+    the relabel leaves as it was costs no row version, and the rows
+    counted are the rows whose level changed. Points travel in
+    membership chunks; open ranges in chunks of at most
     ``in_list_budget`` pairs, one bound value per statement where the
     dialect unpacks one. No statement grows with the number of rows it
     touches, and none carries more pairs than the tightest engine cap;
@@ -468,7 +471,8 @@ async def relabel_spans(
     entry = tables.entry
     rows = statements = 0
     for chunk in chunked(found.points, membership_budget):
-        stmt = update(entry).where(membership(entry.c.path, chunk, profile)).values(everyone_level=rank)
+        changed = entry.c.everyone_level != rank
+        stmt = update(entry).where(membership(entry.c.path, chunk, profile), changed).values(everyone_level=rank)
         rows += await _run(session, stmt, {})
         statements += 1
     for chunk in chunked(found.opens, profile.in_list_budget):
@@ -596,11 +600,13 @@ def _relabel_opens(entry: Table, profile: DialectProfile, rank: int, opens: Sequ
 
     SQLite and Postgres join the unpacked ranges as ``UPDATE … FROM``;
     the generic floor takes the literal ``OR`` of ranges. The ranges
-    bound ``path``.
+    bound ``path``; a row already at *rank* is left unwritten.
     """
     source = profile.range_source
     column = entry.c.path
+    changed = entry.c.everyone_level != rank
     if source is not None:
         _rows, lo, hi = open_rows(opens, source)
-        return update(entry).values(everyone_level=rank).where(column > lo, column < hi)
-    return update(entry).values(everyone_level=rank).where(or_(*(and_(column > lo, column < hi) for lo, hi in opens)))
+        return update(entry).values(everyone_level=rank).where(column > lo, column < hi, changed)
+    ranges = or_(*(and_(column > lo, column < hi) for lo, hi in opens))
+    return update(entry).values(everyone_level=rank).where(ranges, changed)
