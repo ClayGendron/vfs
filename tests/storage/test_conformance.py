@@ -507,16 +507,20 @@ class TestPostgresLexicalFidelity:
         await _lexical_fidelity("VFS_TEST_POSTGRES_URL")
 
 
-async def _ranking_pin(env_var: str) -> None:
+async def _ranking_pin(env_var: str, *, analyzed: bool = False) -> None:
     """The golden corpus ranks to the same ordered top-10 on this engine as on sqlite."""
     async with _server_storage(env_var) as storage:
-        await assert_top10_pin(storage)
+        await assert_top10_pin(storage, analyzed=analyzed)
 
 
 @pytest.mark.postgres
 class TestPostgresRankingPin:
     async def test_ordered_top10_matches_the_pin(self) -> None:
         await _ranking_pin("VFS_TEST_POSTGRES_URL")
+
+    async def test_ordered_top10_matches_the_pin_with_statistics(self) -> None:
+        """Guards: the pin read through the HNSW index the planner picks once the store is analyzed."""
+        await _ranking_pin("VFS_TEST_POSTGRES_URL", analyzed=True)
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:
