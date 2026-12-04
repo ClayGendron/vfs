@@ -119,7 +119,7 @@ from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import ErrorKind, Result, ResultError, classified, validation_message
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
-from vfs.shell import LineResult, run_line
+from vfs.shell.host import host_budgets, run_cli
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -133,6 +133,7 @@ from vfs.storage import (
     TransportError,
 )
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import rebase_grant_rows
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
@@ -142,6 +143,7 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
+    from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -228,23 +230,6 @@ class _Dispatches(NamedTuple):
     settle: Callable[[list[Result], list[tuple[Path, Result]]], Coroutine[Any, Any, list[Result]]] | None = None
 
 
-def _rebase_grant_rows(result: Result, mount: Path) -> Result:
-    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
-
-    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
-    prefix that is not a valid path is left as the storage sent it.
-    """
-    rows = (result.model_extra or {}).get("grants")
-    if mount == ROOT or not isinstance(rows, list):
-        return result
-    rebased: list[object] = []
-    for row in rows:
-        prefix = row.get("path_prefix") if isinstance(row, dict) else None
-        local = resolve_path(prefix).path if isinstance(prefix, str) else None
-        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
-    return result.model_copy(update={"grants": rebased})
-
-
 class AsyncVirtualFileSystem:
     """The :term:`kernel` of VFS, with calls you ``await``.
 
@@ -259,9 +244,12 @@ class AsyncVirtualFileSystem:
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check, so the kernel logs one warning on ``vfs.authority``.
+    ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here
+    (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
 
     A ``storage`` that cannot be read, or a reranker with no ``rerank`` method, raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation raises ``ValueError``.
+    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
+    ``ValueError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns a :class:`Result` and never
@@ -294,7 +282,9 @@ class AsyncVirtualFileSystem:
         close_timeout: float = 10.0,
         rerankers: Iterable[Reranker] = (BM25Rerank(),),
         default_authority: Authority | None = None,
+        shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
+        self._shell_budgets = host_budgets(shell_budgets)
         if storage is None:
             storage = InMemoryStorage()
         require_storage(storage)
@@ -1764,15 +1754,24 @@ class AsyncVirtualFileSystem:
     # -------------------------------------------------------------------
 
     async def cli(
-        self, line: str, *, cwd: str = "/", stdin: bytes = b"", authority: Authority | None = None
+        self,
+        line: str,
+        *,
+        cwd: str = "/",
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        authority: Authority | None = None,
     ) -> LineResult:
         """Run a line of bash as the caller, every file it reads, lists or writes a call of a public verb.
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
+        ``limits`` lowers the kernel's budgets for this line by name, as ``{"verb_calls": 100}``; a name that
+        is no budget, a value that is no count, or a value above the kernel's fails the call as ``invalid``
+        and runs nothing. A line ends with status 137, ``budget_exhausted``, at the first budget it spends.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_line(self, line, who, cwd=cwd, stdin=stdin)
+        return await run_cli(self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin)
 
     async def run(
         self,
@@ -2090,7 +2089,7 @@ class AsyncVirtualFileSystem:
         if op not in _MEMBERSHIP_OPS:
             kwargs["path"] = terminal.rel
         result = await self._dispatch_entry(terminal.mount, op, authority=authority, **kwargs)
-        return _rebase_grant_rows(result, terminal.mount.path)
+        return rebase_grant_rows(result, terminal.mount.path)
 
     async def _route_fanout(
         self,

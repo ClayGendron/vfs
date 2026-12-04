@@ -70,9 +70,22 @@ LIMITS: Final = frozenset(
         "tokens",
         "depth",
         "pipeline_stages",
+        "verb_calls",
     }
 )
 """The budgets ``run_line`` takes by name in ``limits``."""
+
+BUDGETS: Final = LIMITS | {"fuel"}
+"""The budgets a host sets for every line on its router, and a ``cli`` call may lower, by name:
+:data:`LIMITS` and ``fuel``. One left unset keeps its default, which the extension reports."""
+
+VERB_CALL_BUDGET: Final = 10_000
+"""Requests a line may send that its host may answer with a call of a verb: every one but a value
+and a program's next output. The request past it is never sent, and the line ends with status 137,
+``budget_exhausted``. A host sets another with ``shell_budgets={"verb_calls": n}``."""
+
+RAISED: Final = "a line may lower a budget, never raise it: "
+"""How the refusal of a ``cli`` call that names a budget above its host's begins."""
 
 DEADLINE_SECONDS: Final = 30.0
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
@@ -209,9 +222,8 @@ async def run_line(
     ends within one tick of the runtime's clock.
     """
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
-    refused = sorted(name for name, value in (limits or {}).items() if name not in LIMITS or not _a_budget(value))
-    if refused:
-        detail = f"no such budget, or no count: {', '.join(refused)}; the budgets are {', '.join(sorted(LIMITS))}"
+    detail = _unbudgeted(limits or {}, LIMITS)
+    if detail is not None:
         return refused_line(classified(ErrorKind.invalid, detail=detail))
     if authority.actor.is_system:
         detail = "a line never runs as the system actor; name the caller's authority"
@@ -276,6 +288,52 @@ async def run_line(
 
 
 # ---------------------------------------------------------------------------
+# A host's budgets, and a call that lowers them
+# ---------------------------------------------------------------------------
+
+
+def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
+    """Every budget of :data:`BUDGETS` for the lines of one router: ``given`` where it names one, else its default.
+
+    A host may set a budget above or below its default. A name outside :data:`BUDGETS`, or a value that
+    is no integer from 0 to 2**64 (a bool is none), raises ``ValueError`` naming it.
+    """
+    detail = _unbudgeted(given or {}, BUDGETS)
+    if detail is not None:
+        raise ValueError(detail)
+    return {**dict(extension().SHELL_BUDGETS), **(given or {})}
+
+
+async def run_cli(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    budgets: Mapping[str, int],
+    *,
+    limits: Mapping[str, int] | None = None,
+    cwd: str = "/",
+    stdin: bytes = b"",
+) -> LineResult:
+    """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
+
+    ``limits`` may name a budget at its host's value or below. A name outside :data:`BUDGETS`, a value that
+    is no count, or a value above the host's fails the call as ``invalid`` with exit status 2, before
+    the line starts or asks anything.
+    """
+    asked = dict(limits or {})
+    detail = _unbudgeted(asked, BUDGETS)
+    if detail is None:
+        raised = sorted(name for name, value in asked.items() if value > budgets[name])
+        if raised:
+            detail = RAISED + ", ".join(f"{name} {asked[name]} is above {budgets[name]}" for name in raised)
+    if detail is not None:
+        return refused_line(classified(ErrorKind.invalid, detail=detail))
+    chosen = {**budgets, **asked}
+    fuel = chosen.pop("fuel")
+    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel)
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -283,6 +341,14 @@ async def run_line(
 def _a_budget(value: object) -> bool:
     """Whether ``value`` is a count the machine can hold: an integer, not a bool, from 0 to 2**64."""
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 64
+
+
+def _unbudgeted(given: Mapping[str, object], names: frozenset[str]) -> str | None:
+    """What is wrong with ``given``: each name not in ``names`` or whose value is no count; ``None`` when nothing is."""
+    refused = sorted(name for name, value in given.items() if name not in names or not _a_budget(value))
+    if not refused:
+        return None
+    return f"no such budget, or no count: {', '.join(refused)}; the budgets are {', '.join(sorted(names))}"
 
 
 def _ended(reason: str) -> ResultError:

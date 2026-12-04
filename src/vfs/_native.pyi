@@ -10,6 +10,7 @@ PROTOCOL_VERSION: int
 LEXICAL_UNICODE_VERSION: str
 LEXICAL_PYTHON_VERSION: str
 SHELL_PROGRAMS: list[str]
+SHELL_BUDGETS: list[tuple[str, int]]
 
 def distinct_gram_count(data: bytes, cap: int) -> int: ...
 def supported_grammars() -> list[str]: ...

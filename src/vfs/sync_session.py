@@ -15,7 +15,7 @@ from vfs.session import CLOSED_SESSION_DETAIL, AsyncSession, closed_refusal
 from vfs.shell import refused_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterable, Sequence
+    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
     from types import TracebackType
 
     from vfs.authority import Authority
@@ -357,10 +357,12 @@ class Session:
     def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
         return self._result("run", self._session.run, path, arguments=arguments)
 
-    def cli(self, line: str, *, cwd: str = "/", stdin: bytes = b"") -> LineResult:
+    def cli(
+        self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
+    ) -> LineResult:
         if self._session.closed:
             return refused_line(closed_refusal("cli").errors[0])
-        return self._facade._line(self._session.cli, line, cwd=cwd, stdin=stdin)
+        return self._facade._line(self._session.cli, line, cwd=cwd, stdin=stdin, limits=limits)
 
     # -------------------------------------------------------------------
     # grants

@@ -42,6 +42,7 @@ The machine's `Limits` gains `verb_calls: u64`, default `VERB_CALLS = 10_000`. E
 - The deadline is not a budget a host or a `cli` call sets here: `cli` runs every line under `DEADLINE_SECONDS`. Not taken: a `deadline_seconds` entry, a float among counts, left for the termination spec, which owns the deadline across a queue.
 - A refused `cli` budget is `invalid` with exit 2, as `run_line` refuses an unknown budget. Not taken: `permission_denied`, since the caller can fix the argument.
 - The router exposes no property listing its budgets. Not taken: a public `shell_budgets` property, a surface no test or caller needs yet.
+- `src/vfs/base.py` may not grow (`tests/lint/allowlist.py`), so the grant-row rebase it held, `_rebase_grant_rows`, moved unchanged to `src/vfs/storage/grants.py` as `rebase_grant_rows`, beside the grant rows it rewrites. Not taken: raising the entry, which the ratchet forbids.
 
 ## Tests
 
