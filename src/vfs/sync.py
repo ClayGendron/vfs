@@ -247,6 +247,10 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
+    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+        """Run the extension install of the storage of the mount at ``path``, as the async method does."""
+        return self._await("install_extensions", self._fs.install_extensions, path, authority=authority)
+
     def mounts(self) -> tuple[Mount, ...]:
         return self._fs.mounts()
 

@@ -637,6 +637,19 @@ class SupportsClose(Protocol):
     async def close(self) -> None: ...
 
 
+@runtime_checkable
+class SupportsInstallExtensions(Protocol):
+    """Optional install: a backend whose database needs software put in place exposes ``install_extensions``.
+
+    The router's ``install_extensions(path)`` reaches it through this. It is a developer's act, not an
+    operation: no capability declares it and no mask hides it. The contract: the call is idempotent,
+    first touch never makes it, and every outcome, a role that may not install among them, is a
+    ``Result`` and never a raise.
+    """
+
+    async def install_extensions(self) -> Result: ...
+
+
 @dataclass(frozen=True, slots=True)
 class RecordPlace:
     """The database the kernel keeps its records in: sessions, turns, jobs, and what they saw.
