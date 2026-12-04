@@ -1,8 +1,10 @@
 //! Shell patterns: `*`, `?`, bracket expressions and, with `extglob`, the
 //! five pattern lists. A pattern is compiled from characters that each
 //! carry whether they were quoted, since a quoted `*` is only a star.
-//! Matching memoizes each (pattern node, text position) pair, so a pattern
-//! costs at most its size times the text's.
+//! A pattern of `*`, `?` and brackets alone runs as a set of pattern
+//! positions stepped once per text character, so one match, one affix cut or
+//! one leftmost-longest search costs at most the pattern's size times the
+//! text's. A pattern holding an extglob list runs the memoized walk instead.
 
 use std::collections::BTreeMap;
 
@@ -128,24 +130,357 @@ impl Pattern {
 
     pub fn matches(&self, text: &str, options: MatchOptions) -> bool {
         let chars: Vec<char> = text.chars().collect();
-        let mut matcher = Matcher {
-            text: &chars,
-            options,
-            frames: 0,
-            memo: BTreeMap::new(),
-        };
-        matcher.seq(&self.nodes, 0, 0, chars.len(), 0)
+        self.matches_chars(&chars, options)
     }
 
-    /// Whether the pattern matches the characters `text[start..end]`.
+    /// Whether the pattern matches all of `text`.
     pub fn matches_chars(&self, text: &[char], options: MatchOptions) -> bool {
+        self.matches_counted(text, options, &mut 0)
+    }
+
+    /// Whether the pattern matches all of `text`, adding the steps spent to `steps`.
+    pub fn matches_counted(&self, text: &[char], options: MatchOptions, steps: &mut u64) -> bool {
+        if !self.plain() {
+            return self.walk(text, options, steps);
+        }
+        Linear::new(&self.nodes, text, options).accepts_at_end(steps)
+    }
+
+    /// Whether the pattern matches all of `text` by the memoized walk, the
+    /// reference the position-set run is held to.
+    pub fn matches_by_walk(&self, text: &[char], options: MatchOptions) -> bool {
+        self.walk(text, options, &mut 0)
+    }
+
+    /// How many characters `${x#pat}` (`prefix`) or `${x%pat}` cuts from `text`:
+    /// the shortest match, or the longest with `longest`; `None` when none matches.
+    pub fn cut(
+        &self,
+        text: &[char],
+        prefix: bool,
+        longest: bool,
+        nocase: bool,
+        steps: &mut u64,
+    ) -> Option<usize> {
+        let options = MatchOptions {
+            nocase,
+            ..MatchOptions::default()
+        };
+        if !self.plain() {
+            return self.cut_by_walk(text, prefix, longest, options, steps);
+        }
+        let mut found = None;
+        let reversed: Vec<Node>;
+        let linear = if prefix {
+            Linear::new(&self.nodes, text, options)
+        } else {
+            reversed = self.nodes.iter().rev().cloned().collect();
+            Linear::new(&reversed, text, options)
+        };
+        let len = text.len();
+        let each = |at: usize| {
+            found = Some(if prefix { at } else { len.saturating_sub(at) });
+            if longest { Scan::Go } else { Scan::Stop }
+        };
+        if prefix {
+            linear.forward(0, steps, each);
+        } else {
+            linear.backward(steps, each);
+        }
+        found
+    }
+
+    /// The leftmost match that starts at or after `from`, and the longest
+    /// from that start, as a character range of `text`.
+    pub fn find(
+        &self,
+        text: &[char],
+        from: usize,
+        nocase: bool,
+        steps: &mut u64,
+    ) -> Option<(usize, usize)> {
+        let options = MatchOptions {
+            nocase,
+            ..MatchOptions::default()
+        };
+        if !self.plain() {
+            return self.find_by_walk(text, from, options, steps);
+        }
+        Linear::new(&self.nodes, text, options).leftmost_longest(from, steps)
+    }
+
+    /// Whether the pattern holds no extglob list.
+    fn plain(&self) -> bool {
+        !self.nodes.iter().any(|node| matches!(node, Node::List(..)))
+    }
+
+    fn walk(&self, text: &[char], options: MatchOptions, steps: &mut u64) -> bool {
         let mut matcher = Matcher {
-            text,
-            options,
+            judge: Judge { text, options },
             frames: 0,
+            steps: 0,
             memo: BTreeMap::new(),
         };
-        matcher.seq(&self.nodes, 0, 0, text.len(), 0)
+        let found = matcher.seq(&self.nodes, 0, 0, text.len(), 0);
+        *steps = steps.saturating_add(matcher.steps);
+        found
+    }
+
+    /// The cut `cut` answers, found by the walk on every candidate piece: the reference.
+    pub fn cut_by_walk(
+        &self,
+        text: &[char],
+        prefix: bool,
+        longest: bool,
+        options: MatchOptions,
+        steps: &mut u64,
+    ) -> Option<usize> {
+        let len = text.len();
+        let mut lengths: Vec<usize> = (0..=len).collect();
+        if longest {
+            lengths.reverse();
+        }
+        lengths.into_iter().find(|cut| {
+            let piece = if prefix {
+                text.get(..*cut)
+            } else {
+                text.get(len.saturating_sub(*cut)..)
+            };
+            self.walk(piece.unwrap_or_default(), options, steps)
+        })
+    }
+
+    /// The range `find` answers, found by the walk on every (start, end) pair: the reference.
+    pub fn find_by_walk(
+        &self,
+        text: &[char],
+        from: usize,
+        options: MatchOptions,
+        steps: &mut u64,
+    ) -> Option<(usize, usize)> {
+        let len = text.len();
+        (from..=len).find_map(|start| {
+            (start..=len).rev().find_map(|end| {
+                let piece = text.get(start..end).unwrap_or_default();
+                self.walk(piece, options, steps).then_some((start, end))
+            })
+        })
+    }
+}
+
+/// Whether a scan goes on past an accepting position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Go,
+    Stop,
+}
+
+/// A run of a plain pattern as a set of positions in its nodes: position `i`
+/// waits to match node `i`, and the last position has matched them all.
+struct Linear<'a> {
+    nodes: &'a [Node],
+    judge: Judge<'a>,
+}
+
+/// The live positions of a run, each with the earliest start that reached it:
+/// a list of the live positions beside a slot per position, so a step visits
+/// only what is live.
+struct Live {
+    list: Vec<usize>,
+    start: Vec<Option<usize>>,
+}
+
+impl Live {
+    fn new(size: usize, steps: &mut u64) -> Live {
+        *steps = steps.saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
+        Live {
+            list: Vec::new(),
+            start: vec![None; size],
+        }
+    }
+
+    fn accepting(&self) -> Option<usize> {
+        self.start.last().copied().flatten()
+    }
+
+    /// Make `index` live from `start`, and the positions a star there reaches at once.
+    fn insert(&mut self, nodes: &[Node], mut index: usize, start: usize, steps: &mut u64) {
+        loop {
+            *steps = steps.saturating_add(1);
+            let Some(cell) = self.start.get_mut(index) else {
+                return;
+            };
+            match cell {
+                Some(known) if *known <= start => return,
+                Some(known) => *known = start,
+                None => {
+                    *cell = Some(start);
+                    self.list.push(index);
+                }
+            }
+            if nodes.get(index) != Some(&Node::Star) {
+                return;
+            }
+            index = index.saturating_add(1);
+        }
+    }
+
+    /// Drop every live position whose start is later than `latest`.
+    fn keep_until(&mut self, latest: usize, steps: &mut u64) {
+        let start = &mut self.start;
+        self.list.retain(|index| {
+            *steps = steps.saturating_add(1);
+            let Some(cell) = start.get_mut(*index) else {
+                return false;
+            };
+            if cell.is_some_and(|known| known > latest) {
+                *cell = None;
+                return false;
+            }
+            true
+        });
+    }
+
+    fn clear(&mut self, steps: &mut u64) {
+        for index in self.list.drain(..) {
+            *steps = steps.saturating_add(1);
+            if let Some(cell) = self.start.get_mut(index) {
+                *cell = None;
+            }
+        }
+    }
+}
+
+impl<'a> Linear<'a> {
+    fn new(nodes: &'a [Node], text: &'a [char], options: MatchOptions) -> Linear<'a> {
+        Linear {
+            nodes,
+            judge: Judge { text, options },
+        }
+    }
+
+    fn text(&self) -> &'a [char] {
+        self.judge.text
+    }
+
+    fn size(&self) -> usize {
+        self.nodes.len().saturating_add(1)
+    }
+
+    /// Whether the pattern matches the whole text: a forward run to its end.
+    fn accepts_at_end(&self, steps: &mut u64) -> bool {
+        let len = self.text().len();
+        let mut last = None;
+        self.forward(0, steps, |at| {
+            last = Some(at);
+            Scan::Go
+        });
+        last == Some(len)
+    }
+
+    /// Run from `start` to the end of the text, calling `accept` at each
+    /// position where the pattern has matched `text[start..position]`.
+    fn forward(&self, start: usize, steps: &mut u64, mut accept: impl FnMut(usize) -> Scan) {
+        let mut live = Live::new(self.size(), steps);
+        let mut next = Live::new(self.size(), steps);
+        live.insert(self.nodes, 0, 0, steps);
+        let mut pos = start;
+        loop {
+            if live.accepting().is_some() && accept(pos) == Scan::Stop {
+                return;
+            }
+            let Some(&ch) = self.text().get(pos) else {
+                return;
+            };
+            self.advance(&mut live, &mut next, ch, pos, steps);
+            if live.list.is_empty() {
+                return;
+            }
+            pos = pos.saturating_add(1);
+        }
+    }
+
+    /// Run the reversed pattern from the end of the text toward its start,
+    /// calling `accept` at each `position` where `text[position..]` matches.
+    fn backward(&self, steps: &mut u64, mut accept: impl FnMut(usize) -> Scan) {
+        let mut live = Live::new(self.size(), steps);
+        let mut next = Live::new(self.size(), steps);
+        live.insert(self.nodes, 0, 0, steps);
+        let mut pos = self.text().len();
+        loop {
+            if live.accepting().is_some() && accept(pos) == Scan::Stop {
+                return;
+            }
+            let Some(before) = pos.checked_sub(1) else {
+                return;
+            };
+            let Some(&ch) = self.text().get(before) else {
+                return;
+            };
+            self.advance(&mut live, &mut next, ch, before, steps);
+            if live.list.is_empty() {
+                return;
+            }
+            pos = before;
+        }
+    }
+
+    /// The leftmost-longest match at or after `from`. Each live position keeps
+    /// the earliest start that reached it, since a later one has the same future.
+    fn leftmost_longest(&self, from: usize, steps: &mut u64) -> Option<(usize, usize)> {
+        let mut live = Live::new(self.size(), steps);
+        let mut next = Live::new(self.size(), steps);
+        let mut best: Option<(usize, usize)> = None;
+        let mut pos = from;
+        loop {
+            if best.is_none() {
+                live.insert(self.nodes, 0, pos, steps);
+            }
+            if let Some(start) = live.accepting()
+                && best.is_none_or(|(known, _)| start <= known)
+            {
+                best = Some((start, pos));
+            }
+            if let Some((known, _)) = best {
+                live.keep_until(known, steps);
+            }
+            let Some(&ch) = self.text().get(pos) else {
+                return best;
+            };
+            if best.is_some() && live.list.is_empty() {
+                return best;
+            }
+            self.advance(&mut live, &mut next, ch, pos, steps);
+            pos = pos.saturating_add(1);
+        }
+    }
+
+    /// Read `ch` at text position `pos`: `next` takes what survives, and the two swap.
+    fn advance(&self, live: &mut Live, next: &mut Live, ch: char, pos: usize, steps: &mut u64) {
+        for &index in &live.list {
+            *steps = steps.saturating_add(1);
+            let Some(start) = live.start.get(index).copied().flatten() else {
+                continue;
+            };
+            if let Some(target) = self.target(index, ch, pos) {
+                next.insert(self.nodes, target, start, steps);
+            }
+        }
+        live.clear(steps);
+        std::mem::swap(live, next);
+    }
+
+    /// Where position `index` goes on reading `ch` at `pos`, if it survives.
+    fn target(&self, index: usize, ch: char, pos: usize) -> Option<usize> {
+        let next = index.saturating_add(1);
+        let judge = &self.judge;
+        match self.nodes.get(index)? {
+            Node::Char(want) => judge.same(ch, *want).then_some(next),
+            Node::Any => judge.wild_ok(ch, pos).then_some(next),
+            Node::Class(class) => judge.class_ok(class, ch, pos).then_some(next),
+            Node::Star => judge.wild_ok(ch, pos).then_some(index),
+            Node::List(..) => None,
+        }
     }
 }
 
@@ -304,10 +639,17 @@ fn compile_class(body: &[PatChar]) -> Class {
 /// so this bounds the stars in a pattern, never the length of the text.
 const MATCH_DEPTH: u32 = 2_000;
 
-struct Matcher<'a> {
+/// The rules one text character is judged by, shared by the walk and the run.
+struct Judge<'a> {
     text: &'a [char],
     options: MatchOptions,
+}
+
+struct Matcher<'a> {
+    judge: Judge<'a>,
     frames: u32,
+    /// Nodes tried, one per node at one text position.
+    steps: u64,
     /// Whether node `n` of sequence `seq` matches from `pos` to `end`.
     memo: BTreeMap<(usize, usize, usize, usize), bool>,
 }
@@ -327,6 +669,7 @@ impl Matcher<'_> {
         end: usize,
         depth: u32,
     ) -> bool {
+        self.steps = self.steps.saturating_add(1);
         if depth > 64 || self.frames > MATCH_DEPTH {
             return false;
         }
@@ -334,20 +677,34 @@ impl Matcher<'_> {
         let mut index = index;
         let mut pos = pos;
         while let Some(node) = nodes.get(index) {
+            self.steps = self.steps.saturating_add(1);
             let ok = match node {
                 Node::Char(ch) => {
-                    pos < end && self.text.get(pos).is_some_and(|c| self.same(*c, *ch))
+                    pos < end
+                        && self
+                            .judge
+                            .text
+                            .get(pos)
+                            .is_some_and(|c| self.judge.same(*c, *ch))
                 }
-                Node::Any => pos < end && self.text.get(pos).is_some_and(|c| self.wild_ok(*c, pos)),
+                Node::Any => {
+                    pos < end
+                        && self
+                            .judge
+                            .text
+                            .get(pos)
+                            .is_some_and(|c| self.judge.wild_ok(*c, pos))
+                }
                 Node::Class(class) => {
                     pos < end
-                        && self.text.get(pos).is_some_and(|c| {
-                            self.class_matches(class, *c) && !(self.options.path && *c == '/')
+                        && self.judge.text.get(pos).is_some_and(|c| {
+                            self.judge.class_matches(class, *c)
+                                && !(self.judge.options.path && *c == '/')
                         })
-                        && !(self.options.path
-                            && self.leading(pos)
-                            && self.text.get(pos) == Some(&'.')
-                            && !self.options.dotglob)
+                        && !(self.judge.options.path
+                            && self.judge.leading(pos)
+                            && self.judge.text.get(pos) == Some(&'.')
+                            && !self.judge.options.dotglob)
                 }
                 _ => break,
             };
@@ -385,34 +742,49 @@ impl Matcher<'_> {
         let next = index.saturating_add(1);
         let result = match node {
             Node::Char(ch) => {
-                pos < end && self.text.get(pos).is_some_and(|c| self.same(*c, *ch)) && {
-                    if self.options.path && *ch == '.' && self.leading(pos) && !self.options.dotglob
-                    {
-                        // A literal dot matches a leading dot.
+                pos < end
+                    && self
+                        .judge
+                        .text
+                        .get(pos)
+                        .is_some_and(|c| self.judge.same(*c, *ch))
+                    && {
+                        if self.judge.options.path
+                            && *ch == '.'
+                            && self.judge.leading(pos)
+                            && !self.judge.options.dotglob
+                        {
+                            // A literal dot matches a leading dot.
+                        }
+                        self.at(nodes, id, next, pos.saturating_add(1), end, depth)
                     }
-                    self.at(nodes, id, next, pos.saturating_add(1), end, depth)
-                }
             }
             Node::Any => {
                 pos < end
-                    && self.text.get(pos).is_some_and(|c| self.wild_ok(*c, pos))
+                    && self
+                        .judge
+                        .text
+                        .get(pos)
+                        .is_some_and(|c| self.judge.wild_ok(*c, pos))
                     && self.at(nodes, id, next, pos.saturating_add(1), end, depth)
             }
             Node::Class(class) => {
                 pos < end
-                    && self.text.get(pos).is_some_and(|c| {
-                        self.class_matches(class, *c) && !(self.options.path && *c == '/')
+                    && self.judge.text.get(pos).is_some_and(|c| {
+                        self.judge.class_matches(class, *c)
+                            && !(self.judge.options.path && *c == '/')
                     })
-                    && !(self.options.path
-                        && self.leading(pos)
-                        && self.text.get(pos) == Some(&'.')
-                        && !self.options.dotglob)
+                    && !(self.judge.options.path
+                        && self.judge.leading(pos)
+                        && self.judge.text.get(pos) == Some(&'.')
+                        && !self.judge.options.dotglob)
                     && self.at(nodes, id, next, pos.saturating_add(1), end, depth)
             }
             Node::Star => {
                 let mut found = false;
                 let mut probe = pos;
                 loop {
+                    self.steps = self.steps.saturating_add(1);
                     if self.at(nodes, id, next, probe, end, depth) {
                         found = true;
                         break;
@@ -420,8 +792,8 @@ impl Matcher<'_> {
                     if probe >= end {
                         break;
                     }
-                    match self.text.get(probe) {
-                        Some(c) if self.wild_ok(*c, probe) => probe = probe.saturating_add(1),
+                    match self.judge.text.get(probe) {
+                        Some(c) if self.judge.wild_ok(*c, probe) => probe = probe.saturating_add(1),
                         _ => break,
                     }
                 }
@@ -500,15 +872,24 @@ impl Matcher<'_> {
             }
             '!' => (pos..=end).any(|k| {
                 !one(self, pos, k)
-                    && !(self.options.path
-                        && self.leading(pos)
-                        && self.text.get(pos) == Some(&'.')
-                        && !self.options.dotglob
+                    && !(self.judge.options.path
+                        && self.judge.leading(pos)
+                        && self.judge.text.get(pos) == Some(&'.')
+                        && !self.judge.options.dotglob
                         && k > pos)
                     && self.at(nodes, id, next, k, end, depth)
             }),
             _ => false,
         }
+    }
+}
+
+impl Judge<'_> {
+    /// Whether a bracket expression takes `ch` at `pos`.
+    fn class_ok(&self, class: &Class, ch: char, pos: usize) -> bool {
+        self.class_matches(class, ch)
+            && !(self.options.path && ch == '/')
+            && !(self.options.path && self.leading(pos) && ch == '.' && !self.options.dotglob)
     }
 
     fn leading(&self, pos: usize) -> bool {

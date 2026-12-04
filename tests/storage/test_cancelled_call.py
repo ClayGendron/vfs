@@ -30,7 +30,6 @@ from tests.support.cancelled_callers import (
     CONNECTING,
     FINGERPRINT,
     HOSTS,
-    STAMP,
     Connections,
     HeldRoundTrip,
     Host,
@@ -231,15 +230,18 @@ class TestNothingIsSentAfterTheStatementInFlight:
         assert await everything(fs) == before
         assert (await fs.write(path="/next.txt", content="more")).success
 
-    @ON_EVERY_HOST
+    @pytest.mark.parametrize("host", ["in a file"], indirect=True)
     @pytest.mark.parametrize("call", ["stat", "write"])
-    async def test_a_call_cancelled_while_its_connection_is_checked_out_begins_no_transaction(
+    async def test_a_call_cancelled_while_its_connection_opens_begins_no_transaction(
         self, fs: AsyncVirtualFileSystem, host: Host, round_trip: HeldRoundTrip, call: str
     ) -> None:
-        """A checkout that has begun stamps all its settings, and the attempt is refused before it begins.
+        """A connection that is being opened sends all its settings, and the attempt is refused before it begins.
 
-        Guards the refusal at the begin: without it the transaction's ``BEGIN`` follows the settings.
+        Guards the refusal at the begin: without it the transaction's ``BEGIN`` follows the settings. A checkout of
+        an open connection sends none, so the pool is emptied first and the call opens one; the one connection of an
+        in-memory database is opened once, by first touch.
         """
+        await host.engine.dispose()
         connections = Connections(host.engine)
         round_trip.hold(starts_with("execute PRAGMA busy_timeout"))
         await cancel_while_held(CALLS[call](fs), round_trip)
@@ -247,7 +249,7 @@ class TestNothingIsSentAfterTheStatementInFlight:
         assert held_at is not None
         left = left_of_a_checkout(seen, held_at)
         assert (round_trip.statements_after_the_cut(), len(left) > 0) == (left, True)
-        assert (connections.opened, connections.invalidated) == ([], [])
+        assert (len(connections.opened), connections.invalidated) == (1, [])
         assert await content_and_version(fs) == ("old", 1)
 
 
@@ -720,8 +722,8 @@ class TestACallerCancelledWhileItsAttemptWaitsForAConnection:
             with pytest.raises(asyncio.CancelledError) as raised:
                 await waiting
             assert (still_waiting, raised.value.args, (await ahead).success) == (True, ("mine",), True)
-            # The statement that was held is the last of the call ahead. The checkout stamps its settings after it.
-            assert round_trip.statements_after_the_cut() == [*STAMP, FINGERPRINT]
+            # The statement that was held is the last of the call ahead. The checkout reads the statistics after it.
+            assert round_trip.statements_after_the_cut() == [FINGERPRINT]
         finally:
             round_trip.let_go()
             await kernel.close()

@@ -7,7 +7,10 @@ document order. Fenced code is skipped whole and a code span is cut
 before the link scan, as the tree reads them. The oracle is a regex
 reading of the CommonMark shapes the fixtures use, not a full parser —
 the engine is the referee on nesting, indented code and HTML; the
-parity fixtures stay inside what both agree on.
+parity fixtures stay inside what both agree on. A line ends at a newline
+alone and the fold collapses Unicode ``White_Space``, as the engine does;
+``str.splitlines`` and ``\\s`` are not used because both also take
+U+001C to U+001F, which are not ``White_Space``.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ _CODE_SPAN = re.compile(r"(`+)([^`\n]+?)\1")
 _FENCE = re.compile(r"^ {0,3}(?:```|~~~)")
 _PATH_CHARS = re.compile(r"^[\w.\-/@+~%]+$")
 _FILE_NAME = re.compile(rf"^[^/]+\.[A-Za-z0-9]{{1,{MAX_EXTENSION_CHARS}}}$")
-_WHITESPACE = re.compile(r"\s+")
+_WHITESPACE = re.compile("[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
 
 
 class Ref(NamedTuple):
@@ -36,7 +39,7 @@ class Ref(NamedTuple):
 def markdown_refs(content: str) -> list[Ref]:
     refs: list[Ref] = []
     fenced = False
-    for line in content.splitlines():
+    for line in content.split("\n"):
         if _FENCE.match(line):
             fenced = not fenced
             continue

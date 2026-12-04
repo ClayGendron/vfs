@@ -15,8 +15,8 @@ this module imports nothing from the rest of vfs, so any module may
 import it without ordering hazards. ``vfs.models.code_grams`` owns the gram fold and the
 gram gate, ``vfs.models.postings`` the builder, ``vfs.models.lexical``
 the tokenizer, lexical builder and scorer, ``vfs.models.vector`` the
-cosine top-k, ``vfs.pattern_matching`` the match law. The one surface served directly here is structure-aware
-chunking.
+cosine top-k, ``vfs.pattern_matching`` the match law. Four surfaces are served directly here: chunk spans,
+glob programs, Markdown references and Python import statements.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ except ImportError as error:  # pragma: no cover - pinned by a subprocess test
     )
     raise ImportError(message) from error
 
-EXPECTED_PROTOCOL: Final = 17
+EXPECTED_PROTOCOL: Final = 18
 
 if _ext.PROTOCOL_VERSION != EXPECTED_PROTOCOL:  # pragma: no cover - pinned by a subprocess test
     message = (
@@ -137,3 +137,36 @@ def markdown_refs(bodies: list[bytes]) -> list[list[tuple[str, str]]]:
     it.
     """
     return _ext.markdown_refs(bodies)
+
+
+# ---------------------------------------------------------------------------
+# Python import statements
+# ---------------------------------------------------------------------------
+
+
+def python_imports(bodies: list[bytes]) -> list[list[tuple[list[str], list[str], int, str]]]:
+    """Return the import statements of each UTF-8 Python body.
+
+    Per body, in the order given, one ``(modules, names, level, context)``
+    row per ``import``, ``from`` or future-import statement at any depth,
+    in source order. A plain ``import`` carries one module path per clause
+    and no names; a ``from`` import carries its one module path, empty when
+    it names only dots, its imported names and its count of leading dots.
+    Paths and names are identifiers joined by dots as written, an alias
+    dropped; the context is the statement folded to one bounded line.
+    Identifiers are not NFKC-normalised, so ``import ﬁle`` returns ``ﬁle``
+    where Python imports ``file``; the host normalises if it must. The
+    grammar accepts a few forms Python refuses, such as a dotted name after
+    ``from … import``, so a name may hold a dot.
+    Text in a string, docstring or comment is never returned. A statement
+    with a syntax error is skipped and the body's clean statements are
+    kept; no body raises. The batch is parsed in parallel off the GIL.
+
+    Cost: one parse and one linear walk per body. The syntax tree costs
+    about thirty bytes per byte of ordinary source while held, and up to
+    about three hundred for a body of unclosed brackets, as for the
+    chunker's parse of the same body. A changed body is parsed here and
+    again by the chunker; one shared parse is the direction that removes
+    the second.
+    """
+    return _ext.python_imports(bodies)
