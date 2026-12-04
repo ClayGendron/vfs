@@ -8,8 +8,8 @@ needs something. SQLite needs its connections opened as
 fails, and an in-memory SQLite database, however it is spelled, needs
 to keep its one connection. ``load_sqlite_vec`` loads the vector
 extension into each SQLite connection that ``has_sqlite_vec`` finds
-without it. No engine may autocommit, and ``claim_pool`` holds a pool
-the application gives to one storage. ``record_place_of`` gives the
+without it. No engine may autocommit, and ``refuse_held_pool`` and
+``claim_pool`` hold a pool the application gives to one storage. ``record_place_of`` gives the
 place a storage on a URL names for the kernel's records, and
 ``url_of_place`` reads a place's URL for the engine the kernel builds
 there.
@@ -178,18 +178,27 @@ def merge_engine_arguments(url: str | URL, given: Mapping[str, Any] | None = Non
     return merged
 
 
-def claim_pool(pool: Pool) -> None:
-    """Mark ``pool`` as one storage's, or raise if another storage holds it.
+def refuse_held_pool(pool: Pool) -> None:
+    """Raise if another storage holds ``pool``; called before an engine is built on it.
 
     A pool event put on an engine is put on its pool, so two storages on
     one pool would each run the other's listeners, and one ``close()``
-    would dispose the pool the other uses. The mark lasts as long as the
-    pool does.
+    would dispose the pool the other uses. Building an engine on a pool
+    already puts that engine's dialect and listeners on it, so the
+    refusal comes first and leaves the holder's pool as it was.
     """
     if pool in _CLAIMED:
         raise ValueError(
             f"{_named('pool')} is held by another storage, and a pool serves one storage; give each its own"
         )
+
+
+def claim_pool(pool: Pool) -> None:
+    """Mark ``pool`` as one storage's, once its engine is built, for as long as the pool lasts.
+
+    A build that raises never reaches the mark, so the pool it was
+    given is held by no storage.
+    """
     _CLAIMED.add(pool)
 
 

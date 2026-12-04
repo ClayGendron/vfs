@@ -365,6 +365,20 @@ class TestAStorageRefusedAnArgument:
         with pytest.raises(ValueError, match=r"engine_arguments\['pool'\] is held by another storage"):
             DatabaseStorage(url=url, engine_arguments={"pool": pool})
 
+    async def test_a_refused_pool_is_left_as_it_was(self, tmp_path) -> None:
+        """Guards a refused build that still put its own dialect and listeners on the first storage's pool."""
+        url = f"sqlite+aiosqlite:///{tmp_path / 'vfs.sqlite'}"
+        pool: Any = create_async_engine(url).sync_engine.pool
+        first = DatabaseStorage(url=url, engine_arguments={"pool": pool})
+        before = (len(pool.dispatch.connect), pool._dialect)
+        for other in (url, "postgresql+asyncpg://vfs:vfs@localhost:1/none"):
+            with pytest.raises(ValueError, match=r"engine_arguments\['pool'\] is held by another storage"):
+                DatabaseStorage(url=other, engine_arguments={"pool": pool})
+        assert (len(pool.dispatch.connect), pool._dialect) == before
+        await first.engine.dispose()
+        assert (await first.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        await first.close()
+
     @pytest.mark.parametrize(
         ("broken", "raised"),
         [({"bogus": 1}, TypeError), ({"pool_size": "many"}, (TypeError, ValueError))],

@@ -58,7 +58,13 @@ from vfs.storage.backends.database.dialects import (
     membership_budget,
     profile_for,
 )
-from vfs.storage.backends.database.drivers import claim_pool, has_sqlite_vec, load_sqlite_vec, merge_engine_arguments
+from vfs.storage.backends.database.drivers import (
+    claim_pool,
+    has_sqlite_vec,
+    load_sqlite_vec,
+    merge_engine_arguments,
+    refuse_held_pool,
+)
 from vfs.storage.backends.database.oneconnection import SerializedSessions, rearm_on_fresh_connection
 
 if TYPE_CHECKING:
@@ -117,7 +123,9 @@ class EngineCore:
         vector: bool = True,
     ) -> None:
         arguments = merge_engine_arguments(url, engine_arguments)
-        # Claimed once the engine is built, which opens no connection, so a build that raises holds nothing.
+        # Refused before the build, which would change a held pool; claimed after it, so a failed build holds nothing.
+        if "pool" in arguments:
+            refuse_held_pool(arguments["pool"])
         self._engine: AsyncEngine = create_async_engine(url, **arguments)
         if "pool" in arguments:
             claim_pool(arguments["pool"])
