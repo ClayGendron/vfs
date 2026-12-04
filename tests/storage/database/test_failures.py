@@ -9,6 +9,7 @@ stand-in is used only for a code the leg's engine cannot raise.
 
 from __future__ import annotations
 
+import enum
 import json
 import sqlite3
 from typing import TYPE_CHECKING, Any
@@ -64,6 +65,39 @@ class _FloorError(Exception):
         super().__init__("no such table: users")
         for name, value in attributes.items():
             setattr(self, name, value)
+
+
+class _Loud(str):
+    """A driver's own string type: it prints as a message and cannot be compared."""
+
+    __slots__ = ()
+    __hash__ = str.__hash__
+
+    def __repr__(self) -> str:
+        return "connection to db.internal refused for users"
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError("a driver's comparison")
+
+
+class _Code(enum.IntEnum):
+    """A driver's own code type, which prints as its member name."""
+
+    BUSY = 5
+
+
+class _RaisingError(Exception):
+    """A driver error whose name and SQLSTATE properties raise when read."""
+
+    sqlite_errorcode = 5
+
+    @property
+    def sqlite_errorname(self) -> str:
+        raise RuntimeError("a driver's property")
+
+    @property
+    def sqlstate(self) -> str:
+        raise RuntimeError("a driver's property")
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +228,21 @@ class TestTheReader:
         assert engine_error("sqlite", _FloorError(sqlite_errorname="no such table: users")) is None
         kept = engine_error("sqlite", _FloorError(sqlite_errorcode=1, sqlite_errorname="no such table: users"))
         assert kept == EngineError("sqlite", None, 1, None)
+
+    def test_a_value_of_a_drivers_own_type_is_kept_as_the_plain_builtin(self) -> None:
+        floor = engine_error("sqlite", _FloorError(sqlite_errorcode=_Code.BUSY, sqlite_errorname=_Loud("SQLITE_BUSY")))
+        assert floor is not None
+        assert (type(floor.code), type(floor.name)) == (int, str)
+        assert repr(floor.as_data()) == "{'dialect': 'sqlite', 'code': 5, 'name': 'SQLITE_BUSY'}"
+        assert floor.as_data() == _SQLITE_BUSY
+        state = engine_error("postgresql", _PgError(_Loud("40P01")))
+        assert state is not None
+        assert type(state.sqlstate) is str
+        assert repr(state.as_data()) == "{'dialect': 'postgresql', 'sqlstate': '40P01'}"
+
+    def test_an_attribute_whose_read_raises_is_left_out_and_nothing_is_raised(self) -> None:
+        assert engine_error("sqlite", _RaisingError("no such table: users")) == EngineError("sqlite", None, 5, None)
+        assert engine_error_data(SQLITE, _RaisingError()) == {ENGINE_ERROR_KEY: {"dialect": "sqlite", "code": 5}}
 
     def test_a_failure_with_no_code_carries_no_field(self) -> None:
         assert engine_error("sqlite", OSError("disk")) is None

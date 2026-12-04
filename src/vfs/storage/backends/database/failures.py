@@ -17,12 +17,7 @@ import re
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.results.kinds import ENGINE_ERROR_KEY
-from vfs.storage.backends.database.dialects import (
-    StaleSnapshot,
-    driver_origin,
-    retryable_link,
-    sqlstate_attribute,
-)
+from vfs.storage.backends.database.dialects import StaleSnapshot, driver_origin, retryable_link
 
 if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -63,18 +58,20 @@ def engine_error(dialect: str, exc: BaseException) -> EngineError | None:
     Reads ``sqlstate`` or ``pgcode`` for a SQLSTATE, ``sqlite_errorcode``
     for SQLite's extended code and ``sqlite_errorname`` for its name, and
     never ``str(exc)`` or ``exc.args``. A value of the wrong type or
-    outside its alphabet is left out, so no text of the driver's reaches
-    the field on any driver.
+    outside its alphabet is left out, and one of a driver's own subclass
+    is kept as the plain ``str`` or ``int``, so no text of the driver's
+    reaches the field on any driver. An attribute whose read raises is
+    left out too: reading a code never raises.
     """
     origin = driver_origin(exc)
-    state = sqlstate_attribute(origin)
-    code = getattr(origin, "sqlite_errorcode", None)
-    name = getattr(origin, "sqlite_errorname", None)
+    state = _plain_text(_attribute(origin, "sqlstate")) or _plain_text(_attribute(origin, "pgcode"))
+    code = _attribute(origin, "sqlite_errorcode")
+    name = _plain_text(_attribute(origin, "sqlite_errorname"))
     record = EngineError(
         dialect,
         state if state is not None and _SQLSTATE.fullmatch(state) else None,
-        code if isinstance(code, int) and not isinstance(code, bool) else None,
-        name if isinstance(name, str) and _SQLITE_NAME.fullmatch(name) else None,
+        int.__int__(code) if isinstance(code, int) and not isinstance(code, bool) else None,
+        name if name is not None and _SQLITE_NAME.fullmatch(name) else None,
     )
     return None if record.sqlstate is None and record.code is None and record.name is None else record
 
@@ -96,3 +93,21 @@ def engine_error_data(profile: DialectProfile, exc: BaseException) -> dict[str, 
         exc = link
     record = engine_error(profile.name, exc)
     return None if record is None else {ENGINE_ERROR_KEY: record.as_data()}
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _attribute(origin: object, name: str) -> object:
+    """*origin*'s attribute *name*, or ``None`` when it has none or its read raises."""
+    try:
+        return getattr(origin, name, None)
+    except Exception:  # a driver's property that raises reports no code; a refusal stays a refusal
+        return None
+
+
+def _plain_text(value: object) -> str | None:
+    """*value* as a plain ``str`` when it is a string, a driver's own subclass included, else ``None``."""
+    return str.__str__(value) if isinstance(value, str) else None
