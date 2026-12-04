@@ -14,7 +14,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import event, select, text, update
+from sqlalchemy import event, literal_column, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import DBAPIError
 
@@ -46,12 +46,13 @@ from vfs.storage.backends.database.labels import (
     open_relabel,
     posture_beneath,
     rebuild_labels,
+    relabel_spans,
     watch_postures,
 )
 from vfs.storage.backends.database.revision import bump_revision, hold_revision, read_revision
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import LEVEL_RANK, GrantRow, Posture, normalise
+from vfs.storage.grants import LEVEL_RANK, GrantRow, Posture, cover, normalise
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
@@ -68,11 +69,14 @@ SYSTEM = Authority.system()
 ENTRY = build_vfs_tables().entry
 OPENS = (("/a/", "/a0"), ("/b/", "/b0"))
 
+# Every relabel sets the level and leaves a row already at it unwritten.
+COMMON = ("UPDATE vfs_entries SET everyone_level", "vfs_entries.everyone_level != ")
+
 # Each profile, the dialect that renders it, and what its relabel must spell.
 SPELLINGS: list[tuple[DialectProfile, Dialect, tuple[str, ...]]] = [
-    (SQLITE, sqlite.dialect(), ("UPDATE vfs_entries SET everyone_level", "FROM json_each(", "json_extract(")),
-    (POSTGRESQL, postgresql.dialect(), ("UPDATE vfs_entries SET everyone_level", "FROM unnest(", 'COLLATE "C"')),
-    (GENERIC, sqlite.dialect(), ("UPDATE vfs_entries SET everyone_level", " OR ", "vfs_entries.path < ")),
+    (SQLITE, sqlite.dialect(), (*COMMON, "FROM json_each(", "json_extract(")),
+    (POSTGRESQL, postgresql.dialect(), (*COMMON, "FROM unnest(", 'COLLATE "C"')),
+    (GENERIC, sqlite.dialect(), (*COMMON, " OR ", "vfs_entries.path < ")),
 ]
 
 
@@ -352,6 +356,51 @@ async def test_a_mount_with_no_root_posture_rebuilds_to_none(storage: InMemorySt
     async with host.session_factory() as session:
         levels = set((await session.execute(select(entry.c.everyone_level))).scalars())
     assert levels == {0}
+
+
+async def test_a_relabel_writes_only_the_rows_whose_level_changes(storage: InMemoryStorage) -> None:
+    # Half the region already sits at the new level: the relabel updates the
+    # other half and /h itself, and a second pass over the settled region updates none.
+    first, second, _ = await _relabel_half_settled(storage)
+    assert (first.rows, first.statements) == (6, 2)
+    assert (second.rows, second.statements) == (0, 2)
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_relabel_writes_no_row_version_for_a_row_already_at_its_level(env_var: str) -> None:
+    """On the server engine a row already at the new level keeps its ``xmin``: no row version is written."""
+    async with server_storage(env_var, posture="read") as storage:
+        first, second, untouched = await _relabel_half_settled(storage)
+    assert (first.rows, second.rows) == (6, 0)
+    assert untouched == 5
+
+
+async def _relabel_half_settled(storage: DatabaseStorage) -> tuple[Relabel, Relabel, int]:
+    """Two relabels of ``/h`` to read_write, five of its ten files there already; how many kept ``xmin``."""
+    entries = [Entry(path=Path(f"/h/{n}.md"), content="x") for n in range(10)]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    host = storage._host
+    entry, rank = host.tables.entry, LEVEL_RANK["read_write"]
+    settled = [f"/h/{n}.md" for n in range(5)]
+    versioned = host.profile.name == "postgresql"
+    version = select(entry.c.path, literal_column("xmin::text")).where(entry.c.path.in_(settled))
+    async with host.session_factory() as session, session.begin():
+        await begin_as_writer(session)
+        await session.execute(update(entry).where(entry.c.path.in_(settled)).values(everyone_level=rank))
+    async with host.session_factory() as session:
+        before = dict((await session.execute(version)).tuples().all()) if versioned else {}
+    done: list[Relabel] = []
+    for _ in range(2):
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            done.append(
+                await relabel_spans(session, host.tables, host.profile, host.membership_budget, rank, cover("/h"))
+            )
+    async with host.session_factory() as session:
+        after = dict((await session.execute(version)).tuples().all()) if versioned else {}
+        levels = set((await session.execute(select(entry.c.everyone_level).where(entry.c.path.like("/h%")))).scalars())
+    assert levels == {rank}
+    return done[0], done[1], sum(1 for path, xmin in before.items() if after[path] == xmin)
 
 
 # ---------------------------------------------------------------------------
