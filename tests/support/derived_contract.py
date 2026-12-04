@@ -157,8 +157,8 @@ class DerivedContract:
     async def test_tree_under_a_depth_bound_omits_a_road_that_leads_past_it(self, storage: DerivedBackend) -> None:
         """``ls /t`` names ``/t/h`` bare for bob, the road to ``/t/h/pub``; ``tree /t`` at depth 1 does not.
 
-        Guards: the rule widened to drop a directory bob holds, or a road inside the bound, such as
-        ``/t/d``, which only the deleted-grant rule may drop; or the native difference gone unseen.
+        Guards: the rule widened to drop a directory bob holds, or a road inside the bound; or the
+        native difference gone unseen. No road leads to ``/t/d``: bob's only grant there is deleted.
         """
         await _world(storage)
         listed = await storage.ls(path=ROOT, authority=BOB)
@@ -167,7 +167,7 @@ class DerivedContract:
         assert _paths(await _tree(storage, ROOT, max_depth=1, limit=None, authority=BOB)) == shallow
         assert _paths(await _tree(storage, ROOT, max_depth=1, limit=1, authority=BOB)) == shallow
         oracle = (await derived.tree(storage, ROOT, max_depth=1, authority=BOB)).observations
-        assert [str(row.path) for row in oracle] == sorted([*shallow, "/t/d", "/t/h"])
+        assert [str(row.path) for row in oracle] == sorted([*shallow, "/t/h"])
         unbounded = derived.without_roads_through_deleted_grants(oracle, _held("bob"), _roots("bob"))
         kept = derived.without_roads_past_the_bound(unbounded, _held("bob"), ROOT, 1)
         assert [str(row.path) for row in unbounded if row not in kept] == ["/t/h"]
@@ -177,7 +177,7 @@ class DerivedContract:
         assert "/t/h" in _paths(await _tree(storage, ROOT, max_depth=2, limit=None, authority=BOB))
         assert derived.without_roads_past_the_bound(deeper, _held("bob"), ROOT, 2) == deeper
         alone = (await derived.tree(storage, ROOT, max_depth=2, authority=BOB)).observations
-        assert "/t/d" in _paths(Result(observations=derived.without_roads_past_the_bound(alone, _held("bob"), ROOT, 2)))
+        assert "/t/d" not in _paths(Result(observations=alone))
         everything = (await derived.tree(storage, ROOT, max_depth=1, authority=SYSTEM)).observations
         native = await _tree(storage, ROOT, max_depth=1, limit=None, authority=SYSTEM)
         assert _rows(native) == [row.model_dump() for row in everything]
@@ -185,24 +185,20 @@ class DerivedContract:
 
     @pytest.mark.parametrize("limit", [None, 1], ids=["whole", "paged"])
     @needs("grant", "ls", "tree")
-    async def test_ls_draws_a_road_through_a_grant_on_a_deleted_row_and_tree_does_not(
+    async def test_ls_and_tree_draw_no_road_through_a_grant_on_a_deleted_row(
         self, storage: DerivedBackend, limit: int | None
     ) -> None:
-        """``ls /t`` names ``/t/d`` bare for bob, above his grant on the deleted ``/t/d/x.txt``; ``tree /t`` does not.
+        """Neither ``ls /t`` nor ``tree /t`` names ``/t/d`` for bob, above his grant on the deleted ``/t/d/x.txt``.
 
-        Guards: the rule widened to drop a road above a live grant, or the native difference gone unseen.
+        Guards: a road drawn from a grant root that is only a deleted row, in either verb.
         """
         await _world(storage)
-        listed = await storage.ls(path=ROOT, authority=BOB)
-        assert [row.populated for row in listed.observations if str(row.path) == "/t/d"] == [BARE]
+        assert "/t/d" not in _paths(await storage.ls(path=ROOT, authority=BOB))
         inside = await storage.ls(path=Path("/t/d"), authority=BOB)
-        assert inside.success is True and inside.observations == []
+        assert _refusals(inside) == [(ErrorKind.not_found, Path("/t/d"))]
         assert "/t/d" not in _paths(await _tree(storage, ROOT, limit=limit, authority=BOB))
         oracle = (await derived.tree(storage, ROOT, limit=limit, authority=BOB)).observations
-        kept = derived.without_roads_through_deleted_grants(oracle, _held("bob"), _roots("bob"))
-        assert [str(row.path) for row in oracle if row not in kept] == ["/t/d"]
-        alive = {**_roots("bob"), GONE_GRANT: True}
-        assert derived.without_roads_through_deleted_grants(oracle, _held("bob"), alive) == oracle
+        assert derived.without_roads_through_deleted_grants(oracle, _held("bob"), _roots("bob")) == oracle
 
     @pytest.mark.parametrize(
         ("caller", "target"),
