@@ -731,7 +731,8 @@ class TestSchemaAtFirstTouch:
             raise asyncpg_error("42601", "CREATE TABLE")
 
         monkeypatch.setattr(storage._host.tables.metadata, "create_all", defect)
-        assert _refusals(await storage.first_touch()) == [(ErrorKind.internal, False, None)]
+        code = {"vfs.engine_error": {"dialect": "sqlite", "sqlstate": "42601"}}
+        assert _refusals(await storage.first_touch()) == [(ErrorKind.internal, False, code)]
         await storage.close()
 
     async def test_a_privilege_refusal_outside_provisioning_names_the_schema_only(
