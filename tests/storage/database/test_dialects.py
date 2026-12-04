@@ -79,6 +79,9 @@ class TestDialectPolicy:
         assert profile.key_byte_budget == GENERIC.key_byte_budget
         assert profile.arbitration == "catch_retry"
 
+    def test_the_folded_residual_is_declared_on_the_tuned_profiles_and_not_on_the_floor(self) -> None:
+        assert (SQLITE.folded_residual, POSTGRESQL.folded_residual, GENERIC.folded_residual) == (True, True, False)
+
     def test_the_tuned_profiles_are_sqlite_and_postgres_alone(self) -> None:
         assert set(PROFILES) == {"sqlite", "postgresql"}
 

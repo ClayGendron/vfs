@@ -537,9 +537,9 @@ def _spy_sets(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     built: list[list[Any]] = []
     real = glob_module.glob_set
 
-    def spied(programs: list[Any], groups: Any, *, budget: float | None) -> Any:
+    def spied(programs: list[Any], groups: Any, *, budget: float | None, fold: bool = False) -> Any:
         built.append(programs)
-        return real(programs, groups, budget=budget)
+        return real(programs, groups, budget=budget, fold=fold)
 
     monkeypatch.setattr(glob_module, "glob_set", spied)
     return built

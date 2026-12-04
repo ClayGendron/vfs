@@ -69,7 +69,26 @@ def literal_prefix(pattern: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def addressed_by(patterns: Sequence[str]) -> list[str]:
+def caseless_prefix(text: str) -> str:
+    """The text of *text* before its first metacharacter, ASCII letter or character outside ASCII: what no fold changes."""
+    index = next((i for i, ch in enumerate(text) if ch in "*?[" or not ch.isascii() or ch.isalpha()), len(text))
+    return text[:index]
+
+
+def addressed_directory(pattern: str, *, fold: bool = False) -> str:
+    """The deepest directory every match of *pattern* lies beneath, cut at its literal prefix or, folded, its caseless one.
+
+    ``/2024/11/Reports/*.md`` names ``/2024/11/Reports``, and folded
+    ``/2024/11``, because the fold also reaches ``/2024/11/REPORTS``. A
+    pattern never matches the directory itself: ``/a/**`` does not match
+    ``/a``. A pattern with no directory in its prefix names the root.
+    """
+    prefix = caseless_prefix(pattern) if fold else literal_prefix(pattern)
+    scope = prefix if prefix.endswith("/") else prefix.rsplit("/", 1)[0] + "/"
+    return scope.rstrip("/") if scope.startswith("/") and scope != "/" else ROOT
+
+
+def addressed_by(patterns: Sequence[str], *, fold: bool = False) -> list[str]:
     """The path each pattern addresses — the directory its literal prefix names — where anonymous is judged.
 
     A pattern's scope is the deepest directory its literal prefix names
@@ -77,7 +96,9 @@ def addressed_by(patterns: Sequence[str]) -> list[str]:
     judged at ``/scratch``, a bare ``**`` at the root, a trash-view
     pattern at the path beneath the head. No pattern at all is the
     whole mount, judged at the root. A pattern the fan will refuse is
-    judged at the root: the refusal, not the posture, answers it.
+    judged at the root: the refusal, not the posture, answers it. Under
+    *fold* each is judged at its caseless directory, since the pattern
+    also names every directory its letters fold to.
     """
     if not patterns:
         return [ROOT]
@@ -85,10 +106,12 @@ def addressed_by(patterns: Sequence[str]) -> list[str]:
         addresses = address_channel("pattern", patterns)
     except PatternError:
         return [ROOT]
-    return list(dict.fromkeys(_addressed_paths(addresses)))
+    return list(dict.fromkeys(_addressed_paths(addresses, fold=fold)))
 
 
-def scope_judged(patterns: Sequence[str], scope: ScopeChannel, *, deadline: Deadline) -> list[str] | None:
+def scope_judged(
+    patterns: Sequence[str], scope: ScopeChannel, *, deadline: Deadline, fold: bool = False
+) -> list[str] | None:
     """The paths an anonymous caller is judged at for *patterns* and *scope*, or ``None`` past *deadline*.
 
     The set is the one composition judges: :func:`addressed_by` over the
@@ -117,7 +140,9 @@ def scope_judged(patterns: Sequence[str], scope: ScopeChannel, *, deadline: Dead
     answers ``None``, never the part that was reached, which would be
     judged as the whole call. A scope ``admit_scope`` refuses (a root
     stored at ``/``, a live root above the trash head) is out of
-    contract here: its joined text means more than its parts.
+    contract here: its joined text means more than its parts. Under
+    *fold* the patterns and the arms are cut at their caseless prefixes
+    and the roots are read exactly, as a folded call reads them.
     """
     addressed: dict[str, None] = {}
     reached = 0
@@ -126,7 +151,7 @@ def scope_judged(patterns: Sequence[str], scope: ScopeChannel, *, deadline: Dead
             addresses = address_channel("pattern", chunk)
         except PatternError:
             return [ROOT]
-        addressed.update(dict.fromkeys(_addressed_paths(addresses)))
+        addressed.update(dict.fromkeys(_addressed_paths(addresses, fold=fold)))
         reached += len(chunk)
     if reached < len(patterns):
         return None
@@ -141,7 +166,7 @@ def scope_judged(patterns: Sequence[str], scope: ScopeChannel, *, deadline: Dead
         bases.extend(_root_base(root) for root in roots)
     if len(bases) < len(scope.roots):
         return None
-    directories = list(dict.fromkeys(_arm_directory(arm) for arm in arms))
+    directories = list(dict.fromkeys(_arm_directory(arm, fold=fold) for arm in arms))
     pairs = 0
     for joined in deadline.chunks(product(bases, directories)):
         for (base, whole), directory in joined:
@@ -155,14 +180,9 @@ def scope_judged(patterns: Sequence[str], scope: ScopeChannel, *, deadline: Dead
 # ---------------------------------------------------------------------------
 
 
-def _addressed_paths(addresses: Sequence[Address]) -> list[str]:
-    """Each admitted pattern's addressed path: the deepest directory its literal prefix names."""
-    addressed: list[str] = []
-    for address in addresses:
-        prefix = literal_prefix(address.stored)
-        scope = prefix if prefix.endswith("/") else prefix.rsplit("/", 1)[0] + "/"
-        addressed.append(scope.rstrip("/") if scope.startswith("/") and scope != "/" else ROOT)
-    return addressed
+def _addressed_paths(addresses: Sequence[Address], *, fold: bool = False) -> list[str]:
+    """Each admitted pattern's addressed path: the deepest directory its literal, or folded its caseless, prefix names."""
+    return [addressed_directory(address.stored, fold=fold) for address in addresses]
 
 
 def _root_base(root: Path) -> tuple[str, bool]:
@@ -182,7 +202,7 @@ def _root_base(root: Path) -> tuple[str, bool]:
     return directory, False
 
 
-def _arm_directory(arm: str) -> str:
+def _arm_directory(arm: str, *, fold: bool = False) -> str:
     """The directory an arm's text names before its first metacharacter, relative to its root; empty when none.
 
     A name arm floats beneath the root and names no directory. A path
@@ -191,8 +211,10 @@ def _arm_directory(arm: str) -> str:
     and ``src/a*.py`` give ``/src``, ``[ab]/**`` and ``**/x.py`` give
     nothing. The text is read as it stands and never addressed to a side
     of the tombstone: an arm that begins ``/.vfs/trash`` names a
-    directory beneath its root, not the trash view.
+    directory beneath its root, not the trash view. Under *fold* the cut
+    is at the arm's caseless prefix.
     """
     if "/" not in arm:
         return ""
-    return literal_prefix(effective_pattern(ROOT, arm)).rsplit("/", 1)[0]
+    anchored = effective_pattern(ROOT, arm)
+    return (caseless_prefix(anchored) if fold else literal_prefix(anchored)).rsplit("/", 1)[0]
