@@ -70,7 +70,7 @@ from sqlalchemy.exc import IntegrityError
 from vfs.batching import ByteBatcher, byte_chunked
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
-from vfs.models.code_grams import GRAM_SIZE, distinct_gram_count, folded_bytes, normalize_content
+from vfs.models.code_grams import GRAM_SIZE, distinct_gram_count, folded_bytes, gram_fold_digest, normalize_content
 from vfs.models.lexical import options_fingerprint
 from vfs.models.links import link_generation
 from vfs.models.postings import postings_builder
@@ -103,9 +103,16 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
 
-# The format half of the epoch fingerprint: every fold, extraction-grain,
-# gram-extraction, or lexical-table change must hand-bump this to force the rebuild.
+# The format half of the epoch fingerprint: every extraction-grain, gram-extraction
+# or lexical-table change must hand-bump this to force the rebuild.
 INDEX_FORMAT_VERSION: Final = 4
+
+# The digits of each half of the options hash: the gram half first, then the search half.
+OPTIONS_HALF: Final = 32
+
+# What a stale fingerprint can be, as the refusals name it: refresh compares both halves, grep the gram half.
+ANY_DRIFT: Final = "a format, gram-option or chunk-generation change"
+GRAM_DRIFT: Final = "a format or gram-option change"
 
 Epoch = Annotated[int, "one published gram-index generation; a missing pointer means no index side"]
 
@@ -138,13 +145,31 @@ _SCAN_YIELD_ROWS: Final = 256
 
 
 def index_options_hash() -> str:
-    """The options half of the epoch fingerprint; any change forces rebuild.
+    """The options part of the epoch fingerprint: the gram half, then the search half; any change forces rebuild.
 
-    The chunk generation is part of it: a bump re-splits every entry into fresh
-    chunk ids, so the run that re-splits must also rebuild and publish.
+    The chunk generation is part of the search half: a bump re-splits every entry into fresh chunk ids, so the
+    run that re-splits must also rebuild and publish. A grep reads the gram half alone, since a change to search's
+    options leaves every gram as it was.
     """
-    grams = f"gram={GRAM_SIZE};fold=nl+turkic-i+casefold;bytes={MAX_INDEXABLE_BYTES};grams={MAX_DISTINCT_GRAMS}"
-    return hashlib.sha256(f"{grams};{options_fingerprint()};chunks={chunk_generation()}".encode()).hexdigest()
+    return gram_options_digest() + search_options_digest()
+
+
+def gram_options_digest() -> str:
+    """The gram half: what decides the gram index's bytes, the gram size, the fold table and the two caps."""
+    grams = f"gram={GRAM_SIZE};fold=nl+{gram_fold_digest()};bytes={MAX_INDEXABLE_BYTES};grams={MAX_DISTINCT_GRAMS}"
+    return hashlib.sha256(grams.encode()).hexdigest()[:OPTIONS_HALF]
+
+
+def search_options_digest() -> str:
+    """The search half: the lexical options and the chunk generation."""
+    search = f"{options_fingerprint()};chunks={chunk_generation()}"
+    return hashlib.sha256(search.encode()).hexdigest()[:OPTIONS_HALF]
+
+
+def index_options_refusal(drift: str) -> ResultError:
+    """The refusal of a verb that will not read an index built under other options, naming the *drift*."""
+    detail = f"the published index was built under other index options ({drift}); run rebuild"
+    return classified(ErrorKind.unavailable, retryable=False, detail=detail)
 
 
 @dataclass
@@ -478,10 +503,14 @@ async def live_set(session: AsyncSession, tables: VFSTables, pointer: Epoch | No
     One statement over the built epochs' rows: the live set and the residue of builds that lost their publish."""
     if pointer is None:
         return ()
-    epochs = tables.gram_epochs
-    delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
-    stmt = select(epochs.c.epoch).where(or_(epochs.c.epoch == pointer, delta)).order_by(epochs.c.epoch)
+    stmt = select(tables.gram_epochs.c.epoch).where(is_live(tables, pointer)).order_by(tables.gram_epochs.c.epoch)
     return tuple((await session.execute(stmt)).scalars())
+
+
+def is_live(tables: VFSTables, pointer: Epoch) -> ColumnElement[bool]:
+    """The rows of the live set: the base *pointer* names, and each delta published on it."""
+    epochs = tables.gram_epochs
+    return or_(epochs.c.epoch == pointer, and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None)))
 
 
 async def refresh_refusal(session: AsyncSession, tables: VFSTables) -> ResultError | None:
@@ -497,9 +526,7 @@ async def refresh_refusal(session: AsyncSession, tables: VFSTables) -> ResultErr
         return classified(ErrorKind.unavailable, retryable=False, detail=detail)
     if await _fingerprint_matches(session, tables, pointer):
         return None
-    drift = "a format, gram-option or chunk-generation change"
-    detail = f"the published index was built under other index options ({drift}); run rebuild"
-    return classified(ErrorKind.unavailable, retryable=False, detail=detail)
+    return index_options_refusal(ANY_DRIFT)
 
 
 class IndexSnapshot(NamedTuple):
