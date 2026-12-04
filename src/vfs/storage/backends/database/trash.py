@@ -491,7 +491,7 @@ async def destroy_rows(
     still_tombstoned = tombstone_side(entry, trashed=True)
     for chunk in chunked([root["entry_id"] for root in roots], membership_budget):
         scope = membership(entry.c.trash_root_id, chunk, profile)
-        if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only):
+        if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only=open_only):
             return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
     rows = [_observe_destroyed(root, mint) for root in roots]
     notes = await _reclaim_orphan_content(session, tables, profile, membership_budget)
@@ -737,7 +737,7 @@ async def _destroy_newest(
     if open_only and any(member["everyone_level"] != _OPEN for member in members):
         return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
     proof = tombstone_side(entry, trashed=True)
-    await _purge(session, tables, profile, membership_budget, scope, proof, open_only, judged=True)
+    await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
     return Result(ops=("destroy",), observations=[_observe_destroyed(member, mint) for member in members])
 
 
@@ -772,9 +772,9 @@ async def _purge(
     profile: DialectProfile,
     membership_budget: int,
     scope: ColumnElement[bool],
-    proof: ColumnElement[bool] | None = None,
-    open_only: bool = False,
+    proof: ColumnElement[bool],
     *,
+    open_only: bool = False,
     judged: bool = False,
 ) -> bool:
     """Hard-delete the rows *scope* names across every family table, chunked.
@@ -817,9 +817,7 @@ async def _purge(
         await seam("purge:post-collect")
         for chunk in chunked(ids, membership_budget):
             await seam("purge:pre-entry-delete")
-            stmt = delete(entry).where(membership(entry.c.entry_id, chunk, profile))
-            if proof is not None:
-                stmt = stmt.where(proof)
+            stmt = delete(entry).where(membership(entry.c.entry_id, chunk, profile)).where(proof)
             result = cast("CursorResult[Any]", await session.execute(stmt))
             # Collected entries cannot vanish under the serialization
             # point; a shortfall (where rowcount is sane) is a stale list.

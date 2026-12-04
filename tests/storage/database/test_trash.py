@@ -20,7 +20,7 @@ from math import ceil
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import pytest
-from sqlalchemy import delete, event, func, insert, select, text, update
+from sqlalchemy import delete, event, func, insert, select, text, true, update
 from sqlalchemy.dialects import postgresql
 from ulid import ULID
 
@@ -1449,7 +1449,7 @@ class TestPurgeHardening:
                 )
 
             with installed("purge:post-collect", straggler):
-                await _purge(session, tables, host.profile, 1_000, subtree_filter(entry, "/d", host.profile))
+                await _purge(session, tables, host.profile, 1_000, subtree_filter(entry, "/d", host.profile), true())
             subtree = (entry.c.path == "/d") | entry.c.path.like("/d/%")
             remaining = (await session.execute(select(entry.c.path).where(subtree))).all()
             assert remaining == []
@@ -1480,7 +1480,7 @@ class TestPurgeHardening:
 
             scope = entry.c.trash_root_id == root_id
             with installed("purge:post-collect", restored), pytest.raises(StaleSnapshot):
-                await _purge(session, tables, host.profile, 1_000, scope, proof=entry.c.deleted_at.is_not(None))
+                await _purge(session, tables, host.profile, 1_000, scope, entry.c.deleted_at.is_not(None))
             await session.rollback()
         assert (await _rows(storage))["/d/f.txt"].deleted_at is not None
         assert await _count(storage, "content") == 1
