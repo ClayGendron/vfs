@@ -6,6 +6,7 @@ repeated and none lost. Counts are calls on a storage, never clocks.
 
 from __future__ import annotations
 
+import functools
 import inspect
 from typing import TYPE_CHECKING, Any
 
@@ -326,6 +327,79 @@ async def test_a_named_caller_with_a_grant_on_some_files_pages_only_what_it_may_
     rows, pages = await drain(fs.ls, 2, path="/d", authority=ADA)
     assert rows == whole
     assert all(page.next_after is None or page.next_after in page.paths for page in pages)
+
+
+# ---------------------------------------------------------------------------
+# Rows and rights that change between pages
+# ---------------------------------------------------------------------------
+
+STORAGES = [Spied, Plain]
+
+
+def listing_of(fs: AsyncVirtualFileSystem, op: str) -> Callable[..., Awaitable[Result]]:
+    """The paged call of ``op`` over the files of ``/d``, taking ``after``, ``limit`` and ``authority``."""
+    if op == "ls":
+        return functools.partial(fs.ls, "/d")
+    if op == "tree":
+        return functools.partial(fs.tree, "/d")
+    return functools.partial(fs.glob, "/d/*.txt")
+
+
+async def rest_of(call: Callable[..., Awaitable[Result]], after: Path | None, limit: int, **kwargs: Any) -> list[str]:
+    """Every row of a listing after ``after``, read ``limit`` at a time."""
+    rows: list[str] = []
+    while after is not None:
+        page = ok(await call(after=after, limit=limit, **kwargs))
+        rows += [str(path) for path in page.paths]
+        after = page.next_after
+    return rows
+
+
+async def closed_with_grants(storage: type[InMemoryStorage], count: int, granted: range) -> AsyncVirtualFileSystem:
+    """``count`` files in ``/d`` under posture ``none``, with ``ada`` granted ``read`` on the indexes ``granted``."""
+    fs = AsyncVirtualFileSystem(storage=storage())
+    ok(await fs.write(files("/d", count), parents=True, authority=SYSTEM))
+    ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    for index in granted:
+        ok(await fs.grant(f"/d/f{index:05d}.txt", "ada", "read", authority=SYSTEM))
+    return fs
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+@pytest.mark.parametrize("op", LISTING_OPS)
+async def test_deleting_the_key_and_a_row_after_it_between_pages_loses_no_other_row(
+    op: str, storage: type[InMemoryStorage]
+) -> None:
+    fs = AsyncVirtualFileSystem(storage=storage())
+    ok(await fs.write(files("/d", 10), parents=True, authority=SYSTEM))
+    call = listing_of(fs, op)
+    first = ok(await call(limit=3, authority=SYSTEM))
+    assert first.next_after == "/d/f00002.txt"
+    ok(await fs.delete("/d/f00002.txt", authority=SYSTEM))
+    ok(await fs.delete("/d/f00005.txt", authority=SYSTEM))
+    rows = [*first.paths, *await rest_of(call, first.next_after, 3, authority=SYSTEM)]
+    assert rows == [f"/d/f{index:05d}.txt" for index in range(10) if index != 5]
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+@pytest.mark.parametrize("op", LISTING_OPS)
+async def test_a_revoke_between_pages_hides_the_row_on_the_next_page(op: str, storage: type[InMemoryStorage]) -> None:
+    fs = await closed_with_grants(storage, 6, range(6))
+    call = listing_of(fs, op)
+    first = ok(await call(limit=2, authority=ADA))
+    assert first.paths == ("/d/f00000.txt", "/d/f00001.txt")
+    ok(await fs.revoke("/d/f00004.txt", "ada", authority=SYSTEM))
+    rest = await rest_of(call, first.next_after, 2, authority=ADA)
+    assert rest == ["/d/f00002.txt", "/d/f00003.txt", "/d/f00005.txt"]
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+@pytest.mark.parametrize("op", LISTING_OPS)
+async def test_a_key_the_caller_was_never_shown_resumes_after_it(op: str, storage: type[InMemoryStorage]) -> None:
+    fs = await closed_with_grants(storage, 40, range(0, 40, 7))
+    page = ok(await listing_of(fs, op)(after="/d/f00003.txt", limit=2, authority=ADA))
+    assert page.paths == ("/d/f00007.txt", "/d/f00014.txt")
+    assert page.next_after == "/d/f00014.txt"
 
 
 # ---------------------------------------------------------------------------

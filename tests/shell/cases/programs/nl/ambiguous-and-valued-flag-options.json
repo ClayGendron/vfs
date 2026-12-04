@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "status=1\nstatus=1\n",
+  "stderr": "nl: option '--number=3' is ambiguous; possibilities: '--number-separator' '--number-width' '--number-format'\nTry 'nl --help' for more information.\nnl: option '--no-renumber' doesn't allow an argument\nTry 'nl --help' for more information.\n"
+}
