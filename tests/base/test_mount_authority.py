@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.support.base_doubles import BindableStorage, ReadFamilyStorage, RecorderStorage
+from tests.support.base_doubles import BindableStorage, InstallingStorage, ReadFamilyStorage, RecorderStorage
 from vfs import AsyncVirtualFileSystem, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
@@ -23,7 +23,7 @@ SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
 GRACE = Authority.of(Principal("grace"))
 
-MOUNT_METHODS = ("add_mount", "remove_mount", "update_mount")
+MOUNT_METHODS = ("add_mount", "remove_mount", "update_mount", "install_extensions")
 
 
 async def closed() -> AsyncVirtualFileSystem:
@@ -84,7 +84,8 @@ async def test_a_caller_needs_read_write_at_the_mount_point() -> None:
     await fs.add_mount(child, "/data", authority=ADA)
     assert fs.mounts()[1].storage is child
 
-    # grace holds nothing at /data, so she is told no more than that the path is not there.
+    # grace holds nothing at /data, so the refusal is not_found; the mount table itself is not secret
+    # from code that holds the file system, which mounts() lists to any caller.
     with pytest.raises(MountError, match="Cannot update the mount at /data") as exc:
         await fs.update_mount("/data", no_overlay=True, authority=GRACE)
     assert exc.value.errors[0].kind is ErrorKind.not_found
@@ -216,6 +217,46 @@ async def test_a_mount_change_asks_one_question_and_the_system_actor_asks_none()
     assert all(op != "holds" for op, _ in root.calls)
 
 
+async def test_a_caller_without_read_write_at_the_mount_point_installs_nothing() -> None:
+    fs = await closed()
+    # The root judges /data, so its grants are made before the mount covers the path.
+    assert (await fs.mkdir("/data", authority=SYSTEM)).success is True
+    assert (await fs.grant("/data", "ada", "contribute", authority=SYSTEM)).success is True
+    assert (await fs.grant("/data", "lin", "read_write", authority=SYSTEM)).success is True
+    data = InstallingStorage(name="data")
+    await fs.add_mount(data, "/data", authority=SYSTEM)
+    with pytest.raises(MountError, match="Cannot install the extensions of /data") as exc:
+        await fs.install_extensions("/data")
+    assert exc.value.errors[0].kind is ErrorKind.unauthenticated
+    # grace holds nothing at /data, so the refusal is not_found; the mount table itself is not secret
+    # from code that holds the file system, which mounts() lists to any caller.
+    with pytest.raises(MountError) as exc:
+        await fs.install_extensions("/data", authority=GRACE)
+    assert (exc.value.errors[0].kind, str(exc.value.errors[0].path)) == (ErrorKind.not_found, "/data")
+    with pytest.raises(MountError) as exc:
+        await fs.install_extensions("/data", authority=ADA)
+    assert exc.value.errors[0].kind is ErrorKind.permission_denied
+    assert data.installs == 0
+
+    assert (await fs.install_extensions("/data", authority=Authority.of(Principal("lin")))).success is True
+    assert data.installs == 1
+
+
+async def test_an_install_asks_one_question_and_the_system_actor_asks_none() -> None:
+    root = InstallingStorage(name="root")
+    fs = AsyncVirtualFileSystem(storage=root)
+    await fs.add_mount(InstallingStorage(name="child"), "/m", authority=SYSTEM)
+    root.calls.clear()
+    assert (await fs.install_extensions("/m", authority=ADA)).success is True
+    assert [(op, str(kwargs.get("path")), kwargs.get("level")) for op, kwargs in root.calls] == [
+        ("holds", "/m", "read_write")
+    ]
+
+    root.calls.clear()
+    assert (await fs.install_extensions("/m", authority=SYSTEM)).success is True
+    assert root.calls == []
+
+
 class UnreachableRights(BindableStorage):
     """A storage whose peer is gone when it is asked what a caller holds."""
 
@@ -284,6 +325,38 @@ async def replace_the_mount_at_x_y(fs: AsyncVirtualFileSystem, *, above: bool) -
     replacement = RecorderStorage(name="replacement")
     await fs.add_mount(replacement, "/x/y", authority=SYSTEM)
     return replacement
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["removed", "replaced"])
+async def test_a_mount_changed_while_rights_were_judged_refuses_the_install(replaced: bool) -> None:
+    # The root judged ada for the storage it saw at /m; that storage is gone before the install would run.
+    root = SlowRights(name="root")
+    fs = AsyncVirtualFileSystem(storage=root)
+    first, replacement = InstallingStorage(name="first"), InstallingStorage(name="replacement")
+    await fs.add_mount(first, "/m", authority=SYSTEM)
+    pending = asyncio.create_task(fs.install_extensions("/m", authority=ADA))
+    await root.asked.wait()
+    await fs.remove_mount("/m", authority=SYSTEM)
+    if replaced:
+        await fs.add_mount(replacement, "/m", authority=SYSTEM)
+    root.release.set()
+    with pytest.raises(ValueError, match="retry" if replaced else "No mount at"):
+        await pending
+    assert (first.installs, replacement.installs) == (0, 0)
+
+
+async def test_a_close_while_rights_were_judged_refuses_the_install_as_no_mount() -> None:
+    root = SlowRights(name="root")
+    fs = AsyncVirtualFileSystem(storage=root)
+    first = InstallingStorage(name="first")
+    await fs.add_mount(first, "/m", authority=SYSTEM)
+    pending = asyncio.create_task(fs.install_extensions("/m", authority=ADA))
+    await root.asked.wait()
+    await fs.close()
+    root.release.set()
+    with pytest.raises(ValueError, match="No mount at"):
+        await pending
+    assert first.installs == 0
 
 
 @pytest.mark.parametrize("above", [False, True], ids=["replaced", "mount-added-above"])

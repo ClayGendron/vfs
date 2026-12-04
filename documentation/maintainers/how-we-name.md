@@ -31,6 +31,7 @@ A method that acts on a noun takes its verb from this list, so a name can be gue
 | `add`, `remove` | The thing joins or leaves a collection the file system keeps | `add_mount()`, `remove_member()` |
 | `set` | One value is replaced by another | `set_posture()` |
 | `update` | A thing is changed in place and stays the same thing | `update_mount()` |
+| `install` | Software the storage's database needs is put in place there | `install_extensions()` |
 | `open`, `close` | The thing has a lifetime and must be closed | `open_session()`, `close()` |
 
 ## Public and private

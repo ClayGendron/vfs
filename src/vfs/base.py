@@ -59,7 +59,7 @@ from vfs.chain import admit_rows_in_hand, glob_rows_in_hand, grep_rows_in_hand
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
-from vfs.fanout import planned_scope, scope_argument
+from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import (
@@ -75,17 +75,17 @@ from vfs.mounts import (
     MountJudgement,
     Removals,
     is_tombstoned_site,
-    mount_point_owner,
     mount_table_refusal,
     normalize_mount_path,
     rebase_grant_rows,
     require_gate_allows,
     require_judgement_stands,
+    require_mount,
+    require_mount_rights,
     require_mount_site,
     require_no_deeper_mount,
     require_posture_kept,
     require_storage,
-    rights_refusal,
     set_mount_posture,
     validate_deny_ops,
     validate_posture,
@@ -95,6 +95,7 @@ from vfs.ops import (
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
+    ByteRange,
     CaseMode,
     GrepOutputMode,
     TwoPathOperation,
@@ -107,7 +108,7 @@ from vfs.paths import (
     check_reserved_path,
     resolve_path,
 )
-from vfs.pattern_matching import PatternError, compile_gates, expand_channel
+from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
 from vfs.permissions import (
     Permission,
     PermissionLayer,
@@ -127,6 +128,7 @@ from vfs.storage import (
     StorageBackend,
     SupportsClose,
     SupportsGrants,
+    SupportsInstallExtensions,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -136,11 +138,11 @@ from vfs.storage import (
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
+from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
-    from vfs.fanout import ScopePlan
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
@@ -159,9 +161,6 @@ _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "sweep"})
 # The kernel's own storage calls for a mount change (the mount-point check
 # and the delete of its directory) run as the system actor, not as any caller.
 _ADMIN_AUTHORITY: Final = Authority.system()
-
-# The truncation advice of a fan-out's planning walk.
-_PLANNING_REFINE_GUIDANCE: Final = "scope with fewer paths, or send fewer patterns or brace arms"
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
@@ -446,7 +445,7 @@ class AsyncVirtualFileSystem(Kernel):
         directory, which is easy to see and to recover from.
         """
         mount_path = normalize_mount_path(path)
-        self._require_mount(mount_path)
+        require_mount(self._mounts, mount_path)
         judged = await self._require_mount_rights("unmount", mount_path, authority)
         mount = await self._detach_mount(str(mount_path), judged=judged)
         try:
@@ -502,13 +501,13 @@ class AsyncVirtualFileSystem(Kernel):
         mount_path = normalize_mount_path(path, allow_root=True)
         mask = None if deny_ops is None else validate_deny_ops(deny_ops)
         new_map = None if permissions is None else coerce_permissions(permissions)
-        current = self._require_mount(mount_path)
+        current = require_mount(self._mounts, mount_path)
         judged = await self._require_mount_rights("update the mount at", mount_path, authority)
         # The one call to the mount's storage, taken before the lock is acquired.
         fresh_caps = frozenset(current.storage.capabilities()) if refresh_caps else None
 
         async with self._mount_lock:
-            mount = self._require_mount(mount_path)
+            mount = require_mount(self._mounts, mount_path)
             if refresh_caps and mount.storage is not current.storage:
                 msg = f"Mount at {mount_path} changed while it was being updated. Retry the update."
                 raise ValueError(msg)
@@ -525,6 +524,28 @@ class AsyncVirtualFileSystem(Kernel):
                 declared_caps=mount.declared_caps if fresh_caps is None else fresh_caps,
             )
             self._rebuild_sorted_mounts()
+
+    async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+        """Run the extension install of the storage of the :term:`mount` at ``path``, and return its outcome.
+
+        On Postgres the storage installs pgvector, where its role may create extensions, and proves the distance
+        function; on SQLite it installs nothing and proves it. First touch never installs, so this is the explicit
+        install. ``path`` is a mount point, the root included; a path with no mount, one below a mount point, one
+        through ``.vfs`` and a closed file system raise ``ValueError`` before any storage is asked.
+
+        ``authority`` names the caller. Without ``read_write`` at the mount point the call raises :class:`MountError`
+        and asks no storage. The mount's ``permissions`` and ``deny_ops`` do not stop the install, which changes a
+        database and no file. A mount removed or replaced while the rights were checked raises ``ValueError``. A storage
+        with no install succeeds with nothing done. The outcome, a refusal included, names the mount in ``source``.
+        """
+        mount_path = normalize_mount_path(path, allow_root=True)
+        require_mount(self._mounts, mount_path)
+        judged = await self._require_mount_rights("install the extensions of", mount_path, authority)
+        storage = require_mount(self._mounts, mount_path).storage
+        require_judgement_stands(judged, "install the extensions of", mount_path, self._mounts)
+        if not isinstance(storage, SupportsInstallExtensions):
+            return Result(ops=("install_extensions",))
+        return (await storage.install_extensions()).with_mount(str(mount_path))
 
     async def close(self) -> None:
         """Release every resource this process holds for the file tree.
@@ -754,7 +775,7 @@ class AsyncVirtualFileSystem(Kernel):
         """
         mount_path = normalize_mount_path(path)
         async with self._mount_lock:
-            mount = self._require_mount(mount_path)
+            mount = require_mount(self._mounts, mount_path)
             require_judgement_stands(judged, "unmount", mount_path, self._mounts)
             require_no_deeper_mount(mount_path, self._listing.beneath(mount_path))
             require_gate_allows(self._mounts, self._permission_layers(mount_path), "unmount", mount_path, "delete")
@@ -815,6 +836,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
         """Read the content of one file, or of each file in ``observations``.
 
@@ -823,13 +845,23 @@ class AsyncVirtualFileSystem(Kernel):
         same time. ``columns`` names the fields of an observation to return. With none, the verb's
         usual fields are returned.
 
+        ``range=(offset, length)`` reads only the bytes ``[offset, offset + length)`` of each body, counted
+        from zero, and ``columns`` then names exactly one of ``content`` and ``data``. Raw ``data`` is served
+        as those bytes, cut short at the end. Text ``content`` is served as the whole UTF-8 characters they
+        touch, so each edge moves out by at most three bytes: ``range=(2, 1)`` of ``"a😀z"`` serves ``"😀"``.
+        Each served row carries ``range_start`` and ``range_length``, the bytes it holds; a read from past
+        the end serves an empty body at ``offset``, and the next page starts at ``range_start + range_length``.
+        ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
+        moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
+
         The call returns a :class:`Result` with an observation for each file that was read. A path that holds
         nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
         """
-        refusal = self._gate_params("read", path=path, observations=observations, columns=columns, authority=authority)
-        if refusal is not None:
+        asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
+        if (refusal := self._gate_params("read", path=path, observations=observations, **asked)) is not None:
             return refusal
-        return await self._route_single("read", path, observations, columns=columns, authority=authority)
+        asked["range"] = None if range is None else ByteRange(*range)
+        return await self._route_single("read", path, observations, **asked)
 
     async def stat(
         self,
@@ -958,8 +990,8 @@ class AsyncVirtualFileSystem(Kernel):
         entries name one path, the later one wins. Under ``if_absent`` the second meets the first, and
         the call is refused with ``exists``.
 
-        A write of the body a file already holds changes nothing. Its row comes back with the status
-        ``unchanged``, and the file keeps its version.
+        A write of the body a file already holds changes nothing: its row comes back ``unchanged`` at its version.
+        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds.
 
         ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read
         of the file returned it. If the row at the path is another file, or the same file at another
@@ -1067,8 +1099,8 @@ class AsyncVirtualFileSystem(Kernel):
         ``if_vids`` must be the path of a row in ``observations``, and no two keys may name one row. A mount
         whose storage issues no vid refuses a call that requires one there with ``unsupported``.
 
-        The call returns a :class:`Result`. An ``edits`` that is not a list of :class:`EditOperation`
-        is refused with ``invalid``.
+        The call returns a :class:`Result`; each edited file's row carries the ``content_hash`` recorded
+        for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
         """
         refusal = self._gate_params(
             "edit",
@@ -1337,11 +1369,11 @@ class AsyncVirtualFileSystem(Kernel):
         each a :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything
         beneath it.
 
-        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the
-        pair is refused with ``cross_mount``. A move is never turned into a copy and a delete. A path
-        that is a mount point, or that holds one, is refused with ``busy``. Every pair is checked
-        before any storage is called, so one bad pair refuses the whole call. After that each mount
-        moves its own pairs, so one mount can succeed where another fails.
+        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the pair is refused
+        with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point, or that
+        holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad pair
+        refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where another
+        fails. A moved file's row carries its recorded ``content_hash``, never checked: a damaged body keeps it.
 
         ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that
         needs one to its vid. A source whose vid is not the one required is refused with ``conflict``,
@@ -1371,8 +1403,8 @@ class AsyncVirtualFileSystem(Kernel):
         The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
         only read, so the gate must allow a write at ``dest`` alone.
 
-        The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that
-        is a mount point, or that holds one, is ``busy``.
+        The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
+        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash.
         """
         refusal = self._gate_params("copy", src=src, dest=dest, copies=copies, authority=authority)
         if refusal is not None:
@@ -1392,6 +1424,7 @@ class AsyncVirtualFileSystem(Kernel):
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         kind: ObjectKind | None = None,
         max_count: int | None = None,
         after: str | None = None,
@@ -1409,9 +1442,12 @@ class AsyncVirtualFileSystem(Kernel):
 
         An entry is kept when ``pattern`` matches it. It is dropped when a pattern in ``globs_not``
         matches it, when ``ext`` or ``ext_not`` rules its extension out, or when it is not of ``kind``.
-        ``paths`` are the roots to search beneath. Each root is checked while the search runs. The
-        root's own row is returned when the pattern matches it and nothing drops it. A :term:`mount`
-        point that matches is returned as the root of its storage, as in :meth:`ls`.
+        ``case_mode`` says how letter case is treated, as in :meth:`grep`: a folded call matches
+        ``pattern`` and ``globs_not`` under grep's fold, while ``paths``, ``/.vfs`` and the trash view's
+        head are still read exactly. ``paths`` are the roots to search beneath. Each root is checked
+        while the search runs. The root's own row is returned when the pattern matches it and nothing
+        drops it. A :term:`mount` point that matches is returned as the root of its storage, as in
+        :meth:`ls`.
 
         If ``observations`` is given, the call filters those rows and searches nothing. The rows that
         pass come back exactly as they were given, in the order given, however old they are. A storage
@@ -1445,6 +1481,7 @@ class AsyncVirtualFileSystem(Kernel):
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
+            case_mode=case_mode,
             kind=kind,
             max_count=max_count,
             after=after,
@@ -1454,6 +1491,7 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if refusal is not None:
             return refusal
+        fold = folds(case_mode, pattern)
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
             return self._error(ErrorKind.invalid, op="glob", detail=problem)
@@ -1479,6 +1517,7 @@ class AsyncVirtualFileSystem(Kernel):
                 kind=kind,
                 deadline=deadline,
                 authority=authority,
+                fold=fold,
             )
             return self._cap_rows(filtered, "glob", max_count)
         return await self._route_fanout(
@@ -1486,7 +1525,7 @@ class AsyncVirtualFileSystem(Kernel):
             paths=paths,
             row_cap=max_count,
             cursor=cursor,
-            filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not),
+            filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not, fold=fold),
             kind=kind,
             max_count=max_count,
             columns=columns,
@@ -2292,14 +2331,16 @@ class AsyncVirtualFileSystem(Kernel):
         That is a matter of where the patterns reach, and not of what the mount can do. A skip for a
         mount that cannot ``glob`` is kept only where some arm can reach the rows of that mount.
         """
-        arms, exclusions, ext, ext_not = filters
+        arms, exclusions, ext, ext_not, fold = filters
         roots = tuple(dict.fromkeys(root for raw in paths if (root := resolve_path(raw).path) is not None))
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         name_arms = tuple(arm for arm in arms if "/" not in arm)
-        gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not) if name_arms else None
-        scope = await planned_scope(owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset())
+        gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold) if name_arms else None
+        scope = await planned_scope(
+            owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset(), fold
+        )
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
         kind = cast("str | None", kwargs.get("kind"))
@@ -2316,6 +2357,7 @@ class AsyncVirtualFileSystem(Kernel):
                     "glob",
                     patterns=tuple(sorted(live or ())),
                     globs_not=tuple(sorted(scope.exclusions[key])),
+                    case_mode="insensitive" if fold else "sensitive",
                     ext=ext,
                     ext_not=ext_not,
                     authority=authority,
@@ -2326,7 +2368,7 @@ class AsyncVirtualFileSystem(Kernel):
             for key, live in scope.members.items()
             if live or key in scope.scopes
         ]
-        skips = self._scope_skips(plan, scope, unverifiable)
+        skips = scope_skips(plan.skips, scope, unverifiable)
         settle = partial(listing.shown, self._call_storage, roots, columns, cap, authority)
         return _Dispatches([*probes, points], branches, skips, settle)
 
@@ -2360,7 +2402,7 @@ class AsyncVirtualFileSystem(Kernel):
         the globs, and the probe of the roots. Here the probe returns no rows and only reports errors.
         The whole call reads ``listing``, as a ``glob`` does.
         """
-        globs, exclusions, ext, ext_not = filters
+        globs, exclusions, ext, ext_not, _fold = filters
         roots = tuple(dict.fromkeys(root for raw in paths if (root := resolve_path(raw).path) is not None))
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
@@ -2410,19 +2452,7 @@ class AsyncVirtualFileSystem(Kernel):
                 )
             )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, None, None, None, authority)
-        return _Dispatches(probes, branches, self._scope_skips(plan, scope, [*records, *unverifiable]))
-
-    @staticmethod
-    def _scope_skips(plan: _FanoutPlan, scope: ScopePlan, records: list[ResultError]) -> list[ResultError]:
-        """Return the records a search carries about what it did not cover.
-
-        They are the skipped mounts that the patterns could reach, the records that the stages made,
-        and one more when the planning stopped at its time budget.
-        """
-        skips = [skip for skip in plan.skips if skip.path is None or skip.path in scope.skips]
-        if not scope.completed:
-            skips.append(wall_truncation(_PLANNING_REFINE_GUIDANCE))
-        return [*skips, *records]
+        return _Dispatches(probes, branches, scope_skips(plan.skips, scope, [*records, *unverifiable]))
 
     @staticmethod
     def _merge_fanout(
@@ -2900,36 +2930,12 @@ class AsyncVirtualFileSystem(Kernel):
             if mount.permissions is not None
         ]
 
-    def _require_mount(self, mount_path: Path) -> Mount:
-        """Return the :term:`mount` at ``mount_path``. Raise ``ValueError`` when there is none."""
-        mount = self._mounts.get(mount_path)
-        if mount is None:
-            msg = f"No mount at: {mount_path!r}"
-            raise ValueError(msg)
-        return mount
-
     async def _require_mount_rights(
         self, change: str, mount_path: Path, authority: Authority | None
     ) -> MountJudgement | None:
-        """Raise :class:`MountError` unless the caller holds ``read_write`` at the mount point ``mount_path``.
-
-        The storage that holds the mount point judges, through ``holds``. The system actor holds every
-        level, so no storage is asked for it. A storage that declares no grant verb keeps no rights to
-        go around. A storage that keeps grants and cannot answer refuses. ``change`` is the words the
-        error uses for the change. This is storage I/O, so it runs before the mount lock is taken and
-        before anything changes. The call returns what was judged, taken before the storage was asked,
-        or ``None`` for the system actor and for a closed kernel.
-        """
+        """Raise :class:`MountError` unless the caller holds ``read_write`` at the mount point ``mount_path``."""
         who = caller_for(authority, self._default_authority, op="a mount change")
-        if who.is_system or not self._mounts:
-            return None
-        judged = MountJudgement.of(self._mounts, mount_path)
-        owner = mount_point_owner(self._mounts, mount_path)
-        refusal = await rights_refusal(owner, mount_path, who)
-        if refusal is not None:
-            msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
-            raise MountError(msg, result=refusal)
-        return judged
+        return await require_mount_rights(self._mounts, mount_path, who, change)
 
     def _busy_guard(self, op: Op, full: Path, *, subtree: bool) -> Result | None:
         """Return a ``busy`` refusal when ``full`` is a mount point, or ``None``.
@@ -3022,7 +3028,7 @@ class AsyncVirtualFileSystem(Kernel):
         try:
             match op:
                 case "read":
-                    return await storage.read(authority=authority, **kwargs)
+                    return await read_through(storage, authority, kwargs)
                 case "stat":
                     return await storage.stat(authority=authority, **kwargs)
                 case "ls":

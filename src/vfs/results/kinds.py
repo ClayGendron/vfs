@@ -21,6 +21,8 @@ from typing import Final, NamedTuple
 TRASHED_KEY: Final = "vfs.trashed"
 DELETED_AT_KEY: Final = "vfs.deleted_at"
 TRASH_ROOT_KEY: Final = "vfs.trash_root"
+# The data key a failure classified from a database engine's error carries: the engine's own code, never its text.
+ENGINE_ERROR_KEY: Final = "vfs.engine_error"
 
 # ---------------------------------------------------------------------------
 # Kind vocabulary
@@ -49,17 +51,33 @@ class ErrorKind(StrEnum):
     **Producer exclusivity:** only capability gates emit ``unsupported``;
     only dispatch emits ``unrecognized``.
 
+    ``unavailable.in_doubt`` answers a change whose commit did not report
+    an outcome: it is wholly present or wholly absent, and the caller
+    reads state before sending the call again. A producer whose answer has
+    a kind of its own, and whose change may already have landed, says so
+    with the data key ``in_doubt: true`` on that answer.
+
     **Per-kind ``data`` records** (absence means "not known", never a
     default): ``busy`` / ``unavailable.*`` / ``timeout`` may carry
     ``retry_after_ms``; ``conflict`` may carry ``version`` and ``vid``
     (the version and the vid of the row there now, which a caller that
     already holds that state may go on from; any other reads it first);
     ``exists`` from a create-only write may carry the ``version``, the
-    ``vid`` and the ``content_hash`` of the file that is there.
+    ``vid`` and the ``content_hash`` of the file that is there;
+    ``unavailable.integrity`` carries ``reason`` (``mismatch``, ``missing``
+    or ``unhashed``), ``expected_hash`` (the recorded hash), ``actual_hash``
+    (the hash of the body as stored), ``body`` (the field that failed,
+    ``content`` or ``data``), ``version`` and ``vid``, and never a byte of
+    the body.
+    A failure of any kind classified from a database engine's error may
+    carry ``vfs.engine_error``: ``dialect``, then whichever of
+    ``sqlstate``, ``code`` and ``name`` the driver reports, and never
+    the driver's message.
     A ``conflict`` is retryable only where the caller required no
     vid, since only then is the same call judged afresh. Envelope machinery writes only
     ``vfs.``-prefixed keys into ``data`` (``vfs.overflow``, ``vfs.rollup``,
-    ``vfs.quarantine``, ``vfs.claim``); producer keys are unprefixed.
+    ``vfs.quarantine``, ``vfs.claim``), a key declared in this module is
+    prefixed whoever writes it, and a free-form producer key is not.
 
     Each kind's retry class, agent-facing hint, and ``path`` referent live
     in :data:`KIND_CONTRACTS` — a normative contract table, not wire data.
@@ -97,6 +115,8 @@ class ErrorKind(StrEnum):
     unavailable = "vfs.unavailable"  # EIO / ECONNREFUSED / ENOSPC: a resource failed; retry shortly
     backend_unavailable = "vfs.unavailable.backend"  # ENOTCONN / ESHUTDOWN: the mount's transport is down
     schema_mismatch = "vfs.unavailable.schema"  # EIO: the database was provisioned by an incompatible schema
+    integrity = "vfs.unavailable.integrity"  # EIO: a stored body fails its recorded hash; overwrite it, do not retry
+    in_doubt = "vfs.unavailable.in_doubt"  # EIO: the commit did not answer; the change may or may not have landed
     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
     internal = "vfs.internal"  # JSON-RPC INTERNAL_ERROR: vfs itself broke; report it
@@ -285,6 +305,19 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         "Schema mismatch",
         RetryClass.never,
         "This mount's database was provisioned by an incompatible schema version; upgrade or re-provision it.",
+        "None — source carries the mount",
+    ),
+    ErrorKind.integrity: KindContract(
+        "Integrity check failed",
+        RetryClass.never,
+        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy.",
+        "the entry whose body failed its check",
+    ),
+    ErrorKind.in_doubt: KindContract(
+        "Outcome unknown",
+        RetryClass.refresh,
+        "The commit did not answer, so the change may or may not have landed. "
+        "Read the affected entries (stat, read) to see which before sending the call again.",
         "None — source carries the mount",
     ),
     ErrorKind.timeout: KindContract(
