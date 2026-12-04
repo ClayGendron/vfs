@@ -923,7 +923,7 @@ class AsyncVirtualFileSystem:
         warning. Both still show their row. The call is refused with ``budget_exhausted`` when it has
         passed through more kernels than ``hop_budget`` allows.
 
-        ``after`` and ``limit`` page the listing as they page :meth:`ls`, over every mount it reaches,
+        ``after`` and ``limit`` :term:`page` the listing as they page :meth:`ls`, over every mount it reaches,
         and the key must lie strictly beneath ``path``.
         """
         refusal = self._gate_params(
@@ -1435,7 +1435,7 @@ class AsyncVirtualFileSystem:
         mounts in table order.
 
         ``after`` and ``limit`` page the matches in path order across every mount, as they page
-        :meth:`ls`, and take any path as the key. A page takes no ``max_count`` and no ``observations``.
+        :meth:`ls`, and take any path as the key. A :term:`page` takes no ``max_count`` and no ``observations``.
         A page cut short by the time budget carries the ``truncated`` warning, and its key resumes after
         the last row it judged; a page that judged no row ends the listing there, with the warning.
 

@@ -82,7 +82,7 @@ Adding or removing a mount is a write at its path. A read-only mount takes no ne
 
 ## Page
 
-A page is one part of a listing, returned by one call. `ls`, `tree` and `glob` return a page when the call passes `limit`, `after`, or both. `limit` is the most rows the page may hold. `after` is a path, and the page starts strictly after it. The rows of a page are in path order.
+A page is one part of a listing, returned by one call. `ls`, `tree` and `glob` return a page when the call passes `limit`, `after`, or both. `limit` is the most rows the page may hold. `after` is a path, and the page starts strictly after it. The rows of a page are in path order: paths compared byte by byte, so `B.md` comes before `a.md`. The order is the same on every storage.
 
 A page carries the path to resume from, as `next_after` on its result. While more rows may follow, it is the path of the last row on the page. When the listing is done, it is `None`. To read the next page, pass it back as `after`. **Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one [mount](#mount) can return a short page that still has a `next_after`.
 
@@ -100,7 +100,7 @@ A key that breaks this rule, or is not a path, is refused with `invalid`, and no
 
 `limit` is a whole number from 1 to 2,147,483,647. There is no default page size. A call that passes neither argument lists every row at once.
 
-Each page is a new read. VFS keeps no snapshot between pages. A file added or removed before the key does not change the pages after it. A file added after the key shows on a later page, and a file removed after the key does not. Each page is also checked against what the caller may see at that moment. A file the caller may not see is never on a page.
+Each page is a new read. VFS keeps no snapshot between pages. A file added or removed before the key does not change the pages after it. A file added after the key shows on a later page, and a file removed after the key does not. So a file moved from before the key to after it shows twice, under both names, and a file moved from after the key to before it is not listed at all. Each page is also checked against what the caller may see at that moment. A file the caller may not see is never on a page.
 
 Some calls take no page. `ls` of a batch of `observations` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `observations` or with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many results it returns, not a page.
 

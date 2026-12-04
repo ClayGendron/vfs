@@ -30,7 +30,7 @@ The published docs say nothing of pages. The glossary has no term for one, so th
 
 ## Decisions
 
-1. **A glossary term "Page" holds the rules.** It is written in `documentation/reference/glossary.md` and `glossary.json`, and marked as `:term:` in the docstring of `ls` (`src/vfs/base.py:888`). Its description says what a page is, how `next_after` is used and when to stop, what the key must be for each verb, the bounds of `limit`, what a page does when rows change, what a caller with partial rights sees, and which calls take no page. Reason: the glossary's form is a description with "its rules, an example and its edges", and every other page can link to it.
+1. **A glossary term "Page" holds the rules.** It is written in `documentation/reference/glossary.md` and `glossary.json`, and marked as `:term:` in the docstrings of `ls`, `tree` and `glob` (`src/vfs/base.py:888`, `:926`, `:1438`), as `documentation/maintainers/how-we-document.md` asks of every use of a term in a docstring. Its description says what a page is, how `next_after` is used and when to stop, what the key must be for each verb, the bounds of `limit`, what a page does when rows change, what a caller with partial rights sees, and which calls take no page. Reason: the glossary's form is a description with "its rules, an example and its edges", and every other page can link to it.
 2. **The key is defined inside the term "Page", not as a term of its own.** Reason: "key" is used only of a page, and one term keeps one meaning in one place.
 3. **A rule in `mounts.md` says what a page costs across mounts,** placed after the rule that counts a listing's calls. It states the per-page `stat` of every mounted root as the code does it today, and the sentence before it is limited to a listing that is not paged. Reason: the page documents what is true, and the cost is real.
 4. **The per-page `stat` is written as a defect in a draft spec of its own,** [a page asks no mounted root whose row it does not hold](../2026-12-04-a-page-asks-no-mounted-root-whose-row-it-does-not-hold/spec.md). No code changes here.
@@ -39,23 +39,23 @@ The published docs say nothing of pages. The glossary has no term for one, so th
 
 ## Tests
 
-- `scripts/docs.sh check` exits 0. The export holds the term `page`, and its `code` lists `AsyncVirtualFileSystem.ls`.
+- `scripts/docs.sh check` exits 0. The export holds the term `page`, and its `code` lists `AsyncVirtualFileSystem.ls`, `tree` and `glob`. The browser tests of the check run in the `Docs site` workflow of the pull request.
 - The two new Python fences of `documentation/tutorials/build-your-first-file-system.md`, run in order after the page's earlier fences on `dev`, print exactly the two `text` blocks under them. No test under `tests/` runs a fence under `documentation/`, so this is run by hand and recorded in the commit message.
 - `uv run ruff check src/ tests/` and `uv run ruff format --check src/ tests/` exit 0, because `src/vfs/base.py` changes.
 
 ## Scope
 
-In: `documentation/reference/glossary.md`, `documentation/reference/glossary.json`, `documentation/maintainers/mounts.md`, `documentation/tutorials/build-your-first-file-system.md`, and one `:term:` marker in the `ls` docstring of `src/vfs/base.py`. Out: any change to behaviour; the per-page `stat` and the notebook output, each in its own draft spec; a page for `grep`, `search` or `traverse`.
+In: `documentation/reference/glossary.md`, `documentation/reference/glossary.json`, `documentation/maintainers/mounts.md`, `documentation/tutorials/build-your-first-file-system.md`, the `:term:` markers in the `ls`, `tree` and `glob` docstrings of `src/vfs/base.py`, and three tests in `tests/base/test_listing_cursor.py` that hold the Page entry's promises on rows deleted and rights revoked between pages and on a key the caller was never shown. Out: any change to behaviour; the per-page `stat` and the notebook output, each in its own draft spec; a page for `grep`, `search` or `traverse`.
 
 ## Not checked
 
-The pages were not drawn in a browser by hand. The `tree` and `glob` docstrings keep "page" unmarked.
+The pages were not drawn in a browser by hand. The module docstrings of `src/vfs/cursor.py` and `src/vfs/results/paging.py` keep "page" unmarked. The house rule asks for the marker in private docstrings too; it is left undone here because the docs export does not refuse it, and it departs from that rule.
 
 ## Choices to confirm
 
 - Where the rules live. Taken: the glossary term. Not taken: a new how-to page, which would add a page to `navigation.json` and say the same things a second time.
 - The key. Taken: defined inside "Page". Not taken: a term "Key" or "Cursor" of its own.
-- The marker. Taken: `ls` alone, as the term's one `Code` entry, because `tree` and `glob` say they page "as they page `ls`". Not taken: marking all three docstrings.
+- The marker. Taken: all three public listing docstrings, as the house rule on terms in docstrings asks. Not taken: `ls` alone, which departs from that rule.
 - The per-page `stat`. Taken: documented as it is, with a draft spec to change it. Not taken: leaving the old sentence, which a page makes false.
 - The tutorial's output. Taken: `print(...)` in the new step. Not taken: a bare expression, which shows the `Result` repr in a notebook.
 

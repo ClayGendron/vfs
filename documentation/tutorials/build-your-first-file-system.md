@@ -120,7 +120,7 @@ print(paths)
 ['/notes/a.md', '/notes/b.md', '/notes/c.md']
 ```
 
-**Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one storage can return a short page with more rows after it. `tree` and `glob` take `after` and `limit` too. The [page](../reference/glossary.md#page) entry in the glossary has the full rules.
+**Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one [mount](../reference/glossary.md#mount) can return a short page with more rows after it. `tree` and `glob` take `after` and `limit` too. The [page](../reference/glossary.md#page) entry in the glossary has the full rules.
 
 ## What You Did
 
