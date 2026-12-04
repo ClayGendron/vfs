@@ -54,6 +54,7 @@ from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.grep import grep_rows
+from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
@@ -271,6 +272,7 @@ class DatabaseStorage:
             "search_staleness": "overlay",
             "listing_cursor": "keyset",
             "vid": "entry_version",
+            "read_check": "content_hash",
         }
         # Tuned engines are the measured ones, and only they claim full durability: an unknown dialect is not one.
         if self._host.profile.name in PROFILES:
@@ -291,6 +293,7 @@ class DatabaseStorage:
     ) -> Result:
         targets = targets_of(path, observations)
         host = self._host
+        check = BodyCheck(offload_pool())
         return await self._execute(
             "read",
             self._viewed(
@@ -298,7 +301,15 @@ class DatabaseStorage:
                 authority,
                 [str(target) for target in targets],
                 lambda session, view: read_rows(
-                    session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.membership_budget,
+                    targets,
+                    columns,
+                    view,
+                    mint=host.mint,
+                    check=check,
                 ),
             ),
         )

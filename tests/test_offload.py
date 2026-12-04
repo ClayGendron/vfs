@@ -35,6 +35,7 @@ from vfs.offload import (
     VerifyOffload,
     judge_rows,
     offload_pool,
+    offloaded_per_call,
     shutdown_offload_pool,
     wall_truncation,
 )
@@ -836,3 +837,32 @@ def test_a_forked_child_mints_its_own_pool() -> None:
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}
+
+
+class TestOffloadedPerCall:
+    @pytest.mark.parametrize(
+        ("sizes", "hops"),
+        [
+            ([], 0),
+            ([99_999], 0),
+            ([1_000] * 99, 0),
+            ([100_000], 1),
+            ([1_000] * 100, 1),
+            ([1_000_000] * 20, 1),
+            ([16_000_000], 1),
+        ],
+    )
+    async def test_hops_follow_the_call_total(
+        self, sizes: list[int], hops: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        counted: list[int] = []
+        real = offload_module.call_offloaded
+
+        async def spy(executor: Executor, work: Any) -> Any:
+            counted.append(1)
+            return await real(executor, work)
+
+        monkeypatch.setattr(offload_module, "call_offloaded", spy)
+        bodies = [bytes([index % 251]) * size for index, size in enumerate(sizes)]
+        out = await offloaded_per_call(offload_pool(), bodies, len, size=len)
+        assert (len(counted), out) == (hops, [len(body) for body in bodies])

@@ -101,6 +101,8 @@ if TYPE_CHECKING:
     from vfs.models.rows import EntryId, VFSTables
     from vfs.pattern_matching import Body, GlobChannel
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.integrity import BodyCheck
+    from vfs.storage.backends.database.keyset import Fetch
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
@@ -176,10 +178,20 @@ async def read_rows(
     view: Visibility | None = None,
     *,
     mint: VidMint,
+    check: BodyCheck | None = None,
 ) -> Result:
     fetched = effective_columns(columns, content=True)
     rows, errors = await _point_rows(
-        session, tables, profile, membership_budget, targets, fetched, content_only=True, view=view, mint=mint
+        session,
+        tables,
+        profile,
+        membership_budget,
+        targets,
+        fetched,
+        content_only=True,
+        view=view,
+        mint=mint,
+        check=check,
     )
     if "content" in fetched:
         rows, notes = render_notes(rows)
@@ -233,6 +245,7 @@ async def mappings_by_path(
     *,
     with_entry_id: bool,
     judged: bool = False,
+    checked: bool = False,
 ) -> Fetched:
     """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -242,8 +255,10 @@ async def mappings_by_path(
     side is read only when a target addresses it. The targets' ancestors
     ride in the same fetch, so the descent ladder classifies every miss
     from it, and only a refusal asks for the trashed hint.
+    A *checked* fetch carries what the body check reads beside a body.
     """
-    columns, source = _entry_projection(tables, fetched | {"deleted_at"}, with_entry_id=with_entry_id)
+    checks = profile if checked else None
+    columns, source = _entry_projection(tables, fetched | {"deleted_at"}, with_entry_id=with_entry_id, checked=checks)
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     addresses = {str(target): address_of(str(target)) for target in targets}
@@ -958,20 +973,31 @@ async def _point_rows(
     content_only: bool,
     view: Visibility | None = None,
     mint: VidMint,
+    check: BodyCheck | None = None,
 ) -> tuple[list[Observation], list[ResultError]]:
     """Fetch, classify, and observe *targets* one row at a time, in order.
 
     A road directory answers as a bare name to ``stat`` and as a
     directory to ``read`` (``wrong_kind``, as any directory would); a
     row the caller holds only ``list`` on answers bare to ``stat`` and
-    ``permission_denied`` to ``read``.
+    ``permission_denied`` to ``read``. A *check* sees the rows past every refusal before any is observed.
     """
+    judged, checked = view is not None, check is not None
     found = await mappings_by_path(
-        session, tables, profile, membership_budget, targets, fetched, with_entry_id=False, judged=view is not None
+        session,
+        tables,
+        profile,
+        membership_budget,
+        targets,
+        fetched,
+        with_entry_id=False,
+        judged=judged,
+        checked=checked,
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
     rows: list[Observation] = []
     errors: list[ResultError] = []
+    passed: list[tuple[str, RowMapping]] = []
     for target in targets:
         mapping = shown.get(target)
         if mapping is None:
@@ -992,8 +1018,10 @@ async def _point_rows(
             # A row the caller may name but not read: the refusal confirms only what a listing shows.
             errors.append(denied(target))
             continue
-        rows.append(observe_for(view, mapping, fetched, mint))
-    return rows, errors
+        passed.append((target, mapping))
+    refused, notes, served = (frozenset(), [], {}) if check is None else await check.screen(passed, mint)
+    rows.extend(observe_for(view, served.get(t, m), fetched, mint) for t, m in passed if t not in refused)
+    return rows, [*errors, *notes]
 
 
 def render_notes(rows: Sequence[Observation]) -> tuple[list[Observation], list[ResultError]]:
@@ -1100,9 +1128,12 @@ def _scope_where(
 
 
 def _entry_projection(
-    tables: VFSTables, fetched: frozenset[str], *, with_entry_id: bool
+    tables: VFSTables, fetched: frozenset[str], *, with_entry_id: bool, checked: DialectProfile | None = None
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
-    """The select list serving *fetched*, plus the FROM override when a body joins."""
+    """The select list serving *fetched*, plus the FROM override when a body joins.
+
+    A body *checked* under its profile adds its row's hash and source, and its text as bytes where the profile says.
+    """
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1110,8 +1141,11 @@ def _entry_projection(
     bodies = fetched & BODY_FIELDS
     if not bodies:
         return columns, None
+    if checked is not None:
+        columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
     if "content" in bodies:
-        columns.append(tables.content.c.content)
+        text = tables.content.c.content
+        columns.append(cast(text, LargeBinary).label("content") if checked and checked.content_bytes else text)
     if "data" in bodies:
         columns.append(tables.blobs.c.data)
     return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)

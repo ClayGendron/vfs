@@ -149,6 +149,12 @@ class TestKindContracts:
         assert kind_family("vfs.unavailable.backend.tls") is ErrorKind.backend_unavailable
         assert err(kind="vfs.unavailable.dns").retry_class is RetryClass.transient
 
+    def test_integrity_degrades_to_unavailable_and_is_never_retried(self) -> None:
+        assert kind_family("vfs.unavailable.integrity") is ErrorKind.integrity
+        assert kind_family("vfs.unavailable.parity") is ErrorKind.unavailable
+        assert KIND_CONTRACTS[ErrorKind.integrity].retry_class is RetryClass.never
+        assert exception_for_kind(ErrorKind.integrity) is VFSError
+
     def test_unknown_namespace_degrades_to_none_no_assumption(self) -> None:
         assert kind_family("x.acme.flaky") is None
         assert err(kind="x.acme.flaky").retry_class is None
