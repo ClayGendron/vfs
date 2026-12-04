@@ -319,6 +319,11 @@ async def _ada_holds_mine_and_nothing_of_course() -> AsyncVirtualFileSystem:
 ADA = Authority.of(Principal("ada"))
 
 
+async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
+    async with fs.open_session(ADA) as session:
+        return await session.write(path="/mine/../course/x.md", content="x")
+
+
 @pytest.mark.parametrize(
     ("call", "kind", "path"),
     [
@@ -341,11 +346,7 @@ ADA = Authority.of(Principal("ada"))
             "/course/secret.md",
         ),
         (lambda fs: fs.grant("/mine/../course", "ada", "read_write", authority=ADA), ErrorKind.not_found, "/course"),
-        (
-            lambda fs: fs.open_session(ADA).write(path="/mine/../course/x.md", content="x"),
-            ErrorKind.permission_denied,
-            "/course/x.md",
-        ),
+        (lambda fs: _session_write(fs), ErrorKind.permission_denied, "/course/x.md"),
     ],
     ids=["read", "stat", "write", "mkdir", "edit", "delete", "grant", "session-write"],
 )
@@ -375,7 +376,7 @@ async def test_a_dot_dot_listing_of_a_sibling_without_a_grant_shows_nothing(call
     """Kills: ``resolved.pop()`` deleted; the system caller's answer shows the path reaches the sibling."""
     fs = await _ada_holds_mine_and_nothing_of_course()
     assert (await call(fs, Authority.system())).paths == ("/course/secret.md",)
-    assert "/course/secret.md" not in (await call(fs, ADA)).paths
+    assert (await call(fs, ADA)).paths == ()
 
 
 async def test_a_dot_dot_shell_line_into_a_sibling_without_a_grant_is_refused() -> None:

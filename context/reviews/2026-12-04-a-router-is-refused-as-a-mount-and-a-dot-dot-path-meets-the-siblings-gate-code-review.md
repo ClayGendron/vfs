@@ -95,7 +95,9 @@ Records: (1) `rejected`: a host is the trusted party at admission, and the refus
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written. The session case runs inside `async with fs.open_session(ADA)` through a helper, so the session is closed.
+- L2: fixed as written. The listing pin asserts `paths == ()` for the caller without a grant.
+- L3: accepted, not changed. Decision 4 names the unexported base on the reference pages as the visible cost of the marker class, and the export does not refuse it.
 
 ## Verdict
 
