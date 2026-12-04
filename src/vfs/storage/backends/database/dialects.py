@@ -133,6 +133,13 @@ class DialectProfile:
     touch (database-file state). Isolation pins are ``None`` where the
     engine's default is the declared choice.
 
+    ``write_isolation`` is the file-write verbs' level, apart from the
+    ``op_isolation`` reads and admin writes keep: two creates in one
+    directory queue on their parent's version bump where each statement
+    reads the latest commit, and fail where one snapshot is held. Which
+    verb takes which level is vfs's choice, a split SQLAlchemy, which
+    sets one level per connection, takes no position on.
+
     ``expression_depth_budget`` caps the parse depth of one statement's
     expression tree — a left-deep ``OR`` chain's depth tracks its term
     count, independent of bind-parameter count. The default is SQLite's
@@ -169,7 +176,8 @@ class DialectProfile:
     takes no position on (asyncpg pipelines one execute per row but
     streams a COPY; sqlite3 has no round trips to lose), so the value is
     read from the bulk-insert benchmark and the engine legs; the generic
-    floor never assumes an unknown driver's executemany is a batch.
+    floor never assumes an unknown driver's executemany is a batch. It is
+    the preferred mode: ``"copy"`` is taken only on asyncpg, any other driver taking ``"core"``.
 
     ``vector_distance`` declares the engine's server-side cosine:
     ``exact`` (a distance function, no usable ANN index — SQLite through
@@ -217,9 +225,10 @@ class DialectProfile:
     (``not_found`` vs ``conflict``). ``redrive``: the two disagree — an
     UPDATE that current-reads past the snapshot the probe would report —
     so the only honest move is :class:`StaleSnapshot`, retrying the
-    whole method from fresh state. The generic floor declares
-    ``redrive``: never classify off a probe an unknown engine may
-    contradict.
+    whole method from fresh state. Postgres declares it: a miss there is
+    a rival's commit inside the attempt, which the fresh plan judges. So
+    does the generic floor: never classify off a probe an unknown engine
+    may contradict.
 
     ``relabel_rows`` caps the entry rows one relabel chunk rewrites — a
     posture change's ``UPDATE`` over its subtree, one chunk per
@@ -320,6 +329,7 @@ class DialectProfile:
     guard_miss: Literal["reprobe", "redrive"] = "redrive"
     share_lock: ShareLock = ROW_SHARE
     op_isolation: str | None = None
+    write_isolation: str | None = None
     topology_isolation: str | None = None
     session_settings: tuple[str, ...] = ()
     file_settings: tuple[str, ...] = ()
@@ -417,9 +427,10 @@ POSTGRESQL: Final = DialectProfile(
     key_byte_budget=2_704,
     in_list_budget=65_535,
     arbitration="upsert",
-    guard_miss="reprobe",
+    guard_miss="redrive",
     share_lock=ShareLock(door=True),
     op_isolation="REPEATABLE READ",
+    write_isolation="READ COMMITTED",
     topology_isolation="READ COMMITTED",
     values_join=True,
     tuple_in=True,
@@ -488,6 +499,14 @@ def op_execution_options(profile: DialectProfile, *, writer: bool) -> dict[str, 
         options["vfs_writer"] = True
     if profile.op_isolation is not None:
         options["isolation_level"] = profile.op_isolation
+    return options
+
+
+def write_execution_options(profile: DialectProfile) -> dict[str, str | bool]:
+    """Execution options for a file write's connection: writer marker, the declared write level or else the op pin."""
+    options = op_execution_options(profile, writer=True)
+    if profile.write_isolation is not None:
+        options["isolation_level"] = profile.write_isolation
     return options
 
 

@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.conftest import ENGINE_URLS
+
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 _SCRIPT = REPO / "scripts" / "check_release_tag.py"
@@ -98,7 +100,8 @@ def test_the_dialect_workflow_runs_every_tested_postgres_version_on_its_own_comp
     (job,) = jobs.values()
     assert job["runs-on"] == "ubuntu-24.04"
     rows = job["strategy"]["matrix"]["include"]
-    assert [row["version"] for row in rows] == ["15", "16", "17", "18", "19"]
+    assert [row["version"] for row in rows if "driver" not in row] == ["15", "16", "17", "18", "19"]
+    assert [(row["version"], row["driver"]) for row in rows if "driver" in row] == [("19", "psycopg")]
     services = yaml.safe_load((REPO / "docker" / "compose.test.yml").read_text())["services"]
     assert set(services) == {row["service"] for row in rows}
     for row in rows:
@@ -106,3 +109,11 @@ def test_the_dialect_workflow_runs_every_tested_postgres_version_on_its_own_comp
         assert service["image"] == f"pgvector/pgvector:pg{row['version']}", row
         assert service["ports"] == [f"{row['port']}:5432"], row
     assert not [step for step in job["steps"] if "ODBC" in str(step.get("name"))]
+
+
+def test_every_engine_marker_has_one_dialect_workflow_row() -> None:
+    """Guards an engine leg that no CI job selects, or a job whose marker no leg declares."""
+    (job,) = _workflow("test-dialects.yml")["jobs"].values()
+    selected = ["postgres_psycopg" if "driver" in row else "postgres" for row in job["strategy"]["matrix"]["include"]]
+    assert set(selected) == set(ENGINE_URLS)
+    assert "-m ${{ matrix.driver && 'postgres_psycopg' || 'postgres' }}" in str(job["steps"])
