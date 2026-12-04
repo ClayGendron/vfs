@@ -20,12 +20,13 @@ import math
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 import pytest
 
-from tests.conftest import HANG_DIR_VAR, HELPER_PACKAGES, UNBOUNDED_ARGUMENTS
+from tests.conftest import ENGINE_URLS, HANG_DIR_VAR, HELPER_PACKAGES, UNBOUNDED_ARGUMENTS, _engine_leg_without_url
 from vfs import base as base_module
 from vfs import chain as chain_module
 from vfs import fanout as fanout_module
@@ -308,6 +309,44 @@ def test_every_budget_a_test_does_not_name_is_unbounded(
         math.inf
     ] * 4
     assert RenderLimits().seconds == math.inf
+
+
+def test_every_engine_marker_is_registered() -> None:
+    """Guards an engine leg whose marker the collection hook keys on but pytest was never told of."""
+    markers = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
+    registered = {line.split(":", 1)[0].split("(", 1)[0] for line in markers["markers"]}
+    assert set(ENGINE_URLS) <= registered
+
+
+@pytest.mark.parametrize(
+    ("urls", "deselected"),
+    [
+        ({"VFS_TEST_POSTGRES_URL": "postgresql+asyncpg://x"}, {"postgres": False, "postgres_psycopg": True}),
+        ({"VFS_TEST_POSTGRES_PSYCOPG_URL": "postgresql+psycopg://x"}, {"postgres": True, "postgres_psycopg": False}),
+        ({"VFS_TEST_POSTGRES_PSYCOPG_URL": ""}, {"postgres": True, "postgres_psycopg": True}),
+    ],
+    ids=["asyncpg-only", "psycopg-only", "psycopg-empty"],
+)
+def test_a_leg_is_deselected_when_only_another_legs_url_is_set(
+    monkeypatch: pytest.MonkeyPatch, urls: dict[str, str], deselected: dict[str, bool]
+) -> None:
+    """Guards one Postgres leg that runs, or is dropped, on the other driver's URL."""
+    for variable in ("VFS_TEST_POSTGRES_URL", "VFS_TEST_POSTGRES_PSYCOPG_URL"):
+        monkeypatch.delenv(variable, raising=False)
+    for variable, url in urls.items():
+        monkeypatch.setenv(variable, url)
+    found = {leg: _engine_leg_without_url(cast("pytest.Item", _Marked(leg))) for leg in deselected}
+    assert found == deselected
+
+
+class _Marked:
+    """A collected item marked for one engine leg and nothing else."""
+
+    def __init__(self, leg: str) -> None:
+        self._marker = pytest.Mark(leg, (), {})
+
+    def get_closest_marker(self, name: str) -> pytest.Mark | None:
+        return self._marker if name == self._marker.name else None
 
 
 # ---------------------------------------------------------------------------
