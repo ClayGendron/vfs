@@ -27,7 +27,7 @@ from itertools import pairwise
 from math import log2
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from vfs.models.code_grams import fold_content
+from vfs.models.lexical import fold_content
 from vfs.pattern_matching.grep import split_lines
 
 if TYPE_CHECKING:

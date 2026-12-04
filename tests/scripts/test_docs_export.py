@@ -134,6 +134,17 @@ def test_the_export_holds_exactly_the_names_of_all(real_export: dict[str, Any]) 
     assert set(real_export["objects"]) == set(exported)
 
 
+def test_the_authority_page_says_the_constructor_is_closed(real_export: dict[str, Any]) -> None:
+    """A token drawn as a field, a hook drawn with no docstring, or a class docstring silent on the doors fails here."""
+    authority = real_export["objects"]["Authority"]
+    assert authority["signature"].endswith("*, door: InitVar[object] = None) -> None")
+    members = {member["name"]: member for member in authority["members"]}
+    assert "door" not in members
+    assert "subclass" in (members["__init_subclass__"]["doc"] or "")
+    assert "TypeError" in authority["doc"]
+    assert all(f"`{name}`" in authority["doc"] for name in ("of", "on_behalf_of", "system", "anonymous"))
+
+
 def test_the_export_has_the_documented_shape(tmp_path: Path) -> None:
     """A renamed key, or a missing value written as an absent key and not as null, breaks the app's reader."""
     exported = _export(tmp_path)
@@ -863,11 +874,14 @@ def test_a_private_docstring_that_marks_an_unknown_term_refuses_the_export(tmp_p
 
 def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
     """A real term whose summary or type did not survive the export shows an empty entry on the site."""
-    terms = ["Arm", "Entry", "Interrupt", "Job", "Kernel", "Mount", "Policy", "Session", "Stamp", "Step", "Storage"]
-    assert list(real_export["glossary"]) == [*terms, "Turn", "Vid"]
+    terms = ["Arm", "Entry", "Interrupt", "Job", "Kernel", "Mount", "Page", "Policy", "Session", "Stamp", "Step"]
+    assert list(real_export["glossary"]) == [*terms, "Storage", "Turn", "Vid"]
     assert all(term["summary"] for term in real_export["glossary"].values())
     assert real_export["glossary"]["Entry"]["related"] == ["Arm", "Mount", "Storage", "Vid"]
-    assert real_export["glossary"]["Mount"]["related"] == ["Entry", "Kernel", "Storage"]
+    assert real_export["glossary"]["Mount"]["related"] == ["Entry", "Kernel", "Page", "Storage"]
+    listings = ["AsyncVirtualFileSystem.glob", "AsyncVirtualFileSystem.ls", "AsyncVirtualFileSystem.tree"]
+    assert [cited["name"] for cited in real_export["glossary"]["Page"]["code"]] == listings
+    assert real_export["glossary"]["Page"]["related"] == ["Mount"]
     assert [cited["name"] for cited in real_export["glossary"]["Entry"]["types"]] == ["Entry"]
     assert [cited["name"] for cited in real_export["glossary"]["Vid"]["types"]] == ["Vid"]
 

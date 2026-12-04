@@ -358,6 +358,7 @@ fn intersect_sorted(left: &[i64], right: &[i64]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grams::gram_key;
 
     fn encode_reference(doc_ids: &[i64]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -385,12 +386,11 @@ mod tests {
         acc.add_doc(200, b"bcd").unwrap();
         acc.add_doc(1_000_000, b"abc").unwrap();
         let rows = drain_all(&mut acc.finish(), usize::MAX);
-        let key = |w: &[u8]| (u32::from(w[0]) << 16) | (u32::from(w[1]) << 8) | u32::from(w[2]);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].gram, key(b"abc"));
+        assert_eq!(rows[0].gram, gram_key(b"abc"));
         assert_eq!(rows[0].blob, encode_reference(&[3, 1_000_000]));
         assert_eq!(rows[0].doc_count, 2);
-        assert_eq!(rows[1].gram, key(b"bcd"));
+        assert_eq!(rows[1].gram, gram_key(b"bcd"));
         assert_eq!(rows[1].blob, encode_reference(&[200]));
     }
 
