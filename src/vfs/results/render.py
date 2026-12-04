@@ -283,11 +283,23 @@ _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
-def _row_field(observation: Observation, name: str) -> str:
+def _row_field(observation: Observation, name: str, *, mark_directories: bool = False) -> str:
     """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise."""
     if name == "data":
         return render_placeholder(observation) if is_bytes_sourced(observation) else ""
+    if name == "path" and mark_directories:
+        return _marked_path(observation)
     return _format_field(name, getattr(observation, name, None))
+
+
+_MARKED_FUNCTIONS: frozenset[str] = frozenset({"ls", "glob", "tree"})
+"""The listings whose text ends a directory row's path in ``/``."""
+
+
+def _marked_path(observation: Observation) -> str:
+    """The row's path, with a trailing ``/`` when its own ``kind`` is ``directory`` and it is not the root."""
+    path = str(observation.path)
+    return f"{path}/" if observation.kind == "directory" and path != "/" else path
 
 
 def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
@@ -298,14 +310,21 @@ def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
     colon-joined format when cells contain colons (timestamps, tuples).
     Column widths expand to fit the longest cell so pipes line up.
     """
-    return _render_rows(sorted(result.observations, key=lambda x: x.path), projection)
+    mark = result.op in _MARKED_FUNCTIONS
+    return _render_rows(sorted(result.observations, key=lambda x: x.path), projection, mark_directories=mark)
 
 
-def _render_rows(observations: list[Observation], projection: tuple[str, ...]) -> str:
-    """*observations* in the order given — one path per line, or a Markdown table."""
+def _render_rows(
+    observations: list[Observation], projection: tuple[str, ...], *, mark_directories: bool = False
+) -> str:
+    """*observations* in the order given — one path per line, or a Markdown table.
+
+    With *mark_directories*, a row whose own ``kind`` is ``directory`` prints
+    its path with a trailing ``/``; the row's ``path`` is unchanged.
+    """
     if projection == ("path",):
-        return "\n".join(o.path for o in observations)
-    rows = [[_row_field(o, f) for f in projection] for o in observations]
+        return "\n".join(_marked_path(o) if mark_directories else o.path for o in observations)
+    rows = [[_row_field(o, f, mark_directories=mark_directories) for f in projection] for o in observations]
     return _markdown_table(list(projection), rows)
 
 
@@ -553,8 +572,13 @@ def _preview_lines(region: Match) -> list[str]:
 
 
 def _render_tree(result: Result) -> str:
-    """ASCII tree of observation paths."""
+    """ASCII tree of observation paths; a node whose row is a directory ends in ``/``.
+
+    The mark is read from the row's own ``kind``: an ancestor no row stands
+    for prints bare.
+    """
     paths = sorted(o.path.strip("/").split("/") for o in result.observations if o.path != "/")
+    directories = {tuple(o.path.strip("/").split("/")) for o in result.observations if o.kind == "directory"}
     tree: dict[str, dict] = {}
     for parts in paths:
         cursor = tree
@@ -563,15 +587,16 @@ def _render_tree(result: Result) -> str:
 
     lines: list[str] = []
 
-    def walk(node: dict[str, dict], prefix: str = "") -> None:
+    def walk(node: dict[str, dict], parts: tuple[str, ...], prefix: str = "") -> None:
         names = sorted(node)
         for index, name in enumerate(names):
             connector = "└── " if index == len(names) - 1 else "├── "
-            lines.append(f"{prefix}{connector}{name}")
+            mark = "/" if (*parts, name) in directories else ""
+            lines.append(f"{prefix}{connector}{name}{mark}")
             extension = "    " if index == len(names) - 1 else "│   "
-            walk(node[name], prefix + extension)
+            walk(node[name], (*parts, name), prefix + extension)
 
-    walk(tree)
+    walk(tree, ())
     return "\n".join(lines)
 
 

@@ -15,7 +15,11 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
+
+
+SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
 
 
 def obs(path: str, **kwargs: Any) -> Observation:
@@ -451,6 +455,36 @@ class TestReadStatTree:
             observations=[obs("/docs"), obs("/docs/a.md"), obs("/src/m.py")],
         )
         assert str(result) == ("├── docs\n│   └── a.md\n└── src\n    └── m.py")
+
+
+class TestDirectorySlash:
+    async def test_ls_through_the_kernel_marks_the_directory_and_not_the_file(self) -> None:
+        fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=SQLITE_MEMORY))
+        await fs.add_mount(DatabaseStorage(url=SQLITE_MEMORY), "/mine")
+        await fs.write(path="/mine/notes.md", content="n")
+        await fs.mkdir("/mine/empty")
+        result = await fs.ls("/mine")
+        assert str(result) == "/mine/empty/\n/mine/notes.md"
+        assert sorted(str(o.path) for o in result.observations) == ["/mine/empty", "/mine/notes.md"]
+        await fs.close()
+
+    def test_the_slash_is_read_from_the_rows_own_kind(self) -> None:
+        rows = [obs("/", kind="directory"), obs("/d", kind="directory"), obs("/f.md", kind="file"), obs("/n")]
+        assert Result(ops=("glob",), observations=rows).to_str() == "/\n/d/\n/f.md\n/n"
+        table = Result(ops=("ls",), observations=rows).to_str(projection=("path", "kind")).split("\n")
+        assert table[3].startswith("| /d/ ") and table[4].startswith("| /f.md ") and table[2].startswith("| /  ")
+        tree = [obs("/docs/sub", kind="directory"), obs("/docs/sub/a.md", kind="file"), obs("/x", kind=None)]
+        assert Result(ops=("tree",), observations=tree).to_str() == "├── docs\n│   └── sub/\n│       └── a.md\n└── x"
+
+    def test_other_ops_print_paths_bare(self) -> None:
+        row = obs("/d", kind="directory", matches=[Match(start=1, end=1)], score=1.0)
+        assert Result(ops=("stat",), observations=[row]).to_str(projection=("path",)) == "/d"
+        assert Result(ops=("grep",), observations=[row]).to_str(projection=("path", "kind")).split("\n")[2] == (
+            "| /d   | directory |"
+        )
+        assert Result(ops=("search",), observations=[row]).to_str(projection=("path",)) == "/d"
+        for op in ("run", "zzz"):
+            assert Result(ops=(op,), observations=[row]).to_str() == "/d"
 
 
 # ---------------------------------------------------------------------------
