@@ -106,31 +106,6 @@ fn strings(alphabet: &[&str], max: usize) -> Vec<String> {
     all
 }
 
-fn walk_cut(compiled: &Pattern, text: &[char], prefix: bool, longest: bool) -> Option<usize> {
-    let len = text.len();
-    let mut cuts: Vec<usize> = (0..=len).collect();
-    if longest {
-        cuts.reverse();
-    }
-    cuts.into_iter().find(|cut| {
-        let piece = if prefix {
-            &text[..*cut]
-        } else {
-            &text[len - cut..]
-        };
-        compiled.matches_by_walk(piece, MatchOptions::default())
-    })
-}
-
-fn walk_find(compiled: &Pattern, text: &[char], from: usize) -> Option<(usize, usize)> {
-    (from..=text.len()).find_map(|start| {
-        (start..=text.len())
-            .rev()
-            .find(|end| compiled.matches_by_walk(&text[start..*end], MatchOptions::default()))
-            .map(|end| (start, end))
-    })
-}
-
 #[test]
 fn every_small_pattern_answers_as_the_walk_does() {
     let patterns = strings(&["a", "b", "*", "?", "[ab]", "[!a]"], 4);
@@ -155,14 +130,14 @@ fn every_small_pattern_answers_as_the_walk_does() {
             for (prefix, longest) in [(true, true), (true, false), (false, true), (false, false)] {
                 assert_eq!(
                     compiled.cut(&chars, prefix, longest, false, &mut 0),
-                    walk_cut(&compiled, &chars, prefix, longest),
+                    compiled.cut_by_walk(&chars, prefix, longest, MatchOptions::default(), &mut 0),
                     "cut {source} from {text}, prefix {prefix}, longest {longest}"
                 );
             }
             for from in 0..=chars.len() {
                 assert_eq!(
                     compiled.find(&chars, from, false, &mut 0),
-                    walk_find(&compiled, &chars, from),
+                    compiled.find_by_walk(&chars, from, MatchOptions::default(), &mut 0),
                     "find {source} in {text} from {from}"
                 );
             }
@@ -241,4 +216,23 @@ fn the_slow_lines_answer() {
          echo ${{#x}} ${{x##*a*b}} ${{x%%a*b}} | wc -c"
     );
     assert_eq!(line(&source), "n\n20000\n40008\n");
+}
+
+#[test]
+fn a_long_literal_before_a_star_costs_steps_by_the_text_not_the_pattern() {
+    let n = 20_000;
+    let text = a_run(n);
+    for m in [2_000, 4_000] {
+        let mut chars: Vec<(char, bool)> = std::iter::repeat_n(('a', true), m).collect();
+        chars.push(('*', false));
+        let compiled = Pattern::compile(&chars, false);
+        let mut steps = 0;
+        assert!(compiled.matches_counted(&text, MatchOptions::default(), &mut steps));
+        // A few steps per live position per character, whatever the literal's length.
+        let bound = 8 * (n + m) as u64;
+        assert!(
+            steps <= bound,
+            "a literal of {m} then *: {steps} steps, bound {bound}"
+        );
+    }
 }
