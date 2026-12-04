@@ -20,8 +20,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, purge
-from tests.support.statements import is_statistics_statement
+from tests.support.database_helpers import _SqliteError, _url, purge
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
