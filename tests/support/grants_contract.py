@@ -1389,6 +1389,27 @@ class GrantsContract:
         assert [str(o.path) for o in grepped.observations] == list(SCAN_TIER_FRESH), grepped.errors
         assert not [e for e in grepped.errors if e.kind == ErrorKind.truncated], grepped.errors
 
+    @needs("grant", "search", "write")
+    async def test_hidden_pending_binaries_never_reach_a_search_count(
+        self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the pending count read off rows the caller may not read, by bob or by anonymous, on this
+        engine; the mutant is the count fed the nominees of a fetch taken without the caller's view."""
+        await _world(storage)
+        assert (await _rebuilder(storage).rebuild()).success is True
+        monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
+        await _write_binaries(storage, [f"/pub/p{n}.bin" for n in range(2)] + [f"/hr/h{n}.bin" for n in range(5)])
+        before = await _pending_answer(storage, BOB)
+        assert before[-1] == [{"reason": "pending_rendering", "unrendered": 2, "exact": True}], before
+        await _write_binaries(storage, [f"/hr/late{n}.bin" for n in range(3)])
+        assert await _pending_answer(storage, BOB) == before
+        whole = await _pending_answer(storage, SYSTEM)
+        assert whole[-1] == [{"reason": "pending_rendering", "unrendered": 3, "exact": False}], whole
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/hr"), posture="none", authority=SYSTEM)).success is True
+        anonymous = await _pending_answer(storage, ANON)
+        assert anonymous[-1] == [{"reason": "pending_rendering", "unrendered": 2, "exact": True}], anonymous
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -1538,6 +1559,24 @@ async def _scan_tier_world(storage: GrantsBackend, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(grep_module, "SCAN_TIER_BUDGET", SCAN_TIER_CUT)
     fresh = [Entry(path=Path(path), content="quarantine fresh") for path in SCAN_TIER_FRESH]
     assert (await storage.write(entries=fresh, authority=SYSTEM)).success is True
+
+
+async def _write_binaries(storage: GrantsBackend, paths: Sequence[str]) -> None:
+    """Bytes no renderer claims, each distinct, written as the system actor: every row stays pending."""
+    entries = [Entry(path=Path(path), data=b"\x00\x01 opaque " + path.encode()) for path in paths]
+    assert (await storage.write(entries=entries, authority=SYSTEM)).success is True
+
+
+async def _pending_answer(storage: GrantsBackend, authority: Authority) -> tuple[Any, ...]:
+    """A search of the world's word as *authority*: paths and scores, every error whole, the pending counts."""
+    result = await storage.search(query="lantern", authority=authority)
+    assert result.success is True, result.errors
+    pending = [e.data for e in result.errors if (e.data or {}).get("reason") == "pending_rendering"]
+    return (
+        [(str(o.path), o.score) for o in result.observations],
+        [(e.kind, e.message, e.data, e.retryable) for e in result.errors],
+        pending,
+    )
 
 
 async def _scan_tier_answers(storage: GrantsBackend) -> list[tuple[Any, ...]]:

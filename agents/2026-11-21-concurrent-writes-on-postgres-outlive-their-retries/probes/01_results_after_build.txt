@@ -1,0 +1,53 @@
+# probe 01 on the build at 7bff98d6, PostgreSQL 19.0 + pgvector, pool sized to N, 5 rounds, retry budget 4
+postgres new-one-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-one-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-one-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-shared-parent    N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-shared-parent    N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-shared-parent    N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-new-dir      N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-new-dir      N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-new-dir      N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-different  N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-different  N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-different  N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-same       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-same       N=8   calls=40   refused={'vfs.conflict retryable': 17} retries=90 max_attempts=4 exhausted=17
+              107 x StaleSnapshot: 1 guarded update(s) missed their snapshot
+postgres overwrite-same       N=32  calls=160  refused={'vfs.conflict retryable': 137} retries=446 max_attempts=4 exhausted=137
+              583 x StaleSnapshot: 1 guarded update(s) missed their snapshot
+postgres edit-different       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-different       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-different       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-same            N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-same            N=8   calls=40   refused={'vfs.conflict retryable': 16} retries=90 max_attempts=4 exhausted=16
+              106 x StaleSnapshot: 1 guarded update(s) missed their snapshot
+postgres edit-same            N=32  calls=160  refused={'vfs.conflict retryable': 132} retries=441 max_attempts=4 exhausted=132
+              573 x StaleSnapshot: 1 guarded update(s) missed their snapshot
+sqlite   new-one-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-one-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-one-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0

@@ -28,6 +28,12 @@ from vfs.ops import GRANT_OPS, MUTATING_OPS
 # The populated-field mask is metadata about the row, not a column: it is
 # never projectable and never renders.
 OBSERVATION_FIELDS: frozenset[str] = frozenset(Observation.model_fields) - {"populated"}
+RENDER_ONLY_FIELDS: frozenset[str] = frozenset({"rank"})
+"""Projection names for columns the renderer draws itself: no ``Observation`` field, never fetched.
+
+``rank`` is a search hit's one-based position in the result, printed ``#N``.
+``all`` never expands to one, since no row carries it.
+"""
 PROJECTION_SENTINELS: frozenset[str] = frozenset({"default", "all"})
 
 # Arrangement groups. The envelope's ``op`` picks an arrangement; the
@@ -42,14 +48,12 @@ GRANT_FUNCTIONS: frozenset[str] = GRANT_OPS
 FALLBACK_PROJECTION: tuple[str, ...] = ("path",)
 """Default projection for an op this client does not recognize."""
 
-# Per-op default projection. Users override with ``--output`` on the
-# CLI or the ``projection=`` kwarg on ``to_str``. Grep and search default
-# to ``matches`` rather than ``content``: each Match carries its own
-# region text and preview, so the file is never fetched for the render.
+# Per-op default projection, overridden by the ``projection=`` kwarg on ``to_str``. Grep and
+# search default to ``matches``, so the file is never fetched; search's ``rank`` is render-only.
 _DEFAULT_PROJECTION: dict[str, tuple[str, ...]] = {
     "grep": ("path", "matches"),
     "glob": ("path",),
-    "search": ("path", "score", "matches"),
+    "search": ("path", "rank", "matches"),
     "ls": ("path",),
     "tree": ("path",),
     "read": ("content",),
@@ -94,8 +98,9 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
     would otherwise iterate character-by-character into an ``unknown field
     'p'`` error, and dict/set/generator inputs hide caller bugs. An empty
     projection is rejected: pass ``None`` for the function default. Every
-    name must be a known ``Observation`` field or a sentinel
-    (``default`` / ``all``); unknowns raise ``ValueError``.
+    name must be a known ``Observation`` field, a render-only name
+    (``rank``) or a sentinel (``default`` / ``all``); unknowns raise
+    ``ValueError``.
     """
     if projection is None:
         return None
@@ -116,7 +121,7 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
         if not isinstance(name, str):
             msg = f"projection items must be field-name strings, got {name!r}"
             raise TypeError(msg)
-        if name not in OBSERVATION_FIELDS and name not in PROJECTION_SENTINELS:
+        if name not in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS | PROJECTION_SENTINELS:
             msg = f"unknown field {name!r}"
             raise ValueError(msg)
         result.append(name)

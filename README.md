@@ -94,7 +94,7 @@ Searches scope naturally: pass `paths=` to search a region, or nothing to search
 
 ## One result type, classified errors
 
-Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload` / `from_payload`), which is what will cross the MCP boundary as structured content.
+Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
 
 ## Everything is a file
 
@@ -122,7 +122,7 @@ assert {"read", "glob", "grep", "search", "write"} <= node.capabilities()
 node.close()
 ```
 
-A database backend builds its engine from a URL, owns it, and disposes it at `close()`. Pass `engine_arguments=` for what a URL cannot carry (the pool's size and class, `pool_pre_ping`, `connect_args`, `async_creator`). The engine is at `storage.engine` for listeners alone: put a `do_connect` hook or tracing on `storage.engine.sync_engine`, and open no connection or session on it, which beside a call on an in-memory storage costs the database.
+A database backend builds its engine from a URL, owns it, and disposes it at `close()`. Pass `engine_arguments=` for what a URL cannot carry (the pool's size and class, `pool_pre_ping`, `connect_args`, `async_creator` on Postgres). The engine is at `storage.engine` for listeners alone: put a `do_connect` hook or tracing on `storage.engine.sync_engine`, and open no connection or session on it, which beside a call on an in-memory storage costs the database.
 
 Permissions compose the same way: each node carries a permission map (`"read"`, `"read_write"`, or a per-prefix map of those two), enforced at the routing chokepoint before anything dispatches. The map lives on the node, not on the data: two nodes over one schema do not see each other's maps.
 

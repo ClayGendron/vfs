@@ -104,7 +104,6 @@ from vfs.paths import (
     TRASH_ROOT,
     Path,
     check_reserved_path,
-    is_trash_path,
     resolve_path,
 )
 from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
@@ -114,6 +113,7 @@ from vfs.permissions import (
     PermissionMap,
     check_writable_composed,
     coerce_permissions,
+    reaches_beneath,
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
@@ -882,7 +882,7 @@ class AsyncVirtualFileSystem(Kernel):
         directory named in ``observations`` that holds or leads to a mount is listed after the others
         that the same mount holds, once for each time it is named.
 
-        ``limit`` lists one page of at most that many rows, in path order, and ``after`` starts
+        ``limit`` lists one :term:`page` of at most that many rows, in path order, and ``after`` starts
         it strictly after a path, the ``next_after`` of the page before. That key must name a child of
         the directory. A page sets ``next_after`` while rows may follow, and a page can be short and
         still have one. Each page is a read of its own, checked against the caller's rights afresh.
@@ -920,7 +920,7 @@ class AsyncVirtualFileSystem(Kernel):
         warning. Both still show their row. The call is refused with ``budget_exhausted`` when it has
         passed through more kernels than ``hop_budget`` allows.
 
-        ``after`` and ``limit`` page the listing as they page :meth:`ls`, over every mount it reaches,
+        ``after`` and ``limit`` :term:`page` the listing as they page :meth:`ls`, over every mount it reaches,
         and the key must lie strictly beneath ``path``.
         """
         refusal = self._gate_params(
@@ -1436,7 +1436,7 @@ class AsyncVirtualFileSystem(Kernel):
         mounts in table order.
 
         ``after`` and ``limit`` page the matches in path order across every mount, as they page
-        :meth:`ls`, and take any path as the key. A page takes no ``max_count`` and no ``observations``.
+        :meth:`ls`, and take any path as the key. A :term:`page` takes no ``max_count`` and no ``observations``.
         A page cut short by the time budget carries the ``truncated`` warning, and its key resumes after
         the last row it judged; a page that judged no row ends the listing there, with the warning.
 
@@ -1966,7 +1966,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return busy
 
         terminal = self._resolve_terminal(full)
-        subtree = _reaches_beneath(op, terminal.rel, kwargs)
+        subtree = reaches_beneath(op, terminal.rel, kwargs)
         err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)
         if err is not None:
             return err
@@ -2034,7 +2034,7 @@ class AsyncVirtualFileSystem(Kernel):
         # All gates run before any dispatch, so a batch touching a bad
         # entry is rejected whole per the facts visible in this table.
         for mount, group in groups.values():
-            subtree = any(_reaches_beneath(op, o.path, kwargs) for o in group)
+            subtree = any(reaches_beneath(op, o.path, kwargs) for o in group)
             err = self._gate_entry(mount, op, write_rels=[o.path for o in group], subtree=subtree)
             if err is not None:
                 return err
@@ -2490,7 +2490,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return self._error(ErrorKind.cross_mount, op=op, path=src_full, target=dest_full)
             write_rels = (src_terminal.rel, dest_terminal.rel) if op == "move" else (dest_terminal.rel,)
             read_rels = () if op == "move" else (src_terminal.rel,)
-            subtree = _reaches_beneath(op, dest_terminal.rel, {})
+            subtree = reaches_beneath(op, dest_terminal.rel, {})
             err = self._gate_entry(src_terminal.mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
             if err is not None:
                 return err
@@ -3001,11 +3001,19 @@ class AsyncVirtualFileSystem(Kernel):
         An error made here names the root of the :term:`mount` as the storage sees it. The step that
         restores paths then turns that into the mount's path. Every call on a storage comes here, so
         once ``close()`` has emptied the mount table every verb is refused here, before the storage.
+        A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
             return self._closed_error(op)
-        storage = mount.storage
-        authority = caller_for(authority, self._default_authority, op=op)
+        answer = await self._storage_answer(
+            mount.storage, op, caller_for(authority, self._default_authority, op=op), kwargs
+        )
+        return answer if answer.success or self._mounts else self._closed_error(op)
+
+    async def _storage_answer(
+        self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]
+    ) -> Result:
+        """Await the method of ``storage`` that carries out ``op``, for :meth:`_call_storage`."""
         try:
             match op:
                 case "read":
@@ -3196,22 +3204,3 @@ class AsyncVirtualFileSystem(Kernel):
     def _closed_error(self, op: Op) -> Result:
         """Return the ``backend_unavailable`` refusal for a verb called after ``close()``."""
         return self._error(ErrorKind.backend_unavailable, op=op, detail="the filesystem is closed")
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
-    """Return whether ``op`` at ``rel`` acts on every path beneath it.
-
-    A delete that cascades does, and so do a move, a copy and a sweep outside a trash view. A delete
-    that does not cascade, a restore and a sweep of a trash view only finish or undo an earlier
-    delete, so a permission map judges them at their own path alone.
-    """
-    if op in ("move", "copy"):
-        return True
-    if op == "delete":
-        return bool(kwargs.get("cascade", True))
-    return op == "sweep" and not is_trash_path(str(rel))

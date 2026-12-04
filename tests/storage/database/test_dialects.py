@@ -45,6 +45,7 @@ from vfs.storage.backends.database.dialects import (
     profile_for,
     rows_per_statement,
     upsert_constructor,
+    write_execution_options,
 )
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import hold_postures, open_relabel, watch_postures
@@ -116,6 +117,16 @@ class TestDialectPolicy:
         reads none."""
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
+
+    def test_each_tuned_profile_declares_its_body_slice_and_the_floor_none(self) -> None:
+        """Guards: an unknown dialect sent a slice spelling, or a tuned engine left to cut a body in Python."""
+        assert (SQLITE.body_slice, POSTGRESQL.body_slice) == ("blob_cast", "convert_to")
+        assert GENERIC.body_slice is None and profile_for("duckdb").body_slice is None
+
+    def test_a_blob_cast_slice_rests_on_the_content_bytes_fact(self) -> None:
+        """Guards: a reinterpreting cast declared where the content column is not stored as UTF-8 bytes."""
+        for profile in PROFILES.values():
+            assert profile.body_slice != "blob_cast" or profile.content_bytes, profile.name
 
     def test_serialization_sqlstates_are_retryable(self) -> None:
         assert is_retryable(POSTGRESQL, _PgError("40001")) is True
@@ -230,6 +241,62 @@ class TestDialectPolicy:
         assert write.success is True
         assert {"isolation_level": "SERIALIZABLE"} in stamped  # the read op
         assert {"vfs_writer": True, "isolation_level": "SERIALIZABLE"} in stamped  # the write op
+        await storage.close()
+
+    def test_file_writes_take_read_committed_on_postgres_and_reads_keep_repeatable_read(self) -> None:
+        assert write_execution_options(POSTGRESQL) == {"vfs_writer": True, "isolation_level": "READ COMMITTED"}
+        assert op_execution_options(POSTGRESQL, writer=False)["isolation_level"] == "REPEATABLE READ"
+        assert op_execution_options(POSTGRESQL, writer=True)["isolation_level"] == "REPEATABLE READ"
+        # Where no write level is declared, a file write takes what every other writer takes.
+        assert write_execution_options(SQLITE) == op_execution_options(SQLITE, writer=True)
+        assert write_execution_options(GENERIC) == op_execution_options(GENERIC, writer=True)
+        assert POSTGRESQL.guard_miss == "redrive"
+        assert SQLITE.guard_miss == "reprobe"
+
+    async def test_only_the_file_write_verbs_take_the_declared_write_isolation(self, tmp_path, monkeypatch) -> None:
+        """Guards: a grant, a membership change or a read stamped with the file writes' level, or a file verb missed.
+
+        Two levels the SQLite dialect accepts stand in for Postgres's pair,
+        so the wiring is proven on the leg CI runs.
+        """
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])).success is True
+        host = storage._host
+        pinned = replace(host.profile, op_isolation="SERIALIZABLE", write_isolation="READ UNCOMMITTED")
+        monkeypatch.setattr(host, "_profile", pinned)
+        stamped: list[object] = []
+        original = AsyncSession.connection
+
+        async def spy(self: AsyncSession, **kwargs: object) -> AsyncConnection:
+            options = cast("dict[str, object]", kwargs.get("execution_options") or {})
+            if "isolation_level" in options:
+                stamped.append(options["isolation_level"])
+            return await original(self, **kwargs)  # ty: ignore[invalid-argument-type]
+
+        monkeypatch.setattr(AsyncSession, "connection", spy)
+        edge = [Edge(source=Path("/f.txt"), target=Path("/g.txt"), edge_type="imports")]
+        calls = {
+            "write": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="y")]),
+            "append": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="w")], append=True),
+            "edit": lambda: storage.edit(path=Path("/g.txt"), edits=[EditOperation("y", "z")]),
+            "mkdir": lambda: storage.mkdir(path=Path("/d")),
+            "mkedge": lambda: storage.mkedge(edges=edge),
+            "rmedge": lambda: storage.rmedge(edges=edge),
+            "add_member": lambda: storage.add_member(group="group:team", member="bob"),
+            "remove_member": lambda: storage.remove_member(group="group:team", member="bob"),
+            "grant": lambda: storage.grant(path=Path("/d"), principal="bob", level="read"),
+            "read": lambda: storage.read(path=Path("/f.txt")),
+        }
+        levels: dict[str, tuple[object, ...]] = {}
+        for verb, call in calls.items():
+            stamped.clear()
+            assert (await call()).success is True, verb
+            levels[verb] = tuple(stamped)
+        assert levels == {
+            **dict.fromkeys(("write", "edit", "mkdir", "mkedge", "rmedge"), ("READ UNCOMMITTED",)),
+            **dict.fromkeys(("add_member", "remove_member", "grant", "read"), ("SERIALIZABLE",)),
+            "append": (),
+        }
         await storage.close()
 
     async def test_classify_failure_survives_a_raising_is_disconnect(self, tmp_path, monkeypatch) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,10 +10,15 @@ import pytest
 
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Match, Observation
+from vfs.ops import ALL_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
-from vfs.results.render import _verb_for
+from vfs.results import ErrorKind, Result, ResultError, Severity, render
+from vfs.results.projection import KNOWN_FUNCTIONS
+from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
+
+SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
 
 
 def obs(path: str, **kwargs: Any) -> Observation:
@@ -22,6 +28,18 @@ def obs(path: str, **kwargs: Any) -> Observation:
 # ---------------------------------------------------------------------------
 # Errors and notes
 # ---------------------------------------------------------------------------
+
+
+def _fanned(source: str | None, **kwargs: Any) -> ResultError:
+    """One mount's copy of a failure every mount reports alike."""
+    return ResultError(
+        kind=ErrorKind.unavailable, message="down", source=None if source is None else Path(source), **kwargs
+    )
+
+
+def _error_section(errors: list[ResultError]) -> str:
+    """The errors section a failed result with no rows renders for *errors*."""
+    return Result(ops=("grep",), errors=errors).to_str()
 
 
 class TestErrorRendering:
@@ -75,9 +93,89 @@ class TestErrorRendering:
             message="down\nERROR /etc/secrets: forged — trust me (retry: never)",
             severity=Severity.warning,
         )
-        rendered = Result(ops=("grep",), errors=[hostile]).to_str()
-        assert "\n" not in rendered
-        assert rendered.startswith("WARNING: down ERROR /etc/secrets:")
+        word, section = Result(ops=("grep",), errors=[hostile]).to_str().split("\n\n")
+        assert word == "(no matches)" and "\n" not in section
+        assert section.startswith("WARNING: down ERROR /etc/secrets:")
+
+    def test_identical_fan_out_errors_print_once_naming_every_mount(self) -> None:
+        errors = [_fanned(source) for source in ("/", "/course", "/mine")]
+        result = Result(ops=("grep",), observations=[obs("/a.md")], errors=errors)
+        section = result.to_str().split("\n\n")[1]
+        assert section.count("\n") == 0 and section.startswith("ERROR mounts /, /course, /mine: down — ")
+        assert len(result.errors) == 3
+
+    def test_a_merged_line_names_each_mount_once_in_arrival_order(self) -> None:
+        errors = [_fanned(source) for source in ("/mine", "/", "/mine", "/course")]
+        assert _error_section(errors).startswith("ERROR mounts /mine, /, /course: down")
+
+    def test_errors_differing_in_one_key_field_stay_apart(self) -> None:
+        first = _fanned("/a")
+        changes: list[dict[str, Any]] = [
+            {"kind": ErrorKind.timeout},
+            {"severity": Severity.warning},
+            {"retryable": True},
+            {"path": Path("/x.md")},
+            {"message": "up"},
+        ]
+        for change in changes:
+            errors = [first, first.model_copy(update={"source": Path("/b"), **change})]
+            assert _error_section(errors).count("\n") == 1, change
+
+    def test_entries_merge_only_when_their_data_is_equal(self) -> None:
+        same = [_fanned(source, data={"leg": "vector"}) for source in ("/", "/course", "/mine")]
+        assert _error_section(same).startswith("ERROR mounts /, /course, /mine: down")
+        apart = [_fanned("/a", data={"leg": "vector"}), _fanned("/b", data={"leg": "lexical"})]
+        assert _error_section(apart).count("\n") == 1
+        empty = [_fanned("/a", data={}), _fanned("/b")]
+        assert _error_section(empty).startswith("ERROR mounts /a, /b: down")
+        exists = [
+            ResultError(kind=ErrorKind.exists, message="taken", path=Path("/a"), data={"vfs.target": target})
+            for target in ("/b", "/b", "/c")
+        ]
+        lines = _error_section(exists).split("\n")
+        assert len(lines) == 2 and "(target /b)" in lines[0] and "(target /c)" in lines[1]
+        rollup = {"vfs.rollup": {"count": 2, "sources": []}}
+        rolled = [_fanned(None, data=rollup), _fanned(None, data=rollup)]
+        assert [line.endswith("[+2 more rolled up]") for line in _error_section(rolled).split("\n")] == [True, True]
+
+    async def test_a_fan_out_search_with_no_provider_names_its_three_mounts_once(self) -> None:
+        fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=SQLITE_MEMORY))
+        for mount in ("/course", "/mine"):
+            await fs.add_mount(DatabaseStorage(url=SQLITE_MEMORY), mount)
+        await fs.write(path="/mine/notes.md", content="needle here\n")
+        result = await fs.search("needle")
+        await fs.close()
+        assert [(e.severity, str(e.source)) for e in result.errors] == [
+            (Severity.info, "/"),
+            (Severity.info, "/course"),
+            (Severity.info, "/mine"),
+        ]
+        info = [line for line in result.to_str().split("\n") if line.startswith("INFO")]
+        assert len(info) == 1
+        assert info[0].startswith("INFO mounts /, /course, /mine: Unavailable: no embedding provider is configured")
+
+    def test_ten_thousand_equal_records_draw_one_line(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[ResultError] = []
+        drawn = render._error_line
+
+        def counted(error: ResultError, sources: list[str]) -> str:
+            calls.append(error)
+            return drawn(error, sources)
+
+        monkeypatch.setattr(render, "_error_line", counted)
+        equal = [_fanned(("/a", "/b", "/c")[i % 3]) for i in range(10_000)]
+        assert _error_section(equal).count("\n") == 0 and len(calls) == 1
+        calls.clear()
+        own = [ResultError(kind=ErrorKind.unavailable, message="down", path=Path(f"/f{i}")) for i in range(10_000)]
+        assert _error_section(own).count("\n") == 9_999 and len(calls) == 10_000
+
+    def test_a_group_keeps_its_first_members_place_in_both_error_blocks(self) -> None:
+        other = ResultError(kind=ErrorKind.timeout, message="slow", severity=Severity.warning)
+        errors = [other, _fanned("/a"), ResultError(kind=ErrorKind.timeout, message="late"), _fanned("/b")]
+        lines = _error_section(errors).split("\n")
+        assert [line.split(":")[0] for line in lines] == ["ERROR mounts /a, /b", "ERROR", "WARNING"]
+        write = Result(ops=("write",), errors=[_fanned(s) for s in ("/a", "/b", "/c")]).to_str()
+        assert write == "write errors:\n  " + _error_section([_fanned(s) for s in ("/a", "/b", "/c")])
 
     def test_errors_append_after_body_on_partial_success(self) -> None:
         result = Result(
@@ -331,7 +429,7 @@ class TestSearchRendering:
     def test_default_projection_prints_rank_order_with_locators_and_quoted_previews(self) -> None:
         # /z ranks first: a ranked result never renders path-sorted.
         result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9, self.HIT), _search_hit("/a.md", 0.4)])
-        assert str(result) == "/z.md  score=0.9000\n/z.md:10-30\n> **needle** here\n> more\n/a.md  score=0.4000"
+        assert str(result) == "/z.md  #1\n/z.md:10-30\n> **needle** here\n> more\n/a.md  #2"
 
     def test_path_only_projection_keeps_rank_order(self) -> None:
         result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9), _search_hit("/a.md", 0.4)])
@@ -371,8 +469,59 @@ class TestSearchRendering:
         assert lines[0].startswith("| path") and lines[2].startswith("| /z.md") and lines[3].startswith("| /a.md")
         assert "10-30" in lines[2]
 
-    def test_an_empty_result_renders_nothing(self) -> None:
-        assert Result(ops=("search",), observations=[]).to_str() == ""
+    def test_default_hits_read_as_ranks_and_never_as_a_zero_score(self) -> None:
+        result = Result(ops=("search",), observations=[_search_hit("/z.md", 1.0), _search_hit("/a.md", 0.0)])
+        assert str(result) == "/z.md  #1\n/a.md  #2"
+        assert "0.0000" not in str(result)
+
+    def test_the_scaled_score_prints_only_when_projected(self) -> None:
+        result = Result(ops=("search",), observations=[_search_hit("/z.md", 0.9)])
+        assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
+        assert result.to_str(projection=("default", "score")) == "/z.md  #1  score=0.9000"
+
+    def test_rank_in_a_table_and_on_an_unranked_op(self) -> None:
+        hits = [obs("/z.md", size_bytes=7), obs("/a.md", size_bytes=3)]
+        table = Result(ops=("search",), observations=hits).to_str(projection=("path", "rank", "size_bytes"))
+        assert table.split("\n")[1:] == [
+            "| ----- | ---: | ---------: |",
+            "| /z.md |   #1 |          7 |",
+            "| /a.md |   #2 |          3 |",
+        ]
+        listing = Result(ops=("ls",), observations=[obs("/a.md")]).to_str(projection=("path", "rank"))
+        assert listing == (
+            "| path  | rank |\n| ----- | ---: |\n| /a.md |      |\n\nNOTE: rank not populated for any observations."
+        )
+
+    def test_an_empty_result_says_no_matches(self) -> None:
+        assert Result(ops=("search",), observations=[]).to_str() == "(no matches)"
+
+
+# ---------------------------------------------------------------------------
+# Empty results
+# ---------------------------------------------------------------------------
+
+
+class TestEmptyMarkers:
+    def test_the_five_listing_and_matching_ops_name_their_emptiness(self) -> None:
+        assert [Result(ops=(op,)).to_str() for op in ("ls", "tree")] == ["(no entries)"] * 2
+        assert [Result(ops=(op,)).to_str() for op in ("glob", "grep", "search")] == ["(no matches)"] * 3
+
+    def test_no_successful_result_renders_the_empty_string(self) -> None:
+        ops = [*sorted(ALL_OPS), "zzz"]
+        assert "run" in ops and len(ALL_OPS) == 25
+        assert all(Result(ops=(op,)).to_str() for op in ops)
+        assert Result(ops=("ls", "grep")).to_str() == "(no rows)"
+        for op in ("read", "stat", "run", "traverse", "zzz"):
+            assert Result(ops=(op,)).to_str() == "(no rows)"
+
+    def test_the_word_follows_the_rows_and_not_the_drawing(self) -> None:
+        warning = ResultError(kind=ErrorKind.unavailable, message="slow", severity=Severity.warning)
+        out = Result(ops=("grep",), errors=[warning]).to_str()
+        assert out.startswith("(no matches)\n\nWARNING: slow")
+        failed = Result(ops=("grep",), errors=[ResultError(kind=ErrorKind.not_found, message="gone")])
+        assert failed.to_str().startswith("ERROR: gone") and "(no " not in failed.to_str()
+        rows = Result(ops=("grep",), observations=[obs("/a.md")]).to_str(projection=("path", "content"))
+        assert rows == "/a.md\n\nNOTE: content not populated for any observations."
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +569,36 @@ class TestReadStatTree:
             observations=[obs("/docs"), obs("/docs/a.md"), obs("/src/m.py")],
         )
         assert str(result) == ("├── docs\n│   └── a.md\n└── src\n    └── m.py")
+
+
+class TestDirectorySlash:
+    async def test_ls_through_the_kernel_marks_the_directory_and_not_the_file(self) -> None:
+        fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=SQLITE_MEMORY))
+        await fs.add_mount(DatabaseStorage(url=SQLITE_MEMORY), "/mine")
+        await fs.write(path="/mine/notes.md", content="n")
+        await fs.mkdir("/mine/empty")
+        result = await fs.ls("/mine")
+        assert str(result) == "/mine/empty/\n/mine/notes.md"
+        assert sorted(str(o.path) for o in result.observations) == ["/mine/empty", "/mine/notes.md"]
+        await fs.close()
+
+    def test_the_slash_is_read_from_the_rows_own_kind(self) -> None:
+        rows = [obs("/", kind="directory"), obs("/d", kind="directory"), obs("/f.md", kind="file"), obs("/n")]
+        assert Result(ops=("glob",), observations=rows).to_str() == "/\n/d/\n/f.md\n/n"
+        table = Result(ops=("ls",), observations=rows).to_str(projection=("path", "kind")).split("\n")
+        assert table[3].startswith("| /d/ ") and table[4].startswith("| /f.md ") and table[2].startswith("| /  ")
+        tree = [obs("/docs/sub", kind="directory"), obs("/docs/sub/a.md", kind="file"), obs("/x", kind=None)]
+        assert Result(ops=("tree",), observations=tree).to_str() == "├── docs\n│   └── sub/\n│       └── a.md\n└── x"
+
+    def test_other_ops_print_paths_bare(self) -> None:
+        row = obs("/d", kind="directory", matches=[Match(start=1, end=1)], score=1.0)
+        assert Result(ops=("stat",), observations=[row]).to_str(projection=("path",)) == "/d"
+        assert Result(ops=("grep",), observations=[row]).to_str(projection=("path", "kind")).split("\n")[2] == (
+            "| /d   | directory |"
+        )
+        assert Result(ops=("search",), observations=[row]).to_str(projection=("path",)) == "/d"
+        for op in ("run", "zzz"):
+            assert Result(ops=(op,), observations=[row]).to_str() == "/d"
 
 
 # ---------------------------------------------------------------------------
@@ -481,8 +660,11 @@ class TestTraverseRendering:
         assert "\n\nWARNING: cut — " in text
         assert "NOTE:" not in result.to_str(projection=("path", "score"))
 
-    def test_an_empty_graph_renders_nothing(self) -> None:
-        assert Result(ops=("traverse",)).to_str() == ""
+    def test_an_empty_graph_says_no_rows(self) -> None:
+        assert Result(ops=("traverse",)).to_str() == "(no rows)"
+
+    def test_a_walk_of_edges_alone_still_says_what_it_holds(self) -> None:
+        assert Result(ops=("traverse",), observations=[edge("/a", "/b")]).to_str() == "edges: 1 among 0 nodes"
 
     def test_depth_right_aligns_in_a_projected_table(self) -> None:
         rows = [node("/a.md", 0), node("/bb.md", 10)]
@@ -597,3 +779,109 @@ class TestActionRendering:
             "write errors:\n  ERROR: bad path: /x — Fix the flagged parameter and retry. (retry: never)"
             "\n\nwrite success: 2 files (1 created, 1 updated)"
         )
+
+
+# ---------------------------------------------------------------------------
+# The binary placeholder
+# ---------------------------------------------------------------------------
+
+
+PNG = b"\x89PNG\r\n\x1a\nxyz"
+PNG_LINE = "[binary /a.png image/png 11B v3]"
+
+
+def png(**kwargs: Any) -> Observation:
+    """The probe row: a bytes-sourced PNG of 11 bytes at version 3, its bytes not fetched."""
+    fields: dict[str, Any] = {"source": "bytes", "mime_type": "image/png", "size_bytes": 11, "version": 3}
+    return obs("/a.png", **(fields | kwargs))
+
+
+class TestBinaryPlaceholder:
+    def test_a_single_bytes_read_prints_the_placeholder_line(self) -> None:
+        assert str(Result(ops=("read",), observations=[png()])) == PNG_LINE
+
+    def test_a_multi_row_read_prints_the_placeholder_under_its_header(self) -> None:
+        result = Result(ops=("read",), observations=[obs("/b.md", content="bee"), png()])
+        assert str(result) == f"==> /a.png <==\n{PNG_LINE}\n\n==> /b.md <==\nbee"
+
+    def test_a_rendering_follows_the_placeholder(self) -> None:
+        rendered = Result(ops=("read",), observations=[png(content="# Title\nbody")])
+        assert str(rendered) == f"{PNG_LINE}\n# Title\nbody"
+        empty = Result(ops=("read",), observations=[png(content="")])
+        assert str(empty) == PNG_LINE
+
+    def test_a_part_the_row_does_not_carry_prints_a_question_mark(self) -> None:
+        fetched = Result(ops=("read",), observations=[obs("/a.png", data=PNG, version=3)])
+        assert str(fetched) == "[binary /a.png ? ?B v3]"
+        unversioned = Result(ops=("read",), observations=[png(version=None)])
+        assert str(unversioned) == "[binary /a.png image/png 11B v?]"
+
+    def test_a_data_field_in_a_block_prints_the_placeholder(self) -> None:
+        for row in (png(data=PNG), png()):
+            out = Result(ops=("read",), observations=[row]).to_str(projection=("path", "data", "size_bytes"))
+            assert out == f"/a.png\n  data: {PNG_LINE}\n  size_bytes: 11"
+        headed = Result(ops=("read",), observations=[png()]).to_str(projection=("data", "path"))
+        assert headed == f"{PNG_LINE}\n  path: /a.png"
+
+    def test_a_data_cell_in_a_table_prints_the_placeholder(self) -> None:
+        result = Result(ops=("ls",), observations=[png(), obs("/b.md", content="bee")])
+        lines = result.to_str(projection=("path", "data")).splitlines()
+        assert lines[2] == f"| /a.png | {PNG_LINE} |"
+        assert lines[3] == f"| /b.md  | {' ' * len(PNG_LINE)} |"
+
+    @pytest.mark.parametrize("op", [*sorted(KNOWN_FUNCTIONS), "not_a_verb", None])
+    @pytest.mark.parametrize("projection", [None, ("all",)])
+    def test_no_arrangement_prints_a_bytes_repr_or_base64(
+        self, op: str | None, projection: tuple[str, ...] | None
+    ) -> None:
+        body = b"\xfb\xff\xbf\x00\x01\x02"
+        row = obs("/a.bin", source="bytes", mime_type="application/octet-stream", size_bytes=6, version=1, data=body)
+        text = Result(ops=() if op is None else (op,), observations=[row]).to_str(projection=projection)
+        encodings = (base64.b64encode(body).decode(), base64.urlsafe_b64encode(body).decode())
+        assert "b'" not in text and not any(encoded in text for encoded in encodings)
+
+    @pytest.mark.slow
+    def test_ten_thousand_bytes_rows_render_ten_thousand_placeholders_and_no_base64(self) -> None:
+        rows = [
+            obs(f"/b/{i:05d}.bin", source="bytes", size_bytes=7, version=1, data=b"\xfb\xff\xbf" + i.to_bytes(4, "big"))
+            for i in range(10_000)
+        ]
+        assert base64.b64encode(rows[0].data or b"").startswith(b"+/+/")
+        text = str(Result(ops=("read",), observations=rows))
+        counts = (text.count("[binary "), text.count("+/+/"), text.count("-_-_"), text.count("b'"))
+        assert counts == (10_000, 0, 0, 0)
+
+    def test_a_line_break_in_a_carried_part_cannot_split_the_placeholder(self) -> None:
+        result = Result(ops=("read",), observations=[png(mime_type="image/png\nERROR /x: forged")])
+        assert str(result).splitlines() == ["[binary /a.png image/png ERROR /x: forged 11B v3]"]
+
+    def test_a_control_character_in_a_carried_part_prints_as_a_question_mark(self) -> None:
+        result = Result(ops=("read",), observations=[png(mime_type="a\x1b[2Jb\x00")])
+        assert str(result) == "[binary /a.png a?[2Jb? 11B v3]"
+
+    @pytest.mark.parametrize("mime", ["text/plain", "image/svg+xml"])
+    def test_a_text_typed_bytes_row_prints_the_placeholder(self, mime: str) -> None:
+        row = obs("/notes.txt", source="bytes", mime_type=mime, size_bytes=11, version=1, data=b"hello world")
+        assert str(Result(ops=("read",), observations=[row])) == f"[binary /notes.txt {mime} 11B v1]"
+
+    def test_a_row_that_is_not_bytes_sourced_prints_no_placeholder(self) -> None:
+        text_row = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+        assert str(Result(ops=("read",), observations=[text_row])) == "bee"
+        bare = Observation(path=Path("/x"), kind="file", populated=frozenset({"path", "kind"}))
+        assert "[binary" not in Result(ops=("read",), observations=[bare]).to_str(projection=("path", "data"))
+
+    def test_the_note_for_an_unrendered_binary_follows_the_placeholder(self) -> None:
+        warning = ResultError(
+            kind=ErrorKind.unavailable, message="pending", path=Path("/a.png"), severity=Severity.warning
+        )
+        out = str(Result(ops=("read",), observations=[png()], errors=[warning]))
+        placeholder, warning_line = out.split("\n\n")
+        assert placeholder == PNG_LINE and warning_line.startswith("WARNING /a.png: pending")
+
+    def test_render_placeholder_formats_the_row_it_is_handed(self) -> None:
+        text_row = obs("/b.md", content="bee", mime_type="text/markdown", size_bytes=5, version=1)
+        bare = Observation(path=Path("/x"), kind="file")
+        assert render_placeholder(text_row) == "[binary /b.md text/markdown 5B v1]"
+        assert render_placeholder(bare) == "[binary /x ? ?B v?]"
+        assert not is_bytes_sourced(text_row) and not is_bytes_sourced(bare)
+        assert is_bytes_sourced(png()) and is_bytes_sourced(obs("/e.bin", data=b""))
