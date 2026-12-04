@@ -109,6 +109,8 @@ Records: (1) rejected: a row the caller may not read never reaches the check, ta
 - L1: fixed by H1's flag; `test_a_large_rendering_takes_no_hash_and_no_hop` pins one hash in all (the projected `data`) and no hop for a 200,000-character rendering read by default and with `data`, where the code before took two and one.
 - L2: fixed as written in the spec's Cost.
 - L3: fixed as written.
+- M3: fixed as written. `_size` returns the item's length for every item, so a rendering counts toward the offload threshold at its length and is still never hashed; the module docstring says so. `test_a_large_rendering_takes_no_hash_and_no_hop` is renamed `test_a_large_rendering_takes_no_hash_and_hops_once_a_read` and asserts one hash and two hops over its two reads; `test_many_small_renderings_hop_once_together` reads three bytes files whose 40,000-character renderings total 120,000 and asserts no hash and one hop. Each was seen failing on the code before the change. H1's and L1's lines above describe the code as it stood at `455fdcf0`; this line is what stands.
+- L4: fixed as written. The rendering loop skips a target that holds a finding, so a file refused for its body carries no warning about a rendering it does not serve. `test_a_damaged_bytes_file_is_refused_with_no_word_about_its_rendering` reads such a file with `content` and `data` and asserts no row and the one `vfs.unavailable.integrity` error; it was seen failing with both errors before the change.
 
 ## Verdict
 

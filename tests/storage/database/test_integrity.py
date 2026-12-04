@@ -15,7 +15,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
-from tests.support.integrity_contract import _data, plant_hash, plant_rendering, plant_rewrite
+from tests.support.integrity_contract import _data, plant_blob_rewrite, plant_hash, plant_rendering, plant_rewrite
 from tests.support.statements import recorded
 from vfs import offload as offload_module
 from vfs.models import Entry, Observation
@@ -56,6 +56,19 @@ def hashes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return real(body)
 
     monkeypatch.setattr(integrity_module, "content_digest", hashed)
+    return counted
+
+
+@pytest.fixture
+def hops(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    counted: list[int] = []
+    real = offload_module.call_offloaded
+
+    async def hopped(executor: Any, work: Any) -> Any:
+        counted.append(1)
+        return await real(executor, work)
+
+    monkeypatch.setattr(offload_module, "call_offloaded", hopped)
     return counted
 
 
@@ -160,23 +173,36 @@ async def test_a_rendering_that_is_not_utf8_is_served_without_its_text(storage: 
         assert [error.kind for error in result.errors] == [ErrorKind.unavailable] * ("content" in columns)
 
 
-async def test_a_large_rendering_takes_no_hash_and_no_hop(
-    storage: DatabaseStorage, hashes: list[int], monkeypatch: pytest.MonkeyPatch
+async def test_a_large_rendering_takes_no_hash_and_hops_once_a_read(
+    storage: DatabaseStorage, hashes: list[int], hops: list[int]
 ) -> None:
     assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
     await plant_rendering(storage, "/b.bin", "r" * 200_000)
-    hops: list[int] = []
-    real = offload_module.call_offloaded
-
-    async def counted(executor: Any, work: Any) -> Any:
-        hops.append(1)
-        return await real(executor, work)
-
-    monkeypatch.setattr(offload_module, "call_offloaded", counted)
     for columns in (None, frozenset({"path", "content", "data"})):
         (row,) = (await storage.read(path=Path("/b.bin"), columns=columns)).observations
         assert row.content == "r" * 200_000
-    assert (len(hashes), len(hops)) == (1, 0)
+    assert (len(hashes), len(hops)) == (1, 2)
+
+
+async def test_many_small_renderings_hop_once_together(
+    storage: DatabaseStorage, hashes: list[int], hops: list[int]
+) -> None:
+    paths = [Path(f"/r{n}.bin") for n in range(3)]
+    assert (await storage.write(entries=[Entry(path=path, data=b"\x00bytes") for path in paths])).success is True
+    for path in paths:
+        await plant_rendering(storage, str(path), "r" * 40_000)
+    result = await storage.read(observations=[Observation(path=path) for path in paths])
+    assert [row.content for row in result.observations] == ["r" * 40_000] * 3
+    assert (len(hashes), len(hops)) == (0, 1)
+
+
+async def test_a_damaged_bytes_file_is_refused_with_no_word_about_its_rendering(storage: DatabaseStorage) -> None:
+    assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
+    await plant_rendering(storage, "/b.bin", "x")
+    await _plant_text_bytes(storage, "/b.bin", NOT_UTF8)
+    await plant_blob_rewrite(storage, "/b.bin", b"\x00rotten")
+    result = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}))
+    assert (result.observations, [error.kind for error in result.errors]) == ([], [ErrorKind.integrity])
 
 
 async def test_a_rival_write_between_the_two_reads_is_served_fresh(storage: DatabaseStorage) -> None:

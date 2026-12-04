@@ -17,8 +17,10 @@ A bytes row's ``content`` is its rendering, which has no hash of its
 own. Where the profile declares ``content_bytes`` the text arrives as
 its stored bytes, is hashed as stored and decoded once here. A
 rendering is decoded and never hashed, whatever else the read
-projects, nor counted toward the offload threshold; one that is not
-UTF-8 is served without its text and a warning, and a text body that meets its hash and is not UTF-8 is refused as
+projects, and counted toward the offload threshold at its length,
+since its decode is the loop's work; one that is not UTF-8 is served
+without its text and a warning, unless the row is refused for its
+body. A text body that meets its hash and is not UTF-8 is refused as
 ``vfs.unavailable``, never retryable, since a second read has nothing
 to confirm. The hashing follows the per-call offload rule, and a row
 refused for its kind or its rights never reaches here.
@@ -141,6 +143,8 @@ class BodyCheck:
             await seam("read:before-confirm")
             raise StaleSnapshot("a body failed its hash; confirming")
         for target in renderings:
+            if target in findings:
+                continue
             outcome = rendered[target]
             served[target] = _with_content(served.get(target, rows[target]), outcome.text)
             if not outcome.decodes:
@@ -185,8 +189,7 @@ def _digested(item: tuple[str | bytes, bool, bool]) -> _Digested:
 
 
 def _size(item: tuple[str | bytes, bool, bool]) -> int:
-    body, _decode, hashes = item
-    return len(body) if hashes else 0
+    return len(item[0])
 
 
 def _with_content(mapping: RowMapping, text: str | None) -> RowMapping:
