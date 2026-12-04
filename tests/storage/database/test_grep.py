@@ -2102,6 +2102,7 @@ async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tm
     async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
         fs = AsyncVirtualFileSystem(storage=storage)
         assert (await fs.grep("kmalloc", paths=("/u",), output_mode="files")).errors == []  # the rights cache warms
+        await storage._host.settle_statistics()  # the setup's statistics pass is none of the grep's statements
         with _issued(storage) as statements:
             result = await fs.grep("kmalloc", paths=("/u",), output_mode="files")
         assert (len(result.observations), result.errors) == (5, [])
