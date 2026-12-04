@@ -25,7 +25,7 @@ import asyncio
 import os
 import shutil
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from sqlalchemy import event, func, inspect, select, text
@@ -577,6 +577,59 @@ async def _hnsw_recall(env_var: str) -> int:
 class TestPostgresHnswRecall:
     async def test_the_index_returns_most_of_the_exact_nearest_chunks(self) -> None:
         assert await _hnsw_recall("VFS_TEST_POSTGRES_URL") >= HNSW_RECALL_FLOOR
+
+
+PLANNED_FILES: Final = 2_000
+"""One-chunk files enough that, once analyzed, every supported version prefers the index for a nearest read."""
+
+
+async def _vector_plans(env_var: str) -> list[str]:
+    """The plan of every vector statement a plain and an ``ext``-scoped search issue on an analyzed store.
+
+    Each statement is captured as the driver receives it and planned
+    under the prelude it ran after, so the plan is the product's own.
+    """
+    words = [f"w{n:03d}" for n in range(600)]
+    entries = [
+        Entry(path=Path(f"/d{n % 100:02d}/f{n}.txt"), content=" ".join(words[(n * k) % 600] for k in (1, 7, 13, 31)))
+        for n in range(PLANNED_FILES)
+    ]
+    async with _server_storage(env_var) as storage:
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        assert (await storage.rebuild()).success is True
+        captured: list[tuple[str, Any]] = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+            if "<=>" in statement:
+                captured.append((statement, parameters))
+
+        engine = storage._host.engine
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("ANALYZE")
+        event.listen(engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            for scope in ((), ("txt",)):
+                assert (await storage.search(query="w010 w070 w130", limit=10, ext=scope)).success is True
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", capture)
+        plans = []
+        for statement, parameters in captured:
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(PGVECTOR_ITERATIVE_SCAN)
+                rows = (await conn.exec_driver_sql("EXPLAIN " + statement, parameters)).all()
+            plans.append(" ".join(row[0] for row in rows))
+        return plans
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+class TestPostgresVectorPlan:
+    async def test_the_vector_statement_reads_the_hnsw_index(self) -> None:
+        """Guards: a second sort key on the leg's own statement, which keeps it off the index before Postgres 17."""
+        plans = await _vector_plans("VFS_TEST_POSTGRES_URL")
+        assert len(plans) == 2
+        for plan in plans:
+            assert f"Index Scan using {HNSW_INDEX} " in plan, plan
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:
