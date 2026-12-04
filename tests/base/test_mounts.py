@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -18,6 +18,7 @@ from tests.support.base_doubles import (
     GatedCloseStorage,
     MeetsAtCloseStorage,
     ReadFamilyStorage,
+    RecorderFS,
     RecorderStorage,
     ScopeSpyStorage,
     SpyCloseStorage,
@@ -32,6 +33,10 @@ from vfs.paths import Path
 from vfs.permissions import read_only
 from vfs.results import ErrorKind, Result, ResultError, Severity
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.sync import VirtualFileSystem
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # ----------------------------------------------------------------------
 # file-local doubles
@@ -403,6 +408,69 @@ async def test_add_mount_rejects_non_storage_backend() -> None:
         await root.add_mount(object(), "/x")  # ty: ignore[invalid-argument-type]
     # Refused before anything changed: no directory was made for the mount.
     assert (await root.stat("/x")).errors[0].kind is ErrorKind.not_found
+
+
+KERNEL_REFUSAL = "is a kernel, not a storage"
+
+
+@pytest.fixture(params=["async", "sync", "subclass"])
+def kernel_argument(request: pytest.FixtureRequest) -> Iterator[object]:
+    """Either face of the kernel, or a subclass of one, handed over where a storage belongs."""
+    if request.param == "sync":
+        facade = VirtualFileSystem()
+        try:
+            yield facade
+        finally:
+            facade.close()
+    else:
+        yield AsyncVirtualFileSystem() if request.param == "async" else RecorderFS()
+
+
+def test_init_refuses_a_kernel_as_storage(kernel_argument: object) -> None:
+    """Kills: the kernel branch deleted from require_storage, or moved after the structural branch."""
+    with pytest.raises(TypeError, match=KERNEL_REFUSAL):
+        AsyncVirtualFileSystem(storage=kernel_argument)  # ty: ignore[invalid-argument-type]
+
+
+async def test_add_mount_refuses_a_kernel_and_asks_no_storage(kernel_argument: object) -> None:
+    """Kills: the kernel branch deleted, which binds the kernel after four calls on the root."""
+    root_storage = BindableStorage()
+    root = AsyncVirtualFileSystem(storage=root_storage)
+    root_storage.calls.clear()
+    with pytest.raises(TypeError, match=KERNEL_REFUSAL):
+        await root.add_mount(kernel_argument, "/n")  # ty: ignore[invalid-argument-type]
+    assert [m.path for m in root.mounts()] == ["/"]
+    assert root_storage.calls == []
+
+
+async def test_add_mount_refuses_a_kernel_before_it_reads_a_name(kernel_argument: object) -> None:
+    """Kills: the kernel branch moved after the name is read, which answers ValueError for a nameless kernel."""
+    with pytest.raises(TypeError, match=KERNEL_REFUSAL):
+        await AsyncVirtualFileSystem().add_mount(kernel_argument)  # ty: ignore[invalid-argument-type]
+
+
+async def test_the_kernel_refusal_names_the_arguments_class() -> None:
+    """Kills: the message built from a fixed class name rather than the argument's own."""
+    with pytest.raises(TypeError) as refused:
+        await AsyncVirtualFileSystem().add_mount(RecorderFS(), "/n")  # ty: ignore[invalid-argument-type]
+    assert str(refused.value) == "RecorderFS is a kernel, not a storage; mount its storages instead (see vfs.storage)"
+
+
+async def test_attach_mount_step_refuses_a_kernel() -> None:
+    root_storage = BindableStorage()
+    root = AsyncVirtualFileSystem(storage=root_storage)
+    root_storage.calls.clear()
+    with pytest.raises(TypeError, match=KERNEL_REFUSAL):
+        await root._attach_mount(AsyncVirtualFileSystem(), "/data")  # ty: ignore[invalid-argument-type]
+    assert root_storage.calls == []
+
+
+async def test_a_session_keeps_the_read_family_refusal() -> None:
+    """Kills: a kernel test that refuses any object with a mount table; a session holds none."""
+    fs = AsyncVirtualFileSystem()
+    async with fs.open_session(Authority.system()) as session:
+        with pytest.raises(TypeError, match="read family"):
+            await fs.add_mount(session, "/s")  # ty: ignore[invalid-argument-type]
 
 
 async def test_add_mount_rejects_a_non_empty_directory() -> None:
