@@ -603,3 +603,22 @@ async def test_admitting_rows_in_hand_keeps_the_admitted_rows_in_order() -> None
     rows = _held("/b.md", "/a.txt", "/a.md")
     kept, records = await admit_rows_in_hand(rows, globs=(), globs_not=(), ext=("md",), ext_not=())
     assert [str(row.path) for row in kept] == ["/b.md", "/a.md"] and records == []
+
+
+async def test_each_mounts_pending_binaries_are_reported_under_its_own_source() -> None:
+    """Guards: one mount's pending count dropped by the merge, or two mounts' counts folded into one."""
+    root = AsyncVirtualFileSystem()
+    for mount, pending in (("/a", 1), ("/b", 2)):
+        storage = InMemoryStorage()
+        entries = [Entry(path=Path("/note.md"), content="a lease note")]
+        entries += [Entry(path=Path(f"/p{n}.bin"), data=b"\x00\x01 opaque %d" % n) for n in range(pending)]
+        assert (await storage.write(entries=entries)).success is True
+        await root.add_mount(storage, mount)
+    result = await root.search("lease", limit=5)
+    assert result.success is True
+    counts = sorted(
+        (str(error.source), (error.data or {})["unrendered"])
+        for error in result.errors
+        if (error.data or {}).get("reason") == "pending_rendering"
+    )
+    assert counts == [("/a", 1), ("/b", 2)], result.errors

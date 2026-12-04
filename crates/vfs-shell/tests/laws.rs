@@ -546,3 +546,41 @@ fn the_machine_ends_under_any_replies_without_panicking() {
     );
     assert!(asked >= MACHINE_ITERATIONS * 2, "{asked} requests asked");
 }
+
+#[test]
+fn a_program_writing_into_a_pipe_hands_control_back_within_its_slice() {
+    let host = world();
+    let slice = 100;
+    let limits = Limits {
+        slice,
+        ..Limits::default()
+    };
+    for line in ["seq 1 2000000 | wc -l", "seq 1 300000 | nl | wc -l"] {
+        let mut machine = Machine::new(line, config(&host, limits)).unwrap();
+        let mut steps = 0;
+        while matches!(machine.step(Vec::new()).status, Status::Running) {
+            steps += 1;
+            assert!(steps < 100_000, "{line} never ended");
+        }
+        assert!(steps > 1, "{line} ran in one step");
+    }
+    let mut machine = Machine::new("seq 1 2000000", config(&host, limits)).unwrap();
+    let bound = (slice as usize + 1) * 8192;
+    loop {
+        let step = machine.step(Vec::new());
+        let written: usize = step.output.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert!(written <= bound, "one step wrote {written} bytes");
+        if !matches!(step.status, Status::Running) {
+            break;
+        }
+    }
+    let mut machine = Machine::new("seq 1 1000000000000 | wc -l", config(&host, limits)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(machine.step(Vec::new()).status, Status::Running);
+    }
+    machine.cancel();
+    assert!(matches!(
+        machine.step(Vec::new()).status,
+        Status::Ended(Fatal::Cancelled, _)
+    ));
+}
