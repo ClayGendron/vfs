@@ -57,7 +57,7 @@ class LexicalBuilder:
     def next_batch(self, row_cap: int) -> list[tuple[str, int, int, bytes, bytes, bytes]] | None: ...
 
 class GlobProgram:
-    def __init__(self, atoms: list[tuple[str, list[tuple[str, str]]]]) -> None: ...
+    def __init__(self, atoms: list[tuple[str, list[tuple[str, str]]]], *, fold: bool = False) -> None: ...
     def is_match(self, subject: str) -> bool: ...
 
 class GlobSet:
@@ -68,6 +68,7 @@ def glob_set(
     groups: list[list[int]],
     *,
     budget: float | None,
+    fold: bool = False,
 ) -> GlobSet | None: ...
 
 class ContentMatcher:

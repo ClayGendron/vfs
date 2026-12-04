@@ -306,6 +306,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
         ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
         ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
+        ParamSpec("case_mode", "str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity"),
         ParamSpec("kind", "str", choices=OBJECT_KINDS, doc="keep only rows of this kind; None keeps both"),
         ParamSpec("max_count", "int", minimum=1, maximum=INT_CEILING, doc="bound per entry and on the merged result"),
         _AFTER,

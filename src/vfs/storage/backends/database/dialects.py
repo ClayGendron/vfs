@@ -308,6 +308,14 @@ class DialectProfile:
     each read by plan operator on the path index); elsewhere the scope
     fan sends the roots alone, fetching more candidates and the same rows.
 
+    ``folded_residual`` declares that the engine's ``lower()`` of a key
+    column maps ``A`` to ``Z`` onto ``a`` to ``z`` and leaves every other
+    ASCII character as it is, so a case-folded glob arm may carry a
+    ``LIKE`` over the lowered column as a filter on the rows it reads.
+    SQLAlchemy renders ``lower()`` everywhere and takes no position on
+    what it does to a key column; on the floor the arm carries no
+    residual and fetches every row its other facts admit.
+
     ``statistics_listing`` declares the engine's own growth check for
     planner statistics, which the engine host runs inside every committed
     mutation and acts on in one background pass: SQLite's ``PRAGMA
@@ -396,6 +404,7 @@ class DialectProfile:
     vector_function: VectorFunction | None = None
     durability_probe: DurabilityProbe | None = None
     scope_facts_beside_fan: bool = False
+    folded_residual: bool = False
     statistics_listing: str | None = None
     rarity_hint: str | None = None
     probe_entry_filter: bool = False
@@ -466,6 +475,8 @@ SQLITE: Final = DialectProfile(
     range_fence="MATERIALIZED",
     # Plan-pinned: after ANALYZE every root clause still seeks the path index with the facts beside the OR.
     scope_facts_beside_fan=True,
+    # Built-in lower() folds ASCII alone over the binary-collated key columns.
+    folded_residual=True,
     # Every table checked, ANALYZE considered, list only, no cap bit: SQLite names what grew tenfold.
     statistics_listing="PRAGMA {schema}.optimize = 0x10003",
     rarity_hint="unlikely",
@@ -519,6 +530,8 @@ POSTGRESQL: Final = DialectProfile(
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
+    # lower() over a COLLATE "C" key column folds ASCII alone.
+    folded_residual=True,
     stored_length="octet_length",
 )
 

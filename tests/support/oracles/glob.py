@@ -39,21 +39,26 @@ def passes_filters(
     *,
     marked: Callable[[str], bool],
     marked_only: bool,
+    fold: bool = False,
 ) -> bool:
     """One row's verdict under the filter law, over canonical patterns.
 
     Admission by any admission, rejection by any exclusion, then the
     wanted and unwanted extensions; under *marked_only* (a row beneath
-    the meta root) only an admission *marked* names may admit it.
+    the meta root) only an admission *marked* names may admit it, and
+    outside it only an unmarked one. Under *fold* every pattern matches
+    under ``re.IGNORECASE``, which agrees with the kernel's simple case
+    folding everywhere but on the Turkic dotless and dotted ``i``.
     """
+    flags = re.IGNORECASE if fold else 0
 
     def hits(pattern: str) -> bool:
         subject = path if "/" in pattern else name
-        return re.match(_translate(pattern, recursive=True), subject) is not None
+        return re.match(_translate(pattern, recursive=True), subject, flags) is not None
 
     if marked_only and not any(hits(pattern) and marked(pattern) for pattern in admissions):
         return False
-    if admissions and not any(hits(pattern) for pattern in admissions):
+    if not marked_only and admissions and not any(hits(pattern) and not marked(pattern) for pattern in admissions):
         return False
     if any(hits(pattern) for pattern in exclusions):
         return False

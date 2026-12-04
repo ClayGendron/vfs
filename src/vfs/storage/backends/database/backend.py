@@ -33,7 +33,7 @@ from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
 from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
-from vfs.pattern_matching import PatternError, ScopeChannel
+from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
@@ -59,7 +59,7 @@ from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
-from vfs.storage.backends.database.reads import AdmittedScope, admit_scope, effective_columns, glob_rows
+from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -75,7 +75,7 @@ from vfs.storage.backends.database.rights import (
     unauthenticated_refusals,
 )
 from vfs.storage.backends.database.rights_reads import held, listed_grants
-from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_refusals
+from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
@@ -466,6 +466,7 @@ class DatabaseStorage:
         *,
         patterns: tuple[str, ...],
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         kind: ObjectKind | None = None,
@@ -483,13 +484,16 @@ class DatabaseStorage:
         except PatternError as exc:
             return Result(ops=("glob",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
         host = self._host
-        gate = self._scoped_gate(authority, patterns, admitted, (), self._glob_wall_seconds)
+        # Smart case reads the caller's own text: the patterns and the scope's arms, never its roots.
+        fold = folds(case_mode, "".join((*patterns, *(() if scope is None else scope.arms))))
+        anonymous = self._named(authority).is_anonymous
+        gate = scoped_gate(anonymous, patterns, admitted, (), self._glob_wall_seconds, fold=fold)
         return await self._execute(
             "glob",
             self._viewed(
                 "glob",
                 authority,
-                addressed_by(patterns) if gate is None else (),
+                addressed_by(patterns, fold=fold) if gate is None else (),
                 lambda session, view: glob_rows(
                     session,
                     host.tables,
@@ -510,6 +514,7 @@ class DatabaseStorage:
                     view=view,
                     scope=admitted,
                     mint=host.mint,
+                    fold=fold,
                 ),
                 scoped=gate,
             ),
@@ -541,7 +546,7 @@ class DatabaseStorage:
         except PatternError as exc:
             return Result(ops=("grep",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
         host = self._host
-        gate = self._scoped_gate(authority, globs, admitted, (), self._grep_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, (), self._grep_wall_seconds)
         return await self._execute(
             "grep",
             self._viewed(
@@ -608,7 +613,7 @@ class DatabaseStorage:
         vector, records = await self._vector_leg_for(query, scoped=scoped)
         host = self._host
         piped = tuple(str(row.path) for row in observations or ())
-        gate = self._scoped_gate(authority, globs, admitted, piped, self._search_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, piped, self._search_wall_seconds)
         return await self._execute(
             "search",
             self._viewed(
@@ -1305,24 +1310,6 @@ class DatabaseStorage:
             return await build(session, view)
 
         return run
-
-    def _scoped_gate(
-        self,
-        authority: Authority | None,
-        patterns: tuple[str, ...],
-        scope: AdmittedScope | None,
-        piped: tuple[str, ...],
-        wall_seconds: float,
-    ) -> ScopedGate | None:
-        """The posture gate of an anonymous call with a scope channel; ``None`` for every other call.
-
-        Only a caller judged by posture needs the scope's judged paths, so
-        a named caller builds none and is judged, as ever, over the
-        entry-wide patterns alone.
-        """
-        if scope is None or not self._named(authority).is_anonymous:
-            return None
-        return ScopedGate(patterns, scope.channel, piped, wall_seconds)
 
     async def _gate(
         self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True
