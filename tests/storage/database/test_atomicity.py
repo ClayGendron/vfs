@@ -22,9 +22,11 @@ import pytest
 from sqlalchemy import event
 
 from tests.support.server_schemas import server_storage
+from tests.support.statements import recorded
 from vfs.authority import Authority
 from vfs.models import Edge, Entry
 from vfs.paths import Path
+from vfs.storage.backends.database.dialects import rows_per_statement
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, ResolvedPair
@@ -119,6 +121,22 @@ async def test_a_method_commits_as_its_model_says_on_postgres(key: str, monkeypa
         await _assert_commits_as_declared(storage, key, monkeypatch)
 
 
+async def test_a_write_past_one_insert_chunk_is_still_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    try:
+        await _assert_a_chunked_write_is_one_transaction(storage, monkeypatch)
+    finally:
+        await storage.close()
+
+
+@pytest.mark.postgres
+async def test_a_write_past_one_insert_chunk_is_still_one_transaction_on_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+        await _assert_a_chunked_write_is_one_transaction(storage, monkeypatch)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -137,6 +155,28 @@ async def _assert_commits_as_declared(storage: DatabaseStorage, key: str, monkey
         assert (counted.begun, counted.committed) == (1, 1)
     else:
         assert counted.committed > 1
+
+
+async def _assert_a_chunked_write_is_one_transaction(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _world(storage)
+    sent = recorded(storage)
+    assert (await storage.write(entries=[Entry(path=Path("/d/width.txt"), content="w")])).success is True
+    [probe] = _entry_inserts(sent)
+    columns = probe[probe.index("(") + 1 : probe.index(")")].count(",") + 1
+    # One file past what one insert of this width carries under the budget the builder reads.
+    files = rows_per_statement(storage._host.parameter_budget, [dict.fromkeys(map(str, range(columns)))]) + 1
+    await storage._host.settle_statistics()
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+    sent.clear()
+    counted = _transactions(storage)
+    entries = [Entry(path=Path(f"/d/{index}.txt"), content="x") for index in range(files)]
+    assert (await storage.write(entries=entries)).success is True
+    assert len(_entry_inserts(sent)) > 1, "the batch fits one insert, so it proves nothing about chunks"
+    assert (counted.begun, counted.committed) == (1, 1)
+
+
+def _entry_inserts(sent: list[str]) -> list[str]:
+    return [sql for sql in sent if sql.startswith("INSERT INTO") and "vfs_entries (" in sql]
 
 
 async def _world(storage: DatabaseStorage) -> None:
