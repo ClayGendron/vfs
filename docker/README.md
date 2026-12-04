@@ -47,7 +47,7 @@ residue — data is ephemeral, and `compose down` clears everything.
 
 ```sh
 docker compose -f docker/compose.test.yml up -d --wait
-uv sync --extra postgres --extra documents --group dev
+uv sync --extra postgres --extra documents --extra mcp --group dev
 VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
   uv run pytest -m postgres
 ```
