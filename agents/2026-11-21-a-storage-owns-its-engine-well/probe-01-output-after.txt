@@ -1,0 +1,37 @@
+# Run on 2026-12-04 after landing 1, Python 3.13, SQLAlchemy 2.0.52, Postgres 19 at localhost:54320
+sqlite in memory: stat #1: 2 statements, 0 of them session settings
+sqlite in memory: stat #2: 11 statements, 0 of them session settings
+    1 x ANALYZE "main"."vfs_content"
+    1 x ANALYZE "main"."vfs_edges"
+    1 x ANALYZE "main"."vfs_entries"
+    1 x ANALYZE "main"."vfs_grants"
+    1 x ANALYZE "main"."vfs_principal_revisions"
+    1 x BEGIN
+    1 x BEGIN IMMEDIATE /* vfs_statistics */
+    1 x PRAGMA "main".optimize = 0x10003
+    2 x SELECT group_concat(tbl || ' ' || coalesce(idx, '') || ' ' |
+    1 x SELECT vfs_entries.content_hash, vfs_entries.created_at, vfs
+sqlite in memory: stat #3: 2 statements, 0 of them session settings
+sqlite in memory: connections opened over write + 3 stats: 1
+sqlite in memory: engines built for one storage: 1
+sqlite file: stat #1: 5 statements, 2 of them session settings
+sqlite file: stat #2: 7 statements, 4 of them session settings
+    1 x BEGIN
+    1 x PRAGMA cache_size = -262144
+    1 x PRAGMA case_sensitive_like = ON
+    1 x PRAGMA mmap_size = 8589934592
+    1 x PRAGMA synchronous = FULL
+    1 x SELECT group_concat(tbl || ' ' || coalesce(idx, '') || ' ' |
+    1 x SELECT vfs_entries.content_hash, vfs_entries.created_at, vfs
+sqlite file: stat #3: 8 statements, 1 of them session settings
+sqlite file: connections opened over write + 3 stats: 2
+sqlite file: engines built for one storage: 1
+postgres 19: stat #1: 4 statements, 0 of them session settings
+postgres 19: stat #2: 3 statements, 0 of them session settings
+    1 x SELECT probe_145c805bd9a4.vfs_entries.content_hash, probe_14
+    1 x asyncpg.execute: BEGIN ISOLATION LEVEL REPEATABLE READ;
+    1 x asyncpg.execute: ROLLBACK;
+postgres 19: stat #3: 3 statements, 0 of them session settings
+postgres 19: connections opened over write + 3 stats: 1
+postgres 19: engines built for one storage: 1
+postgres 19: two storages on one database: 2 engines, pools shared: False
