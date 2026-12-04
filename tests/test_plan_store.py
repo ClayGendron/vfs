@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import Boolean, Column, Index, MetaData, String, Table
 
-from tests.support.plan_store import DIRTY_INDEXES, bounded_access, dirty_indexes, entry_access
+from tests.support.plan_store import DIRTY_INDEXES, bounded_access, dirty_indexes, entry_access, reads_a_root
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "plan_store"
 
@@ -85,3 +85,9 @@ def _plans(world: str) -> list[tuple[str, str, str]]:
         if engine in _ENGINES and rest.startswith(world):
             found.append((engine, path.name, path.read_text()))
     return found
+
+
+def test_a_meta_exclusion_alone_is_not_a_scope_roots_clause() -> None:
+    excluded = "SELECT vfs_entries.path FROM vfs_entries WHERE NOT (vfs_entries.path > ? AND vfs_entries.path < ?)"
+    assert not reads_a_root(excluded + " AND vfs_entries.name LIKE ?")
+    assert reads_a_root(excluded + " AND vfs_entries.path > ? AND vfs_entries.path < ?")

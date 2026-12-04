@@ -383,6 +383,11 @@ def carries_rights(statement: str) -> bool:
     return RIGHTS_TERM.search(META_EXCLUSION.sub("", statement)) is not None
 
 
+def reads_a_root(statement: str) -> bool:
+    """Whether *statement* holds a scope root's clause (:data:`ROOT_CLAUSE`) once its meta exclusion is set aside."""
+    return ROOT_CLAUSE.search(META_EXCLUSION.sub("", statement)) is not None
+
+
 def bounded_access(access: EntryAccess) -> bool:
     """Whether *access* is a seek the scan tier's statement means, never a scan of the table or a walk of an index.
 
@@ -436,7 +441,7 @@ async def scope_statements(storage: DatabaseStorage) -> list[str]:
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert result.success is True, result.errors
-    return [statement for statement in recorded if ROOT_CLAUSE.search(statement)]
+    return [statement for statement in recorded if reads_a_root(statement)]
 
 
 async def chunk_page_statements(storage: DatabaseStorage) -> dict[str, str]:

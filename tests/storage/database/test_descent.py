@@ -259,6 +259,7 @@ class TestPostgresPlan:
             await _story(storage)
             reads = _subtree_statements(sent, _RANGE)
             assert len(reads) >= 6
+            assert _subtree_patterns(sent) == []
             await _grown(storage)
             conditions = await _generic_conditions(storage, reads)
             assert [found for found in conditions if not _seeks_its_range(found)] == []
@@ -268,6 +269,7 @@ class TestPostgresPlan:
             await _story(storage)
             reads = _subtree_statements(sent, _LIKE)
             assert len(reads) >= 6
+            assert len(_subtree_patterns(sent)) >= 6
             await _grown(storage)
             conditions = await _generic_conditions(storage, reads)
             assert [found for found in conditions if _seeks_its_range(found)] == []

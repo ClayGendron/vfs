@@ -22,7 +22,7 @@ from ulid import ULID
 
 from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, writer_engine
 from tests.support.loop_ticks import LoopTicker
-from tests.support.plan_store import PATH_INDEXES, ROOT_CLAUSE
+from tests.support.plan_store import PATH_INDEXES, reads_a_root
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
@@ -1095,7 +1095,7 @@ def _recorded(storage: DatabaseStorage) -> list[tuple[str, Any]]:
 
 def _scope_statements(statements: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
     """The recorded root-clause fan statements: each strict-descendant key range of a scope root."""
-    return [(s, p) for s, p in statements if s.startswith("SELECT") and ROOT_CLAUSE.search(s)]
+    return [(s, p) for s, p in statements if s.startswith("SELECT") and reads_a_root(s)]
 
 
 def _literal(statement: str, parameters: Sequence[Any]) -> str:
