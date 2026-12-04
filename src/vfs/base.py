@@ -59,7 +59,7 @@ from vfs.chain import admit_rows_in_hand, glob_rows_in_hand, grep_rows_in_hand
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
-from vfs.fanout import planned_scope, scope_argument
+from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import (
@@ -107,7 +107,7 @@ from vfs.paths import (
     check_target_path,
     resolve_path,
 )
-from vfs.pattern_matching import PatternError, compile_gates, expand_channel
+from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
 from vfs.permissions import (
     Permission,
     PermissionLayer,
@@ -139,7 +139,6 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
-    from vfs.fanout import ScopePlan
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
@@ -157,9 +156,6 @@ _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 # The kernel's own storage calls for a mount change (the mount-point check
 # and the delete of its directory) run as the system actor, not as any caller.
 _ADMIN_AUTHORITY: Final = Authority.system()
-
-# The truncation advice of a fan-out's planning walk.
-_PLANNING_REFINE_GUIDANCE: Final = "scope with fewer paths, or send fewer patterns or brace arms"
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
@@ -1396,6 +1392,7 @@ class AsyncVirtualFileSystem(Kernel):
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
+        case_mode: CaseMode = "sensitive",
         kind: ObjectKind | None = None,
         max_count: int | None = None,
         after: str | None = None,
@@ -1413,9 +1410,12 @@ class AsyncVirtualFileSystem(Kernel):
 
         An entry is kept when ``pattern`` matches it. It is dropped when a pattern in ``globs_not``
         matches it, when ``ext`` or ``ext_not`` rules its extension out, or when it is not of ``kind``.
-        ``paths`` are the roots to search beneath. Each root is checked while the search runs. The
-        root's own row is returned when the pattern matches it and nothing drops it. A :term:`mount`
-        point that matches is returned as the root of its storage, as in :meth:`ls`.
+        ``case_mode`` says how letter case is treated, as in :meth:`grep`: a folded call matches
+        ``pattern`` and ``globs_not`` under grep's fold, while ``paths``, ``/.vfs`` and the trash view's
+        head are still read exactly. ``paths`` are the roots to search beneath. Each root is checked
+        while the search runs. The root's own row is returned when the pattern matches it and nothing
+        drops it. A :term:`mount` point that matches is returned as the root of its storage, as in
+        :meth:`ls`.
 
         If ``observations`` is given, the call filters those rows and searches nothing. The rows that
         pass come back exactly as they were given, in the order given, however old they are. A storage
@@ -1449,6 +1449,7 @@ class AsyncVirtualFileSystem(Kernel):
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
+            case_mode=case_mode,
             kind=kind,
             max_count=max_count,
             after=after,
@@ -1458,6 +1459,7 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if refusal is not None:
             return refusal
+        fold = folds(case_mode, pattern)
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
             return self._error(ErrorKind.invalid, op="glob", detail=problem)
@@ -1483,6 +1485,7 @@ class AsyncVirtualFileSystem(Kernel):
                 kind=kind,
                 deadline=deadline,
                 authority=authority,
+                fold=fold,
             )
             return self._cap_rows(filtered, "glob", max_count)
         return await self._route_fanout(
@@ -1490,7 +1493,7 @@ class AsyncVirtualFileSystem(Kernel):
             paths=paths,
             row_cap=max_count,
             cursor=cursor,
-            filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not),
+            filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not, fold=fold),
             kind=kind,
             max_count=max_count,
             columns=columns,
@@ -2284,14 +2287,16 @@ class AsyncVirtualFileSystem(Kernel):
         That is a matter of where the patterns reach, and not of what the mount can do. A skip for a
         mount that cannot ``glob`` is kept only where some arm can reach the rows of that mount.
         """
-        arms, exclusions, ext, ext_not = filters
+        arms, exclusions, ext, ext_not, fold = filters
         roots = tuple(dict.fromkeys(root for raw in paths if (root := resolve_path(raw).path) is not None))
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         name_arms = tuple(arm for arm in arms if "/" not in arm)
-        gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not) if name_arms else None
-        scope = await planned_scope(owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset())
+        gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold) if name_arms else None
+        scope = await planned_scope(
+            owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset(), fold
+        )
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
         kind = cast("str | None", kwargs.get("kind"))
@@ -2308,6 +2313,7 @@ class AsyncVirtualFileSystem(Kernel):
                     "glob",
                     patterns=tuple(sorted(live or ())),
                     globs_not=tuple(sorted(scope.exclusions[key])),
+                    case_mode="insensitive" if fold else "sensitive",
                     ext=ext,
                     ext_not=ext_not,
                     authority=authority,
@@ -2318,7 +2324,7 @@ class AsyncVirtualFileSystem(Kernel):
             for key, live in scope.members.items()
             if live or key in scope.scopes
         ]
-        skips = self._scope_skips(plan, scope, unverifiable)
+        skips = scope_skips(plan.skips, scope, unverifiable)
         settle = partial(listing.shown, self._call_storage, roots, columns, cap, authority)
         return _Dispatches([*probes, points], branches, skips, settle)
 
@@ -2352,7 +2358,7 @@ class AsyncVirtualFileSystem(Kernel):
         the globs, and the probe of the roots. Here the probe returns no rows and only reports errors.
         The whole call reads ``listing``, as a ``glob`` does.
         """
-        globs, exclusions, ext, ext_not = filters
+        globs, exclusions, ext, ext_not, _fold = filters
         roots = tuple(dict.fromkeys(root for raw in paths if (root := resolve_path(raw).path) is not None))
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
@@ -2402,19 +2408,7 @@ class AsyncVirtualFileSystem(Kernel):
                 )
             )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, None, None, None, authority)
-        return _Dispatches(probes, branches, self._scope_skips(plan, scope, [*records, *unverifiable]))
-
-    @staticmethod
-    def _scope_skips(plan: _FanoutPlan, scope: ScopePlan, records: list[ResultError]) -> list[ResultError]:
-        """Return the records a search carries about what it did not cover.
-
-        They are the skipped mounts that the patterns could reach, the records that the stages made,
-        and one more when the planning stopped at its time budget.
-        """
-        skips = [skip for skip in plan.skips if skip.path is None or skip.path in scope.skips]
-        if not scope.completed:
-            skips.append(wall_truncation(_PLANNING_REFINE_GUIDANCE))
-        return [*skips, *records]
+        return _Dispatches(probes, branches, scope_skips(plan.skips, scope, [*records, *unverifiable]))
 
     @staticmethod
     def _merge_fanout(

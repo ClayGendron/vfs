@@ -37,6 +37,7 @@ from sqlalchemy import select, update
 from ulid import ULID
 
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
+from tests.support.oracles import glob as glob_oracle
 from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.plan_store import (
     ENTRY_JOIN,
@@ -51,12 +52,13 @@ from tests.support.plan_store import (
     plan_readings,
 )
 from tests.support.shared_builds import build_once, shared_directory
+from tests.support.statements import recorded as recorded_statements
 from vfs import _native
 from vfs.authority import Authority, Principal
 from vfs.embedding import EmbeddingProvider
 from vfs.models import MEASURED_BODY, BodyMetrics, Edge, Entry, Observation, measure_bytes, measure_text
 from vfs.paths import Path
-from vfs.pattern_matching import ScopeChannel, composed_pattern, escape_glob
+from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
 from vfs.results import ErrorKind, Result, Severity
 from vfs.results.projection import OBSERVATION_FIELDS
 from vfs.storage import (
@@ -1662,6 +1664,101 @@ class StorageContract:
         assert await paths("*.txt") == ["/docs/a.txt", "/docs/deep/nested/b.txt", "/notes.txt"]
         assert await paths("**/*.txt") == ["/docs/a.txt", "/docs/deep/nested/b.txt", "/notes.txt"]
         assert await paths("/*.txt") == ["/notes.txt"]
+
+    FOLDED_TREE = (
+        "/docs/readme.md",
+        "/Docs/README.MD",
+        "/DOCS/a/Readme.md",
+        "/caf\u00e9/\u00c9t\u00e9.txt",
+        "/CAF\u00c9/\u00e9t\u00e9.txt",
+        # Path stores a Kelvin sign as K (NFC), so no stored path holds one.
+        "/k/Kelvin.md",
+        "/K/kelvin.md",
+        "/s/\u017fong.md",
+        "/\u03c3/\u03a3.md",
+        "/x/\u00df.md",
+        "/x/\u1e9e.md",
+        "/x/ss.md",
+        "/2024/pub/x.md",
+        "/2024/PUB/y.MD",
+    )
+    FOLDED_PATTERNS = (
+        "readme.md",
+        "/docs/**",
+        "/DOCS/*/*.md",
+        "*.MD",
+        "/caf\u00e9/*",
+        "kelvin.md",
+        "/S/*",
+        "song.md",
+        "/S/song.md",
+        "/\u03a3/\u03c3.md",
+        "\u00df.md",
+        "/2024/pub/**",
+        "*e*",
+        "[r]eadme.md",
+    )
+
+    @needs("write", "glob")
+    async def test_glob_case_insensitive_matches_the_folded_oracle(self, storage: ConformanceBackend) -> None:
+        """Guards: a case-bearing SQL fact that drops a row the fold admits, on any engine leg."""
+        entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        rows = [(str(o.path), o.path.name) for o in (await storage.glob(patterns=("**",))).observations]
+        assert len(rows) > len(self.FOLDED_TREE)
+        for pattern in self.FOLDED_PATTERNS:
+            canonical = [canonical_pattern(pattern)]
+            expected = sorted(
+                path
+                for path, name in rows
+                if glob_oracle.passes_filters(
+                    path,
+                    name,
+                    None,
+                    canonical,
+                    [],
+                    frozenset(),
+                    frozenset(),
+                    marked=lambda text: text.startswith("/.vfs"),
+                    marked_only=False,
+                    fold=True,
+                )
+            )
+            result = await storage.glob(patterns=(pattern,), case_mode="insensitive")
+            assert result.success is True and sorted(str(o.path) for o in result.observations) == expected, pattern
+        dropped = await storage.glob(patterns=("*.md",), globs_not=("README*",), case_mode="insensitive")
+        assert not any(o.path.name.lower().startswith("readme") for o in dropped.observations)
+
+    @needs("write", "glob")
+    async def test_glob_case_insensitive_issues_one_fan_statement(self, storage: ConformanceBackend) -> None:
+        entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        statements = recorded_statements(cast("Any", storage))
+        result = await storage.glob(patterns=("readme.md",), case_mode="insensitive")
+        assert len(result.observations) == 3
+        assert len([sql for sql in statements if sql.startswith("SELECT") and "lower(" in sql]) == 1
+
+    @needs("write", "glob")
+    async def test_glob_case_insensitive_keeps_roots_and_the_meta_head_exact(self, storage: ConformanceBackend) -> None:
+        written = [Entry(path=Path(path), content="x") for path in ("/repo/a.md", "/Repo/b.md", "/.VFS/c.md")]
+        assert (await storage.write(entries=written, parents=True)).success is True
+        scope = ScopeChannel(roots=(Path("/Repo"),), arms=("*.MD",))
+        rooted = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
+        assert [str(o.path) for o in rooted.observations] == ["/Repo/b.md"]
+        meta = await storage.glob(patterns=("/.vfs/**",), case_mode="insensitive")
+        assert not any(str(o.path).startswith("/.VFS") for o in meta.observations)
+        upper = await storage.glob(patterns=("/.VFS/**",), case_mode="insensitive")
+        assert [str(o.path) for o in upper.observations] == ["/.VFS/c.md"]
+
+    @needs("write", "glob")
+    async def test_glob_stays_case_sensitive_by_default(self, storage: ConformanceBackend) -> None:
+        entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        for result in (
+            await storage.glob(patterns=("readme.md",)),
+            await storage.glob(patterns=("readme.md",), case_mode="sensitive"),
+        ):
+            assert [str(o.path) for o in result.observations] == ["/docs/readme.md"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_double_star_zero_depth_match_is_not_lost(self, storage: ConformanceBackend) -> None:

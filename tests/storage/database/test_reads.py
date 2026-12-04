@@ -10,6 +10,9 @@ verbs that have not landed.
 from __future__ import annotations
 
 import math
+import random
+import re
+import sqlite3
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -22,6 +25,7 @@ from ulid import ULID
 
 from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, writer_engine
 from tests.support.loop_ticks import LoopTicker
+from tests.support.oracles import glob as glob_oracle
 from tests.support.plan_store import PATH_INDEXES
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
@@ -37,15 +41,15 @@ from vfs.results.projection import OBSERVATION_FIELDS
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
-from vfs.storage.backends.database.dialects import SQLITE, StaleSnapshot, arm_budget, membership_budget
+from vfs.storage.backends.database.dialects import GENERIC, SQLITE, StaleSnapshot, arm_budget, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.likes import folded_like, glob_like
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.reads import (
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
     NO_SCOPE_FACTS,
     ROOT_ARM_BINDS,
-    _glob_like,
     admit_scope,
     channel_facts,
     effective_columns,
@@ -366,35 +370,35 @@ class TestGlobLikeTranslator:
     def test_whole_double_star_component_fuses_with_its_separator(self) -> None:
         # The motivating row: /docs/%%/%.txt would demand a literal slash
         # and silently drop the zero-depth match /docs/a.txt.
-        assert _glob_like("/docs/**/*.txt") == "/docs/%%.txt"
+        assert glob_like("/docs/**/*.txt") == "/docs/%%.txt"
 
     def test_double_star_at_the_edges(self) -> None:
-        assert _glob_like("/docs/**") == "/docs/%"
-        assert _glob_like("**/*.txt") == "%%.txt"
-        assert _glob_like("**") == "%"
+        assert glob_like("/docs/**") == "/docs/%"
+        assert glob_like("**/*.txt") == "%%.txt"
+        assert glob_like("**") == "%"
 
     def test_single_star_and_question_stay_deliberately_loose(self) -> None:
-        assert _glob_like("/docs/*.txt") == "/docs/%.txt"
-        assert _glob_like("/d?cs/a.txt") == "/d_cs/a.txt"
+        assert glob_like("/docs/*.txt") == "/docs/%.txt"
+        assert glob_like("/d?cs/a.txt") == "/d_cs/a.txt"
 
     def test_mid_component_double_star_is_inexpressible(self) -> None:
-        assert _glob_like("/docs/a**b.txt") is None
-        assert _glob_like("/docs/***/x.txt") is None
-        assert _glob_like("a**b") is None
+        assert glob_like("/docs/a**b.txt") is None
+        assert glob_like("/docs/***/x.txt") is None
+        assert glob_like("a**b") is None
 
     def test_character_class_is_inexpressible(self) -> None:
-        assert _glob_like("/docs/[ab].txt") is None
+        assert glob_like("/docs/[ab].txt") is None
 
     def test_like_metacharacters_escape_including_backslash(self) -> None:
-        assert _glob_like("/da_a/x%y.txt") == "/da\\_a/x\\%y.txt"
-        assert _glob_like("/a\\b/*.txt") == "/a\\\\b/%.txt"
+        assert glob_like("/da_a/x%y.txt") == "/da\\_a/x\\%y.txt"
+        assert glob_like("/a\\b/*.txt") == "/a\\\\b/%.txt"
 
     def test_no_emitted_like_contains_a_dangling_escape(self) -> None:
         # Postgres errors data-dependently on a dangling-escape LIKE, so
         # the invariant is structural: every escape char starts a pair.
         patterns = ["/a\\", "\\", "/docs/*\\", "/x%\\", "**/x\\", "/_%\\\\"]
         for pattern in patterns:
-            like = _glob_like(pattern)
+            like = glob_like(pattern)
             assert like is not None
             i = 0
             while i < len(like):
@@ -979,9 +983,9 @@ class _SetSpy:
         self.unjudged = unjudged
         monkeypatch.setattr(glob_module, "glob_set", self)
 
-    def __call__(self, programs: Any, groups: Any, *, budget: float | None) -> Any:
+    def __call__(self, programs: Any, groups: Any, *, budget: float | None, fold: bool = False) -> Any:
         self.builds += 1
-        built = self._real(programs, groups, budget=budget)
+        built = self._real(programs, groups, budget=budget, fold=fold)
         return None if built is None else _JudgedSet(built, self)
 
 
@@ -1431,3 +1435,176 @@ def _own(statements: list[str]) -> list[str]:
     """*statements* without the ones that open, close or configure a transaction."""
     control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK")
     return [statement for statement in statements if not statement.startswith(control)]
+
+
+class TestFoldedLikeTranslator:
+    """The folded residual: a LIKE over the engine's ASCII lowering, true of every row the fold admits."""
+
+    def test_the_translation_table(self) -> None:
+        assert folded_like("/Docs/**/Read*.md") == "/doc%/%read%.md"
+        assert folded_like("/2024/11/**/*.md") == "/2024/11/%.md"
+        assert folded_like("*.JS") == "%.j%"
+        assert folded_like("/a_b/[xy]z") == "/a\\_b/%"
+        assert folded_like("caf\u00e9") == "caf%"
+        assert folded_like("/ss/**") == "/%/%"
+        for vacuous in ("*", "**", "/**", "k*", "/S*"):
+            assert folded_like(vacuous) is None, vacuous
+
+    def test_no_row_the_oracle_admits_fails_the_translation(self) -> None:
+        """Guards: a letter kept literal whose orbit leaves ASCII, a `?` read as one byte, or `**/` read as a depth."""
+        rng = random.Random(20261204)
+        alphabet = (
+            "a",
+            "B",
+            "k",
+            "K",
+            "\u212a",
+            "s",
+            "\u017f",
+            "\u00e9",
+            "\u00c9",
+            "\u03c3",
+            "\u03a3",
+            "1",
+            "_",
+            "%",
+            ".",
+        )
+        tails = ("*", "?", "**", "[ab]")
+
+        def word(size: int) -> str:
+            return "".join(rng.choice(alphabet) for _ in range(size))
+
+        connection = sqlite3.connect(":memory:")
+        connection.execute("PRAGMA case_sensitive_like = ON")
+        admitted = 0
+        for _ in range(8_000):
+            pattern = "/" + "/".join(rng.choice((word(2), rng.choice(tails), word(1) + "*")) for _ in range(2))
+            if "**" in pattern.strip("/").replace("/**", "").replace("**/", ""):
+                continue
+            like = folded_like(pattern)
+            if like is None:
+                continue
+            expected = re.compile(glob_oracle._translate(pattern, recursive=True), re.IGNORECASE)
+            for _ in range(8):
+                path = "/" + "/".join(word(rng.randint(1, 3)) for _ in range(rng.randint(1, 3)))
+                if expected.match(path) is None:
+                    continue
+                admitted += 1
+                kept = connection.execute("SELECT lower(?) LIKE ? ESCAPE '\\'", (path, like)).fetchone()[0]
+                assert kept == 1, (pattern, path, like)
+        connection.close()
+        assert admitted >= 1_000
+
+
+class TestFoldedFan:
+    """A folded glob's statements: no case-bearing fact, the existing budgets, the residual as a filter."""
+
+    async def test_a_folded_arm_carries_no_case_bearing_fact(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/Docs/README.MD", "file", "x"), ("/docs/readme.md", "file", "x")])
+            recorded = _recorded(storage)
+            result = await storage.glob(patterns=("/docs/readme.md",), case_mode="insensitive")
+            assert [str(o.path) for o in result.observations] == ["/Docs/README.MD", "/docs/readme.md"]
+            [fan] = [s for s, _ in recorded if s.startswith("SELECT") and "lower(" in s]
+            assert "vfs_entries.name LIKE" not in fan and "vfs_entries.path LIKE" not in fan
+            assert "vfs_entries.ext =" not in fan and "vfs_entries.name =" not in fan
+        finally:
+            await storage.close()
+
+    async def test_smart_case_reads_the_patterns_and_the_arms_never_the_roots(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/Repo/b.md", "file", "x"), ("/Repo/c.MD", "file", "x")])
+            answers = {}
+            for arm in ("*.MD", "*.md"):
+                scope = ScopeChannel(roots=(Path("/Repo"),), arms=(arm,))
+                result = await storage.glob(patterns=(), scope=scope, case_mode="smart")
+                answers[arm] = sorted(str(o.path) for o in result.observations)
+            assert answers == {"*.MD": ["/Repo/c.MD"], "*.md": ["/Repo/b.md", "/Repo/c.MD"]}
+        finally:
+            await storage.close()
+
+    async def test_a_folded_arm_reads_its_caseless_directory(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/2024/11/Report.MD", "file", "x"), ("/2024/12/report.md", "file", "x")])
+            recorded = _recorded(storage)
+            result = await storage.glob(patterns=("/2024/11/report.md",), case_mode="insensitive")
+            assert [str(o.path) for o in result.observations] == ["/2024/11/Report.MD"]
+            [(_fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
+            assert "/2024/11/%" in params
+        finally:
+            await storage.close()
+
+    @pytest.mark.parametrize("patterns, fan", [pytest.param(1, 1, id="brace"), pytest.param(2_000, 10, id="2000")])
+    async def test_a_folded_call_issues_as_many_fan_statements_as_its_sensitive_twin(
+        self, tmp_path, patterns: int, fan: int
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+        try:
+            await _seed(storage, [("/Part00000/A.parquet", "file", "x")])
+            if patterns == 1:
+                sent = ("/part{0,1,2,3,4,5,6,7}{0,1,2,3,4,5,6,7}/**/*.parquet",)
+            else:
+                sent = tuple(f"/part{i:05}/**/*.parquet" for i in range(patterns))
+            counts = []
+            for mode in ("sensitive", "insensitive"):
+                recorded = _recorded(storage)
+                await storage.glob(patterns=sent, case_mode=mode)
+                counts.append(
+                    len([s for s, _ in recorded if s.startswith("SELECT") and "vfs_entries" in s and "OR" in s])
+                )
+            assert counts == [fan, fan]
+        finally:
+            await storage.close()
+
+    async def test_a_folded_scope_builds_root_clauses_and_no_composed_arm(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [(f"/r{i}/src/A.PY", "file", "x") for i in range(3)] + [("/R0/src/b.py", "file", "x")])
+            recorded = _recorded(storage)
+            scope = ScopeChannel(roots=(Path("/r0"), Path("/r1"), Path("/r2")), arms=("src/*.py", "*.py"))
+            result = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
+            assert sorted(str(o.path) for o in result.observations) == [f"/r{i}/src/A.PY" for i in range(3)]
+            selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+            likes = [value for _, params in selects for value in params if isinstance(value, str) and value[:2] == "/r"]
+            assert sorted(likes) == ["/r0/%", "/r1/%", "/r2/%"]
+        finally:
+            await storage.close()
+
+    async def test_the_judge_receives_only_the_rows_the_residual_keeps(self, tmp_path, monkeypatch) -> None:
+        handed = await self._judged_rows(DatabaseStorage(url=_url(tmp_path)), monkeypatch)
+        assert handed == 3
+
+    def test_the_floor_arm_carries_no_residual(self) -> None:
+        """Guards: a residual on a profile that declares no ASCII lowering, or the caseless directory lost with it."""
+        entry = build_vfs_tables().entry
+        glob = glob_module.compile_filter("/2024/Readme*")
+        tuned = reads_module.pattern_arm(entry, glob, frozenset(), SQLITE, 100, fold=True)
+        floor = reads_module.pattern_arm(entry, glob, frozenset(), GENERIC, 100, fold=True)
+        assert tuned is not None and floor is not None
+        compiled = [str(arm.compile(compile_kwargs={"literal_binds": True})) for arm in (tuned, floor)]
+        assert ["lower(" in text for text in compiled] == [True, False]
+        assert all("'/2024/%'" in text for text in compiled)
+
+    @staticmethod
+    async def _judged_rows(storage: DatabaseStorage, monkeypatch) -> int:
+        """Rows handed to the judge by a folded unscoped ``readme*`` over 1,000 files, 3 of which it matches."""
+        handed: list[int] = []
+        judge = reads_module.judge_rows
+
+        async def counted(executor, gates, rows, *, deadline):
+            handed.append(len(rows))
+            return await judge(executor, gates, rows, deadline=deadline)
+
+        monkeypatch.setattr(reads_module, "judge_rows", counted)
+        try:
+            names = ["README.md", "readme.txt", "ReadMe"] + [f"note{i:03}.md" for i in range(997)]
+            await _seed(storage, [(f"/{name}", "file", "x") for name in names])
+            result = await storage.glob(patterns=("readme*",), case_mode="insensitive")
+            assert sorted(str(o.path) for o in result.observations) == ["/README.md", "/ReadMe", "/readme.txt"]
+            return sum(handed)
+        finally:
+            await storage.close()

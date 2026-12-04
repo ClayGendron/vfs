@@ -86,6 +86,7 @@ from vfs.storage.backends.database.keyset import (
     seek,
     statement_streams,
 )
+from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
@@ -133,9 +134,6 @@ ENTRY_KEY: Final = "entry_key"
 LIST_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
 ROAD_FIELDS: Final = LIST_FIELDS
 
-# Glob character classes have no LIKE equivalent; those patterns fall
-# back to a literal-prefix prefilter with the compiled glob as the filter.
-_GLOB_TRANSLATED: Final[frozenset[str]] = frozenset("*?")
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -419,6 +417,7 @@ async def glob_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
+    fold: bool = False,
 ) -> Result:
     """Rows matching **any** pattern, one snapshot, statements chunked by budget; or one page of them.
 
@@ -471,6 +470,16 @@ async def glob_rows(
     rows per page, as one whole call does, and each candidate about once
     across a listing. One branch per arm, each with its own limit, would
     bound a prefixed arm, and waits for a measured need.
+
+    Under *fold* the patterns and exclusions match under case folding,
+    and every root is still read exactly: the side fetches by root
+    clauses, never composed, with no fact beside them. A folded arm
+    keeps only the facts no fold falsifies (see :func:`folded_terms`),
+    so an arm with no scope root, no caseless directory below the root
+    and no ``ext=`` reads its side once, filtered by the engine's
+    lowering where the profile declares it: rows visited in proportion
+    to the side, rows shipped in proportion to what the residual keeps.
+    A stored folded name key with its own index is the direction.
     """
     paged = after is not None or limit is not None
     try:
@@ -486,12 +495,12 @@ async def glob_rows(
     # beneath it, every other the live rows; exclusions side the same way.
     sides = {
         trashed: _side_gates(
-            addresses, excluded, ext, ext_not, trashed=trashed, scope=side_scope(scope, trashed=trashed)
+            addresses, excluded, ext, ext_not, trashed=trashed, scope=side_scope(scope, trashed=trashed), fold=fold
         )
         for trashed in (False, True)
     }
     facts = NO_SCOPE_FACTS
-    if scope is not None and (scope.live or scope.trashed):
+    if scope is not None and (scope.live or scope.trashed) and not fold:
         facts = scope_facts(entry, profile, parameter_budget, membership_budget, scope.channel.arms)
     ride = ext_membership(entry, wanted, membership_budget)
     keyed_binds = PAGE_KEY_BINDS if paged else 0
@@ -502,7 +511,7 @@ async def glob_rows(
     live_arms: list[tuple[GlobFilter, bool, ColumnElement[bool]]] = []
     for trashed, gates in sides.items():
         prefilter = list(gates.admissions)
-        composed = None if scope is None else scope.composed(trashed=trashed)
+        composed = None if scope is None or fold else scope.composed(trashed=trashed)
         if composed is not None:
             prefilter += [compile_filter(pattern) for pattern in composed]
         elif scope is not None:
@@ -514,11 +523,13 @@ async def glob_rows(
                 for part in chunked(list(roots), per_statement)
             ]
         for glob in prefilter:
-            arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed)
+            arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, fold=fold)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
     arm_parts = list(chunked(live_arms, chunk))
-    arm_builders = [partial(_arms_where, entry, part, wanted, profile, membership_budget, kind) for part in arm_parts]
+    arm_builders = [
+        partial(_arms_where, entry, part, wanted, profile, membership_budget, kind, fold) for part in arm_parts
+    ]
     # A statement whose arms span both sides can return a live row and its trash twin; the generation orders them.
     twinned = [len({trashed for _glob, trashed, _arm in part}) == 2 for part in arm_parts]
     twinned += [False] * len(builders)
@@ -855,6 +866,7 @@ def pattern_arm(
     kind: str | None = None,
     trashed: bool = False,
     after: str | None = None,
+    fold: bool = False,
 ) -> ColumnElement[bool] | None:
     """One pattern's self-contained OR-arm, or ``None`` when provably empty.
 
@@ -868,12 +880,15 @@ def pattern_arm(
     different shape, admitted per engine by its own plan pin). The caller's ext
     membership stands down when the empty extension (stored NULL) is
     wanted or the set outgrows one chunk; a derived ext contradicting
-    the caller's set makes the arm dead.
+    the caller's set makes the arm dead. A folded arm carries
+    :func:`folded_terms` in place of the case-bearing LIKE and derived
+    extension, and is never dead by its derived extension.
     """
     subject = entry.c.path if glob.by_path else entry.c.name
-    like = _glob_like(glob.pattern)
+    like = glob_like(glob.pattern)
     prefilter = like if like is not None else escape_like(literal_prefix(glob.pattern), profile) + "%"
-    terms: list[ColumnElement[bool]] = [entry.c.path != "/", subject.like(prefilter, escape=LIKE_ESCAPE)]
+    terms: list[ColumnElement[bool]] = [entry.c.path != "/"]
+    terms += folded_terms(entry, glob, profile) if fold else [subject.like(prefilter, escape=LIKE_ESCAPE)]
     if after is not None:
         terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
@@ -881,7 +896,7 @@ def pattern_arm(
     ride = ext_membership(entry, wanted, membership_budget)
     if ride.predicate is not None:
         terms.append(ride.predicate)
-    derived = derive_ext(glob.pattern)
+    derived = None if fold else derive_ext(glob.pattern)
     if derived is not None:
         if wanted and "" not in wanted and derived.ext not in wanted:
             return None
@@ -949,6 +964,7 @@ def _side_gates(
     *,
     trashed: bool,
     scope: ScopeChannel | None = None,
+    fold: bool = False,
 ) -> GlobGates:
     """One side's gates: its addressed patterns and exclusions, its scope, the ext channels, the meta heads marked."""
     return compile_gates(
@@ -958,6 +974,7 @@ def _side_gates(
         ext_not=ext_not,
         marked=meta_scoped,
         scope=scope,
+        fold=fold,
     )
 
 
@@ -1078,6 +1095,7 @@ def _arms_where(
     profile: DialectProfile,
     membership_budget: int,
     kind: str | None,
+    fold: bool,
     position: str | None,
 ) -> ColumnElement[bool]:
     """One statement's OR of pattern arms, each on its side of the tombstone, the key inside each; none is dead.
@@ -1087,7 +1105,9 @@ def _arms_where(
     if position is None:
         return or_(*(arm for _glob, _trashed, arm in arms))
     built = [
-        pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, after=position)
+        pattern_arm(
+            entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, after=position, fold=fold
+        )
         for glob, trashed, _arm in arms
     ]
     return or_(*(arm for arm in built if arm is not None))
@@ -1148,35 +1168,3 @@ def _entry_projection(
     if "data" in bodies:
         columns.append(tables.blobs.c.data)
     return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
-
-
-def _glob_like(pattern: str) -> str | None:
-    """Superset LIKE translation of the glob; ``None`` when inexpressible.
-
-    A whole ``**`` component fuses with its trailing separator into one
-    ``%`` (zero-or-more components — a separate ``/`` would demand a
-    depth the glob does not); ``*`` -> ``%`` and ``?`` -> ``_`` stay
-    deliberately loose (both cross ``/``). ``[`` classes and
-    mid-component ``**`` are inexpressible: callers fall back to the
-    escaped literal-prefix LIKE.
-    """
-    if "[" in pattern:
-        return None
-    segments = pattern.split("/")
-    if any("**" in segment and segment != "**" for segment in segments):
-        return None
-    out: list[str] = []
-    for index, segment in enumerate(segments):
-        if segment == "**":
-            out.append("%")
-            continue  # fuse: the following separator lives inside the %
-        for ch in segment:
-            if ch in _GLOB_TRANSLATED:
-                out.append("%" if ch == "*" else "_")
-            elif ch in ("%", "_", LIKE_ESCAPE):
-                out.append(LIKE_ESCAPE + ch)
-            else:
-                out.append(ch)
-        if index < len(segments) - 1:
-            out.append("/")
-    return "".join(out)

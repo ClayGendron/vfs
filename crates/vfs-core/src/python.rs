@@ -15,7 +15,7 @@ use pyo3::types::PyBytes;
 
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
-use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, judge_batch};
+use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, fold_atoms, judge_batch};
 use crate::gram_fold::{
     GRAM_FOLD_LARGEST_ORBIT, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
     gram_fold_into as fold_into,
@@ -208,6 +208,7 @@ impl ContentMatcher {
 /// out. Each atom is `(op, ranges)`: `lit` carries its one character as
 /// the range `(c, c)`, `class` and `nclass` their sorted, disjoint ranges,
 /// and `one`, `star`, `dot`, `never`, `sep`, `mid` and `tail` none.
+/// With `fold`, the atoms are case-folded first (`fold_atoms`).
 #[pyclass(frozen)]
 struct GlobProgram {
     program: Program,
@@ -216,12 +217,14 @@ struct GlobProgram {
 #[pymethods]
 impl GlobProgram {
     #[new]
-    fn new(atoms: Vec<(String, Vec<(char, char)>)>) -> PyResult<Self> {
+    #[pyo3(signature = (atoms, *, fold = false))]
+    fn new(atoms: Vec<(String, Vec<(char, char)>)>, fold: bool) -> PyResult<Self> {
         let atoms = atoms
             .into_iter()
             .map(|(op, ranges)| glob_atom(&op, ranges))
             .collect::<Result<Vec<_>, String>>()
             .map_err(PyValueError::new_err)?;
+        let atoms = if fold { fold_atoms(&atoms) } else { atoms };
         Program::new(&atoms).map(|program| Self { program }).map_err(|err| PyValueError::new_err(err.to_string()))
     }
 
@@ -257,20 +260,22 @@ type HostProgram = (Vec<(String, Vec<(char, char)>)>, bool);
 /// Build one call's set: `programs` are `(atoms, by_path)` pairs in the
 /// atom shape `GlobProgram` takes, `groups` lists of program indices.
 /// Built off the GIL under `budget`; `None` when the build reached it.
+/// With `fold`, every program's atoms are case-folded first (`fold_atoms`).
 #[pyfunction]
-#[pyo3(signature = (programs, groups, *, budget))]
+#[pyo3(signature = (programs, groups, *, budget, fold = false))]
 fn glob_set(
     py: Python<'_>,
     programs: Vec<HostProgram>,
     groups: Vec<Vec<usize>>,
     budget: Option<f64>,
+    fold: bool,
 ) -> PyResult<Option<GlobSet>> {
     let deadline = Deadline::after(budget);
     let programs = programs
         .into_iter()
         .map(|(atoms, by_path)| {
             let atoms = atoms.into_iter().map(|(op, ranges)| glob_atom(&op, ranges)).collect::<Result<Vec<_>, String>>()?;
-            Ok((atoms, by_path))
+            Ok((if fold { fold_atoms(&atoms) } else { atoms }, by_path))
         })
         .collect::<Result<Vec<_>, String>>()
         .map_err(PyValueError::new_err)?;
