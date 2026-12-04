@@ -23,7 +23,8 @@ a fresh name and dropped by the test that made it. Each is granted
 URL variable reads as unset, as the collection hook reads it.
 
 On Postgres a schema is a schema. Names are lowercase ascii and digits,
-so none needs quoting.
+except a name :func:`absent_schema` is given a suffix for, which its own
+drop quotes.
 """
 
 from __future__ import annotations
@@ -112,21 +113,21 @@ def server_schema(env_var: str) -> Iterator[tuple[str, str]]:
 
 
 @asynccontextmanager
-async def absent_schema(env_var: str) -> AsyncIterator[tuple[str, str]]:
+async def absent_schema(env_var: str, suffix: str = "") -> AsyncIterator[tuple[str, str]]:
     """The URL of the server named by *env_var* and a fresh schema name it does not create.
 
-    Skips when *env_var* is unset or empty. The name is ``vfs_t_`` and
-    twelve hex digits, so the schema a test's first touch makes is dropped
-    with everything in it on exit, if it exists.
+    Skips when *env_var* is unset or empty. The name is ``vfs_t_``, twelve
+    hex digits and *suffix*, so the schema a test's first touch makes is
+    dropped with everything in it on exit, if it exists.
     """
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
-    schema = f"vfs_t_{uuid4().hex[:12]}"
+    schema = f"vfs_t_{uuid4().hex[:12]}{suffix}"
     try:
         yield url, schema
     finally:
-        await run_as_owner(url, f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        await run_as_owner(url, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
 @asynccontextmanager

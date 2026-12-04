@@ -52,6 +52,7 @@ from vfs.authority import EVERYONE_NAME
 from vfs.kernel_store import KernelStore
 from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, ULID_LENGTH, build_vfs_tables
+from vfs.models.vector import NativeEmbeddingConfig
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, classified
 from vfs.storage import TRAIT_KEYS, TRAIT_VALUES, StorageBackend, SupportsClose, SupportsTraits
@@ -428,6 +429,15 @@ def _refusals(result: Result) -> list[tuple[object, bool, object]]:
     return [(error.kind, error.retryable, error.data) for error in result.errors]
 
 
+# The bytes column's storage mode, and how many vector indexes the chunks table holds.
+_SHAPED_BY_THE_POSTGRES_DDL = text(
+    "SELECT a.attstorage::text, (SELECT count(*) FROM pg_indexes WHERE schemaname = :schema "
+    "AND indexname = 'ix_vfs_chunks_embedding') FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema AND c.relname = 'vfs_blobs' "
+    "AND a.attname = 'data'"
+)
+
+
 def _a_file() -> list[Entry]:
     return [Entry(path=Path("/a.txt"), content="a")]
 
@@ -574,6 +584,24 @@ class TestSchemaAtFirstTouch:
         assert COMMIT in trace[made[0] : first_table]
         ((checked_out, before),) = calls
         assert (checked_out, ended_after(before, "SELECT PG_ADVISORY_XACT_LOCK")) == (0, True)
+
+    @pytest.mark.postgres
+    async def test_a_schema_name_that_needs_quoting_is_provisioned_and_served(self) -> None:
+        """Guards: a statement that formats the table's name into its text unquoted, failing on a mixed-case name."""
+        async with absent_schema(POSTGRES_URL, " Mixed Case") as (url, name):
+            storage = PostgresStorage(url=url, schema=name, native_embedding=NativeEmbeddingConfig(dimension=8))
+            try:
+                assert (await storage.write(entries=_a_file())).success is True
+                assert (await storage.read(path=Path("/a.txt"))).success is True
+            finally:
+                await storage.close()
+            engine = create_async_engine(url)
+            try:
+                async with engine.connect() as conn:
+                    shaped = await conn.execute(_SHAPED_BY_THE_POSTGRES_DDL, {"schema": name})
+                    assert shaped.one() == ("e", 1)
+            finally:
+                await engine.dispose()
 
     @pytest.mark.postgres
     async def test_a_pre_made_schema_gets_no_schema_statement(self) -> None:
