@@ -80,6 +80,7 @@ from vfs.storage.backends.database.dialects import (
     bulk_insert,
     chunked,
     is_insufficient_privilege,
+    is_missing_schema,
     is_permanent_defect,
     is_unwrapped_privilege_refusal,
     is_value_too_large,
@@ -734,14 +735,14 @@ class KernelStore:
                 else:
                     found = await core.with_retry(lambda: self._try(self._verify_or_make))
             except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+                if is_missing_schema(exc):
+                    raise self._first_touch_refusal(exc) from exc
                 raise self._unavailable(exc) from exc
             except Exception as exc:
                 # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
                 if not is_unwrapped_privilege_refusal(exc):
                     raise
-                refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, core.engine.dialect))
-                assert refusal is not None, "a refused privilege always has a first-touch refusal"
-                raise KernelStoreUnavailable(refusal) from exc
+                raise self._first_touch_refusal(exc) from exc
             if found != KERNEL_FORMAT_VERSION:
                 refusal = self._format_refusal(found)
                 if not self._warned_of_format:
@@ -821,6 +822,12 @@ class KernelStore:
     def _where(self) -> str:
         schema = self._place.schema
         return "the default schema" if schema is None else f"schema {schema}"
+
+    def _first_touch_refusal(self, exc: BaseException) -> KernelStoreUnavailable:
+        """A missing schema or a refused connect at first touch, refused as a mount's first touch refuses it."""
+        refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, self._engine_core().engine.dialect))
+        assert refusal is not None, "only a missing schema or a refused privilege reaches here"
+        return KernelStoreUnavailable(refusal)
 
     def _unavailable(self, exc: StaleSnapshot | SQLAlchemyError | OSError) -> KernelStoreUnavailable:
         """A store failure that escaped the core's retry, as the one exception the store raises."""

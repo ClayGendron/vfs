@@ -33,6 +33,7 @@ from tests.support.cancelled_callers import turns_of_the_loop
 from tests.support.database_helpers import (
     STEP,
     UnwrappedDriverError,
+    asyncpg_error,
     ended_after,
     spy_on_the_schema_step,
     starting,
@@ -65,6 +66,7 @@ from tests.support.kernel_store import (
 from tests.support.server_schemas import (
     absent_schema,
     public_connect_revoked,
+    run_as_owner,
     server_role,
     server_storage,
     tables_in,
@@ -75,7 +77,7 @@ from vfs.kernel_store import store as store_module
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.results import ErrorKind, ResultError, Severity, classified
-from vfs.storage.backends.database import seams
+from vfs.storage.backends.database import schemas, seams
 from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.engine import advisory_key
 
@@ -470,6 +472,52 @@ async def test_an_unwrapped_driver_error_at_the_stores_first_touch_is_raised_as_
     with pytest.raises(RuntimeError):
         await store.ensure_ready()
     await store.close()
+
+
+@pytest.mark.postgres
+async def test_a_schema_dropped_after_the_stores_step_is_refused_as_the_mount_refuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards: the store answering a missing schema retryable and unnamed, where the mount names it and no retry
+    helps."""
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, name):
+
+        async def step_then_drop(*args: Any) -> ResultError | None:
+            refusal = await schemas.ensure_schema(*args)
+            await run_as_owner(url, f"DROP SCHEMA {name} CASCADE")
+            return refusal
+
+        monkeypatch.setattr(store_module, "ensure_schema", step_then_drop)
+        store = KernelStore(RecordPlace(url=url, label=name, schema=name))
+        try:
+            with pytest.raises(KernelStoreUnavailable) as refused:
+                await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+        finally:
+            await store.close()
+    error = refused.value.error
+    assert (error.kind, error.retryable, error.data) == (ErrorKind.unavailable, False, {"schema": name})
+
+
+async def test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry_helps(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a missing schema at the store's first touch answered retryable; no schema is known before a connect,
+    so none is named."""
+    place = SQLiteStorage(path=str(tmp_path / "knowledge.db")).record_place
+    assert place is not None
+    store = KernelStore(place)
+
+    async def schema_missing() -> None:
+        raise asyncpg_error("3F000", "CREATE TABLE")
+
+    monkeypatch.setattr(store._engine_core(), "apply_file_settings", schema_missing)
+    try:
+        with pytest.raises(KernelStoreUnavailable) as refused:
+            await store.ensure_ready()
+    finally:
+        await store.close()
+    error = refused.value.error
+    assert (error.kind, error.retryable, error.data) == (ErrorKind.unavailable, False, None)
 
 
 async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reopen(
