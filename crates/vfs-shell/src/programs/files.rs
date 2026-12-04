@@ -47,6 +47,7 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let (options, mut operands) = split_args(args);
     let (mut all, mut almost, mut recursive, mut directory, mut reverse, mut classify, mut slash) =
         (false, false, false, false, false, false, false);
+    let mut long = false;
     for option in &options {
         match option.as_str() {
             "--all" => all = true,
@@ -66,6 +67,7 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                         'r' => reverse = true,
                         'F' => classify = true,
                         'p' => slash = true,
+                        'l' => long = true,
                         '1' | 'C' | 'x' | 'h' | 'N' | 'U' | 'f' => {}
                         other => {
                             prog.err(&format!("invalid option -- '{other}'")).await?;
@@ -101,10 +103,15 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
     }
     let decorate = |name: &str, kind: EntryKind| -> String {
-        if (classify || slash) && kind == EntryKind::Directory {
+        let shown = if (classify || slash) && kind == EntryKind::Directory {
             format!("{name}/")
         } else {
             name.to_owned()
+        };
+        if long {
+            format!("{:<width$} {shown}", kind_word(kind), width = KIND_WIDTH)
+        } else {
+            shown
         }
     };
     let mut out = String::new();
@@ -172,6 +179,17 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
+}
+
+/// The width of `ls -l`'s kind column: the longer of its two words.
+const KIND_WIDTH: usize = 9;
+
+/// The word `ls -l` prints for a kind: the kind the host's `ls` rows carry.
+fn kind_word(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Directory => "directory",
+        EntryKind::File => "file",
+    }
 }
 
 // ---------------------------------------------------------------------------

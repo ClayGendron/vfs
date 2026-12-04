@@ -5,10 +5,11 @@ serves only one. ``merge_engine_arguments`` gives the arguments for one
 URL: the ones the application gave, and the ones VFS requires. One driver
 needs something. SQLite needs its connections opened as
 ``ClosingConnection``, whose cursors close themselves when a statement
-fails, and an in-memory SQLite database that SQLAlchemy gives one
-connection needs to keep it. ``load_sqlite_vec`` loads the vector
+fails, and an in-memory SQLite database, however it is spelled, needs
+to keep its one connection. ``load_sqlite_vec`` loads the vector
 extension into each SQLite connection that ``has_sqlite_vec`` finds
-without it. No engine may autocommit. ``record_place_of`` gives the
+without it. No engine may autocommit, and ``refuse_held_pool`` and
+``claim_pool`` hold a pool the application gives to one storage. ``record_place_of`` gives the
 place a storage on a URL names for the kernel's records, and
 ``url_of_place`` reads a place's URL for the engine the kernel builds
 there.
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import importlib.util
 import sqlite3
+import weakref
 from collections.abc import Mapping
 from contextlib import suppress
 from functools import wraps
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from sqlalchemy.engine import URL
+    from sqlalchemy.pool import Pool
 
 _AUTOCOMMIT = "AUTOCOMMIT"
 _ONE_CONNECTION_DIALECT = "sqlite"
@@ -66,6 +69,12 @@ RECORD_DIALECTS: Final = ("sqlite", "postgresql")
 """The dialects the kernel keeps its records in."""
 
 _ONE_CONNECTION = "an in-memory database lives in its one connection"
+
+# The driver's own autocommit default, which changes nothing; a Python before 3.12 takes no such argument.
+_DRIVER_DEFAULT: Final = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", object())
+
+# Each pool a storage was built on, so a second storage on it is refused; a dropped pool leaves.
+_CLAIMED: weakref.WeakSet[Pool] = weakref.WeakSet()
 
 # A SQLite URI that names the database in memory, which SQLAlchemy reads as a file.
 _MEMORY_URI: Final = "file::memory:"
@@ -111,33 +120,35 @@ def merge_engine_arguments(url: str | URL, given: Mapping[str, Any] | None = Non
     """Return the arguments for the engine of ``url``: what the application gave, and what VFS requires.
 
     An argument VFS has no stake in passes through as it was given: the
-    pool's class and size, ``pool_pre_ping``, ``async_creator`` and the
-    like. VFS requires a few, and puts each in. Where the application
-    gives another value for one of them, a ``ValueError`` names it and
-    says why, because a storage that dropped it in silence would corrupt
-    text, leave files open or lose its database. ``connect_args`` is
-    merged key by key, and the mapping that was given is not changed.
+    pool's class and size, ``pool_pre_ping``, ``async_creator`` off SQLite
+    and the like. VFS requires a few, and puts each in. Where the
+    application gives another value for one of them, or one that cannot
+    work, a ``ValueError`` names it and says why, because a storage that
+    dropped it in silence would corrupt text, leave files open or lose
+    its database. ``connect_args`` is merged key by key, and the mapping
+    that was given is not changed.
 
     No engine may autocommit. ``isolation_level`` set to ``AUTOCOMMIT``,
     on the engine or in its ``execution_options``, is refused on every
     dialect: a write is one transaction, and under autocommit each of
-    its statements would commit alone.
+    its statements would commit alone. ``creator`` is refused on every
+    dialect too: an async engine opens its connections with
+    ``async_creator``.
 
-    SQLite needs ``connect_args["factory"]`` to be ``ClosingConnection``.
-    SQLAlchemy passes ``connect_args`` to its own connect call only, so
-    an application that gives ``creator`` or ``async_creator`` opens the
-    connections itself, and they are closing ones only if it makes them so.
+    SQLite needs ``connect_args["factory"]`` to be ``ClosingConnection``,
+    and the driver to leave transactions to VFS, so
+    ``connect_args["autocommit"]`` is refused, except the driver's own
+    default, ``sqlite3.LEGACY_TRANSACTION_CONTROL``, which changes
+    nothing. SQLAlchemy passes ``connect_args`` to its own connect call
+    only, so ``async_creator``, which opens connections VFS cannot make
+    closing ones, is refused.
 
-    An in-memory SQLite database lives in its one connection. Where
-    SQLAlchemy itself gives the URL the pool of one connection, its
+    A SQLite database in memory lives in its one connection. Whatever its
+    spelling, ``file::memory:`` and the ``memdb`` VFS among them, its
     ``poolclass`` is ``StaticPool``, its ``pool_recycle`` is ``-1``,
     which is never, and a ``pool`` made by the application is refused.
     Any other pool, or a recycle, would open a second connection, and
-    that is a new database with no table in it. Two spellings are not
-    covered. SQLAlchemy takes ``file::memory:?uri=true`` and
-    ``file::memory:?cache=shared&uri=true`` for a file, so nothing is
-    required of them, and another pool or a recycle there loses the
-    database as it would on any in-memory URL.
+    that is a new database with no table in it.
     """
     merged = dict(given or {})
     for within in (None, "execution_options"):
@@ -148,19 +159,47 @@ def merge_engine_arguments(url: str | URL, given: Mapping[str, Any] | None = Non
                 f"{_named('isolation_level', within)} must not be {_AUTOCOMMIT!r}, because a write is one "
                 "transaction, and under autocommit each statement commits alone and a failed write is left half done"
             )
+    _refuse(merged, "creator", "an async engine opens its connections with async_creator; give that instead")
     address = make_url(url)
     if address.get_backend_name() == "sqlite":
+        _refuse(merged, "async_creator", "VFS opens each SQLite connection as a ClosingConnection; use connect_args")
         merged["connect_args"] = connect = dict(merged.get("connect_args") or {})
         _require(
             connect, "factory", ClosingConnection, "a cursor whose statement failed is closed at once", "connect_args"
         )
-        if lives_in_one_connection(address):
+        if connect.get("autocommit", _DRIVER_DEFAULT) != _DRIVER_DEFAULT:
+            _refuse(connect, "autocommit", "VFS begins and commits each transaction itself", "connect_args")
+        if lives_in_one_connection(address) or _memory_read_as_file(address):
             if "pool" in merged:
                 made = "VFS makes its pool, so leave it out"
                 raise ValueError(f"{_named('pool')} must not be given, because {_ONE_CONNECTION}; {made}")
             _require(merged, "poolclass", StaticPool, f"{_ONE_CONNECTION}, and another pool opens a second, empty one")
             _require(merged, "pool_recycle", -1, f"{_ONE_CONNECTION}, and a recycled connection is a new, empty one")
     return merged
+
+
+def refuse_held_pool(pool: Pool) -> None:
+    """Raise if another storage holds ``pool``; called before an engine is built on it.
+
+    A pool event put on an engine is put on its pool, so two storages on
+    one pool would each run the other's listeners, and one ``close()``
+    would dispose the pool the other uses. Building an engine on a pool
+    already puts that engine's dialect and listeners on it, so the
+    refusal comes first and leaves the holder's pool as it was.
+    """
+    if pool in _CLAIMED:
+        raise ValueError(
+            f"{_named('pool')} is held by another storage, and a pool serves one storage; give each its own"
+        )
+
+
+def claim_pool(pool: Pool) -> None:
+    """Mark ``pool`` as one storage's, once its engine is built, for as long as the pool lasts.
+
+    A build that raises never reaches the mark, so the pool it was
+    given is held by no storage.
+    """
+    _CLAIMED.add(pool)
 
 
 def lives_in_one_connection(url: str | URL) -> bool:
@@ -327,6 +366,12 @@ def _require(arguments: dict[str, Any], key: str, value: object, reason: str, wi
     """Put ``value`` at ``key`` of ``arguments``, or raise if the application gave it another value."""
     if arguments.setdefault(key, value) != value:
         raise ValueError(f"{_named(key, within)} must be {value!r}, because {reason}; VFS sets it, so leave it out")
+
+
+def _refuse(arguments: Mapping[str, Any], key: str, reason: str, within: str | None = None) -> None:
+    """Raise if the application gave ``key`` in ``arguments``, which VFS cannot honour."""
+    if key in arguments:
+        raise ValueError(f"{_named(key, within)} must not be given, because {reason}")
 
 
 def _memory_read_as_file(url: URL) -> bool:

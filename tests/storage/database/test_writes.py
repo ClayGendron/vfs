@@ -601,7 +601,8 @@ class TestArbitration:
         # One conflict re-drives its own 4-row chunk, never the 12-row layer:
         # three chunk inserts, four row retries, one occupant probe.
         inserts = [s for s in statements if s.startswith("INSERT INTO")]
-        probes = [s for s in statements if s.lstrip().startswith("SELECT")]
+        # The first write's statistics pass may land in the window; its reads are not the layer's.
+        probes = [s for s in statements if s.lstrip().startswith("SELECT") and not is_statistics_statement(s)]
         assert len(inserts) == 3 + 4, statements
         assert len(probes) == 1, statements
         await storage.close()
