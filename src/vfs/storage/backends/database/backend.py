@@ -15,7 +15,8 @@ sweep in ``trash.py``, over the kit in ``serialized.py``; and
 A storage builds and owns its engine, and ``close()`` disposes it. First touch runs at the
 first routed op or at ``first_touch``, on the caller's loop. Each protocol method runs in one
 session under retry: a retryable outcome restarts it from its first read, and a driver failure
-that escapes retry returns a classified ``Result``, never an exception.
+that escapes retry returns a classified ``Result``, never an exception. A commit whose outcome
+is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the caller reads first.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from vfs.rendering.seam import RenderLimits
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
+from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
     PGVECTOR_ITERATIVE_SCAN,
@@ -1408,10 +1410,7 @@ class DatabaseStorage:
             return Result(ops=(op,), errors=[refusal])
         try:
             return await self._rows(op, fn)
-        except StaleSnapshot as exc:
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
             # SQLAlchemyError and not just DBAPIError: pool exhaustion is an operating condition, never a raise.
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
 
@@ -1537,7 +1536,9 @@ class DatabaseStorage:
         the mount's indexed tables; the analysis of a crossing runs
         after the write returns, in the host's own task, out of the
         caller's reach. The runner never reports a statistics failure;
-        the public runner that returns next does, as an advisory.
+        the public runner that returns next does, as an advisory. A
+        commit whose outcome is unknown answers in doubt after one
+        attempt and requests no analysis.
         """
         refusal = await self._host.ensure_ready()
         if refusal is not None:
@@ -1553,16 +1554,12 @@ class DatabaseStorage:
                 if result.success:
                     if self._host.statistics_enabled:
                         due = await self._host.detect_due(await session.connection())
-                    await session.commit()
+                    await commit(session, self._host.profile, self._host.engine.dialect)
                 return result
 
         try:
             result = await self._host.with_retry(attempt)
-        except StaleSnapshot as exc:
-            # Guards kept proving the snapshot stale through every redrive: a transient outcome, never a torn commit.
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, CommitInDoubt, SQLAlchemyError, OSError) as exc:
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
         if isinstance(due, frozenset) and due:
             self._host.request_analysis()

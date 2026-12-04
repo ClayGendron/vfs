@@ -32,12 +32,12 @@ from tests.support.database_helpers import _fresh_url, _url, _waits_out_every_lo
 from tests.support.plan_store import (
     PATH_INDEXES,
     PLAN_ARMS,
-    PLAN_EXTENSIONS,
     chunk_entries,
     chunk_page_plans,
     shipped_join_plan,
 )
 from tests.support.statements import is_statistics_statement
+from tests.support.statistics_store import CROSSING_ROOTS, SCHEMA_RELOAD, fail_analyze, plan_shaped_entries
 from vfs import sync as sync_module
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -61,11 +61,7 @@ if TYPE_CHECKING:
 LARGE_ROOTS = 400
 """The large store: 400 roots of 25 files, 11,201 entry rows, the size the research measured."""
 
-CROSSING_ROOTS = 115
-"""The crossing store: 115 roots of 25 files, 2,875 files, enough for a fresh store's first crossing."""
-
 ENTRIES_ANALYZE = 'ANALYZE "main"."vfs_entries"'
-SCHEMA_RELOAD = 'ANALYZE "main".sqlite_schema'
 PASS_BEGIN = "BEGIN IMMEDIATE /* vfs_statistics */"
 LISTING = 'PRAGMA "main".optimize = 0x10003'
 SYSTEM = Authority.system()
@@ -84,16 +80,6 @@ class Traced(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _entries(roots: int, prefix: str = "/d") -> list[Entry]:
-    """*roots* directories of 25 files over ``a/`` and ``b/`` in five extensions, the plan store's shape."""
-    return [
-        Entry(path=Path(f"{prefix}{root:05d}/{side}/f{index:02d}.{PLAN_EXTENSIONS[index % 5]}"), content="x")
-        for root in range(roots)
-        for index in range(25)
-        for side in ("a" if index < 13 else "b",)
-    ]
-
-
 def _text_entries(roots: int) -> list[Entry]:
     """The crossing store with text bodies, so rebuild fills the chunk and gram tables."""
     return [
@@ -110,7 +96,7 @@ def large_store(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
 
     async def build() -> None:
         storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{target}")
-        assert (await storage.write(entries=_entries(LARGE_ROOTS), parents=True)).success is True
+        assert (await storage.write(entries=plan_shaped_entries(LARGE_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         await storage.close()
 
@@ -289,30 +275,10 @@ def _fan_patterns(roots: int) -> tuple[str, ...]:
     return tuple(composed_pattern(Path(f"/d{index:05d}"), arm) for index in range(roots) for arm in PLAN_ARMS)
 
 
-def _fail_analyze(engine: AsyncEngine, *, ordinal: int) -> dict[str, Any]:
-    """Make the *ordinal*-th table ``ANALYZE`` the engine issues while ``armed`` fail at the driver.
-
-    The statement is rewritten to analyze a table that does not exist,
-    so the driver itself raises ``sqlite3.OperationalError`` and the
-    failure takes the same wrapped road a busy or broken statement would.
-    """
-    state: dict[str, Any] = {"armed": True, "seen": 0}
-
-    @event.listens_for(engine.sync_engine, "before_cursor_execute", retval=True)
-    def failing(conn, cursor, statement, parameters, context, executemany) -> tuple[str, Any]:
-        if state["armed"] and statement.startswith("ANALYZE ") and statement != SCHEMA_RELOAD:
-            state["seen"] += 1
-            if state["seen"] == ordinal:
-                return 'ANALYZE "main"."vfs_no_such_table_for_this_pin"', parameters
-        return statement, parameters
-
-    return state
-
-
 def _fail_statement(engine: AsyncEngine, text: str) -> dict[str, Any]:
     """Make the first statement equal to *text* the engine issues while ``armed`` fail at the driver.
 
-    As :func:`_fail_analyze`, the statement is rewritten to read a table
+    As :func:`fail_analyze`, the statement is rewritten to read a table
     that does not exist, so the driver itself raises.
     """
     state: dict[str, Any] = {"armed": True, "seen": 0}
@@ -431,7 +397,7 @@ class TestPlannerStatistics:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.first_touch()).success is True
         traced = _trace(storage._host.engine)
-        written = await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)
+        written = await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)
         assert written.success is True
         assert _count(traced, ENTRIES_ANALYZE) == 0
         assert storage._host._analysis is not None
@@ -459,8 +425,8 @@ class TestPlannerStatistics:
         _waits_out_every_lock(y)
         traces = [_trace(x._host.engine), _trace(y._host.engine)]
         first = await asyncio.gather(
-            x.write(entries=_entries(CROSSING_ROOTS, "/x"), parents=True),
-            y.write(entries=_entries(CROSSING_ROOTS, "/y"), parents=True),
+            x.write(entries=plan_shaped_entries(CROSSING_ROOTS, "/x"), parents=True),
+            y.write(entries=plan_shaped_entries(CROSSING_ROOTS, "/y"), parents=True),
         )
         assert all(result.success for result in first), [result.errors for result in first]
         await x._host.settle_statistics()
@@ -471,8 +437,8 @@ class TestPlannerStatistics:
         for traced in traces:
             traced.clear()
         second = await asyncio.gather(
-            x.write(entries=_entries(1_200, "/p"), parents=True),
-            y.write(entries=_entries(1_200, "/q"), parents=True),
+            x.write(entries=plan_shaped_entries(1_200, "/p"), parents=True),
+            y.write(entries=plan_shaped_entries(1_200, "/q"), parents=True),
         )
         assert all(result.success for result in second), [result.errors for result in second]
         await x._host.settle_statistics()
@@ -486,10 +452,10 @@ class TestPlannerStatistics:
         """Guards: a pooled connection planning from the statistics it loaded first after another host's analysis."""
         url = _url(tmp_path)
         x, y = DatabaseStorage(url=url), DatabaseStorage(url=url)
-        assert (await x.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        assert (await x.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         await x._host.settle_statistics()
         assert (await y.glob(patterns=("/d00000/**",))).success is True
-        assert (await x.write(entries=_entries(1_200, "/p"), parents=True)).success is True
+        assert (await x.write(entries=plan_shaped_entries(1_200, "/p"), parents=True)).success is True
         await x._host.settle_statistics()
         invalidations = _invalidations(y._host.engine)
         assert (await y.stat(path=Path("/d00000/a/f00.py"))).success is True
@@ -520,7 +486,7 @@ class TestPlannerStatistics:
         assert (await storage.first_touch()).success is True
         assert storage._host.in_memory is True
         assert event.contains(engine.sync_engine, "checkout", storage._host._replace_stale) is False
-        entries = _entries(CROSSING_ROOTS)
+        entries = plan_shaped_entries(CROSSING_ROOTS)
         assert (await storage.write(entries=entries, parents=True)).success is True
         await storage._host.settle_statistics()
         invalidations = _invalidations(engine)
@@ -545,7 +511,7 @@ class TestPlannerStatistics:
             conn = await begin_as_writer(session)
             await conn.exec_driver_sql("DELETE FROM sqlite_stat1")
             await session.commit()
-        failing = _fail_analyze(engine, ordinal=2)
+        failing = fail_analyze(engine, ordinal=2)
         assert (await storage.write(entries=[Entry(path=Path("/two.txt"), content="x")])).success is True
         await storage._host.settle_statistics()
         failing["armed"] = False
@@ -558,7 +524,7 @@ class TestPlannerStatistics:
     async def test_a_failed_fingerprint_read_keeps_the_checkout(self, tmp_path, monkeypatch) -> None:
         """Guards: a fingerprint read whose failure fails the caller's verb, or leaves the connection trusted."""
         storage = DatabaseStorage(url=_url(tmp_path))
-        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        assert (await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         invalidations = _invalidations(storage._host.engine)
         fingerprint = engine_module.STATISTICS_FINGERPRINT
@@ -604,8 +570,8 @@ class TestPlannerStatistics:
         storage = DatabaseStorage(url=_url(tmp_path))
         engine = storage._host.engine
         before = await _stat_rows(storage)
-        failing = _fail_analyze(engine, ordinal=2)
-        entries = _entries(CROSSING_ROOTS)
+        failing = fail_analyze(engine, ordinal=2)
+        entries = plan_shaped_entries(CROSSING_ROOTS)
         written = await storage.write(entries=entries, parents=True)
         assert written.success is True and len(written.observations) == len(entries) and written.errors == []
         await storage._host.settle_statistics()
@@ -645,7 +611,7 @@ class TestPlannerStatistics:
             return result
 
         monkeypatch.setattr(storage, "_execute_maintenance", spied)
-        failing = _fail_analyze(engine, ordinal=1)
+        failing = fail_analyze(engine, ordinal=1)
         rebuilt = await storage.rebuild()
         await storage._host.settle_statistics()
         failing["armed"] = False
@@ -668,7 +634,7 @@ class TestPlannerStatistics:
         traced = _trace(engine)
         first = asyncio.Event()
         _first_analyze(engine, first)
-        entries = _entries(CROSSING_ROOTS)
+        entries = plan_shaped_entries(CROSSING_ROOTS)
 
         async def caller() -> None:
             assert (await storage.write(entries=entries, parents=True)).success is True
@@ -899,7 +865,7 @@ class TestPlannerStatistics:
         monkeypatch.setattr(storage._host._dialect, "server_version_info", (3, 45, 1))
         traced = _trace(storage._host.engine)
         invalidations = _invalidations(storage._host.engine)
-        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        assert (await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         assert _statistics(traced) == []
         assert storage._host._analysis is None
         assert (await storage.stat(path=Path("/d00000/a/f00.py"))).success is True
@@ -912,7 +878,7 @@ class TestPlannerStatistics:
         """Guards: the in-memory store's one connection replaced, which drops the database with the statistics."""
         storage = InMemoryStorage()
         invalidations = _invalidations(storage._host.engine)
-        assert (await storage.write(entries=_entries(LARGE_ROOTS), parents=True)).success is True
+        assert (await storage.write(entries=plan_shaped_entries(LARGE_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         rows = await _stat_rows(storage, "vfs_entries")
         assert len(rows) == len(await _index_list(storage, "vfs_entries")) == 16
@@ -1118,8 +1084,8 @@ class TestPlannerStatistics:
         """Guards: an advisory drained by the write runner alone, unheard through delete or posture."""
         storage = DatabaseStorage(url=_url(tmp_path))
         engine = storage._host.engine
-        first = _fail_analyze(engine, ordinal=2)
-        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        first = fail_analyze(engine, ordinal=2)
+        assert (await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         assert first["seen"] == 2
         first["armed"] = False
@@ -1130,8 +1096,8 @@ class TestPlannerStatistics:
         after_delete = await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])
         assert after_delete.success is True and _statistics_errors(after_delete) == []
         await storage._host.settle_statistics()
-        second = _fail_analyze(engine, ordinal=1)
-        assert (await storage.write(entries=_entries(1_200, "/p"), parents=True)).success is True
+        second = fail_analyze(engine, ordinal=1)
+        assert (await storage.write(entries=plan_shaped_entries(1_200, "/p"), parents=True)).success is True
         await storage._host.settle_statistics()
         assert second["seen"] >= 1
         second["armed"] = False
@@ -1173,7 +1139,7 @@ class TestPlannerStatistics:
         storage = DatabaseStorage(url=_url(tmp_path))
         engine = storage._host.engine
         failing = _fail_statement(engine, storage._host._fingerprint_statement())
-        assert (await storage.write(entries=_entries(CROSSING_ROOTS), parents=True)).success is True
+        assert (await storage.write(entries=plan_shaped_entries(CROSSING_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         assert failing["seen"] == 1
         failing["armed"] = False
