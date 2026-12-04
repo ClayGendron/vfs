@@ -66,6 +66,12 @@ Autonomous mode uses subagents freely and can take its time.
 
 Squashing is the common practice for short-lived branches: `dev` reads as one line per piece of work, and the save-point commits of a guided session stay out of it.
 
+Several green pull requests are merged one after another, in the order they were reviewed, with no wait for CI between them.
+
+- A pull request is merged when its own checks are green. "Update branch" is pressed only when GitHub reports a conflict, and a run it starts is not waited for.
+- Every push to `dev` runs the same checks a pull request runs. A newer push to `dev` cancels the older run, so a batch of merges is checked once, on its last commit. These runs never block a merge.
+- A red `dev` is fixed by a follow-up pull request, the first work of the next session. Nothing that conflicts with the fix is merged before it.
+
 ## Where prose lives
 
 | Directory | Written by | Read by | Published |
@@ -96,4 +102,3 @@ At the end of a session the person and the agent ask what to change on this page
 - The tests that hold the structure of `documentation/`, and which pages are generated.
 - The migration of the old `context/` tree into `agents/` and `documentation/`.
 - The templates in `agents/templates/`, and the review skills, which still write to `context/reviews/`.
-- GitHub itself: `dev` does not exist yet, and the gate on a pull request needs the workflows to run on pull requests to `dev`.
