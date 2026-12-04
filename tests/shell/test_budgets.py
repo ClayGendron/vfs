@@ -344,13 +344,13 @@ async def test_an_int_subclass_is_no_budget(sent: list[str]) -> None:
         AsyncVirtualFileSystem(shell_budgets={"verb_calls": Sneaky(10)})
 
 
-@pytest.mark.parametrize("budgets", [{1: 2, "x": 3}, "ab", 5, [("verb_calls", 1)]])
+@pytest.mark.parametrize("budgets", [{1: 2, "x": 3}, "ab", 5, [("verb_calls", 1)], "", 0, [], False])
 def test_a_host_budget_of_any_bad_shape_is_a_value_error(budgets: Any) -> None:
     with pytest.raises(ValueError, match="budget"):
         AsyncVirtualFileSystem(shell_budgets=budgets)
 
 
-@pytest.mark.parametrize("asked", [{1: 2, "x": 3}, "ab", 5, [("verb_calls", 1)]])
+@pytest.mark.parametrize("asked", [{1: 2, "x": 3}, "ab", 5, [("verb_calls", 1)], "", 0, [], False])
 async def test_a_cli_limits_of_any_bad_shape_is_refused_as_invalid(sent: list[str], asked: Any) -> None:
     refused_as_invalid(await AsyncVirtualFileSystem().cli("echo hi", limits=asked, authority=ADA))
     assert sent == []

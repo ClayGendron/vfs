@@ -226,7 +226,8 @@ async def run_line(
     ends within one tick of the runtime's clock.
     """
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
-    detail = _unbudgeted(limits or {}, LIMITS)
+    limits = {} if limits is None else limits
+    detail = _unbudgeted(limits, LIMITS)
     if detail is not None:
         return refused_line(classified(ErrorKind.invalid, detail=detail))
     if authority.actor.is_system:
@@ -243,7 +244,7 @@ async def run_line(
         programs=library_programs(),
         host_programs=list(PROGRAMS),
         pid=PID,
-        limits=dict(limits) if limits is not None else None,
+        limits=dict(limits),
         fuel=fuel,
         deadline=deadline.remaining(),
     )
@@ -259,7 +260,7 @@ async def run_line(
         return LineResult(
             errors=[fact], stdout="", stderr=f"{SHELL_NAME}: line {line_number}: {message}\n", exit_code=2
         )
-    verb_calls = (limits or {}).get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
+    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
     host = _Host(fs, authority, verb_calls)
     stdout = bytearray()
     stderr = bytearray()
@@ -306,10 +307,11 @@ def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
     A host may set a budget above or below its default. A name outside :data:`BUDGETS`, or a value that
     is no integer from 0 to 2**64 (a bool is none), raises ``ValueError`` naming it.
     """
-    detail = _unbudgeted(given or {}, BUDGETS)
+    given = {} if given is None else given
+    detail = _unbudgeted(given, BUDGETS)
     if detail is not None:
         raise ValueError(detail)
-    return {**dict(extension().SHELL_BUDGETS), **(given or {})}
+    return {**dict(extension().SHELL_BUDGETS), **given}
 
 
 async def run_cli(
@@ -328,10 +330,11 @@ async def run_cli(
     that is no count, a ``limits`` that is no mapping, or a value above the host's fails the call as
     ``invalid`` with exit status 2, before the line starts or asks anything.
     """
-    detail = _unbudgeted(limits or {}, LOWERABLE)
+    limits = {} if limits is None else limits
+    detail = _unbudgeted(limits, LOWERABLE)
     if detail is not None:
         return refused_line(classified(ErrorKind.invalid, detail=detail))
-    asked = dict(limits or {})
+    asked = dict(limits)
     raised = sorted(name for name, value in asked.items() if value > budgets[name])
     if raised:
         detail = RAISED + ", ".join(f"{name} {asked[name]} is above {budgets[name]}" for name in raised)
