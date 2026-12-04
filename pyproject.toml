@@ -86,6 +86,8 @@ dev = [
     "anyio>=4.0",
     # tests/scripts/test_docs_export.py runs the docs export
     { include-group = "docs" },
+    # the Postgres leg on psycopg 3 runs the conformance contract on the second async driver
+    "psycopg[binary]>=3.1",
 ]
 docs = [
     # scripts/docs_export.py reads the public API from the source for the docs app
@@ -172,6 +174,7 @@ markers = [
     "integration: marks integration tests",
     "needs(*ops): ops a storage-conformance test requires the backend to declare",
     "postgres: conformance leg against a real PostgreSQL server (VFS_TEST_POSTGRES_URL)",
+    "postgres_psycopg: conformance leg against a real PostgreSQL server on psycopg 3 (VFS_TEST_POSTGRES_PSYCOPG_URL)",
 ]
 
 [tool.coverage.run]

@@ -15,6 +15,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
 
+# Each Postgres place and the variable that names its server, one per driver.
+_SERVER_URLS = {"postgres": "VFS_TEST_POSTGRES_URL", "postgres_psycopg": "VFS_TEST_POSTGRES_PSYCOPG_URL"}
+
+
 @pytest.fixture
 async def place(request: pytest.FixtureRequest, tmp_path: pathlib.Path) -> AsyncIterator[RecordPlace]:
     """The place the test names: a SQLite file a storage names, a database in memory, or a Postgres schema."""
@@ -26,7 +30,7 @@ async def place(request: pytest.FixtureRequest, tmp_path: pathlib.Path) -> Async
     elif kind == "memory":
         yield RecordPlace.in_memory()
     else:
-        async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+        async with server_storage(_SERVER_URLS[kind]) as storage:
             place = storage.record_place
             assert place is not None
             yield place
