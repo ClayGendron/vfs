@@ -7,23 +7,40 @@
 //! end, the groups are those of the first path in the order a backtracking
 //! walk tries them: greedy repetition, alternatives left to right.
 //!
-//! The walk is kept beside the run as its reference, and serves an expression
-//! whose counted repetitions expand past `PROGRAM_LIMIT` instructions, under
-//! its step budget.
+//! The run is used only where it is cheap: the expression's tree is at most
+//! `TREE_DEPTH` deep, its program builds within `PROGRAM_LIMIT`, it needs at
+//! most `REGISTER_LIMIT` repetition registers, and the search finishes within
+//! `RUN_BUDGET` steps. Anything else is served by the backtracking walk, the
+//! reference the run is compared with, exactly as before: under its own step
+//! budget and frame limit.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::pattern::named_class;
 
 /// Steps one match may take before it settles for what it has found.
-const STEP_BUDGET: u64 = 2_000_000;
+pub const STEP_BUDGET: u64 = 2_000_000;
 /// Nesting a regular expression may have.
 const DEPTH: u32 = 100;
 /// Frames one search may stack: each matched character of a repetition takes
 /// one, so a match longer than this ends the search instead of the stack.
 const SEARCH_DEPTH: u32 = 4_000;
 /// Instructions a compiled program may hold; `(a{255}){255}` holds 65,027.
+/// Building stops at this many instructions or calls, before it allocates more.
 const PROGRAM_LIMIT: usize = 100_000;
+/// Levels of the expression's tree the builder may descend; stacked quantifiers
+/// each add one, and a deeper tree goes to the walk without being compiled.
+const TREE_DEPTH: usize = 256;
+/// Repetitions whose body can match nothing, each needing a register in every thread.
+const REGISTER_LIMIT: usize = 8;
+/// Saved positions, plus two per thread, the live threads of a run may hold
+/// before the search is handed to the walk: at most 16 MiB in WebAssembly.
+const LIVE_LIMIT: usize = 2_000_000;
+/// Steps one run may take before the search is handed to the walk; a step
+/// costs 52 to 127 fuel in WebAssembly, so a run spends at most about a
+/// thirty-first of a line's fuel.
+pub const RUN_BUDGET: u64 = 5_000_000;
 
 #[derive(Clone, Debug)]
 enum Re {
@@ -53,6 +70,7 @@ pub struct Regex {
     groups: usize,
     nocase: bool,
     program: Option<Program>,
+    build_work: usize,
 }
 
 impl Regex {
@@ -78,12 +96,13 @@ impl Regex {
         if parser.pos < chars.len() {
             return Err("unmatched ( or \\(".to_owned());
         }
-        let program = Program::compile(&re, parser.groups);
+        let (program, build_work) = Program::compile(&re, parser.groups);
         Ok(Regex {
             re,
             groups: parser.groups,
             nocase,
             program,
+            build_work,
         })
     }
 
@@ -108,12 +127,26 @@ impl Regex {
         steps: &mut u64,
     ) -> Result<Option<Captures>, Spent> {
         let before = *steps;
-        let found = match &self.program {
-            Some(program) => Ok(self.run(program, chars, from, steps)),
+        let ran = match &self.program {
+            Some(program) => self.run(program, chars, from, steps),
+            None => None,
+        };
+        let found = match ran {
+            Some(answer) => Ok(answer),
             None => self.find_at_by_walk(chars, from, steps),
         };
         WORK.fetch_add(steps.saturating_sub(before), Ordering::Relaxed);
         found
+    }
+
+    /// Whether the run serves this expression, or only the walk does.
+    pub fn is_compiled(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// The instructions and calls the builder took for this expression.
+    pub fn build_work(&self) -> usize {
+        self.build_work
     }
 
     /// The backtracking walk, kept as the reference the run is compared with.
@@ -203,45 +236,84 @@ struct Program {
 }
 
 /// Per instruction, the generation it was last reached in and the sets of
-/// iterations begun at this position that reached it there.
-type Marks = Vec<(u64, Vec<Vec<usize>>)>;
+/// iterations begun at this position that reached it there, one bit a register.
+type Marks = Vec<(u64, Vec<u64>)>;
 
 /// A thread: the instruction it waits at and the positions its groups saved.
 type Thread = (usize, Vec<Option<usize>>);
 
 impl Program {
-    /// The program of `re`, or `None` when it would pass `PROGRAM_LIMIT`.
-    fn compile(re: &Re, groups: usize) -> Option<Program> {
+    /// The program of `re` and the builder's work, or `None` with the work
+    /// done before it stopped, when `re` is past a limit the run keeps.
+    fn compile(re: &Re, groups: usize) -> (Option<Program>, usize) {
+        if !within_depth(re, TREE_DEPTH) {
+            return (None, 0);
+        }
+        let groups_end = groups.saturating_add(1).saturating_mul(2);
         let mut builder = Builder {
             insts: Vec::new(),
             over: false,
-            slots: groups.saturating_add(1).saturating_mul(2),
+            work: 0,
+            groups_end,
+            registers: BTreeMap::new(),
         };
         builder.emit(re);
         builder.push(Inst::Match);
-        (!builder.over).then_some(Program {
+        let count = builder.register_count();
+        let work = builder.work;
+        if builder.over || count > REGISTER_LIMIT {
+            return (None, work);
+        }
+        let program = Program {
             insts: builder.insts,
-            slots: builder.slots,
-            groups_end: groups.saturating_add(1).saturating_mul(2),
-        })
+            slots: groups_end.saturating_add(count),
+            groups_end,
+        };
+        (Some(program), work)
     }
 }
 
 struct Builder {
     insts: Vec<Inst>,
     over: bool,
-    slots: usize,
+    /// Instructions pushed and calls made, held under `PROGRAM_LIMIT` twice over.
+    work: usize,
+    groups_end: usize,
+    /// Per repetition node, by address: its register, if its body can match nothing.
+    registers: BTreeMap<usize, Option<usize>>,
 }
 
 impl Builder {
+    fn spend(&mut self) -> bool {
+        self.work = self.work.saturating_add(1);
+        if self.work > PROGRAM_LIMIT.saturating_mul(2) || self.insts.len() >= PROGRAM_LIMIT {
+            self.over = true;
+        }
+        !self.over
+    }
+
     fn push(&mut self, inst: Inst) -> usize {
         let at = self.insts.len();
-        if at >= PROGRAM_LIMIT {
-            self.over = true;
-        } else {
+        if self.spend() {
             self.insts.push(inst);
         }
         at
+    }
+
+    fn register_count(&self) -> usize {
+        self.registers.values().flatten().count()
+    }
+
+    /// The register of a repetition, shared by its copies, since they run in turn.
+    fn register(&mut self, node: &Re, inner: &Re) -> Option<usize> {
+        let address = std::ptr::from_ref(node).addr();
+        if let Some(known) = self.registers.get(&address) {
+            return *known;
+        }
+        let register =
+            nullable(inner).then(|| self.groups_end.saturating_add(self.register_count()));
+        self.registers.insert(address, register);
+        register
     }
 
     fn here(&self) -> usize {
@@ -256,7 +328,7 @@ impl Builder {
 
     /// A split tries its first target before its second, as the walk does.
     fn emit(&mut self, re: &Re) {
-        if self.over {
+        if !self.spend() {
             return;
         }
         match re {
@@ -310,15 +382,17 @@ impl Builder {
             }
             Re::Repeat(inner, min, max) => {
                 // As in the walk, an iteration from the min-th on that takes nothing fails.
-                let register = self.slots;
-                self.slots = self.slots.saturating_add(1);
+                let register = self.register(re, inner);
                 for done in 1..=*min {
-                    self.iteration(inner, register, done == *min);
+                    if self.over {
+                        return;
+                    }
+                    self.iteration(inner, register.filter(|_| done == *min));
                 }
                 match max {
                     None => {
                         let head = self.push(Inst::Split(0, 0));
-                        self.iteration(inner, register, true);
+                        self.iteration(inner, register);
                         self.push(Inst::Jump(head));
                         let exit = self.here();
                         self.patch(head, Inst::Split(head.saturating_add(1), exit));
@@ -326,8 +400,11 @@ impl Builder {
                     Some(max) => {
                         let mut splits = Vec::new();
                         for _ in *min..*max {
+                            if self.over {
+                                return;
+                            }
                             splits.push(self.push(Inst::Split(0, 0)));
-                            self.iteration(inner, register, true);
+                            self.iteration(inner, register);
                         }
                         let exit = self.here();
                         for split in splits {
@@ -341,14 +418,47 @@ impl Builder {
 }
 
 impl Builder {
-    fn iteration(&mut self, inner: &Re, register: usize, checked: bool) {
-        if checked {
+    /// One iteration; with a register, one that takes nothing fails at its end.
+    fn iteration(&mut self, inner: &Re, register: Option<usize>) {
+        if let Some(register) = register {
             self.push(Inst::Mark(register));
         }
         self.emit(inner);
-        if checked {
+        if let Some(register) = register {
             self.push(Inst::Check(register));
         }
+    }
+}
+
+/// Whether `re`'s tree is at most `limit` levels deep, by an explicit stack.
+fn within_depth(re: &Re, limit: usize) -> bool {
+    let mut stack = vec![(re, 1usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > limit {
+            return false;
+        }
+        let below = depth.saturating_add(1);
+        match node {
+            Re::Group(inner, _) | Re::Repeat(inner, _, _) => stack.push((inner, below)),
+            Re::Concat(items) | Re::Alt(items) => {
+                stack.extend(items.iter().map(|item| (item, below)))
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether `re` can match without taking a character; called only on a tree
+/// `within_depth`, so its recursion is bounded by `TREE_DEPTH`.
+fn nullable(re: &Re) -> bool {
+    match re {
+        Re::Char(_) | Re::Any | Re::Class(..) => false,
+        Re::Empty | Re::Start | Re::End | Re::WordBoundary(_) | Re::WordEdge(_) => true,
+        Re::Group(inner, _) => nullable(inner),
+        Re::Concat(items) => items.iter().all(nullable),
+        Re::Alt(items) => items.iter().any(nullable),
+        Re::Repeat(inner, min, _) => *min == 0 || nullable(inner),
     }
 }
 
@@ -356,19 +466,22 @@ impl Regex {
     /// The leftmost-longest match from `from`, by one pass of live threads.
     ///
     /// The thread list is kept in priority order, and a list holds each
-    /// instruction once: a later arrival at the same instruction and position
-    /// has the same future as the earlier one, so dropping it loses no match
-    /// and changes no group of the first path. New starts join the list last,
-    /// so earlier starts come first, and a start later than a match found
-    /// is dropped. A step is counted per mark set up, per closure visit, per
-    /// thread visited and per saved position copied.
+    /// instruction once for each set of iterations begun at this position: a
+    /// later arrival with the same instruction and set has the same future as
+    /// the earlier one, so dropping it loses no match and changes no group of
+    /// the first path. New starts join the list last, so earlier starts come
+    /// first, and a start later than a match found is dropped. A step is
+    /// counted per mark set up, per closure visit, per register scanned, per
+    /// key compared, per thread visited and per saved position copied. A run
+    /// past `RUN_BUDGET` steps answers `None`, and the walk then answers.
     fn run(
         &self,
         program: &Program,
         chars: &[char],
         from: usize,
         steps: &mut u64,
-    ) -> Option<Captures> {
+    ) -> Option<Option<Captures>> {
+        let limit = steps.saturating_add(RUN_BUDGET);
         let size = program.insts.len();
         let mut marks: Marks = vec![(0, Vec::new()); size];
         count(steps, size);
@@ -391,7 +504,7 @@ impl Regex {
                     chars,
                     pos,
                     seed,
-                    generation,
+                    (generation, limit),
                     &mut marks,
                     &mut current,
                     &mut stack,
@@ -401,11 +514,17 @@ impl Regex {
             if current.is_empty() && (best.is_some() || pos >= chars.len()) {
                 break;
             }
+            if *steps > limit || too_many(program, current.len()) {
+                return None;
+            }
             generation = generation.saturating_add(1);
             let mut next: Vec<Thread> = Vec::new();
             let ch = chars.get(pos).copied();
             for (pc, slots) in current.drain(..) {
                 count(steps, 1);
+                if *steps > limit || too_many(program, next.len()) {
+                    return None;
+                }
                 let start = slots.first().copied().flatten().unwrap_or(pos);
                 if best.as_ref().is_some_and(|(known, _, _)| start > *known) {
                     continue;
@@ -423,20 +542,32 @@ impl Regex {
                         let thread = (pc.saturating_add(1), slots);
                         let after = pos.saturating_add(1);
                         self.close(
-                            program, chars, after, thread, generation, &mut marks, &mut next,
-                            &mut stack, steps,
+                            program,
+                            chars,
+                            after,
+                            thread,
+                            (generation, limit),
+                            &mut marks,
+                            &mut next,
+                            &mut stack,
+                            steps,
                         );
                     }
                     _ => {}
                 }
             }
             current = next;
-            if pos >= chars.len() {
+            if pos >= chars.len() || *steps > limit || too_many(program, current.len()) {
                 break;
             }
             pos = pos.saturating_add(1);
         }
-        let (start, end, slots) = best?;
+        if *steps > limit || too_many(program, current.len()) {
+            return None;
+        }
+        let Some((start, end, slots)) = best else {
+            return Some(None);
+        };
         let mut caps: Captures = vec![Some((start, end))];
         for group in 1..=self.groups {
             let open = slots.get(group.saturating_mul(2)).copied().flatten();
@@ -446,7 +577,7 @@ impl Regex {
                 .flatten();
             caps.push(open.zip(close));
         }
-        Some(caps)
+        Some(Some(caps))
     }
 
     /// Follow the instructions that take no character from `thread` at `at`,
@@ -460,7 +591,7 @@ impl Regex {
         chars: &[char],
         at: usize,
         thread: Thread,
-        generation: u64,
+        (generation, limit): (u64, u64),
         marks: &mut Marks,
         list: &mut Vec<Thread>,
         stack: &mut Vec<Thread>,
@@ -469,6 +600,12 @@ impl Regex {
         stack.push(thread);
         while let Some((pc, mut slots)) = stack.pop() {
             count(steps, 1);
+            if *steps > limit || too_many(program, list.len().saturating_add(stack.len())) {
+                stack.clear();
+                // A thread past the limit makes the run's own check end it.
+                list.push((pc, slots));
+                return;
+            }
             let Some((seen, keys)) = marks.get_mut(pc) else {
                 continue;
             };
@@ -478,12 +615,15 @@ impl Regex {
             }
             let registers = slots.get(program.groups_end..).unwrap_or_default();
             count(steps, registers.len().saturating_add(keys.len()));
-            let key: Vec<usize> = registers
+            let key = registers
                 .iter()
                 .enumerate()
                 .filter(|(_, begun)| **begun == Some(at))
-                .map(|(index, _)| index)
-                .collect();
+                .fold(0u64, |key, (index, _)| {
+                    key | 1u64
+                        .checked_shl(u32::try_from(index).unwrap_or(u32::MAX))
+                        .unwrap_or(0)
+                });
             if keys.contains(&key) {
                 continue;
             }
@@ -534,6 +674,11 @@ impl Regex {
             _ => false,
         }
     }
+}
+
+/// Whether `threads` live threads pass `LIVE_LIMIT` with the program's saved positions.
+fn too_many(program: &Program, threads: usize) -> bool {
+    threads.saturating_mul(program.slots.saturating_add(2)) > LIVE_LIMIT
 }
 
 fn count(steps: &mut u64, n: usize) {
@@ -840,19 +985,11 @@ impl Search<'_> {
             },
             Re::Start => pos == 0 && self.resume(cont, pos, caps),
             Re::End => pos == self.text.len() && self.resume(cont, pos, caps),
-            Re::WordBoundary(want) => self.boundary(pos) == *want && self.resume(cont, pos, caps),
+            Re::WordBoundary(want) => {
+                holds(Test::Boundary(*want), self.text, pos) && self.resume(cont, pos, caps)
+            }
             Re::WordEdge(start) => {
-                let before = pos
-                    .checked_sub(1)
-                    .and_then(|p| self.text.get(p))
-                    .is_some_and(|c| is_word(*c));
-                let after = self.text.get(pos).is_some_and(|c| is_word(*c));
-                let ok = if *start {
-                    !before && after
-                } else {
-                    before && !after
-                };
-                ok && self.resume(cont, pos, caps)
+                holds(Test::Edge(*start), self.text, pos) && self.resume(cont, pos, caps)
             }
             Re::Group(inner, index) => {
                 self.walk(inner, pos, &Cont::GroupEnd(*index, pos, cont), caps)
@@ -906,15 +1043,6 @@ impl Search<'_> {
                 *count >= *min && self.resume(next, pos, caps)
             }
         }
-    }
-
-    fn boundary(&self, pos: usize) -> bool {
-        let before = pos
-            .checked_sub(1)
-            .and_then(|p| self.text.get(p))
-            .is_some_and(|c| is_word(*c));
-        let after = self.text.get(pos).is_some_and(|c| is_word(*c));
-        before != after
     }
 
     fn same(&self, a: char, b: char) -> bool {

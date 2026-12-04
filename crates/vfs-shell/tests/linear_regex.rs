@@ -15,7 +15,7 @@
 use shell::host::MemoryHost;
 use std::sync::{Mutex, MutexGuard};
 
-use shell::machine::regex::{Captures, Regex, work_done};
+use shell::machine::regex::{Captures, RUN_BUDGET, Regex, STEP_BUDGET, work_done};
 
 /// The work counter is shared by the process, so the tests of this file run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -92,6 +92,127 @@ fn every_step_the_engine_takes_is_counted_in_the_work_done() {
     let before = work_done();
     regex.find_at(&a_run(100), 0).unwrap();
     assert_eq!(work_done() - before, steps);
+}
+
+// ---------------------------------------------------------------------------
+// Bounds: the run is used only where it is cheap, and the walk serves the rest
+// ---------------------------------------------------------------------------
+
+/// An answer with a spent search as `Err`.
+type Answer = Result<Option<Captures>, ()>;
+
+/// The run's steps and answer, and the walk's answer, for one search from 0.
+fn both(source: &str, text: &[char]) -> (u64, Answer, Answer) {
+    let regex = Regex::new(source, false).unwrap();
+    let mut steps = 0u64;
+    let run = regex.find_at_counted(text, 0, &mut steps).map_err(|_| ());
+    let mut walked = 0u64;
+    let walk = regex.find_at_by_walk(text, 0, &mut walked).map_err(|_| ());
+    (steps, run, walk)
+}
+
+/// One search costs at most the run's budget plus the walk's, and answers as
+/// the walk does wherever the walk answered.
+fn bounded(source: &str, text: &[char]) -> Option<String> {
+    let (steps, run, walk) = both(source, text);
+    let ceiling = RUN_BUDGET + STEP_BUDGET + 100_000;
+    if steps > ceiling {
+        return Some(format!("{source}: {steps} steps, past {ceiling}"));
+    }
+    (walk.is_ok() && run != walk).then(|| format!("{source}: {run:?} where the walk {walk:?}"))
+}
+
+#[test]
+fn nested_bounded_repetitions_cost_at_most_the_two_budgets() {
+    let _serial = serial();
+    let text = a_run(200);
+    let broken: Vec<String> = [5, 10, 20, 40]
+        .iter()
+        .filter_map(|k| bounded(&format!("((a*){{{k}}}){{{k}}}b"), &text))
+        .chain(bounded("(a{1,30}){1,30}b", &text))
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+#[test]
+fn stacked_quantifiers_cost_at_most_the_two_budgets() {
+    let _serial = serial();
+    let text = a_run(2);
+    let broken: Vec<String> = [50, 100, 200, 400, 1_000, 10_000]
+        .iter()
+        .filter_map(|k| bounded(&format!("a{}", "*".repeat(*k)), &text))
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+#[test]
+fn ten_thousand_stacked_quantifiers_answer_on_a_small_stack() {
+    let _serial = serial();
+    let answers = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            [10_000, 20_000].map(|k| {
+                let (_, run, walk) = both(&format!("a{}", "*".repeat(k)), &a_run(2));
+                (run, walk)
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    // The walk answers these as it did before the run existed: past its frame limit, spent.
+    for (run, walk) in answers {
+        assert_eq!(run, walk);
+    }
+}
+
+#[test]
+fn a_huge_upper_bound_stops_the_builder_before_it_allocates() {
+    let _serial = serial();
+    let regex = Regex::new("a{1,100000000}", false).unwrap();
+    assert!(
+        regex.build_work() <= 200_002,
+        "{} built",
+        regex.build_work()
+    );
+    assert!(!regex.is_compiled());
+    let text: Vec<char> = "aaab".chars().collect();
+    let mut steps = 0u64;
+    assert_eq!(
+        regex.find_at_counted(&text, 0, &mut steps),
+        Ok(Some(vec![Some((0, 3))]))
+    );
+}
+
+#[test]
+fn the_counter_charges_every_register_a_visit_scans() {
+    let _serial = serial();
+    // Eight repetitions whose bodies can match nothing: each of about 6,000 closure visits
+    // scans eight registers, about 48,000 steps of the 94,349 counted.
+    let source = "^((a|)*(b|)*(c|)*(d|)*(e|)*(f|)*(g|)*)*$";
+    let regex = Regex::new(source, false).unwrap();
+    assert!(regex.is_compiled());
+    let mut steps = 0u64;
+    regex.find_at_counted(&a_run(50), 0, &mut steps).unwrap();
+    assert!(steps >= 80_000, "{steps} steps");
+}
+
+#[test]
+fn the_review_lines_answer_as_the_walk_did() {
+    let _serial = serial();
+    let nested = Regex::new("((a*){40}){40}b", false).unwrap();
+    let mut walked = 0u64;
+    let expected = match nested.find_at_by_walk(&a_run(256), 0, &mut walked) {
+        Ok(Some(_)) => "0",
+        Ok(None) => "1",
+        Err(_) => "2",
+    };
+    let (out, spent) = line(&over_a_run(8, "[[ $x =~ ((a*){40}){40}b ]]; echo $?"));
+    assert_eq!(out, format!("256\n{expected}\n"));
+    assert!(spent <= RUN_BUDGET + STEP_BUDGET + 100_000, "{spent} steps");
+    let (out, spent) =
+        line("p=a$(printf \"*%.0s\" {1..1000}); [[ a =~ $p ]]; echo $? $BASH_REMATCH");
+    assert_eq!(out, "0 a\n");
+    assert!(spent <= RUN_BUDGET + STEP_BUDGET + 100_000, "{spent} steps");
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +323,9 @@ fn every_small_expression_answers_as_the_walk_does() {
     let atoms = [
         "a", "b", ".", "[ab]", "[^a]", "(a)", "(a|b)", "(a|)", "(ab|a)", "(a*)", "^", "$", "\\b",
     ];
-    let quantifiers = ["", "*", "+", "?", "{2}", "{0,2}"];
+    let quantifiers = [
+        "", "*", "+", "?", "{2}", "{0,2}", "**", "+?", "{1,2}*", "{0,1}{2}",
+    ];
     let mut pieces = Vec::new();
     for atom in atoms {
         for quantifier in quantifiers {
@@ -211,7 +334,10 @@ fn every_small_expression_answers_as_the_walk_does() {
             }
         }
     }
-    let mut expressions: Vec<String> = Vec::new();
+    let mut expressions: Vec<String> =
+        ["((a|){1,2}){0,2}", "((a*){2}){2}b", "((a?)*)*", "(a|)+{2}"]
+            .map(str::to_owned)
+            .to_vec();
     for first in &pieces {
         expressions.push(first.clone());
         for second in &pieces {
