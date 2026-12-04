@@ -85,6 +85,7 @@ Method: `.claude/skills/security-audit` in guidance mode, no run folder. Boundar
 - L4: fixed. `VERB_CALL_BUDGET` is removed; the default is read once, from `SHELL_BUDGETS`, and the test pins it at 10,000 and the name gone.
 - L5: fixed. The `cli` docstring says a budget spent while the line runs ends it with 137 and one spent before it starts fails it with status 2, naming those budgets; `test_a_budget_lowered_to_nothing_fails_as_the_docstring_says` pins four of them. `module_memory_bytes` is left out of what `cli` may lower (`LOWERABLE`), so a caller's argument cannot reach the `internal` fault; `test_a_cli_call_may_not_name_the_module_memory`. A host may still set it.
 - L6: fixed. `rebase_grant_rows` moved unchanged to `src/vfs/mounts.py` (568 lines before, unlisted, under the 1,000-line ceiling), under its own banner, beside the mount whose path it writes; `src/vfs/storage/grants.py` is again as on `dev`. No size entry was raised; `base.py` stays at 3,221.
+- The extension's protocol: raised from 15 to 17 in `crates/vfs-core/src/python.rs` and `EXPECTED_PROTOCOL` in `src/vfs/native.py`, since the binding now exports `SHELL_BUDGETS` and its shell machine reads a new limit, `verb_calls`, which the seam's rule counts as a change of shape; 17 and not 16 because the open branch `grep-reads-a-pattern-as-its-matcher-does` takes 16, so the two stay distinct whichever lands first. `tests/test_native.py::TestSeamGate::test_the_protocol_version_is_17` pins the number and the new export.
 
 ## Verdict
 
