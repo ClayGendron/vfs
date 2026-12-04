@@ -7,8 +7,10 @@
 //! `.*`/`.*?` runs are stripped (a line contains a match of `.*X.*` exactly
 //! when it contains a match of `X`, and the wrapped form defeats the regex
 //! engine's literal prefilter), and the result is compiled for byte
-//! haystacks. Matching never pre-splits content into lines: the body is
-//! scanned whole, and each match's enclosing line is recovered around it.
+//! haystacks. The gram plan is read off the same transformed tree, so the
+//! index is asked for what this parse requires and nothing more. Matching
+//! never pre-splits content into lines: the body is scanned whole, and each
+//! match's enclosing line is recovered around it.
 //!
 //! Hits carry 1-based line numbers and the byte span of their context
 //! region: the hit line extended up to `before`/`after` lines, clamped to
@@ -32,6 +34,7 @@ use regex_syntax::hir::{
 };
 
 use crate::deadline::{BatchOutcome, Deadline, par_batch};
+use crate::gram_plan::gram_plan;
 
 /// Why a pattern was refused: not in the grep pattern language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +81,7 @@ struct ScanCost {
 #[derive(Debug)]
 pub struct Matcher {
     regex: Regex,
+    plan: Option<Vec<Vec<u32>>>,
 }
 
 impl Matcher {
@@ -96,7 +100,13 @@ impl Matcher {
         let regex = regex::bytes::RegexBuilder::new(&hir.to_string())
             .build()
             .map_err(|err| PatternError::Syntax(err.to_string()))?;
-        Ok(Self { regex })
+        Ok(Self { regex, plan: gram_plan(&hir) })
+    }
+
+    /// The grams a body must hold for this matcher to find a line in it: `None` when it need hold
+    /// none, else branches of packed grams, every gram of at least one branch required.
+    pub fn gram_plan(&self) -> Option<&[Vec<u32>]> {
+        self.plan.as_deref()
     }
 
     /// Count matched lines (non-matching lines when `invert`), stopping at

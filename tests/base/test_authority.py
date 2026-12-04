@@ -8,7 +8,7 @@ import inspect
 import logging
 import pathlib
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -23,6 +23,9 @@ from vfs.results import ErrorKind, Result
 from vfs.session import AsyncSession
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import Session, VirtualFileSystem
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ALICE = Authority.of(Principal("alice"))
 SYSTEM = Authority.system()
@@ -335,11 +338,10 @@ async def test_a_session_needs_no_default_on_the_filesystem() -> None:
 
 
 def test_only_the_authority_module_constructs_the_types_bare() -> None:
-    # The three classmethods and the edge factory are the construction
-    # doors; a bare ``Authority(`` or a system-kind ``Principal(`` anywhere
-    # else in src/ is a new door nobody agreed to.
+    # The doors of vfs.authority are the only construction sites; a bare ``Authority(``, a
+    # reserved-kind ``Principal(`` or the door token anywhere else in src/ is a door nobody agreed to.
     package = pathlib.Path(vfs.authority.__file__).parent
-    bare = re.compile(r"(?<![\w.])Authority\(|Principal\([^)]*kind=\"(system|anonymous)\"")
+    bare = re.compile(r"(?<![\w.])Authority\(|Principal\([^)]*kind=\"(system|anonymous)\"|\b_DOOR\b")
     offenders = [
         f"{path.relative_to(package)}:{n}"
         for path in sorted(package.rglob("*.py"))
@@ -348,3 +350,24 @@ def test_only_the_authority_module_constructs_the_types_bare() -> None:
         if bare.search(line)
     ]
     assert offenders == []
+
+
+def _door_function(entry: str) -> Callable[..., object]:
+    owner: object = Authority if entry.startswith("Authority.") else vfs.authority
+    return getattr(owner, entry.removeprefix("Authority."))
+
+
+def test_each_door_passes_the_token_at_exactly_one_site() -> None:
+    """A door that drops the token, passes it twice or through a local name, or a token used outside a door fails.
+
+    So does a door that takes a provenance on its own, and a rebuild door that is public or exported.
+    """
+    doors = (*vfs.authority._DOORS, *vfs.authority._REBUILD_DOORS)
+    for entry in doors:
+        assert inspect.getsource(_door_function(entry)).count("door=_DOOR") == 1, entry
+        assert "provenance" not in inspect.signature(_door_function(entry)).parameters, entry
+    source = pathlib.Path(vfs.authority.__file__).read_text()
+    assert len(re.findall(r"\b_DOOR\b", source)) == len(doors) + 2
+    for entry in vfs.authority._REBUILD_DOORS:
+        assert entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry)), entry
+        assert entry not in vfs.authority._DOORS and entry not in vfs.__all__, entry
