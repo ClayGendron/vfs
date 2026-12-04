@@ -53,8 +53,8 @@ class PostgresStorage(DatabaseStorage):
     make the schema, or the tables in it, or may not use it, is answered
     an ``unavailable`` error whose ``retryable`` is false, with
     ``data["schema"]`` naming the schema and, where the missing right is
-    to create, ``data["privilege"]`` set to ``CREATE``; its message
-    names the grant that fixes it.
+    to create, ``data["privilege"]`` set to ``CREATE`` and a message that
+    names the grant.
 
     A file system whose root is this storage keeps the kernel's own
     records in the same database and schema, in tables whose names begin

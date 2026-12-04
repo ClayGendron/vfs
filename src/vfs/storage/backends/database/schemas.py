@@ -134,7 +134,7 @@ def first_touch_refusal(exc: BaseException, schema: str | None) -> ResultError |
         if schema is not None:
             detail = f"the schema {schema} does not exist ({origin}); create it, or name one that exists"
         else:
-            detail = f"({origin}); no schema on this role's search path exists"
+            detail = f"no schema on this role's search path exists ({origin}); create one, or name one with schema="
         return classified(ErrorKind.unavailable, detail=detail, data=_named(schema))
     return None
 

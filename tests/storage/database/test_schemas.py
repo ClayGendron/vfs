@@ -210,6 +210,23 @@ def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:
     assert table_refusal(asyncpg_error("42501", "CREATE TABLE"), None).data == {"privilege": "CREATE"}
 
 
+def test_every_refusal_reads_as_a_sentence_with_and_without_a_schema_name() -> None:
+    """Guards: a detail that begins with its parenthesis, or one that reads wrong where no schema is known."""
+    refusals = {
+        (code, schema): first_touch_refusal(asyncpg_error(code, "SELECT"), schema)
+        for code in ("42501", "3F000")
+        for schema in ("vfs_demo", None)
+    }
+    for schema in ("vfs_demo", None):
+        refusals["tables", schema] = table_refusal(asyncpg_error("42501", "CREATE TABLE"), schema)
+    for (_kind, schema), refusal in refusals.items():
+        assert refusal is not None
+        detail = refusal.message.removeprefix("Unavailable: ")
+        assert detail[:1].isalpha(), detail
+        assert ("vfs_demo" in detail) is (schema is not None), detail
+    assert refusals["3F000", None].message.startswith("Unavailable: no schema on this role's search path exists")
+
+
 def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:
     """Guards: a refusal naming a constant of vfs's in place of the schema the tables were headed for."""
     assert named_schema("vfs", _pg_dialect("public")) == "vfs"
