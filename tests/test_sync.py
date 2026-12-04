@@ -481,6 +481,32 @@ def test_the_runner_sweeps_a_task_born_during_shutdown() -> None:
 
 
 @pytest.mark.timeout(60)
+def test_the_runner_cancels_a_task_still_pending_when_the_loop_stops() -> None:
+    """A task the facade never launched outlives the drain; without the runner's cancel the join hangs.
+
+    Without the runner's gather the task is still cancelling when the loop
+    closes: its cleanup takes many loop steps. The test holds the task
+    itself, so garbage collection cannot take it before the loop stops.
+    """
+    fs = VirtualFileSystem(storage=InMemoryStorage())
+
+    async def linger() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            for _ in range(100):
+                await asyncio.sleep(0)
+
+    async def spawn() -> asyncio.Task[Any]:
+        return asyncio.get_running_loop().create_task(linger())
+
+    task = asyncio.run_coroutine_threadsafe(spawn(), fs._loop).result(timeout=60)
+    fs.close()
+    assert task.cancelled()
+    assert _loop_threads() == []
+
+
+@pytest.mark.timeout(60)
 def test_the_drain_cancels_the_launched_call_and_leaves_the_background_task() -> None:
     """Guards: a drain that cancels nothing, or every task on the loop, or a call the facade never tracked or kept.
 
