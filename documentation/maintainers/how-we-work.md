@@ -8,7 +8,7 @@ This page says how a person and a coding agent work together on VFS. It is a fir
 - **Check where `main` and `dev` stand.** The agent fetches and compares the work branch with `main` and `dev`, and says which one the work is built on and how far `dev` has moved past it. Work that is behind `dev` merges it before anything else is read, because a stale checkout makes every later fact stale.
 - **Ask which mode.** If the person has not said guided or autonomous, the agent asks.
 - **Ask questions through the question dialog** whenever there is more than one.
-- **Ask before pushing to a remote.** Every time.
+- **Push a work branch without asking; ask before a push to `dev` or `main`.** Every time, for those two.
 
 ## Guided mode
 
@@ -43,7 +43,7 @@ Autonomous mode is the agent working alone, before or after a guided session. Be
 - Code, security and structural reviews of the code and of the feature. It may question whether the feature is the right thing to build.
 - End-to-end tests and deeper spikes.
 - A check of the documentation: whether the change needs a docstring, a page for users, a Maintainers page or a glossary term. The answer and its reason go in the review record and in the pull request, also when the answer is no.
-- The full gate: `scripts/ci.sh`, `scripts/docs.sh check` and the database engine legs.
+- The full gate: `scripts/ci.sh`, `scripts/docs.sh check` and the database engine legs. On a machine where that takes more than a few minutes, the pull request's CI is the gate: the pull request opens as a draft and is marked ready when CI is green and the review says "Lands".
 
 What it may do alone: fix anything that keeps the behaviour of the feature and the project. What it reports instead of doing: a big finding, and any fix that would change behaviour significantly.
 
@@ -59,12 +59,18 @@ Autonomous mode uses subagents freely and can take its time.
 1. Create a branch off `dev` for the work.
 2. Guided commits land on that branch.
 3. The autonomous pass runs on that branch.
-4. The branch is pushed and a pull request to `dev` is opened. The agent asks before every push.
+4. The branch is pushed and a pull request to `dev` is opened. A push to the work branch needs no approval; the agent asks before any push to `dev` or `main`.
 5. The pull request runs the gate. The same gate can be run locally first.
 6. A person presses merge, always. The pull request is squashed to one commit on `dev`, whose subject names the change in words. Merging is done on GitHub, not on a laptop.
 7. A release moves `dev` to `main`.
 
 Squashing is the common practice for short-lived branches: `dev` reads as one line per piece of work, and the save-point commits of a guided session stay out of it.
+
+Several green pull requests are merged one after another, in the order they were reviewed, with no wait for CI between them.
+
+- A pull request is merged when its own checks are green. "Update branch" is pressed only when GitHub reports a conflict, and a run it starts is not waited for.
+- Every push to `dev` runs the same checks a pull request runs. A newer push to `dev` cancels the older run, so a batch of merges is checked once, on its last commit. These runs never block a merge.
+- A red `dev` is fixed by a follow-up pull request, the first work of the next session. Nothing that conflicts with the fix is merged before it.
 
 ## Where prose lives
 
@@ -96,4 +102,3 @@ At the end of a session the person and the agent ask what to change on this page
 - The tests that hold the structure of `documentation/`, and which pages are generated.
 - The migration of the old `context/` tree into `agents/` and `documentation/`.
 - The templates in `agents/templates/`, and the review skills, which still write to `context/reviews/`.
-- GitHub itself: `dev` does not exist yet, and the gate on a pull request needs the workflows to run on pull requests to `dev`.

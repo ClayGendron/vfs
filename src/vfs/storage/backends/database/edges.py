@@ -46,8 +46,9 @@ from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import classify_misses, tombstone_side
-from vfs.storage.backends.database.dialects import bulk_insert, chunked, statement_budget
+from vfs.storage.backends.database.dialects import chunked, statement_budget
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 
