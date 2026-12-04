@@ -44,7 +44,8 @@ class InMemoryStorage(SQLiteStorage):
     from ``DatabaseStorage``. Each instance owns a fresh database — two
     instances never share state. The default embedder is the hashing
     provider — no key, no download — so ``rebuild`` fills vectors here
-    exactly as it does on a server engine.
+    exactly as it does on a server engine. It declares no durability,
+    because nothing it holds outlives the storage.
 
     A call can be cancelled at any moment, and the storage keeps every row
     afterwards. The call ends the statement it is in, sends no other, and
