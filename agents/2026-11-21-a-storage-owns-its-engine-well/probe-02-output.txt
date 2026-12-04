@@ -1,0 +1,7 @@
+# Run on 2026-12-04 at bd9bc4d1, Python 3.13, SQLite only
+sync creator: accepted; first touch answered vfs.unavailable retryable=True
+connect_args autocommit: accepted; first touch succeeded; pool AsyncAdaptedQueuePool
+connect_args autocommit: write answered success=False [('vfs.unavailable', True, 'Unavailable: write failed: Safety level may not be changed inside a transaction')]; a second storage reads it: False
+one pool given to two storages: both built, same pool: True
+file::memory: shared cache: pool AsyncAdaptedQueuePool
+file::memory: shared cache: 8 writes at once, 7 failed; first: ["kind=<ErrorKind.unavailable: 'vfs.unavailable'> message='Unavailable: write failed: databa"]
