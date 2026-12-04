@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
+from vfs.exceptions import VFSError, exception_for_kind
 from vfs.models import Observation
 from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import (
@@ -147,6 +148,12 @@ class TestKindContracts:
         assert kind_family("vfs.unavailable.dns") is ErrorKind.unavailable
         assert kind_family("vfs.unavailable.backend.tls") is ErrorKind.backend_unavailable
         assert err(kind="vfs.unavailable.dns").retry_class is RetryClass.transient
+
+    def test_integrity_degrades_to_unavailable_and_is_never_retried(self) -> None:
+        assert kind_family("vfs.unavailable.integrity") is ErrorKind.integrity
+        assert kind_family("vfs.unavailable.parity") is ErrorKind.unavailable
+        assert KIND_CONTRACTS[ErrorKind.integrity].retry_class is RetryClass.never
+        assert exception_for_kind(ErrorKind.integrity) is VFSError
 
     def test_unknown_namespace_degrades_to_none_no_assumption(self) -> None:
         assert kind_family("x.acme.flaky") is None

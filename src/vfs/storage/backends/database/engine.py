@@ -11,7 +11,9 @@ Construction binds nothing to a loop, so first touch may be on another.
 A dialect other than SQLite and Postgres is served the generic floor,
 and the host logs one ``WARNING`` on this module's logger saying so.
 First touch is idempotent and lazy, on the caller's loop:
-database-file settings, the profile's vector probe (the cosine distance
+database-file settings, the profile's text encoding probe (a database
+that does not store text as UTF-8 is refused as
+``vfs.unavailable.schema``), the profile's vector probe (the cosine distance
 function is a precondition vfs proves and never installs — sqlite-vec,
 pgvector), then — under the topology serialization point (``BEGIN
 IMMEDIATE`` on SQLite via the core's transaction control; a per-mount
@@ -91,6 +93,9 @@ _UNSUPPORTED_DIALECT: Final = (
     "vfs does not support the %r SQL dialect: it is served the generic floor, without search,"
     " and is fit for testing only. vfs supports SQLite and Postgres."
 )
+
+UTF8: Final = "UTF-8"
+"""The one text encoding vfs stores and hashes, as SQLite's ``PRAGMA encoding`` spells it."""
 
 STATISTICS_NAME = "vfs_statistics"
 """The statistics step's one name: the detection savepoint, the pass's begin tag, the record key."""
@@ -445,6 +450,10 @@ class EngineHost(EngineCore):
     async def _first_touch(self) -> ResultError | None:
         profile = self._profile
         await self.apply_file_settings()
+        if profile.text_encoding_probe is not None:
+            refusal = await self._probe_text_encoding(profile.text_encoding_probe)
+            if refusal is not None:
+                return refusal
         if profile.statistics_listing is not None:
             self.in_memory = await self._read_in_memory()
             if self._replaces and (self.in_memory or not self.statistics_enabled):
@@ -499,6 +508,26 @@ class EngineHost(EngineCore):
             return classified(ErrorKind.unavailable, detail=function.missing)
         self.vector_version = _version_tuple(str(raw))
         return None
+
+    async def _probe_text_encoding(self, probe: str) -> ResultError | None:
+        """Prove the database stores text as UTF-8; refuse it, naming the encoding found, when it does not.
+
+        A read fetches a text body as its stored bytes and hashes them,
+        and a write records the hash of the body's UTF-8 bytes. SQLite
+        fixes a file's encoding when the file is made, so in a file made
+        as UTF-16 no healthy body would meet its hash. One statement a
+        storage, at first touch.
+        """
+        async with self.session_factory() as session:
+            conn = await session.connection(execution_options={"vfs_no_begin": True})
+            found = str((await conn.exec_driver_sql(probe)).scalar_one())
+        if found == UTF8:
+            return None
+        detail = (
+            f"the database stores text as {found}; vfs stores text as UTF-8 and checks each body it reads "
+            "against the hash of those bytes, so it cannot serve this database; provision the mount in a new one"
+        )
+        return classified(ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": UTF8})
 
     async def _verify_or_provision(self) -> ResultError | None:
         meta = self.tables.meta

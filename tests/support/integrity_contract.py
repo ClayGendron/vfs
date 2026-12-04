@@ -1,0 +1,406 @@
+"""The integrity contract: a read refuses a body that fails its recorded hash, and every other verb works on it.
+
+Mixed into each conformance subclass beside the storage, grants, cursor
+and vid contracts. Its planters damage a row as an out-of-band writer
+with SQL credentials would: Core statements through the backend's own
+tables and session, committed outside any verb, so each leg's schema is
+followed. A test counts statements, hashes and hops, never time.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from sqlalchemy import delete, insert, literal, select, update
+
+from tests.support.statements import recorded
+from vfs import offload as offload_module
+from vfs.authority import Authority, Principal
+from vfs.models import Entry, Observation
+from vfs.paths import TRASH_ROOT, Path
+from vfs.results import ErrorKind
+from vfs.storage import ResolvedPair
+from vfs.storage.backends.database import integrity as integrity_module
+from vfs.storage.backends.database import seams
+from vfs.storage.backends.memory import InMemoryStorage
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from vfs.results import Result, ResultError
+    from vfs.storage.backends.database import DatabaseStorage
+
+SYSTEM = Authority.system()
+CAROL = Authority.of(Principal("carol"))
+LISTER = Authority.of(Principal("lister"))
+PLANTED = "planted by a raw statement"
+
+
+class IntegrityContract:
+    """Every leg's read checks the bodies it serves; the planters write as raw SQL would."""
+
+    @pytest.fixture
+    def counts(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+        counted = {"hashes": 0, "hops": 0}
+        digest = integrity_module.content_digest
+        hop = offload_module.call_offloaded
+
+        def hashed(body: str | bytes) -> str:
+            counted["hashes"] += 1
+            return digest(body)
+
+        async def hopped(executor: Any, work: Any) -> Any:
+            counted["hops"] += 1
+            return await hop(executor, work)
+
+        monkeypatch.setattr(integrity_module, "content_digest", hashed)
+        monkeypatch.setattr(offload_module, "call_offloaded", hopped)
+        return counted
+
+    # -- the refusal --------------------------------------------------------
+
+    async def test_a_rewritten_body_reads_as_an_integrity_error(self, storage: DatabaseStorage) -> None:
+        recorded_hash = await _seeded(storage, "/f.txt", "the body vfs wrote")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        stat = (await storage.stat(path=Path("/f.txt"))).observations[0]
+        result = await storage.read(path=Path("/f.txt"))
+        (error,) = result.errors
+        assert (result.success, result.observations) == (False, [])
+        assert (error.kind, error.path, error.retryable) == (ErrorKind.integrity, "/f.txt", False)
+        assert error.data == {
+            "reason": "mismatch",
+            "expected_hash": recorded_hash,
+            "actual_hash": hashlib.sha256(PLANTED.encode()).hexdigest(),
+            "body": "content",
+            "version": stat.version,
+            "vid": stat.vid,
+        }
+        assert stat.content_hash == recorded_hash
+        assert PLANTED not in str(result.to_payload()) and PLANTED not in result.to_str()
+
+    async def test_a_deleted_body_row_reads_as_missing(self, storage: DatabaseStorage) -> None:
+        await _seeded(storage, "/t.txt", "text")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
+        await plant_delete(storage, "/t.txt", "content")
+        await plant_delete(storage, "/b.bin", "blobs")
+        for path, columns in (("/t.txt", None), ("/b.bin", frozenset({"path", "data"}))):
+            result = await storage.read(path=Path(path), columns=columns)
+            (error,) = result.errors
+            assert (result.observations, error.kind) == ([], ErrorKind.integrity)
+            assert (_data(error)["reason"], _data(error)["actual_hash"]) == ("missing", None)
+        await _seeded(storage, "/both.txt", "text")
+        await plant_delete(storage, "/both.txt", "content")
+        await plant_null_hash(storage, "/both.txt")
+        (error,) = (await storage.read(path=Path("/both.txt"))).errors
+        assert (_data(error)["reason"], _data(error)["expected_hash"], _data(error)["actual_hash"]) == (
+            "missing",
+            None,
+            None,
+        )
+
+    async def test_a_row_with_no_recorded_hash_reads_as_unhashed(self, storage: DatabaseStorage) -> None:
+        await _seeded(storage, "/f.txt", "text")
+        await plant_null_hash(storage, "/f.txt")
+        (error,) = (await storage.read(path=Path("/f.txt"))).errors
+        assert _data(error)["reason"] == "unhashed"
+        assert (_data(error)["expected_hash"], _data(error)["actual_hash"]) == (None, None)
+
+    async def test_a_batch_serves_the_healthy_rows_beside_the_damaged_one(self, storage: DatabaseStorage) -> None:
+        paths = [Path(f"/d/{name}.txt") for name in "abcd"]
+        entries = [Entry(path=path, content=f"body {path}") for path in paths]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        await plant_rewrite(storage, "/d/c.txt", PLANTED)
+        result = await storage.read(observations=[Observation(path=path) for path in paths])
+        assert [row.path for row in result.observations] == ["/d/a.txt", "/d/b.txt", "/d/d.txt"]
+        assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.integrity, "/d/c.txt")]
+
+    async def test_empty_bodies_read_clean(self, storage: DatabaseStorage) -> None:
+        entries = [Entry(path=Path("/e.txt"), content=""), Entry(path=Path("/e.bin"), data=b"")]
+        assert (await storage.write(entries=entries)).success is True
+        text = await storage.read(path=Path("/e.txt"))
+        data = await storage.read(path=Path("/e.bin"), columns=frozenset({"path", "data"}))
+        assert ([row.content for row in text.observations], text.errors) == ([""], [])
+        assert ([row.data for row in data.observations], data.errors) == ([b""], [])
+
+    async def test_a_rendering_is_unchecked_and_the_bytes_are_checked(self, storage: DatabaseStorage) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00\x01bytes")])).success is True
+        await plant_blob_rewrite(storage, "/b.bin", b"\x00rotten")
+        plain = await storage.read(path=Path("/b.bin"))
+        assert _integrity(plain) == []
+        (error,) = _integrity(await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "data"})))
+        assert _data(error)["body"] == "data"
+
+    @pytest.mark.parametrize(
+        "columns", [None, {"path"}, {"path", "content"}, {"path", "data"}, {"path", "content", "data"}]
+    )
+    async def test_every_projection_of_a_body_answers_without_raising(
+        self, storage: DatabaseStorage, columns: set[str] | None
+    ) -> None:
+        entries = [Entry(path=Path(f"/{name}.txt"), content=f"{name} text") for name in ("ht", "dt")]
+        entries += [Entry(path=Path(f"/{name}.bin"), data=b"\x00" + name.encode()) for name in ("hb", "db")]
+        assert (await storage.write(entries=entries)).success is True
+        for name in ("hb", "db"):
+            await plant_rendering(storage, f"/{name}.bin", f"{name} rendering")
+        await plant_rewrite(storage, "/dt.txt", PLANTED)
+        await plant_blob_rewrite(storage, "/db.bin", b"\x00rotten")
+        projection = None if columns is None else frozenset(columns)
+        targets = [Observation(path=entry.path) for entry in entries]
+        result = await storage.read(observations=targets, columns=projection)
+        served = {str(row.path): (row.content, row.data) for row in result.observations}
+        content, data = projection is None or "content" in projection, projection is not None and "data" in projection
+        want = {
+            "/ht.txt": ("ht text" if content else None, None),
+            "/hb.bin": ("hb rendering" if content else None, b"\x00hb" if data else None),
+        }
+        if not content:
+            want["/dt.txt"] = (None, None)
+        if not data:
+            want["/db.bin"] = ("db rendering" if content else None, None)
+        refused = sorted({"/dt.txt", "/db.bin"} - set(want))
+        assert (served, sorted(str(error.path) for error in _integrity(result))) == (want, refused)
+        assert _kinds(result) == [ErrorKind.integrity] * len(refused)
+
+    async def test_a_text_file_read_for_its_data_alone_checks_nothing(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        await _seeded(storage, "/h.txt", "healthy")
+        await _seeded(storage, "/x.txt", "damaged")
+        await plant_rewrite(storage, "/x.txt", PLANTED)
+        for path in ("/h.txt", "/x.txt"):
+            result = await storage.read(path=Path(path), columns=frozenset({"data"}))
+            assert ([row.data for row in result.observations], result.errors) == ([None], [])
+        assert counts == {"hashes": 0, "hops": 0}
+
+    # -- every other verb ----------------------------------------------------
+
+    async def test_stat_and_the_listings_answer_a_damaged_file_as_any_file(self, storage: DatabaseStorage) -> None:
+        recorded_hash = await _seeded(storage, "/d/f.txt", "body", parents=True)
+        await plant_rewrite(storage, "/d/f.txt", PLANTED)
+        statements = recorded(storage)
+        calls = [
+            await storage.stat(path=Path("/d/f.txt")),
+            await storage.ls(path=Path("/d")),
+            await storage.tree(path=Path("/d")),
+            await storage.glob(patterns=("/d/f.txt",)),
+        ]
+        for result in calls:
+            assert result.errors == [] and "/d/f.txt" in [row.path for row in result.observations]
+        assert _body_statements(statements) == 0
+        assert calls[0].observations[0].content_hash == recorded_hash
+
+    async def test_a_damaged_file_is_deleted_and_restored_as_any_file(self, storage: DatabaseStorage) -> None:
+        await _seeded(storage, "/f.txt", "body")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        assert (await storage.delete(path=Path("/f.txt"))).success is True
+        trashed = await storage.read(path=Path(TRASH_ROOT + "/f.txt"))
+        assert [(error.kind, error.path) for error in trashed.errors] == [(ErrorKind.integrity, TRASH_ROOT + "/f.txt")]
+        assert (await storage.restore(path=Path("/f.txt"))).success is True
+        assert _kinds(await storage.read(path=Path("/f.txt"))) == [ErrorKind.integrity]
+
+    async def test_a_damaged_file_moves_as_any_file(self, storage: DatabaseStorage) -> None:
+        recorded_hash = await _seeded(storage, "/f.txt", "body")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        assert (await storage.move(operations=[ResolvedPair(Path("/f.txt"), Path("/g.txt"))])).success is True
+        (error,) = (await storage.read(path=Path("/g.txt"))).errors
+        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
+
+    async def test_a_copy_of_a_damaged_file_is_damaged_the_same_way(self, storage: DatabaseStorage) -> None:
+        recorded_hash = await _seeded(storage, "/f.txt", "body")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        assert (await storage.copy(operations=[ResolvedPair(Path("/f.txt"), Path("/c.txt"))])).success is True
+        (error,) = (await storage.read(path=Path("/c.txt"))).errors
+        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
+
+    async def test_a_write_over_a_damaged_file_heals_it(self, storage: DatabaseStorage) -> None:
+        for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
+            await _seeded(storage, path, "the recorded body")
+        await plant_rewrite(storage, "/rewritten.txt", PLANTED)
+        await plant_delete(storage, "/missing.txt", "content")
+        await plant_null_hash(storage, "/unhashed.txt")
+        for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
+            written = await storage.write(entries=[Entry(path=Path(path), content="healed")])
+            assert [row.status for row in written.observations] == ["updated"]
+            healed = await storage.read(path=Path(path))
+            assert ([row.content for row in healed.observations], healed.errors) == (["healed"], [])
+
+    async def test_grep_serves_a_hit_from_a_body_it_does_not_hash(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        await _seeded(storage, "/f.txt", "body")
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+        result = await storage.grep(pattern="planted", allow_scan=True)
+        assert [row.path for row in result.observations] == ["/f.txt"]
+        assert (_integrity(result), counts["hashes"]) == ([], 0)
+
+    # -- what a read costs ---------------------------------------------------
+
+    async def test_a_damaged_read_issues_two_body_statements_and_a_healthy_read_one(
+        self, storage: DatabaseStorage
+    ) -> None:
+        await _seeded(storage, "/h.txt", "healthy")
+        await _seeded(storage, "/x.txt", "damaged")
+        await plant_rewrite(storage, "/x.txt", PLANTED)
+        assert (await storage.grant(path=Path("/"), principal="carol", level="read", authority=SYSTEM)).success
+        healthy = recorded(storage)
+        assert (await storage.read(path=Path("/h.txt"))).success is True
+        assert (len(healthy.verbs()), _body_statements(healthy)) == (1, 1)
+        for authority in (None, CAROL):
+            damaged = recorded(storage)
+            assert _kinds(await storage.read(path=Path("/x.txt"), authority=authority)) == [ErrorKind.integrity]
+            assert _body_statements(damaged) == 2
+
+    async def test_a_read_hops_once_at_the_threshold(self, storage: DatabaseStorage, counts: dict[str, int]) -> None:
+        under, at = "u" * 99_999, "a" * 100_000
+        assert (await storage.write(entries=[Entry(path=Path("/u.txt"), content=under)])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content=at)])).success is True
+        hops = []
+        for path in ("/u.txt", "/a.txt"):
+            counts["hops"] = 0
+            assert (await storage.read(path=Path(path))).success is True
+            hops.append(counts["hops"])
+        assert hops == [0, 1]
+
+    async def test_a_projection_without_a_body_checks_nothing(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        await _seeded(storage, "/x.txt", "damaged")
+        await _seeded(storage, "/h.txt", "healthy")
+        await plant_rewrite(storage, "/x.txt", PLANTED)
+        statements = recorded(storage)
+        narrowed = await storage.read(path=Path("/x.txt"), columns=frozenset({"path", "size_bytes"}))
+        assert (narrowed.success, _body_statements(statements), counts) == (True, 0, {"hashes": 0, "hops": 0})
+        (row,) = (await storage.read(path=Path("/h.txt"), columns=frozenset({"path", "content"}))).observations
+        assert row.populated == {"path", "kind", "version", "vid", "content"}
+
+    async def test_a_body_that_keeps_changing_exhausts_the_redrive_as_a_conflict(
+        self, storage: DatabaseStorage
+    ) -> None:
+        if isinstance(storage, InMemoryStorage):
+            pytest.skip("the in-memory host lock spans the seam, so no rival can commit inside a read")
+        await _seeded(storage, "/x.txt", "damaged")
+        attempt = 0
+
+        async def churn() -> None:
+            nonlocal attempt
+            attempt += 1
+            await plant_rewrite(storage, "/x.txt", f"{PLANTED} {attempt}")
+
+        await plant_rewrite(storage, "/x.txt", PLANTED)
+        statements = recorded(storage)
+        with seams.installed("read:before-confirm", churn):
+            result = await storage.read(path=Path("/x.txt"))
+        (error,) = result.errors
+        assert (error.kind, error.retryable, _body_statements(statements)) == (ErrorKind.conflict, True, 4)
+
+    # -- rights, and the declaration -----------------------------------------
+
+    async def test_a_caller_who_may_not_read_a_damaged_file_learns_nothing_of_it(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        await _seeded(storage, "/p/f.txt", "private body", parents=True)
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/p/f.txt"), principal="lister", level="list", authority=SYSTEM)).success
+        before = [_answer(await storage.read(path=Path("/p/f.txt"), authority=who)) for who in (CAROL, LISTER)]
+        await plant_rewrite(storage, "/p/f.txt", PLANTED)
+        counts["hashes"] = counts["hops"] = 0
+        statements = recorded(storage)
+        after = [_answer(await storage.read(path=Path("/p/f.txt"), authority=who)) for who in (CAROL, LISTER)]
+        assert after == before
+        assert [kind for kind, _, _ in after] == [ErrorKind.not_found, ErrorKind.permission_denied]
+        assert (counts["hashes"], counts["hops"], _body_statements(statements)) == (0, 0, 2)
+
+    async def test_the_storage_declares_its_read_check(self, storage: DatabaseStorage) -> None:
+        assert storage.traits()["read_check"] == "content_hash"
+
+
+# ---------------------------------------------------------------------------
+# Planters: what an out-of-band writer with SQL credentials does
+# ---------------------------------------------------------------------------
+
+
+async def plant_rewrite(storage: DatabaseStorage, path: str, text: str) -> None:
+    """Replace the text body of *path* and leave its recorded hash."""
+    content = storage._host.tables.content
+    await _planted(storage, update(content).where(content.c.entry_id == _id_of(storage, path)).values(content=text))
+
+
+async def plant_blob_rewrite(storage: DatabaseStorage, path: str, data: bytes) -> None:
+    """Replace the bytes body of *path* and leave its recorded hash."""
+    blobs = storage._host.tables.blobs
+    await _planted(storage, update(blobs).where(blobs.c.entry_id == _id_of(storage, path)).values(data=data))
+
+
+async def plant_delete(storage: DatabaseStorage, path: str, table: str) -> None:
+    """Delete the body row of *path* from *table*, ``content`` or ``blobs``."""
+    body = getattr(storage._host.tables, table)
+    await _planted(storage, delete(body).where(body.c.entry_id == _id_of(storage, path)))
+
+
+async def plant_rendering(storage: DatabaseStorage, path: str, text: str) -> None:
+    """Store *text* as the rendering of the bytes file *path*, as the renderer would."""
+    tables = storage._host.tables
+    entry, content = tables.entry, tables.content
+    rendering = select(entry.c.entry_id, entry.c.created_at, literal(text)).where(entry.c.path == path)
+    await _planted(storage, insert(content).from_select(["entry_id", "created_at", "content"], rendering))
+    await _planted(storage, update(entry).where(entry.c.path == path).values(render_status="ok"))
+
+
+async def plant_null_hash(storage: DatabaseStorage, path: str) -> None:
+    """Strip the recorded hash from the row of *path*."""
+    entry = storage._host.tables.entry
+    await _planted(storage, update(entry).where(entry.c.path == path).values(content_hash=None))
+
+
+async def plant_hash(storage: DatabaseStorage, path: str, content_hash: str) -> None:
+    """Stamp the row of *path* with *content_hash*, as a writer that restamps a body does."""
+    entry = storage._host.tables.entry
+    await _planted(storage, update(entry).where(entry.c.path == path).values(content_hash=content_hash))
+
+
+async def _planted(storage: DatabaseStorage, statement: Any) -> None:
+    async with storage._host.session_factory() as session:
+        await session.execute(statement)
+        await session.commit()
+
+
+def _id_of(storage: DatabaseStorage, path: str) -> Any:
+    entry = storage._host.tables.entry
+    return select(entry.c.entry_id).where(entry.c.path == path, entry.c.deleted_at.is_(None)).scalar_subquery()
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+async def _seeded(storage: DatabaseStorage, path: str, text: str, *, parents: bool = False) -> str:
+    written = await storage.write(entries=[Entry(path=Path(path), content=text)], parents=parents)
+    assert written.success is True
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _body_statements(statements: list[str]) -> int:
+    """The selects that name a body table: the planters' own writes are left out."""
+    return sum(
+        1 for sql in statements if sql.lstrip().startswith("SELECT") and ("vfs_content" in sql or "vfs_blobs" in sql)
+    )
+
+
+def _integrity(result: Result) -> list[ResultError]:
+    return [error for error in result.errors if error.kind == ErrorKind.integrity]
+
+
+def _data(error: ResultError) -> Mapping[str, Any]:
+    assert error.data is not None
+    return error.data
+
+
+def _kinds(result: Result) -> list[ErrorKind | str]:
+    return [error.kind for error in result.errors]
+
+
+def _answer(result: Result) -> tuple[ErrorKind | str, str, object]:
+    (error,) = result.errors
+    return error.kind, error.message, error.data

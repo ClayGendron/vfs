@@ -269,6 +269,32 @@ class TestFirstTouch:
         assert stale.mount_identity is None
         await stale.close()
 
+    @pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-8"])
+    async def test_a_sqlite_file_whose_text_is_not_utf8_is_refused_at_first_touch(self, tmp_path, encoding) -> None:
+        made = sqlite3.connect(tmp_path / "vfs.sqlite")
+        made.execute(f"PRAGMA encoding = '{encoding}'")
+        made.execute("CREATE TABLE app_own (x)")
+        made.commit()
+        made.close()
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        probes: list[str] = []
+        event.listen(
+            storage._host.engine.sync_engine,
+            "before_cursor_execute",
+            lambda *args: probes.append(args[2]) if args[2] == "PRAGMA encoding" else None,
+        )
+        first = await storage.first_touch()
+        later = [await storage.stat(path=Path("/")) for _ in range(3)]
+        await storage.close()
+        if encoding == "UTF-8":
+            assert (first.success, [result.success for result in later], len(probes)) == (True, [True] * 3, 1)
+            return
+        assert [result.errors[0].kind for result in later] == [ErrorKind.schema_mismatch] * 3
+        (error,) = first.errors
+        assert (error.kind, error.retryable) == (ErrorKind.schema_mismatch, False)
+        assert "stores text as UTF-16le" in error.message and "vfs stores text as UTF-8" in error.message
+        assert error.data == {"found": "UTF-16le", "expected": "UTF-8"}
+
     async def test_the_first_routed_op_triggers_first_touch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.stat(path=Path("/"))
