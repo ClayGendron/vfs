@@ -117,9 +117,10 @@ class TestForwardOrdering:
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     @pytest.mark.parametrize("carrier", ["delete", "move", "sweep"])
-    async def test_write_under_a_relocating_parent_never_tears(self, env_var: str, carrier: str) -> None:
+    async def test_write_under_a_relocating_parent_never_tears(self, env_var: str, carrier: str, monkeypatch) -> None:
         async with server_storage(env_var) as storage:
             assert (await storage.mkdir(path=Path("/d"), parents=True)).success
+            gates = attempts(monkeypatch, storage)
 
             async def rival() -> Result:
                 if carrier == "delete":
@@ -137,6 +138,8 @@ class TestForwardOrdering:
             assert victim.success is False
             assert {e.kind for e in victim.errors} <= _RACE_KINDS
             assert (await storage.stat(path=Path("/d/late.txt"))).success is False
+            # The bump's guard missed on the first attempt, the rival's gate ran once, and the second refused.
+            assert len(gates) == 3
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -415,11 +418,15 @@ class TestRequiredVidRivals:
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     @pytest.mark.parametrize("rival", ["wrote", "moved", "deleted"])
-    async def test_a_rival_inside_the_window_refuses_a_required_change(self, env_var: str, rival: str) -> None:
+    async def test_a_rival_inside_the_window_refuses_a_required_change(
+        self, env_var: str, rival: str, monkeypatch
+    ) -> None:
+        """Guards: a missed guard answered from a probe on the first attempt, before the fresh plan judges the vid."""
         async with server_storage(env_var) as storage:
             target = Path("/a.txt")
             assert (await storage.write(entries=[Entry(path=target, content="one")])).success
             seen = vid_in(await storage.stat(path=target))
+            gates = attempts(monkeypatch, storage)
             act = {
                 "wrote": lambda: storage.write(entries=[Entry(path=target, content="rival")]),
                 "moved": lambda: storage.move(operations=[ResolvedPair(target, Path("/b.txt"))]),
@@ -429,6 +436,7 @@ class TestRequiredVidRivals:
             with seams.installed("write:before-apply", handler):
                 victim = await storage.write(entries=[Entry(path=target, content="mine")], if_vids={target: seen})
             assert rivals and rivals[0].success is True
+            assert len(gates) == 3  # the call's two attempts and the rival's one
             if rival == "wrote":
                 now = {"version": 2, "vid": (await storage.stat(path=target)).observations[0].vid}
                 assert [(e.kind, e.path, e.data, e.retryable) for e in victim.errors] == [
@@ -513,6 +521,102 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
             assert [(o.status, o.version) for o in victim.observations] == [("unchanged", 2)]
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_an_overwrite_beaten_by_a_rival_redrives_and_applies_over_it(self, env_var: str, monkeypatch) -> None:
+        """Guards: a missed guard answered ``conflict`` to a caller who pinned no vid."""
+        async with server_storage(env_var) as storage:
+            target = Path("/d/same.txt")
+            assert (await storage.write(entries=[Entry(path=target, content="one")], parents=True)).success
+            gates = attempts(monkeypatch, storage)
+            handler, rivals = _self_clearing(
+                "write:before-apply", lambda: storage.write(entries=[Entry(path=target, content="rival")])
+            )
+            with seams.installed("write:before-apply", handler):
+                victim = await storage.write(entries=[Entry(path=target, content="mine")])
+            assert rivals and rivals[0].success is True
+            assert victim.success is True, victim.errors
+            assert len(gates) == 3  # the call's two attempts and the rival's one
+            assert [(o.status, o.version) for o in victim.observations] == [("updated", 3)]
+            assert (await storage.read(path=target)).observations[0].content == "mine"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_an_edit_beaten_by_a_rival_redrives_and_keeps_both_edits(self, env_var: str, monkeypatch) -> None:
+        """Guards: a missed guard answered ``conflict`` to an unpinned edit, or an edit applied over the old body."""
+        async with server_storage(env_var) as storage:
+            target = Path("/d/same.txt")
+            assert (await storage.write(entries=[Entry(path=target, content="one\ntwo\n")], parents=True)).success
+            gates = attempts(monkeypatch, storage)
+            handler, rivals = _self_clearing(
+                "write:before-apply", lambda: storage.edit(path=target, edits=[EditOperation("two", "TWO")])
+            )
+            with seams.installed("write:before-apply", handler):
+                victim = await storage.edit(path=target, edits=[EditOperation("one", "ONE")])
+            assert rivals and rivals[0].success is True
+            assert victim.success is True, victim.errors
+            assert len(gates) == 3
+            assert (await storage.read(path=target)).observations[0].content == "ONE\nTWO\n"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_rival_inside_every_window_exhausts_the_budget_and_no_more(self, env_var: str, monkeypatch) -> None:
+        """Guards: a redrive that escapes the retry budget, or a call that answers anything but a retryable conflict."""
+        async with server_storage(env_var) as storage:
+            target = Path("/a.txt")
+            assert (await storage.write(entries=[Entry(path=target, content="one")])).success
+            gates = attempts(monkeypatch, storage)
+            rivals: list[Result] = []
+            inside: list[bool] = []
+
+            async def rival() -> None:
+                # The rival's own write passes the same seam; only the call's attempts start one.
+                if inside:
+                    return
+                inside.append(True)
+                try:
+                    rivals.append(await storage.write(entries=[Entry(path=target, content=f"rival {len(rivals) + 1}")]))
+                finally:
+                    inside.clear()
+
+            with seams.installed("write:before-apply", rival):
+                victim = await storage.write(entries=[Entry(path=target, content="mine")])
+            budget = storage._host._retry_attempts
+            assert [result.success for result in rivals] == [True] * budget
+            assert len(gates) == 2 * budget  # each of the call's attempts, and the rival committed inside each
+            assert [(e.kind, e.retryable) for e in victim.errors] == [(ErrorKind.conflict, True)]
+            assert (await storage.read(path=target)).observations[0].content == f"rival {budget}"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_redriven_attempt_never_sent_its_commit(self, env_var: str, monkeypatch) -> None:
+        """Guards: a redrive raised after the attempt's commit was sent, which would apply the change twice."""
+        async with server_storage(env_var) as storage:
+            target = Path("/a.txt")
+            assert (await storage.write(entries=[Entry(path=target, content="one")])).success
+            gates = attempts(monkeypatch, storage)
+            commits: list[int] = []
+            sync = storage._host.engine.sync_engine
+
+            def committed(conn: Any) -> None:
+                commits.append(len(gates))
+
+            handler, rivals = _self_clearing(
+                "write:before-apply", lambda: storage.write(entries=[Entry(path=target, content="rival")])
+            )
+            sqlalchemy_event.listen(sync, "commit", committed)
+            try:
+                with seams.installed("write:before-apply", handler):
+                    victim = await storage.write(entries=[Entry(path=target, content="mine")])
+            finally:
+                sqlalchemy_event.remove(sync, "commit", committed)
+            assert rivals and rivals[0].success is True
+            assert victim.success is True, victim.errors
+            # The rival's commit inside the call's first attempt, then the second attempt's: none from the first.
+            assert commits == [2, 3]
+            row = await row_at(storage, "/a.txt")
+            assert row is not None and row["version"] == 3
             await _audit(storage)
 
 
@@ -1779,11 +1883,6 @@ _TOPOLOGY_SEAMS = {
 }
 
 
-def _snapshot_writes(storage: DatabaseStorage) -> bool:
-    """Whether the profile pins a repeatable snapshot for writes, so a write's commit point is its first statement."""
-    return storage._host.profile.op_isolation is not None
-
-
 class _Change(NamedTuple):
     """Where a rival changes everyone's posture, the file a write creates, and every row that write mints."""
 
@@ -2041,8 +2140,9 @@ class TestRightsAtCommit:
     async def test_a_revoke_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
         """A revoke of bob committed inside his call's window is seen: the call answers from the later rights.
 
-        Where a write's commit point is its snapshot (a pinned
-        ``op_isolation``), the write is ordered before the revoke and stands.
+        A write's commit point is its fence on every server engine: the
+        stamps are read after the body, so the revoke redrives the write
+        into the refusal a call made after it gets.
         """
         async with server_storage(env_var, posture="none") as storage:
             await grant_world(storage)
@@ -2052,14 +2152,10 @@ class TestRightsAtCommit:
             with seams.installed(seam_name, handler):
                 result = await call()
             assert rivals and rivals[0].success is True
-            if verb == "write" and _snapshot_writes(storage):
-                assert result.success is True, result.errors
-                assert await row_at(storage, "/g/new.txt") is not None
-            else:
-                again = await call()
-                assert result.success is False
-                assert _kinds_and_paths(result) == _kinds_and_paths(again)
-                assert await _liveness(storage) == before
+            again = await call()
+            assert result.success is False
+            assert _kinds_and_paths(result) == _kinds_and_paths(again)
+            assert await _liveness(storage) == before
             await _audit(storage)
 
     @pytest.mark.parametrize("verb", ["write", "delete", "move"])
@@ -2067,11 +2163,9 @@ class TestRightsAtCommit:
     async def test_a_posture_tightening_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
         """A posture tightened under eve's call and relabelled to its end is seen; a new row's label is not asserted.
 
-        The same refusal on every engine, for two reasons. Where each
-        statement reads the latest commit, the fence finds everyone stamped
-        and the call redrives. Where a write's commit point is its snapshot
-        (Postgres), the relabel rewrote the row of ``/p`` the write
-        bumps, so the engine refuses the bump and the write redrives too.
+        The same refusal on every engine: each statement of a write or a
+        topology verb reads the latest commit, so the fence, read after the
+        body, finds everyone stamped and the call redrives.
         """
         async with server_storage(env_var, posture="none") as storage:
             await label_world(storage)
