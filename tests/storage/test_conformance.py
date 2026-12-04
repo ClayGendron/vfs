@@ -25,7 +25,8 @@ import asyncio
 import os
 import shutil
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, inspect, select, text
@@ -47,7 +48,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
-from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -57,7 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
 
-    from sqlalchemy import Connection
+    from sqlalchemy import Connection, Table
 
     from vfs.results import Result
 
@@ -179,14 +180,39 @@ async def _closing(storage: DatabaseStorage) -> AsyncIterator[DatabaseStorage]:
         await storage.close()
 
 
+# Every contract the Postgres legs compose: both driver legs take their bases from here, so neither can drift.
+POSTGRES_CONTRACTS = (StorageContract, GrantsContract, CursorContract, VidContract)
+
+
 @pytest.mark.postgres
-class TestPostgresConformance(StorageContract, GrantsContract, CursorContract, VidContract):
+class TestPostgresConformance(*POSTGRES_CONTRACTS):
     plan_backend = PlanBackend("postgres", "VFS_TEST_POSTGRES_URL")
 
     @pytest.fixture
     async def storage(self) -> AsyncIterator[DatabaseStorage]:
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             yield storage
+
+
+@pytest.mark.postgres_psycopg
+class TestPostgresPsycopgConformance(*POSTGRES_CONTRACTS):
+    """The Postgres contract on psycopg 3, the second async driver of the same server.
+
+    The engine-proof batteries and the plan pins judge the server's plans,
+    which no driver changes, so the asyncpg leg proves them once.
+    """
+
+    engine_proven_by = "TestPostgresConformance"
+
+    @pytest.fixture
+    async def storage(self) -> AsyncIterator[DatabaseStorage]:
+        async with _server_storage("VFS_TEST_POSTGRES_PSYCOPG_URL") as storage:
+            yield storage
+
+
+def test_the_psycopg_leg_runs_every_contract_the_asyncpg_leg_runs() -> None:
+    """Guards a contract added to one Postgres driver leg and never run on the other."""
+    assert TestPostgresPsycopgConformance.__bases__ == TestPostgresConformance.__bases__ == POSTGRES_CONTRACTS
 
 
 @pytest.mark.postgres
@@ -199,45 +225,143 @@ class TestPostgresBulkInsertTransaction:
     as ``IntegrityError`` and leaves the outer transaction usable.
     """
 
-    @staticmethod
-    def _rows(count: int) -> list[dict[str, object]]:
-        return [
-            {
-                "epoch": 1,
-                "term": f"t{i:04d}",
-                "block_no": 0,
-                "doc_count": 1,
-                "doc_ids": b"\x01",
-                "tfs": b"\x01",
-                "dls": b"\x02",
-            }
-            for i in range(count)
-        ]
-
     async def test_a_first_statement_bulk_insert_rolls_back(self) -> None:
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            await storage.mkdir(path=Path("/warm"))
-            postings = storage._host.tables.lex_postings
-            async with storage._host.session_factory() as session:
-                await bulk_insert(session, postings, self._rows(3))
-                await session.rollback()
-            async with storage._host.session_factory() as session:
-                count = await session.scalar(select(func.count()).select_from(postings))
-            assert count == 0
+        await _a_first_statement_bulk_insert_rolls_back("VFS_TEST_POSTGRES_URL")
 
     async def test_a_duplicate_under_a_savepoint_leaves_the_transaction_usable(self) -> None:
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            await storage.mkdir(path=Path("/warm"))
-            postings = storage._host.tables.lex_postings
-            async with storage._host.session_factory() as session, session.begin():
-                await bulk_insert(session, postings, self._rows(2))
-                with pytest.raises(IntegrityError):
-                    async with session.begin_nested():
-                        await bulk_insert(session, postings, self._rows(1))
-                await bulk_insert(session, postings, self._rows(3)[2:])
-            async with storage._host.session_factory() as session:
-                count = await session.scalar(select(func.count()).select_from(postings))
-            assert count == 3
+        await _a_duplicate_under_a_savepoint_leaves_the_transaction_usable("VFS_TEST_POSTGRES_URL")
+
+
+@pytest.mark.postgres_psycopg
+class TestPostgresPsycopgBulkInsertTransaction:
+    """Core's executemany on psycopg 3 rides the session's transaction as asyncpg's COPY does."""
+
+    async def test_a_first_statement_bulk_insert_rolls_back(self) -> None:
+        await _a_first_statement_bulk_insert_rolls_back("VFS_TEST_POSTGRES_PSYCOPG_URL")
+
+    async def test_a_duplicate_under_a_savepoint_leaves_the_transaction_usable(self) -> None:
+        await _a_duplicate_under_a_savepoint_leaves_the_transaction_usable("VFS_TEST_POSTGRES_PSYCOPG_URL")
+
+
+def _posting_rows(count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "epoch": 1,
+            "term": f"t{i:04d}",
+            "block_no": 0,
+            "doc_count": 1,
+            "doc_ids": b"\x01",
+            "tfs": b"\x01",
+            "dls": b"\x02",
+        }
+        for i in range(count)
+    ]
+
+
+async def _a_first_statement_bulk_insert_rolls_back(env_var: str) -> None:
+    async with _server_storage(env_var) as storage:
+        await storage.mkdir(path=Path("/warm"))
+        postings = storage._host.tables.lex_postings
+        async with storage._host.session_factory() as session:
+            await bulk_insert(session, postings, _posting_rows(3))
+            await session.rollback()
+        async with storage._host.session_factory() as session:
+            count = await session.scalar(select(func.count()).select_from(postings))
+        assert count == 0
+
+
+async def _a_duplicate_under_a_savepoint_leaves_the_transaction_usable(env_var: str) -> None:
+    async with _server_storage(env_var) as storage:
+        await storage.mkdir(path=Path("/warm"))
+        postings = storage._host.tables.lex_postings
+        async with storage._host.session_factory() as session, session.begin():
+            await bulk_insert(session, postings, _posting_rows(2))
+            with pytest.raises(IntegrityError):
+                async with session.begin_nested():
+                    await bulk_insert(session, postings, _posting_rows(1))
+            await bulk_insert(session, postings, _posting_rows(3)[2:])
+        async with storage._host.session_factory() as session:
+            count = await session.scalar(select(func.count()).select_from(postings))
+        assert count == 3
+
+
+def _ten_thousand_files() -> list[Entry]:
+    return [Entry(path=Path(f"/lake/d{i // 500:02}/r{i:05}.json"), content=f'{{"row": {i}}}') for i in range(10_000)]
+
+
+@pytest.mark.slow
+@pytest.mark.postgres_psycopg
+async def test_a_ten_thousand_file_write_on_psycopg_lands_through_core() -> None:
+    """Guards a psycopg mount that refuses its writes, or lands them without counted insert pages."""
+    async with _server_storage("VFS_TEST_POSTGRES_PSYCOPG_URL") as storage:
+        tables = storage._host.tables
+        inserts = _inserts(storage, (tables.entry, tables.content))
+        files = _ten_thousand_files()
+        result = await storage.write(entries=files, parents=True)
+        assert result.success is True
+        assert {entry.path for entry in files} <= {o.path for o in result.observations}
+        assert _taken_mode(storage) == "core"
+        assert inserts.pages[tables.entry.name] >= 2
+        assert inserts.pages[tables.content.name] >= 1
+        assert 0 < inserts.widest <= storage._host.parameter_budget
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+async def test_a_ten_thousand_file_write_on_asyncpg_copies_its_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards a COPY that outgrows the parameter budget, or content that leaves COPY for Core on asyncpg."""
+    async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+        tables = storage._host.tables
+        async with storage._host.engine.connect() as connection:
+            driver = (await connection.get_raw_connection()).driver_connection
+        assert driver is not None
+        driver_class = type(driver)
+        copies: list[tuple[str, int, int]] = []
+        original = driver_class.copy_records_to_table
+
+        async def recording(self: Any, table_name: str, *, records: Any, columns: Any, **options: Any) -> Any:
+            records = list(records)
+            copies.append((table_name, len(records), len(columns)))
+            return await original(self, table_name, records=records, columns=columns, **options)
+
+        monkeypatch.setattr(driver_class, "copy_records_to_table", recording)
+        inserts = _inserts(storage, (tables.entry, tables.content))
+        result = await storage.write(entries=_ten_thousand_files(), parents=True)
+        assert result.success is True
+        assert _taken_mode(storage) == "copy"
+        assert inserts.pages[tables.content.name] == 0
+        assert any(name == tables.content.name for name, _records, _columns in copies)
+        budget = storage._host.parameter_budget
+        assert 0 < inserts.widest <= budget
+        assert all(records <= budget // columns for _name, records, columns in copies), copies
+        assert sum(1 for name, _records, _columns in copies if name == tables.segments.name) >= 2
+
+
+def _taken_mode(storage: DatabaseStorage) -> str:
+    return bulk_insert_mode(storage._host.profile, storage._host.engine.sync_engine.dialect)
+
+
+@dataclass
+class _Inserts:
+    """The ``INSERT`` statements a storage's engine sent into each table, and the most binds one execution carried."""
+
+    pages: dict[str, int]
+    widest: int = 0
+
+
+def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
+    """A record, filled as the storage's engine sends them, of the ``INSERT`` statements into each of *tables*."""
+    inserts = _Inserts(dict.fromkeys((table.name for table in tables), 0))
+
+    @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+    def count(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, executemany: bool) -> None:
+        for table in tables:
+            if statement.startswith(f"INSERT INTO {table.fullname} "):
+                inserts.pages[table.name] += 1
+                binds = max(len(row) for row in parameters) if executemany else len(parameters or ())
+                inserts.widest = max(inserts.widest, binds)
+
+    return inserts
 
 
 async def _one_increment_race(storage: DatabaseStorage) -> Result:

@@ -248,6 +248,7 @@ def _watch_no_params(cursor: DBAPICursor, statement: str, context: ExecutionCont
 
 ENGINE_URLS: Final = {
     "postgres": ("VFS_TEST_POSTGRES_URL",),
+    "postgres_psycopg": ("VFS_TEST_POSTGRES_PSYCOPG_URL",),
 }
 """Each engine marker and the URL variables that make its leg runnable."""
 

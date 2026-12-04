@@ -1476,7 +1476,7 @@ class StorageContract:
         """The plan pins' readings of the 50,000-file store on this leg's engine, built once per session."""
         backend = type(self).plan_backend
         if backend is None:
-            pytest.skip("the in-memory backend runs the SQLite engine the file-backed leg already plan-pins")
+            pytest.skip("this leg's engine is plan-pinned by another leg")
         shared = shared_directory(tmp_path_factory)
         return decoded(build_once(shared, f"plan-store-{backend.key}", partial(plan_readings, backend)))
 
