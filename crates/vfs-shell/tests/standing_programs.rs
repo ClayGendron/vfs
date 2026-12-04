@@ -150,12 +150,19 @@ fn seq_refuses_a_zero_step_and_a_bad_number() {
         stderr,
         "seq: invalid floating point argument: ‘x’\nTry 'seq --help' for more information.\n"
     );
-    let (_, stderr, status) = out("seq 1.5");
-    assert_eq!(status, 1);
-    assert_eq!(
-        stderr,
-        "seq: a number that is not an integer is not supported\n"
-    );
+    for line in ["seq 1.5", "seq 1e2", "seq 0x10", "seq 99999999999999999999"] {
+        let (stdout, stderr, status) = out(line);
+        assert_eq!((stdout.as_str(), status), ("", 1), "{line}");
+        assert_eq!(
+            stderr, "seq: only a decimal integer that fits 64 bits is supported\n",
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn seq_reads_leading_blanks_as_gnu_does() {
+    assert_eq!(stdout("seq ' 3'"), "1\n2\n3\n");
 }
 
 #[test]
@@ -271,4 +278,123 @@ fn ls_still_refuses_an_option_it_does_not_know() {
         stderr,
         "ls: invalid option -- 't'\nTry 'ls --help' for more information.\n"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The forms the review found unpinned
+// ---------------------------------------------------------------------------
+
+#[test]
+fn double_dash_ends_options_and_a_cluster_is_read_whole() {
+    assert_eq!(stdout("basename -s .c -- -x.c"), "-x\n");
+    assert_eq!(stdout("basename -az a b | wc -c"), "4\n");
+    assert_eq!(stdout("seq -ws, 8 10"), "08,09,10\n");
+    assert_eq!(stdout("dirname -z a/b | wc -c"), "2\n");
+    assert_eq!(stdout("printenv -- HOME"), "/home/agent\n");
+}
+
+#[test]
+fn printenv_and_which_answer_an_option_with_status_two() {
+    let (_, stderr, status) = out("printenv -x");
+    assert_eq!(status, 2);
+    assert_eq!(
+        stderr,
+        "printenv: invalid option -- 'x'\nTry 'printenv --help' for more information.\n"
+    );
+    let (_, stderr, status) = out("which -a ls");
+    assert_eq!(status, 2);
+    assert_eq!(stderr, "which: option '-a' is not supported\n");
+}
+
+#[test]
+fn long_options_take_a_unique_prefix_and_refuse_misuse() {
+    assert_eq!(stdout("basename --mult a b"), "a\nb\n");
+    assert_eq!(
+        stdout("printf 'a\\n' | nl --number-w=3 --number-s=:"),
+        "  1:a\n"
+    );
+    let (_, stderr, status) = out("nl --number=3 /dev/null");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "nl: option '--number=3' is ambiguous; possibilities: '--number-separator' \
+         '--number-width' '--number-format'\nTry 'nl --help' for more information.\n"
+    );
+    let (_, stderr, status) = out("basename --zero=x a");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "basename: option '--zero' doesn't allow an argument\n\
+         Try 'basename --help' for more information.\n"
+    );
+    let (_, stderr, status) = out("seq --mult 3");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "seq: unrecognized option '--mult'\nTry 'seq --help' for more information.\n"
+    );
+    let (_, stderr, status) = out("nl -w");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "nl: option requires an argument -- 'w'\nTry 'nl --help' for more information.\n"
+    );
+}
+
+#[test]
+fn nl_sections_take_their_own_styles_and_p_keeps_counting() {
+    let sections = r"printf '\\:\\:\\:\nh\n\\:\\:\nb\n\\:\nf\n'";
+    assert_eq!(
+        stdout(&format!("{sections} | nl -hn -fa")),
+        "\n       h\n\n     1\tb\n\n     1\tf\n"
+    );
+    assert_eq!(
+        stdout(&format!("{sections} | nl -ha -fn")),
+        "\n     1\th\n\n     1\tb\n\n       f\n"
+    );
+    assert_eq!(
+        stdout(r"printf 'a\nb\n\\:\\:\nc\n' | nl -p"),
+        "     1\ta\n     2\tb\n\n     3\tc\n"
+    );
+}
+
+#[test]
+fn nl_ends_each_files_last_line() {
+    let mut host = host();
+    host.add_file("/work/nonl", b"a\nb");
+    host.add_file("/work/two", b"c\n");
+    let mut config = host.config();
+    config.cwd = "/work".to_owned();
+    let outcome = host.run("nl nonl two", config);
+    assert_eq!(
+        String::from_utf8(outcome.stdout).unwrap(),
+        "     1\ta\n     2\tb\n     3\tc\n"
+    );
+}
+
+#[test]
+fn nl_stops_at_a_line_number_overflow() {
+    let (stdout, stderr, status) = out(r"printf 'a\nb\n' | nl -v 9223372036854775807");
+    assert_eq!(status, 1);
+    assert_eq!(stdout, "9223372036854775807\ta\n");
+    assert_eq!(stderr, "nl: line number overflow\n");
+}
+
+#[test]
+fn nl_pads_any_width_through_the_budgeted_output() {
+    for format in ["rn", "ln", "rz"] {
+        let line = format!(r"printf 'a\n' | nl -n {format} -w 65536 | wc -c");
+        assert_eq!(stdout(&line), "65539\n", "{line}");
+    }
+    let (_, stderr, status) = out(r"printf 'a\n' | nl -w 18446744073709551615");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "nl: invalid line number field width: \u{2018}18446744073709551615\u{2019}: \
+         Value too large for defined data type\n"
+    );
+    assert_eq!(stdout("printf '' | nl -w 100000000"), "");
+    let outcome = run(r"printf 'a\n' | nl -w 2147483647");
+    assert_eq!(outcome.status, shell::machine::BUDGET_STATUS);
+    assert!(outcome.stdout.len() as u64 <= shell::machine::OUTPUT_BYTES);
 }
