@@ -1,6 +1,6 @@
 # Build Your First File System
 
-In this tutorial, you will create a virtual file system, write a file to it, and then list and read that file.
+In this tutorial, you will create a virtual file system, write a file to it, and then list and read that file. Last, you will list a directory a page at a time.
 
 It takes about two minutes and runs entirely in memory in a Jupyter notebook, so there is nothing to set up. By the end, you will have a working file system and will have made your first calls to VFS.
 
@@ -77,12 +77,57 @@ print("Hello, world!")
 
 The content is exactly what you wrote in Step 2.
 
+## Step 5: List a Directory a Page at a Time
+
+A directory can hold more files than you want back from one call. You can ask for a **page** instead. A page is one part of a listing, at most `limit` rows long.
+
+Write three files into a new directory, then list the first two.
+
+```python
+for name in ["a", "b", "c"]:
+    path = f"/notes/{name}.md"
+    fs.write(path=path, content=name, parents=True)
+
+page = fs.ls("/notes", limit=2)
+print(page)
+```
+
+```text
+/notes/a.md
+/notes/b.md
+
+more: after=/notes/b.md
+```
+
+`parents=True` makes the `/notes` directory as well. The listing holds two rows, as `limit` asked. The last line says that more rows follow.
+
+The page also carries that path as `page.next_after`. To get the rows after it, pass it back as `after`. This loop reads every page, two rows at a time, and stops when `next_after` is `None`.
+
+```python
+paths = []
+after = None
+while True:
+    page = fs.ls("/notes", after=after, limit=2)
+    paths.extend(page.paths)
+    if page.next_after is None:
+        break
+    after = page.next_after
+
+print(paths)
+```
+
+```text
+['/notes/a.md', '/notes/b.md', '/notes/c.md']
+```
+
+**Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one [mount](../reference/glossary.md#mount) can return a short page with more rows after it. `tree` and `glob` take `after` and `limit` too. The [page](../reference/glossary.md#page) entry in the glossary has the full rules.
+
 ## What You Did
 
-You created a virtual file system and made three calls to it.
+You created a virtual file system and made three kinds of call to it.
 
 - `fs.write` created a file at a path.
-- `fs.ls` listed a directory.
+- `fs.ls` listed a directory, whole and then a page at a time.
 - `fs.read` returned the content of a file.
 
 **Every call takes a path and returns a result.** The rest of VFS follows that same shape.
