@@ -1,0 +1,332 @@
+"""The bearer verifier of the serving edge: one configured key, one proof failure, and the door behind it.
+
+The consumer here is a test-local composition, the shape a serving front takes: the verifier, then the token
+door when the verifier succeeds, then one ``read`` when the door succeeds. Spies count the door's calls and the
+storage's dispatches, so a refusal is seen to stop each later step.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import socket
+from typing import TYPE_CHECKING, Any
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from jwt.algorithms import RSAAlgorithm
+
+import vfs.authority
+import vfs.mcp.auth
+from tests.support.database_helpers import _url
+from tests.support.tokens import (
+    AUDIENCE,
+    ISSUER,
+    LIVE,
+    PAST,
+    lawful_claims,
+    other_private_key,
+    private_key,
+    public_pem,
+    sign,
+    sign_raw,
+    verifier,
+)
+from vfs.authority import MAX_TOKEN_BYTES, Authority, Principal, authority_from_token
+from vfs.mcp import PyJWTVerifier, TokenVerifier
+from vfs.models import Entry
+from vfs.paths import Path
+from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.storage.backends.database import DatabaseStorage
+
+if TYPE_CHECKING:
+    import pathlib
+    from collections.abc import Callable
+
+UNAUTHENTICATED = classified(ErrorKind.unauthenticated)
+INVALID_IDENTITY = classified(ErrorKind.invalid, detail="invalid token identity")
+MEMBER = Principal("member-7")
+
+
+def _unsigned(claims: dict[str, Any]) -> str:
+    def part(value: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+
+    return f"{part({'alg': 'none', 'typ': 'JWT'})}.{part(claims)}."
+
+
+# ---------------------------------------------------------------------------
+# The twelve cases, through the whole edge
+# ---------------------------------------------------------------------------
+
+# The token each case presents, and what the consumer returns: an authority's subject and actor, or a refusal.
+BEARER_CASES: dict[str, tuple[Callable[[], str], Principal | ResultError, Principal | None]] = {
+    "1-plain": (lambda: sign(lawful_claims()), MEMBER, None),
+    "2-service-scoped": (
+        lambda: sign(lawful_claims(kind="service", scope="read run read")),
+        Principal("member-7", kind="service", scopes=frozenset({"read", "run"})),
+        None,
+    ),
+    "3-delegated": (
+        lambda: sign(lawful_claims(act={"sub": "worker", "kind": "service", "act": {"sub": "prior"}})),
+        MEMBER,
+        Principal("worker", kind="service"),
+    ),
+    "4-ignored-claims": (
+        lambda: sign(lawful_claims(groups=["group:private"], name="Display", provenance="system")),
+        MEMBER,
+        None,
+    ),
+    "5-system": (lambda: sign(lawful_claims(sub="system")), INVALID_IDENTITY, None),
+    "6-anon": (lambda: sign(lawful_claims(sub="anon")), INVALID_IDENTITY, None),
+    "7-everyone": (lambda: sign(lawful_claims(sub="*")), INVALID_IDENTITY, None),
+    "8-group": (lambda: sign(lawful_claims(sub="group:private")), INVALID_IDENTITY, None),
+    "9-system-actor": (lambda: sign(lawful_claims(act={"sub": "system"})), INVALID_IDENTITY, None),
+    "10-bad-signature": (lambda: sign(lawful_claims(), key=other_private_key()), UNAUTHENTICATED, None),
+    "11-expired": (lambda: sign(lawful_claims(exp=PAST)), UNAUTHENTICATED, None),
+    "12-no-audience": (lambda: sign(lawful_claims(aud=None)), UNAUTHENTICATED, None),
+}
+
+
+class _Edge:
+    """Verifier, then door, then one read, with each later step counted."""
+
+    def __init__(self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.storage = storage
+        self.door_calls = 0
+        self.dispatched: list[Authority] = []
+        door = vfs.authority.authority_from_token
+        read = storage.read
+
+        def counted_door(claims: Any) -> Authority | ResultError:
+            self.door_calls += 1
+            return door(claims)
+
+        async def counted_read(**kwargs: Any) -> Result:
+            self.dispatched.append(kwargs["authority"])
+            return await read(**kwargs)
+
+        monkeypatch.setattr(vfs.authority, "authority_from_token", counted_door)
+        monkeypatch.setattr(storage, "read", counted_read)
+
+    async def serve(self, verifier: TokenVerifier, token: str) -> Result | ResultError:
+        verified = await verifier.verify_token(token)
+        if isinstance(verified, ResultError):
+            return verified
+        authority = vfs.authority.authority_from_token(verified)
+        if isinstance(authority, ResultError):
+            return authority
+        return await self.storage.read(path=Path("/open.md"), authority=authority)
+
+
+@pytest.mark.parametrize(("token", "expected", "actor"), BEARER_CASES.values(), ids=BEARER_CASES.keys())
+async def test_a_bearer_reaches_only_its_expected_outcome(
+    token: Callable[[], str],
+    expected: Principal | ResultError,
+    actor: Principal | None,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.write(entries=[Entry(path=Path("/open.md"), content="open")])).success is True
+    edge = _Edge(storage, monkeypatch)
+    outcome = await edge.serve(verifier(), token())
+    await storage.close()
+    if isinstance(expected, ResultError):
+        assert outcome == expected
+        assert edge.dispatched == []
+        assert edge.door_calls == (0 if expected == UNAUTHENTICATED else 1)
+        return
+    assert isinstance(outcome, Result) and edge.door_calls == 1
+    [authority] = edge.dispatched
+    assert authority.subjects == frozenset({expected}) and authority.actor == (actor or expected)
+    assert (authority.provenance, authority.source_identity) == ("edge", "member-7")
+
+
+# ---------------------------------------------------------------------------
+# One proof failure
+# ---------------------------------------------------------------------------
+
+_BASE = {"iss": ISSUER, "aud": AUDIENCE, "exp": LIVE, "sub": "member-7"}
+
+
+def _raw(**fields: str) -> str:
+    """A payload written by hand: each field's JSON text as given, over the lawful claims."""
+    merged = {name: json.dumps(value) for name, value in _BASE.items()} | fields
+    return sign_raw("{" + ",".join(f"{json.dumps(name)}:{text}" for name, text in merged.items()) + "}")
+
+
+REFUSED_TOKENS: dict[str, Callable[[], str]] = {
+    "empty": lambda: "",
+    "garbage": lambda: "not-a-token",
+    "three-dots": lambda: "a.b.c",
+    "bad-header": lambda: "eyJhbGciOi." + sign(lawful_claims()).split(".", 1)[1],
+    "non-ascii": lambda: sign(lawful_claims()) + "é",
+    "wrong-key": lambda: sign(lawful_claims(), key=other_private_key()),
+    "unsigned": lambda: _unsigned(lawful_claims()),
+    "hmac": lambda: jwt.encode(lawful_claims(), "a-shared-secret-of-thirty-two-bytes", algorithm="HS256"),
+    "pss": lambda: jwt.encode(lawful_claims(), private_key(), algorithm="PS256"),
+    "unknown-issuer": lambda: sign(lawful_claims(iss="https://elsewhere.test")),
+    "issuer-prefix": lambda: sign(lawful_claims(iss=ISSUER[:-1])),
+    "missing-issuer": lambda: sign(lawful_claims(iss=None)),
+    "issuer-list": lambda: _raw(iss=json.dumps([ISSUER])),
+    "missing-expiry": lambda: sign(lawful_claims(exp=None)),
+    "past-expiry": lambda: sign(lawful_claims(exp=PAST)),
+    "string-expiry": lambda: sign(lawful_claims(exp=str(LIVE))),
+    "boolean-expiry": lambda: _raw(exp="true"),
+    "infinite-expiry": lambda: _raw(exp="Infinity"),
+    "nan-expiry": lambda: _raw(exp="NaN"),
+    "future-not-before": lambda: sign(lawful_claims(nbf=LIVE)),
+    "boolean-not-before": lambda: _raw(nbf="false"),
+    "boolean-issued-at": lambda: _raw(iat="true"),
+    "infinite-issued-at": lambda: _raw(iat="-Infinity"),
+    "future-issued-at": lambda: sign(lawful_claims(iat=LIVE)),
+    "absent-audience": lambda: sign(lawful_claims(aud=None)),
+    "wrong-audience": lambda: sign(lawful_claims(aud="https://client.test")),
+    "audience-number": lambda: sign(lawful_claims(aud=5)),
+    "audience-array-without": lambda: sign(lawful_claims(aud=["https://client.test"])),
+    "audience-array-of-numbers": lambda: sign(lawful_claims(aud=[5])),
+    "deep-json": lambda: _raw(deep="[" * 100_000 + "]" * 100_000),
+    "array-payload": lambda: sign_raw("[1, 2]"),
+}
+
+
+@pytest.mark.parametrize("token", REFUSED_TOKENS.values(), ids=REFUSED_TOKENS.keys())
+async def test_verification_failures_are_indistinguishable(
+    token: Callable[[], str], caplog: pytest.LogCaptureFixture
+) -> None:
+    bearer = token()
+    with caplog.at_level(logging.DEBUG):
+        refused = await verifier().verify_token(bearer)
+    assert refused == UNAUTHENTICATED
+    assert isinstance(refused, ResultError) and (refused.path, refused.source, refused.data) == (None, None, None)
+    if bearer:
+        assert bearer not in caplog.text and bearer not in repr(refused)
+
+
+async def test_a_lawful_token_yields_its_claims_alone(caplog: pytest.LogCaptureFixture) -> None:
+    claims = lawful_claims(aud=["https://client.test", AUDIENCE], canary="canary-1729", iat=PAST, nbf=PAST)
+    bearer = sign(claims)
+    with caplog.at_level(logging.DEBUG):
+        verified = await verifier().verify_token(bearer)
+    assert verified == claims
+    assert bearer not in caplog.text
+
+
+async def test_a_signed_malformed_subject_is_left_to_the_door() -> None:
+    for subject in (7, None, ["member-7"]):
+        verified = await verifier().verify_token(sign(lawful_claims(sub=subject, jti=9)))
+        assert not isinstance(verified, ResultError)
+        assert authority_from_token(verified) == INVALID_IDENTITY
+
+
+# ---------------------------------------------------------------------------
+# One key, one check, no network
+# ---------------------------------------------------------------------------
+
+
+async def test_the_verifier_uses_one_configured_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    parses: list[bytes] = []
+    checks: list[str] = []
+    reached: list[object] = []
+    load = vfs.mcp.auth.load_pem_public_key
+    verify = RSAAlgorithm.verify
+
+    def counted_load(data: bytes, *args: Any, **kwargs: Any) -> Any:
+        parses.append(data)
+        return load(data, *args, **kwargs)
+
+    def counted_verify(self: Any, msg: bytes, key: Any, sig: bytes) -> bool:
+        checks.append("rsa")
+        return verify(self, msg, key, sig)
+
+    def no_network(*args: object, **kwargs: object) -> None:
+        reached.append(args)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(vfs.mcp.auth, "load_pem_public_key", counted_load)
+    monkeypatch.setattr(RSAAlgorithm, "verify", counted_verify)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    edge = verifier()
+    hints = {"kid": "unknown-key", "jku": "https://keys.test/jwks.json", "x5u": "https://keys.test/cert.pem"}
+    admitted = [sign(lawful_claims(), headers=hints), sign(lawful_claims()), sign(lawful_claims(kind="service"))]
+    for bearer in admitted:
+        assert not isinstance(await edge.verify_token(bearer), ResultError)
+    assert await edge.verify_token("x" * (MAX_TOKEN_BYTES + 1)) == UNAUTHENTICATED
+    assert await edge.verify_token(jwt.encode(lawful_claims(), private_key(), algorithm="PS256")) == UNAUTHENTICATED
+    assert (len(parses), len(checks), reached) == (1, len(admitted), [])
+
+
+async def test_the_byte_budget_precedes_decode(monkeypatch: pytest.MonkeyPatch) -> None:
+    decoded: list[str] = []
+    scanned: list[str] = []
+    decode = jwt.decode
+
+    def counted_decode(token: str, *args: Any, **kwargs: Any) -> Any:
+        decoded.append(token)
+        return decode(token, *args, **kwargs)
+
+    class Watched(str):
+        __slots__ = ()
+
+        def isascii(self) -> bool:
+            scanned.append("isascii")
+            return str.isascii(self)
+
+    monkeypatch.setattr(jwt, "decode", counted_decode)
+    edge = verifier()
+    assert await edge.verify_token(Watched("a" * (MAX_TOKEN_BYTES + 1))) == UNAUTHENTICATED
+    assert (decoded, scanned) == ([], [])
+    assert await edge.verify_token("a" * MAX_TOKEN_BYTES) == UNAUTHENTICATED
+    assert len(decoded) == 1
+    assert await edge.verify_token("é" * 8) == UNAUTHENTICATED
+    assert await edge.verify_token("") == UNAUTHENTICATED
+    assert len(decoded) == 1
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+
+def _pem_of(key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey) -> bytes:
+    return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def _private_pem() -> bytes:
+    return private_key().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+
+
+BAD_SETTINGS: dict[str, dict[str, Any]] = {
+    "blank-issuer": {"issuer": ""},
+    "space-issuer": {"issuer": "   "},
+    "issuer-not-a-string": {"issuer": None},
+    "blank-audience": {"audience": ""},
+    "space-audience": {"audience": " \t"},
+    "audience-not-a-string": {"audience": [AUDIENCE]},
+    "empty-key": {"public_key": b""},
+    "key-not-pem": {"public_key": b"not a key"},
+    "key-as-text": {"public_key": "-----BEGIN PUBLIC KEY-----"},
+    "private-key": {"public_key": _private_pem},
+    "small-rsa-key": {"public_key": lambda: _pem_of(rsa.generate_private_key(public_exponent=65537, key_size=1024))},
+    "ec-key": {"public_key": lambda: _pem_of(ec.generate_private_key(ec.SECP256R1()))},
+}
+
+
+@pytest.mark.parametrize("change", BAD_SETTINGS.values(), ids=BAD_SETTINGS.keys())
+def test_invalid_configuration_fails_at_construction(change: dict[str, Any]) -> None:
+    settings: dict[str, Any] = {"issuer": ISSUER, "audience": AUDIENCE, "public_key": public_pem()}
+    settings |= {name: value() if callable(value) else value for name, value in change.items()}
+    with pytest.raises(ValueError, match="verifier") as raised:
+        PyJWTVerifier(**settings)
+    assert raised.value.__cause__ is None and "KEY" not in str(raised.value)
+
+
+def test_the_shipped_verifier_meets_the_protocol() -> None:
+    assert isinstance(verifier(), TokenVerifier)

@@ -8,6 +8,10 @@ from typing import Any
 
 import pytest
 
+import vfs
+import vfs.result_errors
+import vfs.results.envelope
+import vfs.results.kinds
 from tests.support.vids import vid_in
 from vfs.models import Entry, Match, Observation
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -505,3 +509,20 @@ async def test_stale_vid_is_the_refusal_a_storage_gives() -> None:
     assert now.version is not None and now.vid is not None
     assert refused.errors == [stale_vid(Path("/a.txt"), now.version, now.vid)]
     await storage.close()
+
+
+def test_reexported_error_objects_keep_their_identity() -> None:
+    """Every old import path of the error vocabulary names the very object the extracted module defines."""
+    moved = ("ErrorKind", "Severity", "RetryClass", "KindContract", "KIND_CONTRACTS", "kind_family")
+    for name in moved:
+        defined = getattr(vfs.result_errors, name)
+        assert getattr(vfs.results.kinds, name) is defined, name
+        assert getattr(vfs.results.envelope, name) is defined, name
+        assert getattr(vfs.results, name) is defined, name
+    for name in ("TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY"):
+        assert getattr(vfs.results.kinds, name) is getattr(vfs.result_errors, name), name
+    for name in ("ResultError", "classified"):
+        assert getattr(vfs.results.envelope, name) is getattr(vfs.result_errors, name), name
+        assert getattr(vfs.results, name) is getattr(vfs.result_errors, name), name
+    for name in ("ErrorKind", "ResultError", "RetryClass", "Severity"):
+        assert getattr(vfs, name) is getattr(vfs.result_errors, name), name

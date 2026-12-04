@@ -106,6 +106,7 @@ The verifier, its prospective lock resolution, the SDK middleware bridge, the pr
 - An empty or irregularly spaced `scope` is `vfs.invalid`, by the strict grammar of RFC 6749. Not taken: trimming and splitting on any run of spaces, which admits shapes the grammar refuses.
 - The umbrella extra `all` takes the new `mcp` extra. Not taken: leaving `mcp` out of `all`, which would make `vfs-py[all]` the one install that cannot serve.
 - An `act.iss` with no top-level `iss` in the mapping is `vfs.invalid`. Not taken: admitting it, which would accept an actor issuer nothing verified.
+- The fixed verification instant is carried by the claims: a live token expires in 2096 (`exp=4_000_000_000`) and an expired one in 1970 (`exp=1_000`), so no test reads or patches a clock. Not taken: patching PyJWT's clock, which reaches into the library's private time source.
 - The verifier sets PyJWT's `verify_sub` and `verify_jti` false. Not taken: letting PyJWT refuse a non-string `sub` as a proof failure, which would classify one signed token two ways.
 
 ## One line

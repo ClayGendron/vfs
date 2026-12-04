@@ -4,6 +4,7 @@ plane runs as the system actor, and the session is sugar over the funnel."""
 
 from __future__ import annotations
 
+import ast
 import inspect
 import logging
 import pathlib
@@ -371,3 +372,27 @@ def test_each_door_passes_the_token_at_exactly_one_site() -> None:
     for entry in vfs.authority._REBUILD_DOORS:
         assert entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry)), entry
         assert entry not in vfs.authority._DOORS and entry not in vfs.__all__, entry
+
+
+def test_only_the_token_door_mints_edge() -> None:
+    """A second constructor call that writes ``provenance="edge"``, or one outside the token door, fails here."""
+    package = pathlib.Path(vfs.authority.__file__).parent
+    sites = [
+        (path.relative_to(package).as_posix(), _enclosing_function(tree, keyword))
+        for path in sorted(package.rglob("*.py"))
+        for tree in [ast.parse(path.read_text())]
+        for keyword in ast.walk(tree)
+        if isinstance(keyword, ast.keyword)
+        and keyword.arg == "provenance"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value == "edge"
+    ]
+    assert sites == [("authority.py", "authority_from_token")]
+
+
+def _enclosing_function(tree: ast.Module, target: ast.AST) -> str | None:
+    """The name of the function whose body holds *target*, or ``None`` at module level."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is target for n in ast.walk(node)):
+            return node.name
+    return None

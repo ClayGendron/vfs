@@ -24,20 +24,21 @@ import pytest_asyncio
 from sqlalchemy import and_, delete, event, insert, select, update
 from sqlalchemy.exc import OperationalError
 
-from tests.support.database_helpers import begin_as_writer
+from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import is_statistics_statement
+from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
-from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal
+from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Result, ResultError
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import addressing as addressing_module
@@ -1156,3 +1157,50 @@ class TestPostureGate:
         assert chunks is not None and [len(chunk) for chunk in chunks] == [50, 50, 31]
         chain = [path for chunk in chunks for path in chunk]
         assert chain == sorted({"/", *paths, *(path.removesuffix("/src") for path in paths)})
+
+
+# ---------------------------------------------------------------------------
+# A verified token's unconsumed claims
+# ---------------------------------------------------------------------------
+
+
+async def _token_authority(token: str) -> Authority:
+    verified = await verifier().verify_token(token)
+    assert not isinstance(verified, ResultError)
+    authority = authority_from_token(verified)
+    assert isinstance(authority, Authority)
+    return authority
+
+
+async def _seen(storage: DatabaseStorage, authority: Authority) -> tuple[set[str], list[Any], list[Any], bool]:
+    """The rows a listing names, the refusal kinds of the hidden read and of the absent one, and any body seen."""
+    listed = {str(o.path) for o in (await storage.glob(patterns=("/**",), authority=authority)).observations}
+    hidden = await storage.read(path=Path("/hidden/a.md"), authority=authority)
+    absent = await storage.read(path=Path("/hidden/absent.md"), authority=authority)
+    bodies = any(o.content is not None for o in (*hidden.observations, *absent.observations))
+    return listed, [e.kind for e in hidden.errors], [e.kind for e in absent.errors], bodies
+
+
+async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp_path: pathlib.Path) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    files = [Entry(path=Path("/hidden/a.md"), content="secret"), Entry(path=Path("/open.md"), content="open")]
+    assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for principal in ("group:private", "worker"):
+        granted = await storage.grant(path=Path("/hidden"), principal=principal, level="read", authority=SYSTEM)
+        assert granted.success is True
+    plain = await _token_authority(sign(lawful_claims()))
+    claimed = await _token_authority(
+        sign(lawful_claims(groups=["group:private"], act={"sub": "worker", "kind": "service"}))
+    )
+    assert claimed.actor == Principal("worker", kind="service") and claimed.subject_names == ("member-7",)
+    without, with_claims = await _seen(storage, plain), await _seen(storage, claimed)
+    listed, hidden_kinds, absent_kinds, bodies = with_claims
+    assert with_claims == without
+    assert not any(path.startswith("/hidden/") for path in listed) and bodies is False
+    assert hidden_kinds == absent_kinds and hidden_kinds != []
+    added = await storage.add_member(group="group:private", member="member-7", authority=SYSTEM)
+    assert added.success is True
+    admitted = await storage.read(path=Path("/hidden/a.md"), authority=claimed)
+    assert admitted.success is True and admitted.observations[0].content == "secret"
+    await storage.close()
