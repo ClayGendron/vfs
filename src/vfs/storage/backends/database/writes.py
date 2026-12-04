@@ -60,6 +60,7 @@ from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import call_offloaded, offloaded_per_call
 from vfs.results import ErrorKind, Result, ResultError, already_exists, classified, stale_vid, wrong_kind
 from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
     miss_errors,
     rows_by_path,
@@ -70,7 +71,6 @@ from vfs.storage.backends.database.descent import (
 from vfs.storage.backends.database.dialects import (
     BLOB_PAGE_BYTES,
     StaleSnapshot,
-    bulk_insert,
     chunked,
     rows_per_statement,
     statement_budget,

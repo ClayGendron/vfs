@@ -6,7 +6,7 @@ name: Docs site
 # job is where a dead link, an unknown glossary term or an undocumented name goes red.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - "documentation/**"
       - "docs-app/**"
@@ -26,6 +26,12 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/docs-site.yml"
+
+# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
+# and every other run takes a group of its own, its run id, so it is never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

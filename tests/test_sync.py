@@ -19,13 +19,14 @@ from sqlalchemy import event
 import vfs
 import vfs.sync as sync_module
 from tests.base.test_authority import ALICE, CALLS, seen
-from tests.support.base_doubles import CannedStorage, RecorderStorage
+from tests.support.base_doubles import BindableStorage, CannedStorage, RecorderStorage
 from tests.support.kernel_store import PROBE_TABLE, file_rows, files_in, probe_kind, probe_rows, probe_table
 from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry, Match, Observation
+from vfs.mounts import Kernel
 from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result
@@ -481,6 +482,32 @@ def test_the_runner_sweeps_a_task_born_during_shutdown() -> None:
 
 
 @pytest.mark.timeout(60)
+def test_the_runner_cancels_a_task_still_pending_when_the_loop_stops() -> None:
+    """A task the facade never launched outlives the drain; without the runner's cancel the join hangs.
+
+    Without the runner's gather the task is still cancelling when the loop
+    closes: its cleanup takes many loop steps. The test holds the task
+    itself, so garbage collection cannot take it before the loop stops.
+    """
+    fs = VirtualFileSystem(storage=InMemoryStorage())
+
+    async def linger() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            for _ in range(100):
+                await asyncio.sleep(0)
+
+    async def spawn() -> asyncio.Task[Any]:
+        return asyncio.get_running_loop().create_task(linger())
+
+    task = asyncio.run_coroutine_threadsafe(spawn(), fs._loop).result(timeout=60)
+    fs.close()
+    assert task.cancelled()
+    assert _loop_threads() == []
+
+
+@pytest.mark.timeout(60)
 def test_the_drain_cancels_the_launched_call_and_leaves_the_background_task() -> None:
     """Guards: a drain that cancels nothing, or every task on the loop, or a call the facade never tracked or kept.
 
@@ -617,6 +644,54 @@ def test_the_management_twins_drive_the_mount_tree() -> None:
         assert [info.path for info in fs.mounts()] == ["/"]
         with pytest.raises(ValueError, match="No mount"):
             fs.remove_mount("/m")
+
+
+def _kernel_argument(face: str) -> AsyncVirtualFileSystem | VirtualFileSystem:
+    return AsyncVirtualFileSystem() if face == "async" else VirtualFileSystem()
+
+
+@pytest.mark.parametrize("face", ["async", "sync"])
+@pytest.mark.parametrize("intake", ["init", "add_mount"])
+def test_the_facade_refuses_a_kernel_at_every_intake(intake: str, face: str) -> None:
+    """Kills: the kernel branch deleted from require_storage, or VirtualFileSystem no longer a kernel."""
+    argument = _kernel_argument(face)
+    root = BindableStorage()
+    try:
+        if intake == "init":
+            with pytest.raises(TypeError, match="is a kernel, not a storage"):
+                VirtualFileSystem(storage=argument)  # ty: ignore[invalid-argument-type]
+            return
+        with VirtualFileSystem(storage=root) as fs:
+            root.calls.clear()
+            with pytest.raises(TypeError, match="is a kernel, not a storage"):
+                fs.add_mount(argument, "/n")  # ty: ignore[invalid-argument-type]
+            assert [info.path for info in fs.mounts()] == ["/"]
+            assert root.calls == []
+    finally:
+        if isinstance(argument, VirtualFileSystem):
+            argument.close()
+
+
+@pytest.mark.parametrize("face", ["async", "sync"])
+def test_a_refused_kernel_starts_no_loop_thread(face: str) -> None:
+    argument = _kernel_argument(face)
+    try:
+        before = len(_loop_threads())
+        with pytest.raises(TypeError, match="is a kernel, not a storage"):
+            VirtualFileSystem(storage=argument)  # ty: ignore[invalid-argument-type]
+        assert len(_loop_threads()) == before
+    finally:
+        if isinstance(argument, VirtualFileSystem):
+            argument.close()
+
+
+def test_both_faces_are_kernels_with_no_dict_and_no_export() -> None:
+    """Kills: VirtualFileSystem no longer inheriting Kernel, or the marker's empty slots removed."""
+    assert issubclass(AsyncVirtualFileSystem, Kernel)
+    assert issubclass(VirtualFileSystem, Kernel)
+    with VirtualFileSystem() as fs:
+        assert not hasattr(fs, "__dict__")
+    assert "Kernel" not in vfs.__all__
 
 
 # ---------------------------------------------------------------------------
