@@ -8,12 +8,10 @@ listing drained a page at a time, and sort the rows by path::
     expected = await tree(storage, Path("/t"), max_depth=2, authority=bob)
     actual = await storage.tree(path=Path("/t"), max_depth=2, authority=bob)
 
-Two differences stand between the two at a partial view, each a road
-directory ``ls`` names and ``tree`` does not, and each stated as an exact
-rule over the oracle's rows: :func:`without_roads_through_deleted_grants`,
-a road to a granted row since deleted, and :func:`without_roads_past_the_bound`,
-a road that leads only past a depth bound. A comparison applies the first,
-then the second.
+One difference stands between the two at a partial view, a road directory
+``ls`` names and ``tree`` under a depth bound does not, stated as an exact
+rule over the oracle's rows: :func:`without_roads_past_the_bound`, a road
+that leads only past the bound.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from typing import TYPE_CHECKING
 from vfs.results import Result
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable
 
     from vfs.authority import Authority
     from vfs.models import Observation
@@ -96,23 +94,8 @@ async def drain(listing: Callable[..., Awaitable[Result]], limit: int | None) ->
 
 
 # ---------------------------------------------------------------------------
-# The two differences: roads ls draws and tree does not
+# The one difference: a road ls draws and tree under a bound does not
 # ---------------------------------------------------------------------------
-
-
-def without_roads_through_deleted_grants(
-    rows: list[Observation], held: Callable[[Path], bool], roots: Mapping[str, bool]
-) -> list[Observation]:
-    """*rows* less each road directory whose only reason is a grant on a row since deleted.
-
-    ``ls`` names a hidden directory above every grant root the caller
-    holds whose row is stored, deleted or not; ``tree`` names one only above
-    a row it returns. *roots* maps each grant root the caller holds at
-    ``list`` or more to whether its row is live. A directory is dropped when
-    the caller does not hold it, no row beneath it in *rows* is held, and
-    every root beneath it is a deleted row, at least one.
-    """
-    return [row for row in rows if not (_road_with_nothing_held(row, rows, held) and _only_deleted(row, roots))]
 
 
 def without_roads_past_the_bound(
@@ -161,11 +144,6 @@ def _beneath(row: Observation, rows: list[Observation]) -> list[Observation]:
 
 def _road_with_nothing_held(row: Observation, rows: list[Observation], held: Callable[[Path], bool]) -> bool:
     return row.kind == "directory" and not held(row.path) and not any(held(o.path) for o in _beneath(row, rows))
-
-
-def _only_deleted(row: Observation, roots: Mapping[str, bool]) -> bool:
-    under = [live for root, live in roots.items() if root.startswith(str(row.path) + "/")]
-    return bool(under) and not any(under)
 
 
 def _depth(path: Path, root: Path) -> int:
