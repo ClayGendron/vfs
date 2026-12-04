@@ -19,9 +19,11 @@ unrepresentable. ``success`` is a property (no fatal-severity errors),
 serialized outbound for ``isError``-checking MCP clients and ignored
 inbound.
 
-Wire contract: ``to_payload()`` / ``from_payload()`` round-trip losslessly,
-so a result can cross an MCP boundary as ``structured_content`` and
-reconstruct intact on the far side (``is_error`` maps to ``not success``).
+Wire contract: ``to_payload(include_bytes=True)`` / ``from_payload()``
+round-trip losslessly, so a result can cross an MCP boundary as
+``structured_content`` and reconstruct intact on the far side (``is_error``
+maps to ``not success``). The default payload leaves every row's bytes
+behind: a body crosses only when the caller asks for it.
 Both models are open (``extra='allow'``): fields this client predates ride
 through a hop instead of being stripped, and ``from_payload`` validates
 per item — one malformed row quarantines as a warning, never poisons its
@@ -768,11 +770,18 @@ class Result(BaseModel):
     # Serialization
     # -------------------------------------------------------------------
 
-    def to_payload(self, *, exclude_none: bool = True, max_errors: int | None = None) -> dict[str, Any]:
+    def to_payload(
+        self, *, include_bytes: bool = False, exclude_none: bool = True, max_errors: int | None = None
+    ) -> dict[str, Any]:
         """JSON-safe dict for the wire — MCP ``structured_content``.
 
         Emits the **derived** ``success`` (so ``is_error = not success``
-        can never lie) beside the evidence. Lossless with
+        can never lie) beside the evidence. No bytes by default: every row
+        leaves its ``data`` behind and its mask drops ``"data"``, so
+        :meth:`from_payload` restores it as a row whose bytes were not
+        fetched. *include_bytes* keeps them as base64, four characters for
+        every three bytes with no bound of its own, so a boundary that sends
+        them owns the bound. With it the payload is lossless with
         :meth:`from_payload`: dropped ``None`` fields restore as defaults.
         One caveat: non-finite floats (``nan`` / ``inf``) serialize as
         ``null`` — JSON has no encoding for them — so a non-finite score
@@ -786,9 +795,9 @@ class Result(BaseModel):
         per group, so the derived verdict is invariant under rollup.
         In-process, nothing is ever dropped.
         """
-        target = self
+        target = self if include_bytes else self._without_bytes()
         if max_errors is not None and len(self.errors) > max_errors:
-            target = self.model_copy(update={"errors": self._rolled_errors()})
+            target = target.model_copy(update={"errors": self._rolled_errors()})
         payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
         payload.pop("success", None)
         return {"success": self.success} | payload
@@ -836,9 +845,9 @@ class Result(BaseModel):
         except Exception as exc:  # the lenient boundary never raises
             return cls._hopeless(payload, str(exc))
 
-    def to_json(self, *, exclude_none: bool = True) -> str:
-        """JSON string — ``to_payload`` serialized."""
-        return json.dumps(self.to_payload(exclude_none=exclude_none))
+    def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
+        """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
+        return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
 
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
         """Render to text via :func:`vfs.results.render.render_result`.
@@ -855,6 +864,17 @@ class Result(BaseModel):
     # -------------------------------------------------------------------
     # Internal helpers
     # -------------------------------------------------------------------
+
+    def _without_bytes(self) -> Result:
+        """A copy with no row's bytes and no mask naming ``data``; ``self`` when no row has either."""
+        carrying = [o.data is not None or "data" in o.populated for o in self.observations]
+        if not any(carrying):
+            return self
+        rows = [
+            o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) if carries else o
+            for o, carries in zip(self.observations, carrying, strict=True)
+        ]
+        return self.model_copy(update={"observations": rows})
 
     def _rolled_errors(self) -> list[ResultError]:
         """Group errors by (kind, severity, retryable); keep each head, roll each tail.

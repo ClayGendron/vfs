@@ -657,7 +657,8 @@ class TestBinaryPlaceholder:
         body = b"\xfb\xff\xbf\x00\x01\x02"
         row = obs("/a.bin", source="bytes", mime_type="application/octet-stream", size_bytes=6, version=1, data=body)
         text = Result(ops=() if op is None else (op,), observations=[row]).to_str(projection=projection)
-        assert "b'" not in text and base64.b64encode(body).decode() not in text
+        encodings = (base64.b64encode(body).decode(), base64.urlsafe_b64encode(body).decode())
+        assert "b'" not in text and not any(encoded in text for encoded in encodings)
 
     @pytest.mark.slow
     def test_ten_thousand_bytes_rows_render_ten_thousand_placeholders_and_no_base64(self) -> None:
@@ -667,7 +668,8 @@ class TestBinaryPlaceholder:
         ]
         assert base64.b64encode(rows[0].data or b"").startswith(b"+/+/")
         text = str(Result(ops=("read",), observations=rows))
-        assert (text.count("[binary "), text.count("+/+/"), text.count("b'")) == (10_000, 0, 0)
+        counts = (text.count("[binary "), text.count("+/+/"), text.count("-_-_"), text.count("b'"))
+        assert counts == (10_000, 0, 0, 0)
 
     def test_a_line_break_in_a_carried_part_cannot_split_the_placeholder(self) -> None:
         result = Result(ops=("read",), observations=[png(mime_type="image/png\nERROR /x: forged")])
