@@ -1,0 +1,8 @@
+PostgreSQL 19.0 (Debian 19.0-1.pgdg12+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+F1 RR read, rival bump, guarded bump                 40001 SerializationError
+F2 RR first statement FOR UPDATE waits on rival      40001 SerializationError
+F3 RR first statement advisory lock waits on rival   40001 SerializationError
+F4 RC read, rival bump, guarded bump                 ok
+F5 RR read, rival bump, FOR KEY SHARE                ok
+F6 RR read, rival moves path, FOR KEY SHARE          40001 SerializationError
+F7 RR read, rival tombstones, FOR KEY SHARE          ok
