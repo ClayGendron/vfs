@@ -51,6 +51,20 @@ and snapshot per entry, with root assertions on the router's probe.
 A backend reads the law from the scope and chooses its own
 prefilter. Chained rows are filtered by the router without
 reaching storage at all.
+
+**The atomic unit.** One mutation call on one mount commits whole or
+not at all, at any batch size. That covers every row the call writes,
+in every table of the :term:`storage`, and the dirty flag that says the
+search indexes no longer cover a row. The indexes catch up later, in
+the transactions of ``rebuild`` and ``refresh``, and until then the
+search verbs scan the dirty rows. The log and lock footprint of a
+whole-batch call grows with its bytes, and vfs declares no batch cap.
+A resumable call commits in more than one transaction behind a durable
+mark, and the next call finishes what one left. :data:`METHOD_ATOMICITY`
+names the model of each mutating method. The ``atomic_unit`` trait
+lets a storage that cannot keep the promise say so. A batch that spans
+two :term:`mounts <mount>` is atomic per mount only, because the
+:term:`kernel` sends the rows of each mount as that mount's own call.
 """
 
 from __future__ import annotations
@@ -91,6 +105,7 @@ TraitKey = Literal[
     "vid",
     "read_check",
     "read_range",
+    "atomic_unit",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -106,8 +121,45 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "vid": frozenset({"entry_version"}),
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
+    "atomic_unit": frozenset({"call", "mount", "row"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
+
+Atomicity = Literal["whole_batch", "resumable"]
+"""How one call of a mutating seam method commits: one transaction, or several behind a mark."""
+
+METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
+    "write": "whole_batch",
+    "edit": "whole_batch",
+    "mkdir": "whole_batch",
+    "mkedge": "whole_batch",
+    "rmedge": "whole_batch",
+    "delete": "whole_batch",
+    "restore": "whole_batch",
+    "sweep": "whole_batch",
+    "move": "whole_batch",
+    "copy": "whole_batch",
+    "grant": "whole_batch",
+    "revoke": "whole_batch",
+    "add_member": "whole_batch",
+    "remove_member": "whole_batch",
+    "set_posture": "resumable",
+    "rebuild": "resumable",
+    "refresh": "resumable",
+}
+"""Each mutating seam method's model, keyed by its name.
+
+``whole_batch`` commits the call as one transaction, or nothing.
+``resumable`` commits in more than one transaction behind a durable
+mark, so a call that fails part way leaves what it committed, and the
+next call finishes the rest. A phase is not bounded by itself:
+``rebuild`` builds and publishes an epoch over the whole corpus in one
+transaction each, and ``refresh`` builds its delta in one.
+``set_posture`` commits its posture row, then relabels one chunk a
+transaction behind its relabel mark. ``rebuild`` and ``refresh`` take
+the index lease, then run each phase in its own transactions. A method
+with more than one arm carries the model of its weakest arm.
+"""
 
 
 class TransportError(Exception):
@@ -542,7 +594,7 @@ class SupportsTraits(Protocol):
 
     ``capabilities()`` says which ops a backend answers; ``traits()`` says
     with what qualities — grep's tier and staleness window, the version
-    encoding, the durability tier, the create-arbitration mode. Keys come
+    encoding, the durability tier, the atomic unit, the create-arbitration mode. Keys come
     from :data:`TRAIT_KEYS`, values from :data:`TRAIT_VALUES`; an absent
     key is "not declared," never an implied default. Declaration beats
     discovery: staleness and durability are contracts a caller must be
@@ -560,6 +612,15 @@ class SupportsTraits(Protocol):
     ``full_page_writes``, which is safely off on storage that never tears a
     page. The key is absent before first touch, in memory and on an engine
     vfs does not tune, and a setting changed later is not seen.
+
+    ``atomic_unit`` says how much of one mutation call commits whole or
+    not at all: ``call``, the whole call at any batch size; ``mount``,
+    the part of the call on each mount, for a storage that wraps another
+    kernel; ``row``, each row by itself, for a peer with no batch
+    transaction. A database storage declares ``call`` on SQLite and
+    Postgres, whose rollback the conformance legs prove, and nothing on
+    an engine vfs does not tune. An absent key is not declared, and a
+    caller then assumes no more than ``row``.
 
     ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
