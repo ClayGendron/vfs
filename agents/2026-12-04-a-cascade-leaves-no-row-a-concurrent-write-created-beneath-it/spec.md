@@ -1,6 +1,6 @@
 # A cascade leaves no row a concurrent write created beneath it
 
-A draft, written on 2026-12-04 from finding M1 and point 1 of the topology lock spec review, `agents/2026-11-21-the-topology-lock-is-held-for-a-commit/reviews/2026-12-04-spec-review.md` on the branch `the-topology-lock-is-held-for-a-commit`, whose probe found the gap on a branch cut from `dev`. The facts here were read and run on the branch `a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it`, cut from `the-deletes-spec-is-trued-after-the-vid-and-kernel-store-landings` at `d248d2a4` (pull request 65, not yet on `dev`), because that branch rewrites the delete and trash code this fix touches. It is not reviewed, and nothing is built.
+A draft, written on 2026-12-04 from finding M1 and point 1 of the topology lock spec review, `agents/2026-11-21-the-topology-lock-is-held-for-a-commit/reviews/2026-12-04-spec-review.md` on the branch `the-topology-lock-is-held-for-a-commit`, whose probe found the gap on a branch cut from `dev`. The facts here were read and run on the branch `a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it`, cut from `the-deletes-spec-is-trued-after-the-vid-and-kernel-store-landings` at `d248d2a4` (pull request 65, not yet on `dev`), because that branch rewrites the delete and trash code this fix touches. Built on 2026-12-04 in `00068afb`, on the same branch; the spec is not reviewed. See As built.
 
 ## The outcome wanted
 
@@ -61,6 +61,15 @@ In: the seek after the delete's stamp and after the move's rewrite, the tests ab
 - The seek's plan on Postgres at 10,000,000 rows with many deleted rows under one directory; its cost is inferred.
 - A create that lands under a directory the move or the delete reaches through an earlier pair of the same batch; the seek runs per pair, after that pair, and was argued, not run.
 - How often the window opens at the reference rates; it needs a create in a subtree inside the few statements between a stamp's snapshot and its wait.
+
+## As built
+
+- **The delete.** `delete_rows` in `src/vfs/storage/backends/database/trash.py` calls `_left_nothing_live` after `_tombstone_descendants` when `cascade` is set; it runs `live_beneath` over the claimed directories' paths and raises `StaleSnapshot` naming the first live row found.
+- **The move.** `_execute_move` in `src/vfs/storage/backends/database/topology.py` runs `live_beneath` over the old path after `_rewrite_descendants` when the source is a directory, and raises `StaleSnapshot` on a find. It now takes `parameter_budget`, which `transfer_rows` passes.
+- **The tests.** The pause wraps `_bump_parents` in the test rather than adding a seam to `writes.py`, which the module-size lint holds at its listed length. The lock-wait probe filters `pg_stat_activity` by the test's own schema: unfiltered, a waiter of the other xdist worker released the create early and two cases passed before the fix.
+- **Run before the fix:** the probe on Postgres, 28 cases, 12 torn (delete and move, three creates, two isolations), 16 clean; on SQLite, 14 cases, all clean. The twelve race tests failed, and the counted test failed with equal counts at 10 and 10,000 directories (5 and 5). EXECUTED.
+- **Run after the fix:** the probe on Postgres, 28 of 28 clean, every delete and move answering `ok`. The twelve race tests passed; with the two source files put back to their committed form they failed again, 12 of 12. The counted test passed. `test_trash.py`, `test_topology.py`, `test_races.py` and `test_writes.py` on SQLite (233 passed after the three pins were moved), the same files with `test_authorized.py` on Postgres (124 passed), `test_conformance.py` on Postgres narrowed to delete, move, cascade and trash (135 passed), and the delete, move and statement-count tests of ten more test files on SQLite (382 passed after the one pin in `test_authorized.py` was moved). `ruff check`, `ruff format --check` and `ty check` on the touched files, and `tests/lint`: clean. EXECUTED.
+- **Not run:** the whole suite, `scripts/ci.sh`, the docs check (the docstrings touched are `delete_rows`, `_left_nothing_live` and `_execute_move` in the database backend modules, which the public API export was not checked for), and the whole `test_conformance.py` on Postgres, which ran past an eight-minute timeout and was narrowed instead.
 
 ## One line
 
