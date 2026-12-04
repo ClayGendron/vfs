@@ -80,7 +80,9 @@ Tooling: `ruff check`, `ruff format --check` and `ty` at zero (EXECUTED); no `as
 
 ## Disposition
 
-Awaits the author.
+- L1: taken as written. The docstring of `_call_storage` and the spec's Decision 1 now say a partial answer is replaced whole, rows and all.
+- L2: taken as written, in the spec's Decision 3. The same decision now also names one answer that must outlive the check once it exists: the open change that answers a commit in doubt returns a failed `Result` saying the change may have landed, and the closed refusal must not replace it. That kind is not on this branch's base, so the exception and its test are added by whichever of the two changes merges second.
+- L3: taken. `search` is the test's third case; it passes with the check and answers the storage's text without it.
 
 ## Verdict
 

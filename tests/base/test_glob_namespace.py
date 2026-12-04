@@ -825,7 +825,7 @@ async def test_a_close_during_the_planning_hop_answers_a_result(verb: str, yield
     assert not [w for w in caught if "never awaited" in str(w.message)]
 
 
-@pytest.mark.parametrize("verb", ["glob", "grep"])
+@pytest.mark.parametrize("verb", ["glob", "grep", "search"])
 async def test_a_close_while_the_storage_reads_answers_one_refusal(verb: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Guards: the router passing on a failure its storage gave after close() disposed it under the
     call, so the caller reads an unclassified error that carries the storage's SQL text. The close
@@ -846,9 +846,12 @@ async def test_a_close_while_the_storage_reads_answers_one_refusal(verb: str, mo
         return answer
 
     monkeypatch.setattr(storage, "_rows", held_rows)
-    call = asyncio.ensure_future(
-        fs.glob("*.txt", paths=("/docs",)) if verb == "glob" else fs.grep("needle", paths=("/docs",))
-    )
+    calls = {
+        "glob": lambda: fs.glob("*.txt", paths=("/docs",)),
+        "grep": lambda: fs.grep("needle", paths=("/docs",)),
+        "search": lambda: fs.search("needle", paths=("/docs",)),
+    }
+    call = asyncio.ensure_future(calls[verb]())
     await held.wait()
     await probed.wait()
     await fs.close()
