@@ -41,7 +41,13 @@ from vfs.models import encoded_at_creation
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, Result, ResultError, already_exists, classified
-from vfs.storage.backends.database.authorized import admit, admit_created, destination_postures, judging
+from vfs.storage.backends.database.authorized import (
+    admit,
+    admit_created,
+    destination_postures,
+    judging,
+    live_beneath,
+)
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
@@ -221,7 +227,18 @@ async def transfer_rows(
         postures = await destination_postures(session, tables, profile, membership_budget, str(dest))
         if op == "move":
             error = await _execute_move(
-                session, tables, profile, membership_budget, src_row, dest, parent_id, postures, now, op=op, own=own
+                session,
+                tables,
+                profile,
+                parameter_budget,
+                membership_budget,
+                src_row,
+                dest,
+                parent_id,
+                postures,
+                now,
+                op=op,
+                own=own,
             )
             if error is not None:
                 errors.append(error)
@@ -306,6 +323,7 @@ async def _execute_move(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
+    parameter_budget: int,
     membership_budget: int,
     src_row: RowMapping,
     dest: Path,
@@ -327,6 +345,11 @@ async def _execute_move(
     a rival write took the destination address after this pair's
     occupant probe — redrives: the fresh ladder returns the honest
     per-pair refusal, never a classification off mid-race state.
+
+    The rewrite waits on any moved row a create's parent bump holds and
+    rewrites only the rows its own statements saw, so a seek after it,
+    a statement of its own at READ COMMITTED, finds any live row left
+    beneath the old path and redrives; on SQLite it finds none.
     """
     entry = tables.entry
     stmt = (
@@ -358,6 +381,11 @@ async def _execute_move(
     old, new = src_row["path"], str(dest)
     if refused := await _rewrite_descendants(session, tables, profile, membership_budget, old, new, postures, own):
         return refused
+    # A create that held a moved row's lock committed rows the rewrite never saw; the move redrives to carry them.
+    if src_row["kind"] == "directory" and (
+        late := await live_beneath(session, entry, profile, parameter_budget, [old])
+    ):
+        raise StaleSnapshot(f"a rival create committed {late} beneath the {op}'s rewrite")
     await bump(session, entry, src_row["parent_id"])
     # Both parents bump even when identical — two increments, per the
     # conformance contract.

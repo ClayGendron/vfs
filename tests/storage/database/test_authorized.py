@@ -497,7 +497,8 @@ class TestCost:
         with installed("write:before-apply", rival):
             assert (await drop.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob")], authority=BOB)).success
         assert (landed[1], staged[1]) == (1, 0)
-        for store, who, path, expected in ((labels, EVE, "/p/d", 2), (storage, BOB, "/g/d", 0)):
+        # Each count holds one seek more: the cascade's, for a live row left beneath its stamp.
+        for store, who, path, expected in ((labels, EVE, "/p/d", 3), (storage, BOB, "/g/d", 1)):
             recorded = _statements(store)
             assert (await store.delete(path=Path(path), authority=who)).success is True
             paged = [sql for sql in recorded if "FROM vfs_entries" in sql and "ORDER BY vfs_entries.path" in sql]
