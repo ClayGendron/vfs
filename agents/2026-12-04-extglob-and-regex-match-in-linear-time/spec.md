@@ -28,9 +28,17 @@ The walk fails an iteration that takes nothing from the min-th iteration on. Onl
 
 `Regex::find_at_by_walk` is public so the tests compare the run against it. An expression goes to the walk, unchanged, when any of these holds: its tree is deeper than `TREE_DEPTH` (256 levels, checked with an explicit stack, so stacked quantifiers cannot overflow the builder: `a` and 10,000 `*` answers on a 2 MiB thread as the walk does); building passes `PROGRAM_LIMIT` (100,000 instructions, or 200,000 instructions and calls together, checked on every push and call, so building stops before it allocates more: `a{1,100000000}` stops after 150,004 and answers `(0, 3)` over `aaab` in 6 steps of the walk); or it needs more than `REGISTER_LIMIT` (8) repetition registers. A search goes to the walk, with the walk's own budget, when the run passes `RUN_BUDGET` (5,000,000 steps) or `LIVE_LIMIT` (2,000,000 saved positions and thread headers alive). One search therefore costs at most 5,000,000 plus 2,000,000 steps, plus one visit's overshoot and the marks of at most 100,000 instructions. The reason: the run's cost per character is its program's size times the keys an instruction can hold, and these limits bound both, while the walk keeps every answer it gave.
 
+### 6. A run has one way out short of an answer: the hand-over to the walk.
+
+Every limit the run keeps (its step budget, its live limit, and any added later) makes the closure stop and answer false, and the run then answers nothing, before it reads a list again; `find_at_limited` then asks the walk. No branch is dropped and no partial list is answered from. The limits are fields of `RunLimits`, so the tests reach the hand-over with small values, and the callers use the real ones. The reason: a run that went on with a pending branch dropped answered no match where the walk matched (the chain of 1,000 `(|x)` then `y|`).
+
+### 7. A search costs the text it reads, not the program's size.
+
+The marks and their generation counter live in the compiled `Regex`, allocated once with the program; each list takes a new generation, so a search clears nothing up front, and a mark from an earlier search, or from one handed to the walk, is never read as current. The lists and the closure stack start empty. The reason: `grep` and `sed` search once per line or match, and a per-search setup in the program's size made a 2,000-line `grep -c 'x\{1,30000\}'` count 120,172,000 steps where it now counts 168,000.
+
 ### 5. Every step is counted, and the count reaches whole lines.
 
-`find_at_counted` adds to the caller's counter one step per mark set up, per instruction followed, per register scanned, per merge key compared (a key is one word), per thread visited and per saved position copied, and then the walk's steps if the run handed the search over. A process-wide count, `regex::work_done`, adds every search's steps, so a law reads the work of a whole line through `[[ =~ ]]`, `grep` and `sed`.
+`find_at_counted` adds to the caller's counter one step per instruction followed, per register scanned, per merge key compared (a key is one word), per thread visited and per saved position copied, and then the walk's steps if the run handed the search over. A process-wide count, `regex::work_done`, adds every search's steps, so a law reads the work of a whole line through `[[ =~ ]]`, `grep` and `sed`.
 
 ## Choices taken in the build
 
@@ -55,6 +63,7 @@ In `crates/vfs-shell/tests/linear_regex.rs`:
 - `ten_thousand_stacked_quantifiers_answer_on_a_small_stack`: 10,000 and 20,000 `*` on a 2 MiB thread answer as the walk does (spent, past its frame limit, as before).
 - `a_huge_upper_bound_stops_the_builder_before_it_allocates`: `a{1,100000000}` builds at most 200,002 instructions and calls, is not compiled, and answers `(0, 3)` over `aaab`.
 - `the_counter_charges_every_register_a_visit_scans`: an expression with eight registers over 50 `a` counts at least 80,000 steps (94,349; 45,902 with the register charge removed, which turns it red).
+- `a_run_past_its_live_limit_hands_the_search_to_the_walk`, `random_expressions_answer_as_the_walk_does_at_small_limits` (1,500 random expressions, 469,500 cases, at 300 steps and 60 live positions: 0 differences, 4,477 before the hand-over was made the only exit), `a_search_after_a_hand_over_answers_as_a_fresh_expression`, `one_search_costs_the_text_not_the_program` (at most 8 steps a text position on a text that never starts a match: two seeded positions, one closure visit, one thread visit) and `grep_over_many_lines_costs_steps_in_proportion_to_the_lines`.
 - `the_review_lines_answer_as_the_walk_did`: `[[ $x =~ ((a*){40}){40}b ]]` over 256 `a` answers what the walk answers, and `p=a$(printf "*%.0s" {1..1000}); [[ a =~ $p ]]` answers `0 a`, each within the two budgets.
 - `every_operator_that_reaches_the_engine_costs_steps_linear_in_the_text`: `[[ =~ ]]`, `grep -c`, `grep -cE`, `grep -o`, a `sed` address, `sed s///g` and `sed -E` over 512 and 1,024 `a`, through a line, the same law.
 - `a_long_text_matches_through_the_operators`: 131,072 `a` through `[[ =~ ]]` with groups, `grep -c` and `sed -E`.
@@ -95,7 +104,7 @@ Only searches the walk spent, and only where the run is compiled and finishes wi
 
 ## Not checked
 
-A loop that searches once per match (`grep -o`, `sed s///g`) pays, per search, the distance to where the last thread dies, so `a|a.*b` over n `a` with `grep -o` is quadratic across searches; one search is linear. Each search also sets up one mark per instruction, so such a loop pays the program's size once per match. The walk's fuel per step was not measured, so the share of a line's fuel the walk's 2,000,000 steps may take after a hand-over is not stated. The walk past the program limit keeps its budget and frame limit.
+A loop that searches once per match (`grep -o`, `sed s///g`) pays, per search, the distance to where the last thread dies, so `a|a.*b` over n `a` with `grep -o` is quadratic across searches; one search is linear. A search sets up nothing in the program's size: the marks live with the compiled expression and are reused through a generation counter, so one search costs what it reads and visits (48 steps for `x{1,30000}` over `hello world`, where the walk takes 36). The walk's fuel per step was not measured, so the share of a line's fuel the walk's 2,000,000 steps may take after a hand-over is not stated. The walk past the program limit keeps its budget and frame limit.
 
 ## One line
 

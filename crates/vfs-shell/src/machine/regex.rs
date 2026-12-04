@@ -14,6 +14,7 @@
 //! reference the run is compared with, exactly as before: under its own step
 //! budget and frame limit.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -71,6 +72,17 @@ pub struct Regex {
     nocase: bool,
     program: Option<Program>,
     build_work: usize,
+    /// The run's marks, kept between searches so a search sets up nothing in
+    /// the program's size; the shell runs one search at a time.
+    scratch: RefCell<Scratch>,
+}
+
+/// The marks of a compiled program and the generation the last list used:
+/// every list takes a generation of its own, so a mark of an earlier search,
+/// or of one handed to the walk, never equals the current one.
+struct Scratch {
+    marks: Marks,
+    generation: u64,
 }
 
 impl Regex {
@@ -97,12 +109,18 @@ impl Regex {
             return Err("unmatched ( or \\(".to_owned());
         }
         let (program, build_work) = Program::compile(&re, parser.groups);
+        let size = program.as_ref().map_or(0, |program| program.insts.len());
+        let scratch = RefCell::new(Scratch {
+            marks: vec![(0, Vec::new()); size],
+            generation: 0,
+        });
         Ok(Regex {
             re,
             groups: parser.groups,
             nocase,
             program,
             build_work,
+            scratch,
         })
     }
 
@@ -126,9 +144,21 @@ impl Regex {
         from: usize,
         steps: &mut u64,
     ) -> Result<Option<Captures>, Spent> {
+        self.find_at_limited(chars, from, steps, RunLimits::default())
+    }
+
+    /// `find_at_counted` with the run's limits given, so a test can reach the
+    /// hand-over to the walk with small ones; callers use the defaults.
+    pub fn find_at_limited(
+        &self,
+        chars: &[char],
+        from: usize,
+        steps: &mut u64,
+        limits: RunLimits,
+    ) -> Result<Option<Captures>, Spent> {
         let before = *steps;
         let ran = match &self.program {
-            Some(program) => self.run(program, chars, from, steps),
+            Some(program) => self.run(program, chars, from, steps, limits),
             None => None,
         };
         let found = match ran {
@@ -185,6 +215,24 @@ impl Regex {
             }
         }
         (Ok(None), steps)
+    }
+}
+
+/// The limits one run keeps before it hands its search to the walk.
+#[derive(Clone, Copy, Debug)]
+pub struct RunLimits {
+    /// Steps the run may take.
+    pub steps: u64,
+    /// Saved positions, plus two per thread, the live threads may hold.
+    pub live: usize,
+}
+
+impl Default for RunLimits {
+    fn default() -> RunLimits {
+        RunLimits {
+            steps: RUN_BUDGET,
+            live: LIVE_LIMIT,
+        }
     }
 }
 
@@ -480,12 +528,15 @@ impl Regex {
         chars: &[char],
         from: usize,
         steps: &mut u64,
+        limits: RunLimits,
     ) -> Option<Option<Captures>> {
-        let limit = steps.saturating_add(RUN_BUDGET);
-        let size = program.insts.len();
-        let mut marks: Marks = vec![(0, Vec::new()); size];
-        count(steps, size);
-        let mut generation = 1u64;
+        let limit = steps.saturating_add(limits.steps);
+        let live = limits.live;
+        let Ok(mut scratch) = self.scratch.try_borrow_mut() else {
+            return None;
+        };
+        let Scratch { marks, generation } = &mut *scratch;
+        *generation = generation.saturating_add(1);
         let mut current: Vec<Thread> = Vec::new();
         let mut stack: Vec<Thread> = Vec::new();
         // The start, end and saved positions of the best match so far.
@@ -499,30 +550,33 @@ impl Regex {
                     *first = Some(pos);
                 }
                 let seed = (0, slots);
-                self.close(
+                let finished = self.close(
                     program,
                     chars,
                     pos,
                     seed,
-                    (generation, limit),
-                    &mut marks,
+                    (*generation, limit, live),
+                    marks,
                     &mut current,
                     &mut stack,
                     steps,
                 );
+                if !finished {
+                    return None;
+                }
             }
             if current.is_empty() && (best.is_some() || pos >= chars.len()) {
                 break;
             }
-            if *steps > limit || too_many(program, current.len()) {
+            if *steps > limit || too_many(program, current.len(), live) {
                 return None;
             }
-            generation = generation.saturating_add(1);
+            *generation = generation.saturating_add(1);
             let mut next: Vec<Thread> = Vec::new();
             let ch = chars.get(pos).copied();
             for (pc, slots) in current.drain(..) {
                 count(steps, 1);
-                if *steps > limit || too_many(program, next.len()) {
+                if *steps > limit || too_many(program, next.len(), live) {
                     return None;
                 }
                 let start = slots.first().copied().flatten().unwrap_or(pos);
@@ -541,28 +595,31 @@ impl Regex {
                     Some(inst) if ch.is_some_and(|c| self.takes(inst, c)) => {
                         let thread = (pc.saturating_add(1), slots);
                         let after = pos.saturating_add(1);
-                        self.close(
+                        let finished = self.close(
                             program,
                             chars,
                             after,
                             thread,
-                            (generation, limit),
-                            &mut marks,
+                            (*generation, limit, live),
+                            marks,
                             &mut next,
                             &mut stack,
                             steps,
                         );
+                        if !finished {
+                            return None;
+                        }
                     }
                     _ => {}
                 }
             }
             current = next;
-            if pos >= chars.len() || *steps > limit || too_many(program, current.len()) {
+            if pos >= chars.len() || *steps > limit || too_many(program, current.len(), live) {
                 break;
             }
             pos = pos.saturating_add(1);
         }
-        if *steps > limit || too_many(program, current.len()) {
+        if *steps > limit || too_many(program, current.len(), live) {
             return None;
         }
         let Some((start, end, slots)) = best else {
@@ -584,6 +641,8 @@ impl Regex {
     /// adding each thread that waits on a character, or on the match, to `list`.
     /// Two threads at one instruction share a future when the same iterations
     /// began at `at` in both, so that set is part of what a mark remembers.
+    /// Past a limit it stops and answers false, and the run then answers
+    /// nothing, so the walk answers: no branch is dropped silently.
     #[allow(clippy::too_many_arguments)]
     fn close(
         &self,
@@ -591,23 +650,22 @@ impl Regex {
         chars: &[char],
         at: usize,
         thread: Thread,
-        (generation, limit): (u64, u64),
+        (generation, limit, live): (u64, u64, usize),
         marks: &mut Marks,
         list: &mut Vec<Thread>,
         stack: &mut Vec<Thread>,
         steps: &mut u64,
-    ) {
+    ) -> bool {
         stack.push(thread);
         while let Some((pc, mut slots)) = stack.pop() {
             count(steps, 1);
-            if *steps > limit || too_many(program, list.len().saturating_add(stack.len())) {
+            if *steps > limit || too_many(program, list.len().saturating_add(stack.len()), live) {
                 stack.clear();
-                // A thread past the limit makes the run's own check end it.
-                list.push((pc, slots));
-                return;
+                return false;
             }
             let Some((seen, keys)) = marks.get_mut(pc) else {
-                continue;
+                stack.clear();
+                return false;
             };
             if *seen != generation {
                 *seen = generation;
@@ -661,9 +719,13 @@ impl Regex {
                     }
                 }
                 Some(_) => list.push((pc, slots)),
-                None => {}
+                None => {
+                    stack.clear();
+                    return false;
+                }
             }
         }
+        true
     }
 
     fn takes(&self, inst: &Inst, ch: char) -> bool {
@@ -676,9 +738,9 @@ impl Regex {
     }
 }
 
-/// Whether `threads` live threads pass `LIVE_LIMIT` with the program's saved positions.
-fn too_many(program: &Program, threads: usize) -> bool {
-    threads.saturating_mul(program.slots.saturating_add(2)) > LIVE_LIMIT
+/// Whether `threads` live threads pass `live` with the program's saved positions.
+fn too_many(program: &Program, threads: usize, live: usize) -> bool {
+    threads.saturating_mul(program.slots.saturating_add(2)) > live
 }
 
 fn count(steps: &mut u64, n: usize) {

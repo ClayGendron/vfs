@@ -15,7 +15,7 @@
 use shell::host::MemoryHost;
 use std::sync::{Mutex, MutexGuard};
 
-use shell::machine::regex::{Captures, RUN_BUDGET, Regex, STEP_BUDGET, work_done};
+use shell::machine::regex::{Captures, RUN_BUDGET, Regex, RunLimits, STEP_BUDGET, work_done};
 
 /// The work counter is shared by the process, so the tests of this file run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -213,6 +213,178 @@ fn the_review_lines_answer_as_the_walk_did() {
         line("p=a$(printf \"*%.0s\" {1..1000}); [[ a =~ $p ]]; echo $? $BASH_REMATCH");
     assert_eq!(out, "0 a\n");
     assert!(spent <= RUN_BUDGET + STEP_BUDGET + 100_000, "{spent} steps");
+}
+
+// ---------------------------------------------------------------------------
+// The hand-over: a run that gives up answers nothing, and the walk answers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_run_past_its_live_limit_hands_the_search_to_the_walk() {
+    let _serial = serial();
+    let source = format!("({}y|)", "(|x)".repeat(1_000));
+    for text in ["", "q"] {
+        let (_, run, walk) = both(&source, &text.chars().collect::<Vec<_>>());
+        assert_eq!(run, walk, "over {text:?}");
+        assert_eq!(walk.unwrap().unwrap()[0], Some((0, 0)));
+    }
+    let (out, _) = line(
+        "p=\"($(printf \"(|x)%.0s\" {1..1000})y|)\"; [[ q =~ $p ]]; echo $?; echo q | grep -cE \"$p\"",
+    );
+    assert_eq!(out, "0\n1\n");
+}
+
+/// A small generator of random expressions, the same on every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % n
+    }
+
+    fn expression(&mut self, depth: usize) -> String {
+        let atoms = [
+            "a", "b", ".", "é", "[ab]", "[^a]", "\\w", "\\W", "\\b", "\\B", "\\<", "\\>", "^", "$",
+            "()",
+        ];
+        let quantifiers = ["", "", "", "*", "+", "?", "{0,2}", "{2}", "{1,2}*", "**"];
+        let pieces = 1 + self.below(3);
+        let mut out = String::new();
+        for _ in 0..pieces {
+            let atom = if depth > 0 && self.below(3) == 0 {
+                let alternatives = 1 + self.below(3);
+                let inner: Vec<String> = (0..alternatives)
+                    .map(|_| {
+                        if self.below(5) == 0 {
+                            String::new()
+                        } else {
+                            self.expression(depth - 1)
+                        }
+                    })
+                    .collect();
+                format!("({})", inner.join("|"))
+            } else {
+                atoms[self.below(atoms.len())].to_owned()
+            };
+            out.push_str(&atom);
+            out.push_str(quantifiers[self.below(quantifiers.len())]);
+        }
+        out
+    }
+}
+
+#[test]
+fn random_expressions_answer_as_the_walk_does_at_small_limits() {
+    let _serial = serial();
+    let limits = RunLimits {
+        steps: 300,
+        live: 60,
+    };
+    let texts: Vec<Vec<char>> = strings(&["a", "b", " ", "é"], 3)
+        .iter()
+        .map(|t| t.chars().collect())
+        .collect();
+    let mut random = Random(7);
+    let (mut compared, mut handed, mut differ) = (0usize, 0usize, Vec::new());
+    for _ in 0..1_500 {
+        let source = random.expression(3);
+        let Ok(regex) = Regex::new(&source, false) else {
+            continue;
+        };
+        for text in &texts {
+            for from in 0..=text.len() {
+                let mut steps = 0u64;
+                let run = regex.find_at_limited(text, from, &mut steps, limits);
+                let mut walked = 0u64;
+                let walk = regex.find_at_by_walk(text, from, &mut walked);
+                handed += usize::from(steps > limits.steps);
+                compared += 1;
+                if run != walk {
+                    differ.push(format!(
+                        "{source} over {text:?} from {from}: {run:?} where the walk {walk:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        compared > 100_000 && handed > 1_000,
+        "{compared} cases, {handed} handed over"
+    );
+    let shown: Vec<&String> = differ.iter().take(5).collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {compared} differ: {shown:#?}",
+        differ.len()
+    );
+}
+
+#[test]
+fn a_search_after_a_hand_over_answers_as_a_fresh_expression() {
+    let _serial = serial();
+    let source = "(a|)*(b|ab)+c?";
+    let shared = Regex::new(source, false).unwrap();
+    let texts = ["abab", "c", "bbbaabc", "", "ababababc"];
+    for (index, text) in texts.iter().enumerate() {
+        let chars: Vec<char> = text.chars().collect();
+        let mut steps = 0u64;
+        // Every other search gives up at once and is answered by the walk.
+        let limits = if index % 2 == 0 {
+            RunLimits { steps: 3, live: 60 }
+        } else {
+            RunLimits::default()
+        };
+        let answer = shared.find_at_limited(&chars, 0, &mut steps, limits);
+        let fresh = Regex::new(source, false).unwrap().find_at(&chars, 0);
+        assert_eq!(answer, fresh, "{text}");
+        assert_eq!(shared.find_at(&chars, 0), fresh, "{text}, again");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A search costs the text it reads, not the program's size
+// ---------------------------------------------------------------------------
+
+#[test]
+fn one_search_costs_the_text_not_the_program() {
+    let _serial = serial();
+    let text: Vec<char> = "hello world".chars().collect();
+    for source in ["x{1,30000}", "[0-9]{1,1000}", "x"] {
+        let regex = Regex::new(source, false).unwrap();
+        let mut steps = 0u64;
+        assert_eq!(regex.find_at_counted(&text, 0, &mut steps), Ok(None));
+        // Each start seeds two saved positions, visits one instruction and one thread.
+        assert!(
+            steps <= 8 * (text.len() as u64 + 1),
+            "{source}: {steps} steps"
+        );
+    }
+}
+
+#[test]
+fn grep_over_many_lines_costs_steps_in_proportion_to_the_lines() {
+    let _serial = serial();
+    let over = |lines: u32, bound: u32| {
+        line(&format!(
+            "for ((i = 0; i < {lines}; i++)); do echo hello world; done > f; grep -c 'x\\{{1,{bound}\\}}' f"
+        ))
+    };
+    let (out, small) = over(1_000, 30_000);
+    assert_eq!(out, "0\n");
+    let (_, large) = over(2_000, 30_000);
+    let (_, half_program) = over(2_000, 15_000);
+    assert!(
+        linear("lines", small, large).is_none(),
+        "{small} steps, then {large}"
+    );
+    assert!(
+        large <= half_program + 1_000,
+        "{half_program} steps, then {large} for twice the program"
+    );
 }
 
 // ---------------------------------------------------------------------------
