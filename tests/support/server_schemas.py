@@ -63,7 +63,7 @@ async def server_storage(env_var: str, **options: Any) -> AsyncIterator[Postgres
     backend, then drops the schema and everything in it.
     """
     url = os.environ.get(env_var)
-    if url is None:
+    if not url:
         pytest.skip(f"{env_var} is not set")
     schema = f"vfs_t_{uuid4().hex[:12]}"
     await _apply(url, schema, create=True)
@@ -85,7 +85,7 @@ def server_schema(env_var: str) -> Iterator[tuple[str, str]]:
     engine, so nothing here binds to the caller's loop.
     """
     url = os.environ.get(env_var)
-    if url is None:
+    if not url:
         pytest.skip(f"{env_var} is not set")
     schema = f"vfs_t_{uuid4().hex[:12]}"
     asyncio.run(_apply(url, schema, create=True))

@@ -2226,6 +2226,33 @@ class TestGenerationLaw:
         await storage.close()
 
 
+def test_the_fingerprint_changes_with_the_fold_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The options hash is the gram half then the search half; the fold table and a gram cap move the first alone.
+
+    Guards a fold label fixed by hand, which leaves the fingerprint the same when the table changes.
+    """
+    settled = indexing.index_options_hash()
+    assert len(settled) == 64 and int(settled, 16) >= 0
+    assert settled == indexing.gram_options_digest() + indexing.search_options_digest()
+    half = indexing.OPTIONS_HALF
+    monkeypatch.setattr(indexing, "gram_fold_digest", lambda: "0" * 16)
+    moved = indexing.index_options_hash()
+    assert (moved[:half] != settled[:half], moved[half:]) == (True, settled[half:])
+    monkeypatch.undo()
+    monkeypatch.setattr(indexing, "MAX_DISTINCT_GRAMS", indexing.MAX_DISTINCT_GRAMS + 1)
+    moved = indexing.index_options_hash()
+    assert (moved[:half] != settled[:half], moved[half:]) == (True, settled[half:])
+
+
+def test_a_chunk_generation_change_moves_the_search_half_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chunker generation is search's option: the gram half a grep reads stays as it was."""
+    settled = indexing.index_options_hash()
+    half = indexing.OPTIONS_HALF
+    monkeypatch.setattr(indexing, "chunk_generation", lambda: chunk_generation() + "-bumped")
+    moved = indexing.index_options_hash()
+    assert (moved[:half], moved[half:] != settled[half:]) == (settled[:half], True)
+
+
 async def _scalar_max_epoch(storage: DatabaseStorage) -> int:
     epochs = storage._host.tables.gram_epochs
     async with storage._host.engine.connect() as conn:
