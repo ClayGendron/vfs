@@ -41,7 +41,6 @@ from vfs.storage.backends.database.authorized import admit_destinations, fenced,
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
     PGVECTOR_ITERATIVE_SCAN,
-    PROFILES,
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
@@ -265,11 +264,11 @@ class DatabaseStorage:
             "listing_cursor": "keyset",
             "vid": "entry_version",
             "read_check": "content_hash",
-        } | ({"read_range": "engine"} if self._host.profile.body_slice is not None else {})
-        # Tuned engines are the measured ones, and only they claim full durability: an unknown dialect is not one.
-        if self._host.profile.name in PROFILES:
-            declared["durability"] = "full"
-        return declared
+            "read_range": "engine" if self._host.profile.body_slice is not None else None,
+            # The engine's own commit setting, read at first touch: absent before it, in memory and on the floor.
+            "durability": self._host.durability,
+        }
+        return {key: value for key, value in declared.items() if value is not None}
 
     # -------------------------------------------------------------------
     # Read family
