@@ -1,4 +1,4 @@
-"""The derived verbs as the compositions they are derived from: ``tree`` is ``ls`` repeated.
+"""The derived verbs as the compositions they are derived from: ``tree`` is ``ls`` repeated, ``edit`` a guarded rewrite.
 
 A storage answers ``tree`` with a push-down of its own, one subtree read.
 This module states what that answer means, in the seam's own verbs and
@@ -14,13 +14,30 @@ rule over the oracle's rows: :func:`without_roads_through_deleted_grants`,
 a road to a granted row since deleted, and :func:`without_roads_past_the_bound`,
 a road that leads only past a depth bound. A comparison applies the first,
 then the second.
+
+A storage answers ``edit`` in one transaction of its own. :func:`edit` states
+what that answer means: read the file, apply the edits to its text, and
+write the result back requiring the vid the read returned::
+
+    expected = await edit(
+        storage, Path("/a.txt"), [EditOperation("old", "new")], authority=ada
+    )
+    actual = await storage.edit(
+        path=Path("/a.txt"), edits=[EditOperation("old", "new")], authority=ada
+    )
+
+The two agree at a caller who holds ``read_write``. Below it the native
+``edit`` refuses at the rung before it reads anything, where the oracle's
+``read`` passes; no seam verb judges a write's rights without writing.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
-from vfs.results import Result
+from vfs.results import ErrorKind, Result, ResultError, classified, stale_vid
+from vfs.storage import SupportsMutation, SupportsRead
+from vfs.storage.editing import edited_entry
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -28,7 +45,8 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.models import Observation
     from vfs.paths import Path
-    from vfs.storage import SupportsRead
+    from vfs.storage.replace import EditOperation
+    from vfs.vid import VidOrAbsent
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +114,57 @@ async def drain(listing: Callable[..., Awaitable[Result]], limit: int | None) ->
 
 
 # ---------------------------------------------------------------------------
+# The definition of edit
+# ---------------------------------------------------------------------------
+
+BINARY_DETAIL = "binary body; replace the bytes through write"
+"""The words of the refusal of a bytes file: its text is a rendering, never its body."""
+
+
+class ReadWrite(SupportsRead, SupportsMutation, Protocol):
+    """The two verb families ``edit`` is composed of."""
+
+
+async def edit(
+    storage: ReadWrite,
+    path: Path,
+    edits: list[EditOperation],
+    *,
+    if_vid: VidOrAbsent | None = None,
+    between: Callable[[], Awaitable[object]] | None = None,
+    authority: Authority | None = None,
+) -> Result:
+    """``read`` of *path*, *edits* applied to its text, and a ``write`` that requires the vid the read returned.
+
+    A refusal of the read is the answer. The vid required is *if_vid*, or
+    the read row's; one that is not the read row's is ``conflict`` before
+    the text is looked at, and ``ABSENT``, never a vid, always is. A bytes
+    file is ``wrong_kind``: its text is a rendering, and written back it
+    would turn the bytes into text. The edits run through the shared edit
+    semantics, whose refusal is the answer. The entry keeps the row's media
+    type, which a replacing write would otherwise drop. *between*, when
+    given, runs after the read and before the write, as a rival would.
+    """
+    read = await storage.read(path=path, authority=authority)
+    if not read.success:
+        return Result(ops=("edit",), errors=read.errors)
+    row = read.observations[0]
+    assert row.vid is not None and row.kind is not None, row
+    required = row.vid if if_vid is None else if_vid
+    if required != row.vid:
+        return _refused(stale_vid(path, row.version, row.vid))
+    if row.source == "bytes":
+        return _refused(classified(ErrorKind.wrong_kind, path, detail=BINARY_DETAIL))
+    entry = edited_entry(path, kind=row.kind, content=row.content, edits=edits)
+    if isinstance(entry, ResultError):
+        return _refused(entry)
+    entry = entry.model_copy(update={"mime_type": row.mime_type})
+    if between is not None:
+        await between()
+    return await storage.write(entries=[entry], if_vids={path: required}, authority=authority)
+
+
+# ---------------------------------------------------------------------------
 # The two differences: roads ls draws and tree does not
 # ---------------------------------------------------------------------------
 
@@ -153,6 +222,10 @@ async def _ls(
         return storage.ls(path=path, after=after, limit=limit, columns=columns, authority=authority)
 
     return await drain(listing, limit)
+
+
+def _refused(error: ResultError) -> Result:
+    return Result(ops=("edit",), errors=[error])
 
 
 def _beneath(row: Observation, rows: list[Observation]) -> list[Observation]:
