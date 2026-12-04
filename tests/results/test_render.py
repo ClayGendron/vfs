@@ -12,13 +12,11 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Match, Observation
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
-from vfs.results import render
+from vfs.results import ErrorKind, Result, ResultError, Severity, render
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
-
 
 SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
 
@@ -107,15 +105,16 @@ class TestErrorRendering:
         assert len(result.errors) == 3
 
     def test_errors_differing_in_one_key_field_stay_apart(self) -> None:
-        base = {"kind": ErrorKind.unavailable, "message": "down", "source": Path("/a")}
-        for change in (
+        first = _fanned("/a")
+        changes: list[dict[str, Any]] = [
             {"kind": ErrorKind.timeout},
             {"severity": Severity.warning},
             {"retryable": True},
             {"path": Path("/x.md")},
             {"message": "up"},
-        ):
-            errors = [ResultError(**base), ResultError(**{**base, "source": Path("/b"), **change})]
+        ]
+        for change in changes:
+            errors = [first, first.model_copy(update={"source": Path("/b"), **change})]
             assert _error_section(errors).count("\n") == 1, change
 
     def test_entries_merge_only_when_their_data_is_equal(self) -> None:
@@ -659,6 +658,9 @@ class TestTraverseRendering:
 
     def test_an_empty_graph_says_no_rows(self) -> None:
         assert Result(ops=("traverse",)).to_str() == "(no rows)"
+
+    def test_a_walk_of_edges_alone_still_says_what_it_holds(self) -> None:
+        assert Result(ops=("traverse",), observations=[edge("/a", "/b")]).to_str() == "edges: 1 among 0 nodes"
 
     def test_depth_right_aligns_in_a_projected_table(self) -> None:
         rows = [node("/a.md", 0), node("/bb.md", 10)]

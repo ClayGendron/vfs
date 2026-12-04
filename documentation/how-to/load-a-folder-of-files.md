@@ -146,25 +146,25 @@ fs.ls("/vfs")
 ```
 
 ```text
-/vfs/.claude
-/vfs/.github
+/vfs/.claude/
+/vfs/.github/
 /vfs/AGENTS.md
 /vfs/CLAUDE.md
 /vfs/CONTRIBUTING.md
 /vfs/Cargo.toml
 /vfs/README.md
 /vfs/conftest.py
-/vfs/context
-/vfs/crates
-/vfs/docker
-/vfs/docs
-/vfs/documentation
+/vfs/context/
+/vfs/crates/
+/vfs/docker/
+/vfs/docs/
+/vfs/documentation/
 /vfs/mkdocs.yml
 /vfs/pyproject.toml
-/vfs/scripts
+/vfs/scripts/
 /vfs/skills-lock.json
-/vfs/src
-/vfs/tests
+/vfs/src/
+/vfs/tests/
 ```
 
 Find files by name. A pattern with no `/` matches a file name at any depth below the paths you give.

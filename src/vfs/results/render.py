@@ -99,6 +99,16 @@ def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | N
     return "\n\n".join(blocks)
 
 
+def render_errors(errors: list[ResultError]) -> str:
+    """The errors section alone, as :func:`render_result` draws it after a body; empty for no errors.
+
+    For a caller whose text has no rows of its own, such as a shell line's
+    facts: it adds no word for an empty answer, since the caller prints
+    what it printed.
+    """
+    return _render_errors(errors)
+
+
 # ---------------------------------------------------------------------------
 # The binary placeholder
 # ---------------------------------------------------------------------------
@@ -308,9 +318,7 @@ _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
-def _row_field(
-    observation: Observation, name: str, *, mark_directories: bool = False, rank: int | None = None
-) -> str:
+def _row_field(observation: Observation, name: str, *, mark_directories: bool = False, rank: int | None = None) -> str:
     """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise.
 
     ``rank`` is ``#N`` for a row of a ranked result and empty on any other.
@@ -657,8 +665,6 @@ def _render_traverse(result: Result) -> str:
     """
     nodes = [o for o in result.observations if o.edge_target is None]
     edges = [o for o in result.observations if o.edge_target is not None]
-    if not nodes:
-        return ""
     depth: dict[str, int] = {str(o.path): o.depth if o.depth is not None else 0 for o in nodes}
     touching: dict[str, list[tuple[str, Observation]]] = {}
     for edge in edges:
