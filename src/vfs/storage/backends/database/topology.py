@@ -48,6 +48,7 @@ from vfs.storage.backends.database.authorized import (
     judging,
     left_nothing_live,
 )
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
@@ -57,13 +58,7 @@ from vfs.storage.backends.database.descent import (
     subtree_filter,
     tombstone_side,
 )
-from vfs.storage.backends.database.dialects import (
-    BLOB_PAGE_BYTES,
-    StaleSnapshot,
-    bulk_insert,
-    chunked,
-    rows_per_statement,
-)
+from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, StaleSnapshot, chunked, rows_per_statement
 from vfs.storage.backends.database.edges import insert_fs_rows, repoint_fs_row
 from vfs.storage.backends.database.labels import label_of
 from vfs.storage.backends.database.membership import membership
