@@ -1,6 +1,6 @@
 # `dev` is checked after every merge
 
-A draft, written on 2026-11-21, checked against `dev` at `bd9bc4d1` and amended on 2026-12-04 to answer [its review](reviews/2026-12-04-spec-review.md), whose standing verdict is Fit to build. Nothing is built.
+A draft, written on 2026-11-21, checked against `dev` at `bd9bc4d1` and amended on 2026-12-04 to answer [its review](reviews/2026-12-04-spec-review.md), whose standing verdict is Fit to build. It is built; see As built.
 
 ## The outcome wanted
 
@@ -54,6 +54,15 @@ In: the `on:` and `concurrency:` blocks of `test.yml`, `test-dialects.yml`, `lin
 
 - Whether GitHub can be told to notify the owner of a failed push run on `dev` only, and not of the cancelled ones.
 - A live run: a `push` trigger on `dev` fires only once this change is on `dev`, so the cancellation and the run on the last merge are seen after merge, as Tests says.
+
+## As built
+
+Built on 2026-12-04 on the branch `dev-is-checked-after-every-merge`, cut from `dev` at `bd9bc4d1`.
+
+- `test.yml`, `test-dialects.yml`, `lint.yml` and `docs-site.yml`: `push.branches` is `[main, dev]`, the `paths` lists are unchanged, and each gains the `concurrency` block of decision 2, under a two-line comment, between `on:` and the next top-level key.
+- `documentation/maintainers/how-we-work.md`: Branches gains the merging rules of decisions 3 and 4 and the sentence on push runs; the stale "Still to settle" line on GitHub is removed.
+- AGENTS.md, Tooling: "CI's job on every push" reads "CI's job on every pull request and every push to `dev` and `main`".
+- Checked before merge: the six workflow files parse with PyYAML 6.0.3, and each of the four lists `main` and `dev` under `push.branches` with the decision 2 group; `tests/lint` passes. Not checked before merge: `actionlint`, which is not installed; any run on `dev`, which needs the change on `dev`.
 
 ## One line
 
