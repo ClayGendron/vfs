@@ -28,11 +28,11 @@ UPWARD_IMPORT_ALLOWANCE: frozenset[tuple[str, str]] = frozenset(
 )
 
 MODULE_LINE_BASELINE: dict[str, int] = {
-    "src/vfs/base.py": 3226,
+    "src/vfs/base.py": 3227,
     "src/vfs/storage/backends/database/backend.py": 1552,
     "src/vfs/storage/backends/database/rights.py": 1538,
     "src/vfs/storage/backends/database/reads.py": 1047,
-    "src/vfs/storage/backends/database/writes.py": 1420,
+    "src/vfs/storage/backends/database/writes.py": 1411,
 }
 
 PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {

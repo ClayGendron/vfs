@@ -160,7 +160,7 @@ Counts to keep in view, 2026-11-22: 38 active specs under `context/specification
 *Story.* As an ETL developer whose other jobs touch the same database with raw SQL, I want `read` to tell me when a body no longer matches the hash vfs stored, so that a corrupted or out-of-band-edited file is a classified error and never served as a success. *Why.* Probe 2: an out-of-band writer (an ETL job with SQL credentials) can change or delete a body and `read` serves it as success. The hash is stored and never compared. *Depends on.* K1 (D8 names the kind). *Acceptance.*
 1. After a raw `UPDATE vfs_content SET content='ROTTEN'`, the next `read` returns no content and one `vfs.unavailable.integrity` error (D8, retry class `never`) at the entry's path; `success is False`; on SQLite and on each engine leg.
 2. A fault is reported only when two reads agree; a damaged single-file read issues exactly two statements that name a body table, one an attempt.
-3. Every row that `write`, `edit`, `copy` or `move` returns carries `content_hash == sha256(body)`.
+3. Every file row that `write`, `edit`, `copy` or `move` returns carries the `content_hash` recorded for it, which equals `sha256(body)` for a healthy body; a transfer reports the hash it carried and never recomputes it, and a directory row carries none.
 4. Hashing is offloaded per call: a call whose bodies sum below `MEASURE_OFFLOAD_BYTES` makes zero offload calls; one that sums to it or above makes exactly one; a single 16 MB body makes one.
 
 #### K4 — The listing cursor · spec 176 · M · gate b

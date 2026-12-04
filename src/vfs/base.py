@@ -974,8 +974,8 @@ class AsyncVirtualFileSystem(Kernel):
         the entries beneath it whatever order the caller gave. When two entries name one path, the later one wins.
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
 
-        A write of the body a file already holds changes nothing. Its row comes back with the status
-        ``unchanged``, and the file keeps its version.
+        A write of the body a file already holds changes nothing: its row comes back ``unchanged`` at its version.
+        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds.
 
         ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read of the file
         returned it. If the row at the path is another file, or the same file at another version, the write is
@@ -1082,8 +1082,8 @@ class AsyncVirtualFileSystem(Kernel):
         ``if_vids`` must be the path of a row in ``observations``, and no two keys may name one row. A mount
         whose storage issues no vid refuses a call that requires one there with ``unsupported``.
 
-        The call returns a :class:`Result`. An ``edits`` that is not a list of :class:`EditOperation`
-        is refused with ``invalid``.
+        The call returns a :class:`Result`; each edited file's row carries the ``content_hash`` recorded
+        for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
         """
         refusal = self._gate_params(
             "edit",
@@ -1354,7 +1354,8 @@ class AsyncVirtualFileSystem(Kernel):
         refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
         or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
         pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
-        another fails.
+        another fails. A moved file's row carries its recorded ``content_hash``, never checked: a damaged body
+        keeps it.
 
         ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
         its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
@@ -1384,8 +1385,8 @@ class AsyncVirtualFileSystem(Kernel):
         The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
         only read, so the gate must allow a write at ``dest`` alone.
 
-        The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that
-        is a mount point, or that holds one, is ``busy``.
+        The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
+        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash.
         """
         refusal = self._gate_params("copy", src=src, dest=dest, copies=copies, authority=authority)
         if refusal is not None:
