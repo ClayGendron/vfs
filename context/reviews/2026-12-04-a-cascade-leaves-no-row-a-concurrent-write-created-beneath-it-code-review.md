@@ -66,7 +66,10 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written, the main fix, not the fallback. `live_beneath` takes `served`, and the seek after a cascade or a move passes `served=True`; with no planner statistics the served seek still plans on `ix_vfs_entries_live_path` on both engines, so the `CASE` stays only for the restore and the destination probe. Measured over 2,000 deleted rows and 10 live ones beneath `/a`, after a move: on Postgres 19 the seek went from `uq_vfs_entries_path_generation`, 2,000 rows removed by filter and 444 buffers, to `ix_vfs_entries_live_path`, 0 removed and 9 buffers, the same with and without `ANALYZE`; on SQLite from 145 to 5 hundred-steps with statistics and from 144 to 4 without. Pinned by `test_authorized.py::TestCost::test_the_seek_after_a_cascade_reads_the_live_rows_alone_on_postgres[delete|move]` (plan names the index, no row removed by filter) and its SQLite twin `test_the_seek_after_a_cascade_reads_the_live_path_index_on_sqlite`, with statistics and after `DROP TABLE sqlite_stat1`; all four red before the change and red again under `served=False` at the call site. Beyond the fix text: `test_the_seek_redrives_naming_the_least_live_row_it_finds` runs the seek's raise on SQLite, which no SQLite race can reach, so the moved helper is covered without Postgres.
+- L2: fixed as written, with `rival` and `targets` parametrized together as `delete-one`, `delete-two` and `move-one`, so the move gains no case; 18 race cases. A seek beneath the first claimed directory alone turns the six `delete-two` cases red.
+- L3: fixed as written.
+- L4: fixed as written: `left_nothing_live(session, entry, profile, parameter_budget, directories, what)` in `authorized.py`, called from `trash.py` with `"delete's stamp"` and from `topology.py` with `f"{op}'s rewrite"`. `authorized.py` now imports `tombstone_side` from `descent.py`, within its own package; the ladder, the size baseline and the path-side list in `tests/lint/allowlist.py` needed no change (`_least_inside` still reads the live side).
 
 ## Verdict
 

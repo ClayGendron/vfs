@@ -355,8 +355,9 @@ async def _until_a_call_waits_on_a_lock(storage: DatabaseStorage, task: asyncio.
     schema = {"schema": f"{storage._host.tables.entry.schema}."}
     async with storage._host.engine.connect() as probe:
         await probe.execution_options(isolation_level="AUTOCOMMIT")
-        while not task.done() and not (await probe.execute(_LOCK_WAITERS, schema)).scalar():
-            await asyncio.sleep(0)
+        async with asyncio.timeout(30):
+            while not task.done() and not (await probe.execute(_LOCK_WAITERS, schema)).scalar():
+                await asyncio.sleep(0.01)
 
 
 def _read_committed(profile: dialects.DialectProfile, *, writer: bool) -> dict[str, str | bool]:
@@ -371,16 +372,24 @@ class TestCascadeAfterALateCreate:
     """A create holds its parent's row lock from its bump to its commit; a cascade that waited there carries it."""
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    @pytest.mark.parametrize("rival", ["delete", "move"])
+    @pytest.mark.parametrize(("rival", "targets"), [("delete", "one"), ("delete", "two"), ("move", "one")])
     @pytest.mark.parametrize("create", ["write", "write_parents", "mkdir_parents"])
     @pytest.mark.parametrize("isolation", ["pinned", "read_committed"])
     async def test_a_cascade_leaves_no_row_the_create_made_beneath_it(
-        self, env_var: str, rival: str, create: str, isolation: str, monkeypatch: pytest.MonkeyPatch
+        self, env_var: str, rival: str, targets: str, create: str, isolation: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Both answer ``ok`` and the created path lies in the trash or under ``/z``, never live beneath ``/a``.
+
+        With ``two`` targets the delete claims ``/0`` first and ``/a`` second, so a seek
+        beneath the first claimed directory alone leaves the create's rows live.
+        """
         if isolation == "read_committed":
             monkeypatch.setattr(backend_module, "op_execution_options", _read_committed)
         async with server_storage(env_var) as storage:
-            assert (await storage.write(entries=[Entry(path=Path("/a/b/old.md"), content="o")], parents=True)).success
+            seeded = [Entry(path=Path("/a/b/old.md"), content="o")]
+            if targets == "two":
+                seeded.append(Entry(path=Path("/0/x.md"), content="x"))
+            assert (await storage.write(entries=seeded, parents=True)).success
             made = "/a/b/new.md" if create == "write" else "/a/b/c/d/new.md"
             rivals: list[asyncio.Future[Result]] = []
             bump = writes_module._bump_parents
@@ -390,7 +399,8 @@ class TestCascadeAfterALateCreate:
                 errors = await bump(*args, **kwargs)
                 if not rivals:
                     if rival == "delete":
-                        call = storage.delete(path=Path("/a"))
+                        named = [Path("/0"), Path("/a")] if targets == "two" else [Path("/a")]
+                        call = storage.delete(observations=[Observation(path=path) for path in named])
                     else:
                         call = storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/z"))])
                     rivals.append(asyncio.ensure_future(call))

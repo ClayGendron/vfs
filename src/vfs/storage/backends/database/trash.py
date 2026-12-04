@@ -65,7 +65,7 @@ from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
 from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists, classified
 from vfs.results.kinds import TRASH_ROOT_KEY
-from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, live_beneath
+from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, left_nothing_live, live_beneath
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
     ancestor_chain,
@@ -242,7 +242,9 @@ async def delete_rows(
     directories = [row for row in claims if row["kind"] == "directory"]
     await _tombstone_descendants(session, entry, profile, membership_budget, directories, now)
     if cascade:
-        await _left_nothing_live(session, entry, profile, parameter_budget, [row["path"] for row in directories])
+        await left_nothing_live(
+            session, entry, profile, parameter_budget, [row["path"] for row in directories], "delete's stamp"
+        )
     # Judged again only where the gate judged it: without cascade a claimed directory had no live child.
     await admit_beneath(session, [Path._brand(row["path"]) for row in directories] if cascade else [])
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
@@ -633,25 +635,6 @@ async def _tombstone_descendants(
     params = [{"b_pattern": descendant_pattern(row["path"], profile), "b_root": row["entry_id"]} for row in roots]
     for chunk in chunked(params, membership_budget):
         await session.execute(stmt, chunk)
-
-
-async def _left_nothing_live(
-    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, directories: Sequence[str]
-) -> None:
-    """Prove the descendant stamp left no live row beneath *directories*; one found raises :class:`StaleSnapshot`.
-
-    A create inserts its rows, then bumps its parent, and holds that
-    row lock until it commits. A stamp that reaches the parent waits on
-    the lock and then marks only the rows its own statement could see,
-    so the create's rows stay live under a deleted directory. This seek
-    runs as a statement of its own, after the stamp, and at the
-    topology verbs' READ COMMITTED it sees every create the stamp waited
-    on; the verb redrives and carries them. On SQLite the writer lock
-    keeps the create out of the window, and the seek finds nothing. One
-    seek per directory, one statement per chunk of arms.
-    """
-    if (late := await live_beneath(session, entry, profile, parameter_budget, directories)) is not None:
-        raise StaleSnapshot(f"a rival create committed {late} beneath the delete's stamp")
 
 
 def _encoded_once_deleted(entry: Table) -> ColumnElement[bool]:

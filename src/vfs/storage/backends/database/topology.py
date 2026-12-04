@@ -46,7 +46,7 @@ from vfs.storage.backends.database.authorized import (
     admit_created,
     destination_postures,
     judging,
-    live_beneath,
+    left_nothing_live,
 )
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
@@ -382,10 +382,8 @@ async def _execute_move(
     if refused := await _rewrite_descendants(session, tables, profile, membership_budget, old, new, postures, own):
         return refused
     # A create that held a moved row's lock committed rows the rewrite never saw; the move redrives to carry them.
-    if src_row["kind"] == "directory" and (
-        late := await live_beneath(session, entry, profile, parameter_budget, [old])
-    ):
-        raise StaleSnapshot(f"a rival create committed {late} beneath the {op}'s rewrite")
+    if src_row["kind"] == "directory":
+        await left_nothing_live(session, entry, profile, parameter_budget, [old], f"{op}'s rewrite")
     await bump(session, entry, src_row["parent_id"])
     # Both parents bump even when identical — two increments, per the
     # conformance contract.
