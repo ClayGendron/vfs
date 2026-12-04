@@ -3006,7 +3006,7 @@ class AsyncVirtualFileSystem:
         An error made here names the root of the :term:`mount` as the storage sees it. The step that
         restores paths then turns that into the mount's path. Every call on a storage comes here, so
         once ``close()`` has emptied the mount table every verb is refused here, before the storage.
-        A call a close overtook in the storage gets that refusal for any failed answer, rows and all, and keeps a success.
+        A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
             return self._closed_error(op)
