@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 ENGINE_LOGGER = "vfs.storage.backends.database.engine"
-POSTGRES_URL = "postgresql+asyncpg://vfs:vfs@localhost:54320/vfs"
+POSTGRES_URL = "postgresql+asyncpg://vfs:vfs@localhost:15419/vfs"
 SECRET = "s3cret-pw"
 
 

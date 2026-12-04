@@ -12,7 +12,8 @@ SQLAlchemy takes no position on:
   (SQLite), the statement compiled once per dialect, table and key set, with
   Core's bind processors and Python-side scalar defaults applied here.
 - ``"copy"``: asyncpg's binary ``COPY`` of records on that connection and
-  transaction (Postgres).
+  transaction (Postgres). Another driver under a profile that prefers it
+  takes ``"core"``, as :func:`bulk_insert_mode` decides.
 
 The last two page by the live parameter budget, as Core would page one
 statement, so no call outgrows an engine at any batch size.
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Dialect
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.storage.backends.database.dialects import BulkInsertMode, DialectProfile
+
 
 # ---------------------------------------------------------------------------
 # Bulk inserts
@@ -55,6 +58,9 @@ class _BulkStatement(NamedTuple):
 # A statement the adapter must see before a raw COPY (see bulk_insert).
 _COPY_PROLOGUE: Final = "SELECT 1"
 
+# The one driver whose connection has the copy branch's copy_records_to_table.
+_COPY_DRIVER: Final = "asyncpg"
+
 # ISO 9075 class 23: integrity constraint violation — the class the
 # savepoint re-drives key on when a raw driver call raises it.
 _SQLSTATE_INTEGRITY_CLASS: Final = "23"
@@ -65,12 +71,29 @@ _BulkKey = tuple[str, str, str, str | None, str, tuple[tuple[str, str], ...], tu
 _BULK_STATEMENTS: dict[_BulkKey, _BulkStatement] = {}
 
 
+def bulk_insert_mode(profile: DialectProfile, dialect: Dialect) -> BulkInsertMode:
+    """The mode a bulk insert takes on *dialect*: the profile's preferred mode, on the driver that serves it.
+
+    ``"copy"`` is written against asyncpg's ``copy_records_to_table``, so it
+    is taken only where the live dialect's driver is asyncpg; any other
+    driver under a profile that prefers it takes ``"core"``, which every
+    DBAPI serves. ``"driver"`` and ``"core"`` are kept on every driver.
+    """
+    if profile.bulk_insert == "copy" and dialect.driver != _COPY_DRIVER:
+        return "core"
+    return profile.bulk_insert
+
+
 async def bulk_insert(session: AsyncSession, table: Table, rows: Sequence[Mapping[str, object]]) -> None:
-    """Insert *rows* into *table* by the dialect's declared bulk mode.
+    """Insert *rows* into *table* by the mode :func:`bulk_insert_mode` takes.
 
     The one owner of every bulk insert that learns nothing back — no
     ``RETURNING``, no rowcount verification. ``"core"`` issues
-    SQLAlchemy's executemany (its insertmanyvalues pages); ``"copy"``
+    SQLAlchemy's executemany (its insertmanyvalues pages); on a driver
+    SQLAlchemy does not page an insert without ``RETURNING`` for, such as
+    psycopg 3, that is one single-row statement run by the driver's own
+    executemany, constant in the batch size but one row execution a row,
+    and a ``"driver"`` mode measured on that driver is the direction. ``"copy"``
     streams the rows as a binary ``COPY`` on this session's connection
     and transaction (asyncpg); ``"driver"`` hands the driver its own
     executemany there, with the statement compiled once per dialect,
@@ -87,7 +110,7 @@ async def bulk_insert(session: AsyncSession, table: Table, rows: Sequence[Mappin
     if not rows:
         return
     dialect = session.get_bind().dialect
-    mode = profile_for(dialect.name).bulk_insert
+    mode = bulk_insert_mode(profile_for(dialect.name), dialect)
     if mode == "core":
         await session.execute(insert(table), list(rows))
         return

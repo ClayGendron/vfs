@@ -47,7 +47,7 @@ docker compose -f docker/compose.test.yml --profile every-version down -v
 ```
 
 Then start Postgres. A laptop runs one version, the newest: the
-`postgres` service, Postgres 19 on 54320, which starts by default. CI
+`postgres` service, Postgres 19 on 15419, which starts by default. CI
 runs every version the PostgreSQL project supports, 15 to 19 today, one
 matrix row each; the older ones are services of their own behind the
 `every-version` profile (`docker/README.md` has the table), started
@@ -78,8 +78,16 @@ local install never shadows the container — a host Postgres on 5432
 silently swallowing connections is a known failure mode:
 
 ```sh
-VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
+VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15419/vfs" \
   uv run pytest -m postgres --tb=short
+```
+
+The second driver leg runs the contract and the kernel store's tests
+on psycopg 3, against the same `postgres` service:
+
+```sh
+VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs" \
+  uv run pytest -m postgres_psycopg --tb=short
 ```
 
 A healthy leg matches the sqlite leg's pass count, with the same
@@ -101,8 +109,10 @@ the Postgres leg mostly waits on its server, so run them at the same
 time:
 
 ```sh
-( VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
+( VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15419/vfs" \
     uv run pytest -m postgres -q > leg_postgres.log 2>&1 ) &
+( VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:15419/vfs" \
+    uv run pytest -m postgres_psycopg -q > leg_psycopg.log 2>&1 ) &
 ( scripts/ci.sh > leg_ci.log 2>&1 ) &
 wait; tail -n 1 leg_*.log
 ```

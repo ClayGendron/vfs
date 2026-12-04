@@ -1,29 +1,28 @@
-"""Tests for the byte-trigram tokenizer and the always-folded gram planner.
+"""Tests for the byte-trigram tokenizer and the gram plan the matcher keeps.
 
-The load-bearing property is the module's own contract: the planner may
-admit false positives but must never introduce false negatives — every
-required gram of a pattern must exist in the folded index stream of any
-content the pattern matches, where "matches" is defined solely by Python
-``re`` over raw content. The regression classes pin the false-negative
-families found by pressure testing: NFC in the gram pipeline (not
-substring-stable against a raw-content verifier), the verifier's Turkic-i
-case orbit exceeding ``casefold``, raw planning against a folded index,
-and unsound group splicing. The expansion-upgrade classes pin the bounded
-variant planner: per-upgrade shape rows (classes, alternations at any
-depth, anchor transparency), the declared caps as cap-mutant rows, and a
-match-preserving mutation fuzz.
+The load-bearing property is the module's own contract: the plan may admit
+false positives but must never introduce false negatives — every required
+gram of a pattern must exist in the folded index stream of any content the
+pattern matches, where "matches" is decided by the matcher alone, the regex
+crate behind ``compile_verifier``, which also reads the plan off its own
+parse. The regression classes pin the false-negative families found by
+pressure testing: NFC in the gram pipeline (not substring-stable against a
+raw-content verifier), raw planning against a folded index, and unsound
+group splicing. The fold rows pin the gram fold against the matcher itself:
+every pair its case orbits equate folds to one key, and nothing else is
+merged. The expansion classes pin the bounded variant walk: per-construct
+shape rows (classes, alternations at any depth, anchor transparency), the
+declared caps as cap-mutant rows, and a match-preserving mutation fuzz.
 """
 
 from __future__ import annotations
 
 import random
 import re
-import sys
 
-# sre's case-orbit fix-up table (typeshed has no stub for it) — the source
-# of the i / U+0131 / U+0130 unifications the fold must cover.
-from re import _casefix  # ty: ignore[unresolved-import]
+import pytest
 
+from tests.support.oracles.grams import assert_no_false_negative, branch_gram_sets, index_grams, plan_of
 from vfs.models.code_grams import (
     GRAM_SIZE,
     MAX_CLASS_MEMBERS,
@@ -31,54 +30,23 @@ from vfs.models.code_grams import (
     GramAnd,
     GramAny,
     GramOr,
-    GramQuery,
-    build_code_gram_query,
-    fold_content,
-    grams_for_fixed_string,
+    folded_bytes,
+    gram_fold_entries,
     iter_code_grams,
     normalize_content,
     pack_gram,
     unique_code_grams,
     unpack_gram,
 )
+from vfs.pattern_matching import PatternError, compile_verifier
 from vfs.pattern_matching.glob import MAX_PATTERN_ARMS
 
 
-def index_grams(content: str) -> set[int]:
-    """Grams as index maintenance stores them: the single folded stream."""
-    return unique_code_grams(content, folded=True)
-
-
-def plan_satisfied(query: GramQuery, grams: set[int]) -> bool:
-    """The candidate predicate as grep evaluates it: AND needs every gram, OR takes any branch."""
-    if isinstance(query, GramAny):
-        return True
-    if isinstance(query, GramAnd):
-        return query.grams <= grams
-    return any(plan_satisfied(branch, grams) for branch in query.branches)
-
-
-def branch_gram_sets(query: GramQuery) -> set[frozenset[int]]:
-    """The plan's variants as comparable gram sets (a lone AND is one variant)."""
-    if isinstance(query, GramAnd):
-        return {query.grams}
-    assert isinstance(query, GramOr)
-    sets: set[frozenset[int]] = set()
-    for branch in query.branches:
-        assert isinstance(branch, GramAnd)
-        sets.add(branch.grams)
-    return sets
-
-
-def assert_no_false_negative(pattern: str, content: str, *, fixed_strings: bool = False) -> None:
-    """The soundness contract: matching content's folded index must satisfy the plan."""
-    flags = 0 if fixed_strings else re.NOFLAG
-    needle = re.escape(pattern) if fixed_strings else pattern
-    assert re.search(needle, content, flags), "test setup: content must actually match"
-    query = build_code_gram_query(pattern, fixed_strings=fixed_strings)
-    assert plan_satisfied(query, index_grams(content)), (
-        f"false negative: no variant of {pattern!r} satisfied by the index of {content!r}"
-    )
+def lines_found(pattern: str, content: str) -> int:
+    """How many lines of *content* the case-sensitive matcher finds for *pattern*."""
+    verifier = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="sensitive")
+    counts, _ = verifier.count_lines([content], cap=None, invert=False, budget=None)
+    return counts[0]
 
 
 # ---------------------------------------------------------------------------
@@ -98,23 +66,77 @@ class TestTokenizer:
     def test_newlines_normalize_before_gramming(self) -> None:
         assert normalize_content("a\r\nb") == normalize_content("a\nb") == b"a\nb"
 
+    def test_a_pattern_normalizes_newlines_as_a_body_does(self) -> None:
+        """Guards the crate's newline normalization of a pattern's runs drifting from :func:`normalize_content`.
+
+        Every other code point is left as it is, so a mapping added to one side alone, such as U+2028 to a line
+        feed, fails here. The crate pins its half to the same pair, and every byte but ``\\r`` unchanged, in
+        ``a_run_normalizes_newlines_as_a_body_does``. A pattern reaches
+        the walk with a lone ``\\r`` only, since the matcher refuses a pattern that matches a line terminator.
+        """
+        assert normalize_content("a\r\nb\rc\nd\r\r\n") == b"a\nb\nc\nd\n\n"
+        changed = [
+            cp
+            for cp in range(0x110000)
+            if cp != 0x0D and not 0xD800 <= cp <= 0xDFFF and normalize_content(chr(cp)) != chr(cp).encode("utf-8")
+        ]
+        assert changed == []
+        for pattern, body in [
+            ("ab\rcd",) * 2,
+            ("abc\r",) * 2,
+            ("\rabc",) * 2,
+            ("x\ry\rz\r",) * 2,
+            ("ab\r()\rcd", "ab\r\rcd"),
+        ]:
+            verifier = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="insensitive")
+            assert verifier.gram_plan() == [sorted(index_grams(body))], repr(pattern)
+
     def test_a_lone_surrogate_meters_instead_of_raising(self) -> None:
         # A surrogate-carrying str (a pattern literal, a surrogatepass
         # decode) grams as the WTF-8 bytes the verify spelling produces.
         assert normalize_content("abc\ud800def") == "abc\ud800def".encode("utf-8", "surrogatepass")
 
     def test_the_stream_is_raw_codepoints_never_normalized(self) -> None:
-        # The verifier (re over raw content) is codepoint-exact and never
-        # unifies canonical-equivalent forms \u2014 so neither does the index:
-        # NFC and NFD spellings are different codepoints, different grams.
+        # The matcher is codepoint-exact over raw content and never unifies
+        # canonical-equivalent forms, so neither does the index.
         nfc = "caf\u00e9 au lait"
         nfd = "cafe\u0301 au lait"
-        assert re.search("caf\u00e9", nfd) is None  # the verifier can't match cross-form
+        assert lines_found("caf\u00e9", nfd) == 0  # the matcher can't match cross-form
         assert unique_code_grams(nfc) != unique_code_grams(nfd)
 
     def test_folding_lowercases_the_stream(self) -> None:
         assert index_grams("FOO BAR") == unique_code_grams("foo bar")
-        assert fold_content("Stra\u00dfe") == "strasse"
+
+
+# ---------------------------------------------------------------------------
+# The fold is the matcher's case orbits
+# ---------------------------------------------------------------------------
+
+
+def test_every_pair_the_matcher_equates_folds_to_one_key() -> None:
+    """Each table entry: the matcher ignoring case equates source and image, and the two fold to one key.
+
+    Guards a fold that keeps apart a pair the matcher equates, which rules out a file the matcher returns.
+    """
+    tried, failures = 0, []
+    for source, image in gram_fold_entries():
+        tried += 1
+        letter, folded = chr(source), chr(image)
+        matcher = compile_verifier(letter, fixed_strings=True, word_regexp=False, case_mode="insensitive")
+        counts, _ = matcher.count_lines([folded], cap=1, invert=False, budget=None)
+        if not counts[0] or folded_bytes(letter) != folded_bytes(folded):
+            failures.append((hex(source), hex(image)))
+    assert (tried, failures) == (1_484, [])
+
+
+def test_a_lone_surrogate_folds_as_its_bytes() -> None:
+    """A body the host decoded with ``surrogatepass`` folds its letters and keeps the surrogate's bytes."""
+    assert folded_bytes("A\ud800B") == "a\ud800b".encode("utf-8", "surrogatepass")
+
+
+def test_the_gram_stream_keeps_apart_what_the_matcher_keeps_apart() -> None:
+    """Full casefolding and the Turkic pre-fold merge letters the matcher keeps apart; the gram fold does not."""
+    assert folded_bytes("Stra\u00dfe \u0130 \u0131 \ufb01") == "stra\u00dfe \u0130 \u0131 \ufb01".encode()
 
 
 # ---------------------------------------------------------------------------
@@ -146,9 +168,9 @@ class TestRawStreamNoNormalization:
     def test_combining_mark_group_still_splices_into_the_run(self) -> None:
         # Group transparency is codepoint-level now: e + ( U+0301 ) equals
         # the decomposed spelling, not the composed U+00E9 one.
-        grouped = build_code_gram_query("cafe(\u0301)x")
-        assert grouped.required_grams() == build_code_gram_query("cafe\u0301x").required_grams()
-        assert grouped.required_grams() != build_code_gram_query("caf\u00e9x").required_grams()
+        grouped = plan_of("cafe(\u0301)x")
+        assert grouped.required_grams() == plan_of("cafe\u0301x").required_grams()
+        assert grouped.required_grams() != plan_of("caf\u00e9x").required_grams()
 
     def test_decomposed_content_fuzz_never_false_negative(self) -> None:
         # Seeded port of the fuzzer that found this family (~62/5,495 cases
@@ -165,46 +187,6 @@ class TestRawStreamNoNormalization:
 
 
 # ---------------------------------------------------------------------------
-# Regression 1b — the verifier's case orbit exceeds casefold (Turkic-i)
-# ---------------------------------------------------------------------------
-
-
-class TestTurkicIFold:
-    def test_dotless_i_pattern_and_content_unify(self) -> None:
-        # sre's _EXTRA_CASES table makes (?i) match i/I against U+0131,
-        # which casefold alone does not unify — the confirmed false
-        # negative in both directions.
-        assert_no_false_negative("(?i)iii", "zz\u0131\u0131\u0131zz")
-        assert_no_false_negative("(?i)\u0131\u0131\u0131", "zzIIIzz")
-        assert_no_false_negative("\u0131\u0131\u0131", "zz\u0131\u0131\u0131zz")
-
-    def test_dotted_capital_i_unifies_too(self) -> None:
-        # Found while pinning the fix: sre uses SIMPLE lowercase, so
-        # (?i)U+0130 matches plain "i" — while casefold explodes
-        # U+0130 to i+U+0307 instead. A second breaker the original
-        # orbit scan missed.
-        assert_no_false_negative("(?i)\u0130bc", "zzibczz")
-        assert_no_false_negative("(?i)ibc", "zz\u0130bczz")
-
-    def test_every_verifier_case_orbit_pair_folds_identically(self) -> None:
-        # The soundness invariant behind the fold: any two codepoints the
-        # verifier treats as (?i)-equal must fold to identical text, or a
-        # case-insensitive match is pruned before the verify. Exhaustive
-        # over every codepoint's case variants plus sre's fix-up table.
-        breakers: list[tuple[str, str]] = []
-        for cp in range(sys.maxunicode + 1):
-            c = chr(cp)
-            variants = {c.lower(), c.upper(), c.title(), c.casefold()}
-            variants |= {chr(v) for v in _casefix._EXTRA_CASES.get(cp, ())}
-            for m in variants:
-                if len(m) != 1 or m == c:
-                    continue
-                if re.fullmatch(f"(?i){re.escape(c)}", m) and fold_content(c) != fold_content(m):
-                    breakers.append((hex(cp), hex(ord(m))))
-        assert not breakers, f"verifier orbit exceeds the fold: {breakers}"
-
-
-# ---------------------------------------------------------------------------
 # Regression 2 — planning is always folded
 # ---------------------------------------------------------------------------
 
@@ -216,20 +198,20 @@ class TestAlwaysFoldedPlanning:
         assert_no_false_negative("Foo", "Foo bar")
 
     def test_every_case_mode_produces_the_same_plan(self) -> None:
-        expected = build_code_gram_query("foo!bar").required_grams()
-        assert build_code_gram_query("Foo!Bar").required_grams() == expected
-        assert build_code_gram_query("(?i)foo!bar").required_grams() == expected
-        assert build_code_gram_query("(?i:foo!bar)").required_grams() == expected
+        expected = plan_of("foo!bar").required_grams()
+        assert plan_of("Foo!Bar").required_grams() == expected
+        assert plan_of("(?i)foo!bar").required_grams() == expected
+        assert plan_of("(?i:foo!bar)").required_grams() == expected
 
     def test_fixed_strings_fold_too(self) -> None:
-        assert grams_for_fixed_string("Foo Bar") == unique_code_grams("foo bar")
+        assert plan_of("Foo Bar", fixed_strings=True).required_grams() == unique_code_grams("foo bar")
 
     def test_folding_can_shorten_below_gram_size_and_flip_to_any(self) -> None:
         # KELVIN SIGN is 3 UTF-8 bytes raw but folds to one-byte 'k': a
         # pattern that looks indexable can fold below GRAM_SIZE.
         pattern = "\u212a\u212a"
         assert len(pattern.encode()) >= GRAM_SIZE
-        assert isinstance(build_code_gram_query(pattern, fixed_strings=True), GramAny)
+        assert isinstance(plan_of(pattern, fixed_strings=True), GramAny)
 
 
 # ---------------------------------------------------------------------------
@@ -241,35 +223,35 @@ class TestGroupSplicing:
     def test_wildcard_group_breaks_adjacency_on_both_sides(self) -> None:
         # The confirmed bug: "abc(.)def" demanded grams bcd/cde, which the
         # folded index of matching content "abcXdef" lacks.
-        query = build_code_gram_query("abc(.)def")
+        query = plan_of("abc(.)def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
         assert_no_false_negative("abc(.)def", "zzabcXdefzz")
 
     def test_partial_inner_run_is_not_extended_to_the_group_edges(self) -> None:
         # The over-claim variant: "abc(d.)ghi" once required grams cdg and
         # dgh. The guaranteed "d" joins abc; the wildcard still severs.
-        query = build_code_gram_query("abc(d.)ghi")
+        query = plan_of("abc(d.)ghi")
         assert query.required_grams() == unique_code_grams("abcd") | unique_code_grams("ghi")
         assert_no_false_negative("abc(d.)ghi", "zzabcdXghizz")
 
     def test_over_cap_class_group_breaks_adjacency(self) -> None:
         # [0-9] exceeds MAX_CLASS_MEMBERS, so the group's class keeps its
         # adjacency break; small classes fork variants instead.
-        query = build_code_gram_query("abc([0-9])def")
+        query = plan_of("abc([0-9])def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
         assert_no_false_negative("abc([0-9])def", "zzabc5defzz")
 
     def test_nested_group_splices_its_guaranteed_prefix(self) -> None:
         # Groups are transparent: "de" joins abc; the wildcard still severs
         # before ghi, so no gram spanning the unknown byte is claimed.
-        query = build_code_gram_query("abc(d(e.))ghi")
+        query = plan_of("abc(d(e.))ghi")
         assert query.required_grams() == unique_code_grams("abcde") | unique_code_grams("ghi")
         assert_no_false_negative("abc(d(e.))ghi", "zzabcdeXghizz")
 
     def test_capturing_alternation_composes_with_context(self) -> None:
-        # Unlike (?:xx|yy), which sre inlines to a bare BRANCH, a capturing
-        # group keeps its SUBPATTERN node — its arms fork sound variants.
-        query = build_code_gram_query("abc(xx|yy)def")
+        # A capture is its body: the alternation inside it forks one
+        # variant per arm, each composed with the literals around it.
+        query = plan_of("abc(xx|yy)def")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("abcxxdef")),
             frozenset(unique_code_grams("abcyydef")),
@@ -279,22 +261,18 @@ class TestGroupSplicing:
     def test_group_with_no_runs_does_not_leave_the_buffer_running(self) -> None:
         # A non-empty body yielding no runs must still break the outer run:
         # "abcXYdef" matches but its index has no gram spanning the group.
-        query = build_code_gram_query("abc(..)def")
+        query = plan_of("abc(..)def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
         assert_no_false_negative("abc(..)def", "zzabcXYdefzz")
 
     def test_empty_group_stays_transparent(self) -> None:
-        query = build_code_gram_query("abc()def")
-        assert query.required_grams() == grams_for_fixed_string("abcdef")
+        query = plan_of("abc()def")
+        assert query.required_grams() == index_grams("abcdef")
         assert_no_false_negative("abc()def", "zzabcdefzz")
 
     def test_nested_pure_literal_groups_stay_transparent(self) -> None:
-        query = build_code_gram_query("foo((bar))baz")
-        assert query.required_grams() == grams_for_fixed_string("foobarbaz")
-
-    def test_lone_surrogate_inside_a_group_is_opaque(self) -> None:
-        query = build_code_gram_query("abc(\ud800)def")
-        assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
+        query = plan_of("foo((bar))baz")
+        assert query.required_grams() == index_grams("foobarbaz")
 
     def test_group_fuzz_holds_the_no_false_negative_invariant(self) -> None:
         # Bounded, seeded port of the fuzzer that found this family: take a
@@ -325,102 +303,78 @@ class TestGroupSplicing:
 
 class TestPlannerStructure:
     def test_literal_pattern_is_a_conjunction(self) -> None:
-        query = build_code_gram_query("hello")
+        query = plan_of("hello")
         assert isinstance(query, GramAnd)
         assert query.required_grams() == unique_code_grams("hello")
 
     def test_top_level_alternation_becomes_an_or(self) -> None:
-        query = build_code_gram_query("foobar|bazqux")
+        query = plan_of("foobar|bazqux")
         assert isinstance(query, GramOr)
         assert query.required_grams() == unique_code_grams("foobar") | unique_code_grams("bazqux")
 
     def test_an_unconstrained_branch_collapses_the_or_to_any(self) -> None:
         # "ab" folds under GRAM_SIZE, so one branch has no predicate and
         # the disjunction cannot constrain anything.
-        assert isinstance(build_code_gram_query("foobar|ab"), GramAny)
+        assert isinstance(plan_of("foobar|ab"), GramAny)
 
     def test_zero_min_repeats_are_dropped(self) -> None:
-        query = build_code_gram_query("foo(bar)*")
+        query = plan_of("foo(bar)*")
         assert query.required_grams() == unique_code_grams("foo")
 
     def test_min_one_repeats_contribute_their_body(self) -> None:
-        query = build_code_gram_query("(abc)+def")
+        query = plan_of("(abc)+def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
 
     def test_over_cap_character_classes_split_the_run(self) -> None:
-        query = build_code_gram_query("abc[0-9]def")
+        query = plan_of("abc[0-9]def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
         assert_no_false_negative("abc[0-9]def", "zzabc7defzz")
 
     def test_groups_are_adjacency_transparent(self) -> None:
-        assert build_code_gram_query("foo(bar)baz").required_grams() == grams_for_fixed_string("foobarbaz")
-
-    def test_lookaround_content_is_never_required(self) -> None:
-        query = build_code_gram_query("foo(?=bar)")
-        assert query.required_grams() == unique_code_grams("foo")
+        assert plan_of("foo(bar)baz").required_grams() == index_grams("foobarbaz")
 
     def test_unparseable_and_empty_patterns_degrade_to_any(self) -> None:
-        assert isinstance(build_code_gram_query("("), GramAny)
-        assert isinstance(build_code_gram_query(""), GramAny)
-        assert isinstance(build_code_gram_query("x"), GramAny)
+        with pytest.raises(PatternError):
+            compile_verifier("(", fixed_strings=False, word_regexp=False, case_mode="sensitive")
+        assert isinstance(plan_of(""), GramAny)
+        assert isinstance(plan_of("x"), GramAny)
 
 
 class TestPlannerASTArms:
     def test_query_shape_methods(self) -> None:
-        any_query = build_code_gram_query("x")
+        any_query = plan_of("x")
         assert any_query.is_any() is True
         assert any_query.required_grams() == set()
-        or_query = build_code_gram_query("foobar|bazqux")
+        or_query = plan_of("foobar|bazqux")
         assert or_query.is_any() is False
-        and_query = build_code_gram_query("foobar")
+        and_query = plan_of("foobar")
         assert and_query.is_any() is False
 
     def test_negated_literal_splits_the_run(self) -> None:
-        query = build_code_gram_query("abc[^x]def")
+        query = plan_of("abc[^x]def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
 
     def test_dot_splits_the_run(self) -> None:
-        query = build_code_gram_query("abc.def")
+        query = plan_of("abc.def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
         assert_no_false_negative("abc.def", "zzabcXdefzz")
 
     def test_anchors_are_adjacency_transparent(self) -> None:
         # Zero-width nodes contribute no bytes and sever no adjacency; the
         # flanking literals are byte-adjacent in any actual match.
-        query = build_code_gram_query(r"^abc:\bdef$")
-        assert query.required_grams() == grams_for_fixed_string("abc:def")
+        query = plan_of(r"^abc:\bdef$")
+        assert query.required_grams() == index_grams("abc:def")
         assert_no_false_negative(r"^abc:\bdef$", "abc:def")
 
-    def test_backreference_content_is_never_required(self) -> None:
-        # The pure-literal group splices with the following literal into
-        # one run; the backreference's dynamic content contributes nothing.
-        query = build_code_gram_query(r"(abc)x\1")
-        assert query.required_grams() == unique_code_grams("abcx")
-        assert_no_false_negative(r"(abc)x\1", "zzabcxabczz")
-
-    def test_negative_lookaround_content_is_never_required(self) -> None:
-        query = build_code_gram_query("foobar(?!baz)")
-        assert query.required_grams() == unique_code_grams("foobar")
-
-    def test_unknown_constructs_split_conservatively(self) -> None:
-        # Atomic groups are not descended into — soundness over strength.
-        query = build_code_gram_query("(?>abc)def")
-        assert query.required_grams() <= unique_code_grams("abcdef")
-
-    def test_lone_surrogate_literal_splits_the_run(self) -> None:
-        query = build_code_gram_query("abc\ud800def")
-        assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
-
     def test_fixed_strings_through_the_public_builder(self) -> None:
-        query = build_code_gram_query("Foo Bar", fixed_strings=True)
+        query = plan_of("Foo Bar", fixed_strings=True)
         assert isinstance(query, GramAnd)
         assert query.required_grams() == unique_code_grams("foo bar")
 
     def test_inner_alternation_composes_with_context(self) -> None:
-        # A non-top-level BRANCH forks one variant per arm, each composed
-        # with the surrounding literals. (Single-char alternatives optimize
-        # to IN — the arms must be multi-char to parse as a real BRANCH.)
-        query = build_code_gram_query("abc(?:xx|yy)def")
+        # An inner alternation forks one variant per arm, each composed with
+        # the surrounding literals; single-character arms parse as one class.
+        query = plan_of("abc(?:xx|yy)def")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("abcxxdef")),
             frozenset(unique_code_grams("abcyydef")),
@@ -446,7 +400,7 @@ class TestDeclaredCaps:
 
 class TestCharClassExpansion:
     def test_small_class_forks_one_variant_per_member(self) -> None:
-        query = build_code_gram_query("ext[234]")
+        query = plan_of("ext[234]")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("ext2")),
             frozenset(unique_code_grams("ext3")),
@@ -457,55 +411,47 @@ class TestCharClassExpansion:
     def test_folding_class_collapses_to_a_single_variant(self) -> None:
         # [fF] dedupes post-fold to one variant: [fF]oo now plans exactly
         # like (?i)foo — a plain AND on the folded run.
-        query = build_code_gram_query("[fF]oo")
+        query = plan_of("[fF]oo")
         assert isinstance(query, GramAnd)
         assert query.grams == frozenset(unique_code_grams("foo"))
-        assert query.required_grams() == build_code_gram_query("(?i)foo").required_grams()
+        assert query.required_grams() == plan_of("(?i)foo").required_grams()
         assert_no_false_negative("[fF]oo", "seen Foo here")
 
     def test_ranges_enumerate_like_literal_members(self) -> None:
-        query = build_code_gram_query("abc[x-z]def")
+        query = plan_of("abc[x-z]def")
         assert branch_gram_sets(query) == {frozenset(unique_code_grams(f"abc{c}def")) for c in "xyz"}
         assert_no_false_negative("abc[x-z]def", "zzabcydefzz")
 
     def test_cap_boundary_class_expands(self) -> None:
         # Exactly MAX_CLASS_MEMBERS members expand — lowering the declared
         # cap below 8 fails this row (cap mutant).
-        query = build_code_gram_query("abc[0-7]def")
+        query = plan_of("abc[0-7]def")
         assert isinstance(query, GramOr)
         assert len(query.branches) == 8
 
     def test_over_cap_class_keeps_the_break(self) -> None:
         # Ten digits exceed the cap: no expansion, today's break — raising
         # the declared cap to 10+ fails this row (cap mutant).
-        query = build_code_gram_query("abc[0-9]def")
+        query = plan_of("abc[0-9]def")
         assert isinstance(query, GramAnd)
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
 
     def test_negated_and_category_classes_keep_the_break(self) -> None:
         for pattern in ("abc[^xy]def", r"abc[\d]def", r"abc\wdef"):
-            query = build_code_gram_query(pattern)
-            assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def"), pattern
-
-    def test_unencodable_class_members_keep_the_break(self) -> None:
-        # A lone surrogate cannot be required as index bytes — as a class
-        # literal or inside an enumerable range, the class keeps its break.
-        for pattern in ("abc[x\ud800]def", "abc[\ud800-\ud802]def"):
-            query = build_code_gram_query(pattern)
+            query = plan_of(pattern)
             assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def"), pattern
 
     def test_multi_range_class_over_cap_post_fold(self) -> None:
         # Each range fits the cap on its own; their union (9 members after
         # the fold) exceeds it, so the class keeps its break.
-        query = build_code_gram_query("abc[a-fx-z]def")
+        query = plan_of("abc[a-fx-z]def")
         assert query.required_grams() == unique_code_grams("abc") | unique_code_grams("def")
 
 
 class TestAlternationCrossProducts:
     def test_prefix_factored_alternation_is_indexable(self) -> None:
-        # sre factors the shared first char: min|max parses as m(in|ax),
-        # not a top-level BRANCH — the any-depth handling must see it.
-        query = build_code_gram_query("min|max")
+        # The matcher's parse keeps min|max as two arms, each a variant.
+        query = plan_of("min|max")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("min")),
             frozenset(unique_code_grams("max")),
@@ -513,7 +459,7 @@ class TestAlternationCrossProducts:
         assert_no_false_negative("min|max", "min value found")
 
     def test_group_alternation_composes_with_context(self) -> None:
-        query = build_code_gram_query("foo_(bar|baz)")
+        query = plan_of("foo_(bar|baz)")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("foo_bar")),
             frozenset(unique_code_grams("foo_baz")),
@@ -521,7 +467,7 @@ class TestAlternationCrossProducts:
         assert_no_false_negative("foo_(bar|baz)", "call foo_baz(x)")
 
     def test_anchored_group_alternation_composes(self) -> None:
-        query = build_code_gram_query("^(import|from)")
+        query = plan_of("^(import|from)")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("import")),
             frozenset(unique_code_grams("from")),
@@ -531,12 +477,12 @@ class TestAlternationCrossProducts:
     def test_gramless_arm_still_collapses_the_or(self) -> None:
         # The collapse law survives the upgrades: the "#" arm can guarantee
         # no trigram, so the whole disjunction is unconstrained.
-        assert isinstance(build_code_gram_query("^(#|Using)"), GramAny)
+        assert isinstance(plan_of("^(#|Using)"), GramAny)
 
     def test_repeated_alternation_forks_standalone_arms(self) -> None:
         # Every repetition matches one arm, so at least one arm's grams
         # appear; adjacency to the context is severed by the repeat.
-        query = build_code_gram_query("(foo|bar)+")
+        query = plan_of("(foo|bar)+")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("foo")),
             frozenset(unique_code_grams("bar")),
@@ -547,23 +493,23 @@ class TestAlternationCrossProducts:
         # 64 arms survive; a 65th degrades the whole alternation to the
         # break — raising the declared width ceiling fails this row.
         arms = [f"a{i:02d}" for i in range(65)]
-        wide = build_code_gram_query("needle(" + "|".join(arms[:64]) + ")")
+        wide = plan_of("needle(" + "|".join(arms[:64]) + ")")
         assert isinstance(wide, GramOr)
         assert len(wide.branches) == 64
-        over = build_code_gram_query("needle(" + "|".join(arms) + ")")
-        # sre hoists the arms' shared "a", so it stays adjacent to needle.
+        over = plan_of("needle(" + "|".join(arms) + ")")
+        # The parse keeps the arms' shared "a" inside each arm, so the break follows needle.
         assert isinstance(over, GramAnd)
-        assert over.required_grams() == unique_code_grams("needlea")
+        assert over.required_grams() == unique_code_grams("needle")
 
 
 class TestAnchorTransparency:
     def test_anchors_join_runs_across_zero_width_nodes(self) -> None:
-        query = build_code_gram_query(r"foo:\bbar")
-        assert query.required_grams() == grams_for_fixed_string("foo:bar")
+        query = plan_of(r"foo:\bbar")
+        assert query.required_grams() == index_grams("foo:bar")
         assert_no_false_negative(r"foo:\bbar", "zzfoo:barzz")
 
     def test_boundary_wrapped_short_literal_is_one_run(self) -> None:
-        query = build_code_gram_query(r"\bmin\b")
+        query = plan_of(r"\bmin\b")
         assert isinstance(query, GramAnd)
         assert query.required_grams() == unique_code_grams("min")
         assert_no_false_negative(r"\bmin\b", "the min value")
@@ -571,9 +517,9 @@ class TestAnchorTransparency:
     def test_unsatisfiable_assertion_is_vacuously_sound(self) -> None:
         # foo\bbar has no matches (word chars flank the boundary): there is
         # no content to lose, so requiring the joined grams is sound.
-        assert re.search(r"foo\bbar", "foobar") is None
-        query = build_code_gram_query(r"foo\bbar")
-        assert query.required_grams() == grams_for_fixed_string("foobar")
+        assert lines_found(r"foo\bbar", "foobar") == 0
+        query = plan_of(r"foo\bbar")
+        assert query.required_grams() == index_grams("foobar")
 
 
 class TestCompositionCaps:
@@ -581,7 +527,7 @@ class TestCompositionCaps:
         # The monotonicity guard: over-cap digit classes break instead of
         # expanding, so the branch carrying every gram keeps its width.
         pattern = r" +[0-9]+\.[0-9]+% .* (Interpreter|jdk\.internal).*"
-        query = build_code_gram_query(pattern)
+        query = plan_of(pattern)
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams(" interpreter")),
             frozenset(unique_code_grams(" jdk.internal")),
@@ -589,7 +535,7 @@ class TestCompositionCaps:
         assert_no_false_negative(pattern, "  3.14% x Interpreter::run")
 
     def test_class_products_compose_up_to_the_ceiling(self) -> None:
-        query = build_code_gram_query("[0-7][0-7]abcd")
+        query = plan_of("[0-7][0-7]abcd")
         assert isinstance(query, GramOr)
         assert len(query.branches) == 64
         assert_no_false_negative("[0-7][0-7]abcd", "zz37abcdzz")
@@ -598,13 +544,13 @@ class TestCompositionCaps:
         # The third class would push the product to 128: it degrades to
         # the break and the surviving variants dedupe to one AND on "abcd"
         # — raising the width ceiling to 128+ fails this row (cap mutant).
-        query = build_code_gram_query("[0-7][0-7][01]abcd")
+        query = plan_of("[0-7][0-7][01]abcd")
         assert isinstance(query, GramAnd)
         assert query.grams == frozenset(unique_code_grams("abcd"))
         assert_no_false_negative("[0-7][0-7][01]abcd", "zz370abcdzz")
 
     def test_class_inside_branch_inside_anchored_group(self) -> None:
-        query = build_code_gram_query("^(ext[23]|xfs)$")
+        query = plan_of("^(ext[23]|xfs)$")
         assert branch_gram_sets(query) == {
             frozenset(unique_code_grams("ext2")),
             frozenset(unique_code_grams("ext3")),

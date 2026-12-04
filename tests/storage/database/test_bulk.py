@@ -16,6 +16,8 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, String, Table, insert, select
 from sqlalchemy.dialects import postgresql as postgresql_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+from sqlalchemy.dialects.postgresql.psycopg import PGDialectAsync_psycopg
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -25,12 +27,13 @@ from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage, bulk
-from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
     SQLITE,
     BulkInsertMode,
+    DialectProfile,
     is_retryable,
     rows_per_statement,
 )
@@ -100,6 +103,11 @@ class TestBulkInsert:
     def _pin_mode(monkeypatch: pytest.MonkeyPatch, mode: BulkInsertMode) -> None:
         pinned = replace(SQLITE, bulk_insert=mode)
         monkeypatch.setattr(bulk, "profile_for", lambda _name: pinned)
+
+    @staticmethod
+    def _as_asyncpg(monkeypatch: pytest.MonkeyPatch, storage: DatabaseStorage) -> None:
+        # The copy branch is asyncpg's: a stub raw connection stands in for it on SQLite.
+        monkeypatch.setattr(storage._host.engine.dialect, "driver", "asyncpg")
 
     @staticmethod
     def _spy_driver(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -224,6 +232,7 @@ class TestBulkInsert:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/warm"))
         self._pin_mode(monkeypatch, "copy")
+        self._as_asyncpg(monkeypatch, storage)
         copies: list[tuple[str, list[str], int, str | None]] = []
 
         class _Driver:
@@ -250,6 +259,30 @@ class TestBulkInsert:
             ("vfs_lex_postings", list(_BLOCK_KEYS), 2, None),
             ("vfs_lex_postings", list(_BLOCK_KEYS), 1, None),
         ]
+        await storage.close()
+
+    async def test_a_copy_profile_on_another_driver_inserts_through_core(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The driver stays aiosqlite, which has no COPY: the rows go through Core.
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, "copy")
+        raw_calls: list[object] = []
+        original_raw = AsyncConnection.get_raw_connection
+
+        async def raw(self: AsyncConnection) -> Any:
+            raw_calls.append(self)
+            return await original_raw(self)
+
+        monkeypatch.setattr(AsyncConnection, "get_raw_connection", raw)
+        statements = self._spy_statements(monkeypatch)
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(3))
+        assert raw_calls == []
+        assert "SELECT 1" not in statements
+        assert len(await self._landed(storage, "lex_postings")) == 3
         await storage.close()
 
     async def test_driver_mode_hands_a_named_dialect_dicts(
@@ -301,6 +334,7 @@ class TestBulkInsert:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/warm"))
         self._pin_mode(monkeypatch, "copy")
+        self._as_asyncpg(monkeypatch, storage)
 
         class _DriverError(Exception):
             def __init__(self) -> None:
@@ -422,6 +456,32 @@ class TestBulkInsert:
         # assumes an unknown driver's executemany is a batch.
         assert GENERIC.bulk_insert == "core"
         assert {p.name: p.bulk_insert for p in (SQLITE, POSTGRESQL)} == {"sqlite": "driver", "postgresql": "copy"}
+
+
+class TestBulkInsertMode:
+    """The taken mode: the profile's preferred mode, with ``"copy"`` only on asyncpg."""
+
+    @staticmethod
+    def _named(dialect: Dialect, driver: str) -> Dialect:
+        dialect.driver = driver
+        return dialect
+
+    def test_copy_is_taken_only_on_the_asyncpg_driver(self) -> None:
+        assert bulk_insert_mode(POSTGRESQL, PGDialect_asyncpg()) == "copy"
+        assert bulk_insert_mode(POSTGRESQL, PGDialectAsync_psycopg()) == "core"
+        assert bulk_insert_mode(POSTGRESQL, self._named(PGDialect_asyncpg(), "other")) == "core"
+
+    @pytest.mark.parametrize("driver", ["asyncpg", "psycopg"])
+    @pytest.mark.parametrize(
+        "profile",
+        [SQLITE, GENERIC, replace(POSTGRESQL, bulk_insert="driver"), replace(POSTGRESQL, bulk_insert="core")],
+        ids=["sqlite", "generic", "postgres-driver", "postgres-core"],
+    )
+    def test_a_profile_that_prefers_another_mode_keeps_it_on_any_driver(
+        self, profile: DialectProfile, driver: str
+    ) -> None:
+        dialect = self._named(PGDialect_asyncpg(), driver)
+        assert bulk_insert_mode(profile, dialect) == profile.bulk_insert
 
 
 class TestBulkStatementCache:
