@@ -34,6 +34,8 @@ from vfs.storage.backends.database.dialects import (
     PROFILES,
     SQLITE,
     DialectProfile,
+    DurabilityColumn,
+    DurabilityProbe,
     ShareLock,
     StaleSnapshot,
     arm_budget,
@@ -74,6 +76,19 @@ class _PgError(Exception):
 
 
 class TestDialectPolicy:
+    def test_each_tuned_profile_reads_its_engines_commit_setting_and_the_floor_reads_none(self) -> None:
+        synchronous = DurabilityColumn(full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"}))
+        assert SQLITE.durability_probe == DurabilityProbe("PRAGMA {schema}.synchronous", (synchronous,))
+        commit = DurabilityColumn(frozenset({"on", "remote_apply", "remote_write", "local"}), frozenset({"off"}))
+        fsync = DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"}))
+        both = "SELECT current_setting('synchronous_commit'), current_setting('fsync')"
+        assert POSTGRESQL.durability_probe == DurabilityProbe(both, (commit, fsync))
+        assert GENERIC.durability_probe is None
+        for profile in PROFILES.values():
+            probe = profile.durability_probe
+            assert probe is not None
+            assert all(not column.full & column.relaxed for column in probe.columns)
+
     def test_unknown_dialect_serves_on_the_generic_floor(self) -> None:
         profile = profile_for("duckdb")
         assert profile.name == "duckdb"

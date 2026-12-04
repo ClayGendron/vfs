@@ -28,8 +28,10 @@ privilege first touch needs is refused ``unavailable``, never
 retryable, naming the schema. An existing row is verified:
 benign match serves and adopts the durable mount identity; a mismatch
 refuses loudly as ``vfs.unavailable.schema``, never PRAGMA/catalog
-sniffing. A database in one connection that opens a second re-arms
-first touch, since the second is a new and empty database.
+sniffing. Once the mount serves, the profile's durability probe reads
+the engine's commit setting, except on a database in memory. A database
+in one connection that opens a second re-arms first touch, since the
+second is a new and empty database.
 
 The host also owns SQLite's planner statistics, because without them the
 planner assumes a million rows and ten per index key, and seeks the
@@ -78,6 +80,7 @@ from vfs.storage.backends.database.dialects import (
     is_unwrapped_privilege_refusal,
     topology_execution_options,
 )
+from vfs.storage.backends.database.durability import probe_durability
 from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.backends.database.schemas import (
     SchemaStep,
@@ -99,6 +102,7 @@ if TYPE_CHECKING:
 
     from vfs.embedding import EmbeddingProvider
     from vfs.models.rows import VFSTables
+    from vfs.storage.backends.database.durability import Durability
     from vfs.storage.grants import Posture
 
 _log: Final = logging.getLogger(__name__)
@@ -209,6 +213,8 @@ class EngineHost(EngineCore):
         # Whether the database lives in memory, read once at first touch; a
         # connection to one is never replaced, whatever pool holds it.
         self.in_memory: bool | None = None
+        # What a returned commit survives, read at first touch; ``None`` declares nothing.
+        self.durability: Durability | None = None
         # The one analysis task, kept after it ends so a test can see one ran;
         # ``_again`` asks a running task for one more pass once it finishes.
         self._analysis: asyncio.Task[None] | None = None
@@ -470,6 +476,8 @@ class EngineHost(EngineCore):
 
     async def _first_touch(self) -> ResultError | None:
         profile = self._profile
+        # Read again below once the mount serves; a refused touch declares nothing.
+        self.durability = None
         await self.apply_file_settings()
         if profile.text_encoding_probe is not None:
             refusal = await self._probe_text_encoding(profile.text_encoding_probe)
@@ -486,6 +494,8 @@ class EngineHost(EngineCore):
                 return refusal
         refusal = await self._verify_or_provision()
         if refusal is None:
+            if not self.in_memory:
+                self.durability = await probe_durability(self.session_factory, profile, self._statistics_schema())
             self._ready = True
         return refusal
 
