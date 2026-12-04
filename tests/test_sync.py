@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import re
 import subprocess
 import sys
 import threading
 import warnings
 from pathlib import Path as FsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from jupyter_client.manager import KernelManager
@@ -33,7 +34,17 @@ from vfs.session import AsyncSession
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
-from vfs.sync import FOREIGN_LOOP_WARNING, LOOP_THREAD_NAME, Session, VirtualFileSystem
+from vfs.sync import (
+    CLOSED_MANAGEMENT_DETAIL,
+    FOREIGN_LOOP_WARNING,
+    LOOP_THREAD_DETAIL,
+    LOOP_THREAD_NAME,
+    Session,
+    VirtualFileSystem,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 REPO = FsPath(__file__).resolve().parents[1]
 
@@ -147,18 +158,30 @@ class DrainOrderStorage(HangingReadStorage):
         self.background.cancel()
 
 
+# Each management method that hops to the loop, called on a facade that holds a mount at /low.
+MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
+    "add_mount": lambda fs: fs.add_mount(RecorderStorage(), "/late"),
+    "remove_mount": lambda fs: fs.remove_mount("/low"),
+    "update_mount": lambda fs: fs.update_mount("/low", no_overlay=True),
+    "install_extensions": lambda fs: fs.install_extensions("/low"),
+    "locate": lambda fs: fs.locate("/low/l1"),
+    "locate_edge": lambda fs: fs.locate_edge("/low/l1", "/high/h1"),
+}
+
+
 class CallbackStage:
     """A reranker that reaches for the sync handle from the loop thread, the deadlock the facade refuses."""
 
-    def __init__(self) -> None:
+    def __init__(self, management: str = "add_mount") -> None:
         self.fs: VirtualFileSystem | None = None
         self.seen: list[Any] = []
+        self.management = MANAGEMENT_CALLS[management]
 
     async def rerank(self, query: str, candidates: Any, *, limit: int) -> Any:
         assert self.fs is not None
         self.seen.append(self.fs.read("/low/l1"))
         try:
-            self.fs.add_mount(RecorderStorage(), "/late")
+            self.management(self.fs)
         except RuntimeError as exc:
             self.seen.append(exc)
         return candidates
@@ -361,19 +384,25 @@ def test_a_verb_from_the_loop_thread_is_refused_not_hung() -> None:
     assert "loop thread" in refusal.errors[0].message
 
 
+def test_every_management_method_that_hops_is_called_below() -> None:
+    assert frozenset(MANAGEMENT_CALLS) == MANAGEMENT_METHODS - {"close"}
+
+
 @pytest.mark.timeout(60, method="thread")
-def test_a_management_call_from_the_loop_thread_raises() -> None:
-    """Dropping `_refuse_loop_thread` from the management hop makes this hang; the timeout names it."""
-    stage = CallbackStage()
+@pytest.mark.parametrize("method", sorted(MANAGEMENT_CALLS))
+def test_a_management_call_from_the_loop_thread_raises(method: str) -> None:
+    """Dropping the management hop or its loop-thread check makes this hang; the timeout names it."""
+    stage = CallbackStage(method)
     with VirtualFileSystem(rerankers=(stage,)) as fs:
         stage.fs = fs
         fs.add_mount(_mount([_row("/l1", 0.2, "lease")]), "/low")
         fs.add_mount(_mount([_row("/h1", 0.9, "lease")]), "/high")
         assert fs.search("lease").success is True
-        assert fs.mounts()[-1].path != "/late"
+        assert [str(mount.path) for mount in fs.mounts()] == ["/", "/high", "/low"]
+        assert fs.mounts()[-1].no_overlay is False
     raised = stage.seen[1]
     assert isinstance(raised, RuntimeError)
-    assert "loop thread" in str(raised)
+    assert str(raised) == LOOP_THREAD_DETAIL
 
 
 # ---------------------------------------------------------------------------
@@ -427,13 +456,13 @@ def test_a_verb_after_close_answers_the_closed_fact(op: Op) -> None:
     assert storage.calls == []
 
 
-def test_a_management_call_after_close_raises() -> None:
+@pytest.mark.parametrize("method", sorted(MANAGEMENT_CALLS))
+def test_a_management_call_after_close_raises(method: str) -> None:
     fs = VirtualFileSystem(storage=RecorderStorage())
     fs.close()
-    with pytest.raises(RuntimeError, match="closed"):
-        fs.add_mount(RecorderStorage(), "/m")
-    with pytest.raises(RuntimeError, match="closed"):
-        fs.install_extensions("/")
+    # Matched whole, so asyncio's own refusal of a stopped loop cannot pass for the facade's.
+    with pytest.raises(RuntimeError, match=f"^{re.escape(CLOSED_MANAGEMENT_DETAIL)}$"):
+        MANAGEMENT_CALLS[method](fs)
     assert fs.mounts() == ()
     assert fs.capabilities() == frozenset()
 

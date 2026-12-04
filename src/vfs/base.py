@@ -539,21 +539,21 @@ class AsyncVirtualFileSystem:
     async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
         """Run the extension install of the storage of the :term:`mount` at ``path``, and return its outcome.
 
-        On Postgres the storage installs pgvector, where its role may create extensions, and proves the
-        distance function. On SQLite it installs nothing and proves the function. First touch only proves
-        the function and never installs it, so this call is the explicit install. ``path`` is a mount
-        point, the root included. A path with no mount, a path below a mount point, a path through
-        ``.vfs`` and a closed file system raise ``ValueError`` before any storage is asked.
+        On Postgres the storage installs pgvector, where its role may create extensions, and proves the distance
+        function; on SQLite it installs nothing and proves it. First touch never installs, so this is the explicit
+        install. ``path`` is a mount point, the root included; a path with no mount, one below a mount point, one
+        through ``.vfs`` and a closed file system raise ``ValueError`` before any storage is asked.
 
-        ``authority`` names the caller, as for :meth:`add_mount`. The caller must hold ``read_write`` at
-        the mount point, and the call raises :class:`MountError`, which carries the refusal, before the
-        storage is asked when they do not. A storage with no install succeeds with nothing done. The
-        storage's own outcome, a role that may not install among them, comes back with ``source`` naming
-        the mount, and is never raised.
+        ``authority`` names the caller, as for :meth:`add_mount`. Unless the caller holds ``read_write`` at the mount
+        point, the call raises :class:`MountError` and asks no storage. That is the whole gate: the mount's
+        ``permissions`` and ``deny_ops`` do not stop the install, which changes the storage's database and no file. A
+        mount changed while the rights were checked raises ``ValueError``; retry. A storage with no install succeeds
+        with nothing done. The storage's outcome, a refusal included, is returned with ``source`` naming the mount.
         """
         mount_path = normalize_mount_path(path, allow_root=True)
         storage = require_mount(self._mounts, mount_path).storage
-        await self._require_mount_rights("install the extensions of", mount_path, authority)
+        judged = await self._require_mount_rights("install the extensions of", mount_path, authority)
+        require_judgement_stands(judged, "install the extensions of", mount_path, self._mounts)
         if not isinstance(storage, SupportsInstallExtensions):
             return Result(ops=("install_extensions",))
         return (await storage.install_extensions()).with_mount(str(mount_path))
