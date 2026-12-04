@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -48,7 +48,7 @@ from vfs.storage.backends.database.rights import Clause
 from vfs.storage.backends.database.seams import installed
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator, Sequence
+    from collections.abc import AsyncIterator, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1928,9 +1928,13 @@ async def _engine_store(env_var: str | None, tmp_path: Any, files: dict[str, str
         yield served
 
 
-@contextmanager
-def _issued(storage: DatabaseStorage) -> Iterator[list[tuple[str, Any, Any]]]:
-    """Every statement the store issues inside the block, with its parameters and execution context."""
+@asynccontextmanager
+async def _issued(storage: DatabaseStorage) -> AsyncIterator[list[tuple[str, Any, Any]]]:
+    """Every statement the store issues inside the block, with its parameters and execution context.
+
+    The spy hears the whole engine, so a statistics pass an earlier write or rebuild asked for is awaited first.
+    """
+    await storage._host.settle_statistics()
     recorded: list[tuple[str, Any, Any]] = []
 
     def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
@@ -2037,7 +2041,7 @@ async def test_a_grep_refuses_an_index_built_under_other_gram_options(env_var: s
         for stale in refusing:
             await stale()
             for caller in CALLERS:
-                with _issued(storage) as statements:
+                async with _issued(storage) as statements:
                     refused = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
                 [error] = refused.errors
                 assert (refused.observations, error.kind, error.retryable) == ([], ErrorKind.unavailable, False)
@@ -2102,8 +2106,7 @@ async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tm
     async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
         fs = AsyncVirtualFileSystem(storage=storage)
         assert (await fs.grep("kmalloc", paths=("/u",), output_mode="files")).errors == []  # the rights cache warms
-        await storage._host.settle_statistics()  # the setup's statistics pass is none of the grep's statements
-        with _issued(storage) as statements:
+        async with _issued(storage) as statements:
             result = await fs.grep("kmalloc", paths=("/u",), output_mode="files")
         assert (len(result.observations), result.errors) == (5, [])
         generations = [(sql, params, ctx) for sql, params, ctx in statements if "vfs_gram_epochs" in sql]
