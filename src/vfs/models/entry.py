@@ -436,7 +436,9 @@ class Observation(BaseModel):
     nowhere, and is compared and never taken apart. Query fields are
     facts about
     *(entry, operation)* — a score, the matched regions, a walk's depth,
-    a write status — and are never persisted. ``name`` / ``ext`` / ``parent_dir`` need no
+    a write status, the byte interval a ranged read served
+    (``range_start`` and ``range_length``, in bytes of the served body's
+    UTF-8 or raw form) — and are never persisted. ``name`` / ``ext`` / ``parent_dir`` need no
     mirrors:
     ``path`` is a :class:`Path`, so they come free (``obs.path.name``).
 
@@ -481,6 +483,8 @@ class Observation(BaseModel):
     out_degree: int | None = None
     depth: int | None = None
     status: Literal["created", "updated", "unchanged", "deleted"] | None = None
+    range_start: int | None = None
+    range_length: int | None = None
 
     # --- Populated-field mask ------------------------------------------------
 
@@ -536,7 +540,18 @@ class Observation(BaseModel):
 # Mirror/query partition of Observation's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"vid", "score", "matches", "in_degree", "out_degree", "depth", "status", "populated"},
+    {
+        "vid",
+        "score",
+        "matches",
+        "in_degree",
+        "out_degree",
+        "depth",
+        "status",
+        "range_start",
+        "range_length",
+        "populated",
+    },
 )
 OBSERVATION_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(Observation.model_fields) - OBSERVATION_QUERY_FIELDS
 

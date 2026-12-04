@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
     from vfs.mounts import EdgeLocation, Location, Mount
-    from vfs.ops import CaseMode, GrepOutputMode, Op, TwoPathOperation
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
@@ -272,8 +272,11 @@ class VirtualFileSystem:
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
-        return self._result("read", self._fs.read, path, observations, columns=columns, authority=authority)
+        return self._result(
+            "read", self._fs.read, path, observations, columns=columns, authority=authority, range=range
+        )
 
     def stat(
         self,

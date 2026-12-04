@@ -38,8 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import CONTENT_KINDS, RENDERED_STATUSES, Observation
-from vfs.models.media import FAILURE_STATUSES
+from vfs.models import CONTENT_KINDS, Observation
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
@@ -63,7 +62,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified, wrong_kind
+from vfs.results import ErrorKind, Result, ResultError, classified
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -78,7 +77,9 @@ from vfs.storage.backends.database.dialects import arm_budget, chunked
 from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
+from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.slices import content_slice, data_slice
+from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -89,9 +90,9 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import EntryId, VFSTables
+    from vfs.ops import ByteRange
     from vfs.pattern_matching import Body, GlobChannel
-    from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.integrity import BodyCheck
+    from vfs.storage.backends.database.dialects import BodySlice, DialectProfile
     from vfs.storage.backends.database.keyset import Fetch
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
@@ -118,6 +119,8 @@ ALWAYS_ON_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "version", 
 
 # The label the entry id's stored bytes are selected under, for the mint.
 ENTRY_KEY: Final = "entry_key"
+BODY_PRESENT: Final = "body_present"
+"""The label of a ranged read's body-row key: null when no body row joined, since a slice cannot tell."""
 
 # What a row shows to a caller holding ``list`` on it — a granted ``list``
 # row or a directory only on the road: its name and kind, nothing else.
@@ -159,60 +162,6 @@ def effective_columns(columns: frozenset[str] | None, *, content: bool) -> froze
 
 
 # ---------------------------------------------------------------------------
-# Point reads — read and stat
-# ---------------------------------------------------------------------------
-
-
-async def read_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    columns: frozenset[str] | None,
-    view: Visibility | None = None,
-    *,
-    mint: VidMint,
-    check: BodyCheck | None = None,
-) -> Result:
-    fetched = effective_columns(columns, content=True)
-    rows, errors = await _point_rows(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        targets,
-        fetched,
-        content_only=True,
-        view=view,
-        mint=mint,
-        check=check,
-    )
-    if "content" in fetched:
-        rows, notes = render_notes(rows)
-        errors = [*errors, *notes]
-    return Result(ops=("read",), observations=rows, errors=errors)
-
-
-async def stat_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    columns: frozenset[str] | None,
-    view: Visibility | None = None,
-    *,
-    mint: VidMint,
-) -> Result:
-    fetched = effective_columns(columns, content=False)
-    rows, errors = await _point_rows(
-        session, tables, profile, membership_budget, targets, fetched, content_only=False, view=view, mint=mint
-    )
-    return Result(ops=("stat",), observations=rows, errors=errors)
-
-
-# ---------------------------------------------------------------------------
 # Row screening — the fetch and the verdict point reads and listings share
 # ---------------------------------------------------------------------------
 
@@ -235,6 +184,7 @@ async def mappings_by_path(
     with_entry_id: bool,
     judged: bool = False,
     checked: bool = False,
+    span: ByteRange | None = None,
 ) -> Fetched:
     """One bounded fetch for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -243,10 +193,11 @@ async def mappings_by_path(
     the row at the path beneath the head. The targets' ancestors ride in
     the same membership, so the descent ladder classifies every miss from
     this one fetch — a tombstoned or hidden target costs no second query.
-    A *checked* fetch carries what the body check reads beside a body.
+    A *checked* fetch carries what the body check reads beside a body; a *span* cuts each body in the engine.
     """
-    checks = profile if checked else None
-    columns, source = _entry_projection(tables, fetched | {"deleted_at"}, with_entry_id=with_entry_id, checked=checks)
+    checks, cut = profile if checked else None, None if span is None else (span, profile.body_slice)
+    wanted = fetched | {"deleted_at"}
+    columns, source = _entry_projection(tables, wanted, with_entry_id=with_entry_id, checked=checks, cut=cut)
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     addresses = {str(target): address_of(str(target)) for target in targets}
@@ -934,106 +885,6 @@ def _side_gates(
     )
 
 
-async def _point_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    fetched: frozenset[str],
-    *,
-    content_only: bool,
-    view: Visibility | None = None,
-    mint: VidMint,
-    check: BodyCheck | None = None,
-) -> tuple[list[Observation], list[ResultError]]:
-    """Fetch, classify, and observe *targets* one row at a time, in order.
-
-    A road directory answers as a bare name to ``stat`` and as a
-    directory to ``read`` (``wrong_kind``, as any directory would); a
-    row the caller holds only ``list`` on answers bare to ``stat`` and
-    ``permission_denied`` to ``read``. A *check* sees the rows past every refusal before any is observed.
-    """
-    judged, checked = view is not None, check is not None
-    found = await mappings_by_path(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        targets,
-        fetched,
-        with_entry_id=False,
-        judged=judged,
-        checked=checked,
-    )
-    shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
-    rows: list[Observation] = []
-    errors: list[ResultError] = []
-    passed: list[tuple[str, RowMapping]] = []
-    for target in targets:
-        mapping = shown.get(target)
-        if mapping is None:
-            # The trash view's head is a directory by synthesis, as a road directory is.
-            if target in road or target == TRASH_ROOT:
-                if content_only:
-                    errors.append(wrong_kind("directory", target))
-                else:
-                    rows.append(road_observation(target))
-                continue
-            errors.append(missing[target])
-            continue
-        kind = mapping["kind"]
-        if content_only and kind not in CONTENT_KINDS:
-            errors.append(wrong_kind(kind, target))
-            continue
-        if content_only and view is not None and not view.reads(mapping):
-            # A row the caller may name but not read: the refusal confirms only what a listing shows.
-            errors.append(denied(target))
-            continue
-        passed.append((target, mapping))
-    refused, notes, served = (frozenset(), [], {}) if check is None else await check.screen(passed, mint)
-    rows.extend(observe_for(view, served.get(t, m), fetched, mint) for t, m in passed if t not in refused)
-    return rows, [*errors, *notes]
-
-
-def render_notes(rows: Sequence[Observation]) -> tuple[list[Observation], list[ResultError]]:
-    """What a read says about a bytes-sourced row's text, by its render status.
-
-    The text is a rendering, so a status that left no content row is
-    reported beside the row rather than invented: pending is a
-    transient absence (run ``rebuild``), a failure is a permanent one
-    naming its reason, and an empty rendering is the empty string. A
-    cut rendering is served with an info note. Text rows pass untouched.
-    """
-    shown: list[Observation] = []
-    notes: list[ResultError] = []
-    for row in rows:
-        status = row.render_status
-        if row.source != "bytes" or status in (None, "ok"):
-            shown.append(row)
-            continue
-        if status == "empty":
-            shown.append(row.model_copy(update={"content": ""}))
-            continue
-        shown.append(row)
-        if status == "pending":
-            detail = "the binary awaits a rendering; run rebuild"
-            kind, severity, retryable = ErrorKind.unavailable, Severity.warning, True
-        elif status in RENDERED_STATUSES:
-            detail = f"the rendering was cut short ({status})"
-            kind, severity, retryable = ErrorKind.truncated, Severity.info, False
-        else:
-            assert status in FAILURE_STATUSES
-            detail = f"no text rendering ({status})"
-            kind, severity, retryable = ErrorKind.unsupported, Severity.warning, False
-        notes.append(
-            classified(
-                kind, row.path, severity=severity, retryable=retryable, detail=detail, data={"render_status": status}
-            )
-        )
-    return shown, notes
-
-
 def road_observation(path: str) -> Observation:
     """A directory shown only because a row the caller may name lies beneath it: path and kind."""
     return bare_observation(path, "directory")
@@ -1177,12 +1028,20 @@ def _scope_where(
 
 
 def _entry_projection(
-    tables: VFSTables, fetched: frozenset[str], *, with_entry_id: bool, checked: DialectProfile | None = None
+    tables: VFSTables,
+    fetched: frozenset[str],
+    *,
+    with_entry_id: bool,
+    checked: DialectProfile | None = None,
+    cut: tuple[ByteRange, BodySlice | None] | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
     """The select list serving *fetched*, plus the FROM override when a body joins.
 
     A body *checked* under its profile adds its row's hash and source, and its text as bytes where the profile says.
+    A *cut* selects each body's window under its form instead, its row's source, and the body row's key.
     """
+    if cut is not None and cut[1] is not None and fetched & BODY_FIELDS:
+        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id)
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1197,6 +1056,24 @@ def _entry_projection(
         columns.append(cast(text, LargeBinary).label("content") if checked and checked.content_bytes else text)
     if "data" in bodies:
         columns.append(tables.blobs.c.data)
+    return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
+
+
+def _cut_projection(
+    tables: VFSTables, fetched: frozenset[str], span: ByteRange, form: BodySlice, *, with_entry_id: bool
+) -> tuple[list[ColumnElement[Any]], FromClause | None]:
+    """The select list of a ranged read: the text window or the raw slice, and the key that says a body row exists."""
+    entry, bodies = tables.entry, fetched & BODY_FIELDS
+    columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
+    columns = [entry.c.entry_id, *columns] if with_entry_id else columns
+    columns.extend(entry.c[field] for field in ("source",) if field not in fetched)
+    if "content" in bodies:
+        window = text_window(*span)
+        text = content_slice(tables.content.c.content, offset=window.offset, length=window.length, form=form)
+        columns += [text.label("content"), tables.content.c.entry_id.label(BODY_PRESENT)]
+    else:
+        raw = data_slice(tables.blobs.c.data, offset=span.offset, length=span.length, form=form)
+        columns += [raw.label("data"), tables.blobs.c.entry_id.label(BODY_PRESENT)]
     return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
 
 

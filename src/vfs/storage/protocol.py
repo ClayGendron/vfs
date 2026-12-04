@@ -67,7 +67,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
-    from vfs.ops import CaseMode, GrepOutputMode, Op, Rung
+    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
     from vfs.results import Result
@@ -90,6 +90,7 @@ TraitKey = Literal[
     "listing_cursor",
     "vid",
     "read_check",
+    "read_range",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -104,6 +105,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "listing_cursor": frozenset({"keyset"}),
     "vid": frozenset({"entry_version"}),
     "read_check": frozenset({"content_hash"}),
+    "read_range": frozenset({"engine"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -150,6 +152,13 @@ class SupportsRead(Protocol):
     A backend that declares the ``read_check`` trait never serves from
     ``read`` a whole body that fails its recorded hash: it reports the
     failure as ``vfs.unavailable.integrity`` at the path the caller named.
+
+    The kernel passes ``range`` only to a storage that declares the
+    ``read_range`` trait as ``engine``, which then serves each body's
+    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``
+    and ``range_length``. Any other storage is asked for one ordinary
+    read and the kernel cuts it. The ``read_check`` promise covers a whole
+    body: a slice the engine cut is not compared with the hash.
     """
 
     async def read(
@@ -159,6 +168,7 @@ class SupportsRead(Protocol):
         observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        range: ByteRange | None = None,
     ) -> Result: ...
 
     async def stat(

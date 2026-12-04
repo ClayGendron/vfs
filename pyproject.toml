@@ -134,6 +134,10 @@ ignore = [
 "tests/**/*.py" = ["ANN", "S101", "TC001"]
 "context/**/*.py" = ["ALL"]  # story spikes — throwaway benchmark code
 
+[tool.ruff.lint.flake8-builtins]
+# The read verb's byte range is spelled as the public argument.
+builtins-ignorelist = ["range"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["vfs"]
 
