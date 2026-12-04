@@ -541,14 +541,18 @@ async def _hnsw_recall(env_var: str) -> int:
 
     The index path is forced and proved by the plan; the exact path is a
     scan with index scans off, proved by its plan too. Both read the
-    product's own query vector.
+    product's own query vector. The index side orders by distance alone:
+    before Postgres 17 the planner walks an ordering index only when the
+    index answers every sort key, so a second key keeps it off the index.
     """
     async with _server_storage(env_var) as storage:
         loaded = await load_corpus(storage, vfs_native())
-        nearest = (
+        by_distance = (
             f"SELECT id FROM {storage._host.tables.chunks.fullname} WHERE embedding IS NOT NULL "
-            "ORDER BY embedding <=> CAST(:q AS vector), id LIMIT 10"
+            "ORDER BY embedding <=> CAST(:q AS vector)"
         )
+        through_index = by_distance + " LIMIT 10"
+        nearest = by_distance + ", id LIMIT 10"
         provider = HashEmbeddingProvider()
         shared = 0
         for query in loaded.corpus.queries.values():
@@ -556,9 +560,9 @@ async def _hnsw_recall(env_var: str) -> int:
             async with storage._host.engine.begin() as conn:
                 await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
                 await conn.exec_driver_sql(PGVECTOR_ITERATIVE_SCAN)
-                plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + nearest), bound)).all())
+                plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + through_index), bound)).all())
                 assert f"Index Scan using {HNSW_INDEX} " in plan, plan
-                indexed = set((await conn.execute(text(nearest), bound)).scalars())
+                indexed = set((await conn.execute(text(through_index), bound)).scalars())
             async with storage._host.engine.begin() as conn:
                 await conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
                 plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + nearest), bound)).all())
