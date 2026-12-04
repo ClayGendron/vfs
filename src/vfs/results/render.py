@@ -97,14 +97,16 @@ def render_placeholder(observation: Observation) -> str:
     A part the row does not carry prints as ``?``: the media type is never
     sniffed, and the size is ``size_bytes``, the whole body, never the length
     of ``data``. Every line break a peer put in a part collapses to a space,
-    so the placeholder is always one line. Any row is formatted and nothing
-    raises; the caller decides with :func:`is_bytes_sourced` when to print it.
+    so the placeholder is always one line, and any other character that does
+    not print, a terminal escape or a NUL, prints as ``?``. Any row is
+    formatted and nothing raises; the caller decides with
+    :func:`is_bytes_sourced` when to print it.
     """
     mime = _UNKNOWN_PART if observation.mime_type is None else observation.mime_type
     size = _UNKNOWN_PART if observation.size_bytes is None else str(observation.size_bytes)
     version = _UNKNOWN_PART if observation.version is None else str(observation.version)
     line = f"[binary {observation.path} {mime} {size}B v{version}]"
-    return " ".join(line.splitlines())
+    return "".join(c if c.isprintable() else "?" for c in " ".join(line.splitlines()))
 
 
 _UNKNOWN_PART = "?"

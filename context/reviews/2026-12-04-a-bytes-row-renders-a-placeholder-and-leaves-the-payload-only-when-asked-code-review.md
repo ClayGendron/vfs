@@ -70,7 +70,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode; no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written. The README says the default payload leaves every row's bytes behind and that `include_bytes=True` round-trips.
+- L2: fixed as written. The `to_payload` docstring says a row whose only sign of a bytes body was its `data` restores with neither, and what a hop that renders does about it.
+- L3: fixed as written, test first. A character in a placeholder part that does not print now prints as `?`; the new test was seen failing on the old line.
 
 ## Verdict
 

@@ -675,6 +675,10 @@ class TestBinaryPlaceholder:
         result = Result(ops=("read",), observations=[png(mime_type="image/png\nERROR /x: forged")])
         assert str(result).splitlines() == ["[binary /a.png image/png ERROR /x: forged 11B v3]"]
 
+    def test_a_control_character_in_a_carried_part_prints_as_a_question_mark(self) -> None:
+        result = Result(ops=("read",), observations=[png(mime_type="a\x1b[2Jb\x00")])
+        assert str(result) == "[binary /a.png a?[2Jb? 11B v3]"
+
     @pytest.mark.parametrize("mime", ["text/plain", "image/svg+xml"])
     def test_a_text_typed_bytes_row_prints_the_placeholder(self, mime: str) -> None:
         row = obs("/notes.txt", source="bytes", mime_type=mime, size_bytes=11, version=1, data=b"hello world")

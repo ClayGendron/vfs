@@ -94,7 +94,7 @@ Searches scope naturally: pass `paths=` to search a region, or nothing to search
 
 ## One result type, classified errors
 
-Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload` / `from_payload`), which is what will cross the MCP boundary as structured content.
+Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
 
 ## Everything is a file
 

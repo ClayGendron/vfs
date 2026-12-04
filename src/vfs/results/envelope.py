@@ -783,6 +783,10 @@ class Result(BaseModel):
         every three bytes with no bound of its own, so a boundary that sends
         them owns the bound. With it the payload is lossless with
         :meth:`from_payload`: dropped ``None`` fields restore as defaults.
+        A row whose only sign of a bytes body was its ``data``, as from a
+        read with ``columns={"data"}``, restores with neither, so text
+        rendered after the hop prints no placeholder for it; a hop that
+        renders passes *include_bytes* or projects ``source``.
         One caveat: non-finite floats (``nan`` / ``inf``) serialize as
         ``null`` — JSON has no encoding for them — so a non-finite score
         restores as ``None``. Built through ``model_dump_json`` so the
