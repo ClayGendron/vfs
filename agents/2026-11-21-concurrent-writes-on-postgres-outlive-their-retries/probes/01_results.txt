@@ -1,0 +1,124 @@
+# probe 01 on dev bd9bc4d1, PostgreSQL 19.0 + pgvector, 4 shared cores, pool sized to N, 5 rounds, retry budget 4
+postgres new-one-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-one-dir          N=8   calls=40   refused={'vfs.conflict retryable': 8} retries=86 max_attempts=4 exhausted=8
+               94 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+postgres new-one-dir          N=32  calls=160  refused={'vfs.conflict retryable': 129} retries=447 max_attempts=4 exhausted=129
+              576 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+postgres new-own-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-shared-parent    N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-shared-parent    N=8   calls=40   refused={'vfs.conflict retryable': 12} retries=89 max_attempts=4 exhausted=12
+               66 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+               35 x DBAPIError 40001 at [INSERT INTO vfs_entries (entry_id,]
+postgres new-shared-parent    N=32  calls=160  refused={'vfs.conflict retryable': 136} retries=450 max_attempts=4 exhausted=136
+              431 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+              155 x DBAPIError 40001 at [INSERT INTO vfs_entries (entry_id,]
+postgres new-own-new-dir      N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres new-own-new-dir      N=8   calls=40   refused={'vfs.conflict retryable': 9} retries=87 max_attempts=4 exhausted=9
+               96 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+postgres new-own-new-dir      N=32  calls=160  refused={'vfs.conflict retryable': 134} retries=450 max_attempts=4 exhausted=134
+              584 x DBAPIError 40001 at [UPDATE vfs_entries SET version=(vfs_entries.version]
+postgres overwrite-different  N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-different  N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-different  N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-same       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres overwrite-same       N=8   calls=40   refused={'vfs.conflict retryable': 11} retries=88 max_attempts=4 exhausted=11
+               99 x DBAPIError 40001 at [UPDATE vfs_entries SET kind=incoming.v_kind,]
+postgres overwrite-same       N=32  calls=160  refused={'vfs.conflict retryable': 139} retries=450 max_attempts=4 exhausted=139
+              589 x DBAPIError 40001 at [UPDATE vfs_entries SET kind=incoming.v_kind,]
+Traceback (most recent call last):
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/agents/2026-11-21-concurrent-writes-on-postgres-outlive-their-retries/probes/01_concurrent_writes.py", line 245, in <module>
+    asyncio.run(main())
+    ~~~~~~~~~~~^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/agents/2026-11-21-concurrent-writes-on-postgres-outlive-their-retries/probes/01_concurrent_writes.py", line 226, in main
+    row = await run_case(storage, case, n, args.rounds)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/agents/2026-11-21-concurrent-writes-on-postgres-outlive-their-retries/probes/01_concurrent_writes.py", line 169, in run_case
+    results = await asyncio.gather(*(call(storage, case, root, i) for i in range(n)))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/backend.py", line 819, in edit
+    return await self._execute_write("edit", run)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/backend.py", line 1439, in _execute_write
+    outcome = await self._mutate(op, fenced(fn, self._host), op_execution_options(self._host.profile, writer=True))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/backend.py", line 1556, in _mutate
+    result = await self._host.with_retry(attempt)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/agents/2026-11-21-concurrent-writes-on-postgres-outlive-their-retries/probes/01_concurrent_writes.py", line 88, in _spied_with_retry
+    return await _ORIGINAL_WITH_RETRY(self, counted)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/core.py", line 179, in with_retry
+    return await (run_out_of_reach(fn) if self.profile.attempts_out_of_reach else fn())
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/agents/2026-11-21-concurrent-writes-on-postgres-outlive-their-retries/probes/01_concurrent_writes.py", line 83, in counted
+    return await fn()
+           ^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/backend.py", line 1548, in attempt
+    result = await fn(session)
+             ^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/authorized.py", line 230, in run
+    result = await fn(session)
+             ^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/backend.py", line 805, in run
+    return await edit_rows(
+           ^^^^^^^^^^^^^^^^
+    ...<11 lines>...
+    )
+    ^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/writes.py", line 313, in edit_rows
+    committed = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/writes.py", line 458, in _fetch_committed
+    paths = targets_with_ancestors(targets)
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/descent.py", line 179, in targets_with_ancestors
+    ancestors = {str(ancestor) for target in batch for ancestor in ancestor_chain(target)}
+                                                                   ~~~~~~~~~~~~~~^^^^^^^^
+  File "/tmp/claude-0/-home-user-vfs/ea997b4f-6964-5843-88f1-e53c3be863d4/scratchpad/wt-conc/src/vfs/storage/backends/database/descent.py", line 138, in ancestor_chain
+    node = path.parent_dir
+           ^^^^^^^^^^^^^^^
+AttributeError: 'str' object has no attribute 'parent_dir'
+postgres edit-different       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-different       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-different       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-same            N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+postgres edit-same            N=8   calls=40   refused={'vfs.conflict retryable': 8} retries=88 max_attempts=4 exhausted=8
+               96 x DBAPIError 40001 at [UPDATE vfs_entries SET kind=incoming.v_kind,]
+postgres edit-same            N=32  calls=160  refused={'vfs.conflict retryable': 138} retries=450 max_attempts=4 exhausted=138
+              588 x DBAPIError 40001 at [UPDATE vfs_entries SET kind=incoming.v_kind,]
+
+# probe 01 on SQLite, same dev, same rounds
+sqlite   new-one-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-one-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-one-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-dir          N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-shared-parent    N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   new-own-new-dir      N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-different  N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   overwrite-same       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-different       N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=1   calls=5    refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=8   calls=40   refused=0 retries=0 max_attempts=1 exhausted=0
+sqlite   edit-same            N=32  calls=160  refused=0 retries=0 max_attempts=1 exhausted=0
