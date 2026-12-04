@@ -393,6 +393,12 @@ pub async fn seq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let text = operand.trim_start();
         match text.parse::<i64>() {
             Ok(number) => numbers.push(i128::from(number)),
+            Err(_) if text.parse::<f64>().is_ok_and(f64::is_nan) => {
+                let message = format!(
+                    "invalid \u{2018}not-a-number\u{2019} argument: \u{2018}{operand}\u{2019}"
+                );
+                return usage(prog, &message, USAGE).await;
+            }
             Err(_) if gnu_reads_as_number(text) => {
                 prog.err("only a decimal integer that fits 64 bits is supported")
                     .await?;
@@ -443,10 +449,10 @@ pub async fn seq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 }
 
 /// Whether GNU's `seq` reads `text` as a number: a decimal, an exponent, a hexadecimal form,
-/// an infinity, or an integer too wide for 64 bits.
+/// an infinity, or an integer too wide for 64 bits. Not-a-number is no number to GNU.
 fn gnu_reads_as_number(text: &str) -> bool {
-    if text.parse::<f64>().is_ok() {
-        return true;
+    if let Ok(number) = text.parse::<f64>() {
+        return !number.is_nan();
     }
     let unsigned = text.trim_start_matches(['+', '-']);
     unsigned
@@ -862,6 +868,8 @@ mod tests {
         assert!(gnu_reads_as_number("-0x1F"));
         assert!(!gnu_reads_as_number("0x"));
         assert!(!gnu_reads_as_number("x"));
+        assert!(!gnu_reads_as_number("NaN"));
+        assert!(gnu_reads_as_number("Infinity"));
         assert_eq!(width("2147483647"), Ok(2_147_483_647));
         assert!(width("0").is_err());
         assert_eq!(

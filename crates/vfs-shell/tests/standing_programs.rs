@@ -67,7 +67,7 @@ fn basename_takes_many_names_with_a_or_s() {
     assert_eq!(stdout("basename -a /x/one /y/two"), "one\ntwo\n");
     assert_eq!(stdout("basename -s .md a.md b/c.md"), "a\nc\n");
     assert_eq!(stdout("basename --suffix=.md a.md"), "a\n");
-    assert_eq!(stdout("basename -z a/b | wc -c"), "2\n");
+    assert_eq!(stdout(r"basename -z a/b | tr '\0' Z"), "bZ");
 }
 
 #[test]
@@ -287,9 +287,9 @@ fn ls_still_refuses_an_option_it_does_not_know() {
 #[test]
 fn double_dash_ends_options_and_a_cluster_is_read_whole() {
     assert_eq!(stdout("basename -s .c -- -x.c"), "-x\n");
-    assert_eq!(stdout("basename -az a b | wc -c"), "4\n");
+    assert_eq!(stdout(r"basename -az a b | tr '\0' Z"), "aZbZ");
     assert_eq!(stdout("seq -ws, 8 10"), "08,09,10\n");
-    assert_eq!(stdout("dirname -z a/b | wc -c"), "2\n");
+    assert_eq!(stdout(r"dirname -z a/b | tr '\0' Z"), "aZ");
     assert_eq!(stdout("printenv -- HOME"), "/home/agent\n");
 }
 
@@ -397,4 +397,28 @@ fn nl_pads_any_width_through_the_budgeted_output() {
     let outcome = run(r"printf 'a\n' | nl -w 2147483647");
     assert_eq!(outcome.status, shell::machine::BUDGET_STATUS);
     assert!(outcome.stdout.len() as u64 <= shell::machine::OUTPUT_BYTES);
+}
+
+#[test]
+fn seq_refuses_not_a_number_and_names_infinity_as_unserved() {
+    for (line, word) in [("seq nan", "nan"), ("seq 1 NaN", "NaN")] {
+        let (stdout, stderr, status) = out(line);
+        assert_eq!((stdout.as_str(), status), ("", 1), "{line}");
+        assert_eq!(
+            stderr,
+            format!(
+                "seq: invalid \u{2018}not-a-number\u{2019} argument: \u{2018}{word}\u{2019}\n\
+                 Try 'seq --help' for more information.\n"
+            ),
+            "{line}"
+        );
+    }
+    for line in ["seq inf", "seq 1 INF", "seq 1 Infinity"] {
+        let (_, stderr, status) = out(line);
+        assert_eq!(status, 1, "{line}");
+        assert_eq!(
+            stderr, "seq: only a decimal integer that fits 64 bits is supported\n",
+            "{line}"
+        );
+    }
 }
