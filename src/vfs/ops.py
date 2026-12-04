@@ -81,6 +81,17 @@ class TwoPathOperation(NamedTuple):
     dest: str
 
 
+class ByteRange(NamedTuple):
+    """The bytes ``[offset, offset + length)`` of a body that a ranged read asks for, counted from zero.
+
+    ``read(path, range=ByteRange(0, 4096))`` asks for the first 4,096 bytes; a
+    plain pair ``(0, 4096)`` reads the same.
+    """
+
+    offset: int
+    length: int
+
+
 READ_OPS: Final[frozenset[Op]] = frozenset(
     {"read", "stat", "ls", "tree", "glob", "grep", "search", "traverse"},
 )
@@ -108,9 +119,9 @@ ALL_OPS: Final[frozenset[Op]] = MUTATING_OPS | READ_OPS | EXEC_OPS | GRANT_OPS
 """Every routed op. The drift test pins the router's public surface to this."""
 
 MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
-    {"add_mount", "remove_mount", "update_mount", "close", "locate", "locate_edge"}
+    {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}
 )
-"""The router's public coroutines that manage the mount tree rather than route an op."""
+"""The router's public coroutines that manage the mount tree or a mount's storage rather than route an op."""
 
 FRONT_METHODS: Final[frozenset[str]] = frozenset({"cli"})
 """The router's public coroutines that run other ops on a caller's behalf, each through their

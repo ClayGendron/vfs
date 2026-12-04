@@ -38,8 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import CONTENT_KINDS, RENDERED_STATUSES, Observation
-from vfs.models.media import FAILURE_STATUSES
+from vfs.models import CONTENT_KINDS, Observation
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
@@ -64,7 +63,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified, wrong_kind
+from vfs.results import ErrorKind, Result, ResultError, classified
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -86,9 +85,12 @@ from vfs.storage.backends.database.keyset import (
     seek,
     statement_streams,
 )
+from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
+from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
+from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -99,8 +101,9 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import EntryId, VFSTables
+    from vfs.ops import ByteRange
     from vfs.pattern_matching import Body, GlobChannel
-    from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.dialects import BodySlice, DialectProfile
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
@@ -126,15 +129,13 @@ ALWAYS_ON_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "version", 
 
 # The label the entry id's stored bytes are selected under, for the mint.
 ENTRY_KEY: Final = "entry_key"
+BODY_PRESENT: Final = "body_present"
+"""The label of a ranged read's body-row key: null when no body row joined, since a slice cannot tell."""
 
 # What a row shows to a caller holding ``list`` on it — a granted ``list``
 # row or a directory only on the road: its name and kind, nothing else.
 LIST_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
 ROAD_FIELDS: Final = LIST_FIELDS
-
-# Glob character classes have no LIKE equivalent; those patterns fall
-# back to a literal-prefix prefilter with the compiled glob as the filter.
-_GLOB_TRANSLATED: Final[frozenset[str]] = frozenset("*?")
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -159,50 +160,6 @@ def effective_columns(columns: frozenset[str] | None, *, content: bool) -> froze
     if content:
         fetched |= columns & BODY_FIELDS
     return frozenset(fetched)
-
-
-# ---------------------------------------------------------------------------
-# Point reads — read and stat
-# ---------------------------------------------------------------------------
-
-
-async def read_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    columns: frozenset[str] | None,
-    view: Visibility | None = None,
-    *,
-    mint: VidMint,
-) -> Result:
-    fetched = effective_columns(columns, content=True)
-    rows, errors = await _point_rows(
-        session, tables, profile, membership_budget, targets, fetched, content_only=True, view=view, mint=mint
-    )
-    if "content" in fetched:
-        rows, notes = render_notes(rows)
-        errors = [*errors, *notes]
-    return Result(ops=("read",), observations=rows, errors=errors)
-
-
-async def stat_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    columns: frozenset[str] | None,
-    view: Visibility | None = None,
-    *,
-    mint: VidMint,
-) -> Result:
-    fetched = effective_columns(columns, content=False)
-    rows, errors = await _point_rows(
-        session, tables, profile, membership_budget, targets, fetched, content_only=False, view=view, mint=mint
-    )
-    return Result(ops=("stat",), observations=rows, errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +190,8 @@ async def mappings_by_path(
     *,
     with_entry_id: bool,
     judged: bool = False,
+    checked: bool = False,
+    span: ByteRange | None = None,
 ) -> Fetched:
     """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -242,8 +201,11 @@ async def mappings_by_path(
     side is read only when a target addresses it. The targets' ancestors
     ride in the same fetch, so the descent ladder classifies every miss
     from it, and only a refusal asks for the trashed hint.
+    A *checked* fetch carries what the body check reads beside a body; a *span* cuts each body in the engine.
     """
-    columns, source = _entry_projection(tables, fetched | {"deleted_at"}, with_entry_id=with_entry_id)
+    checks, cut = profile if checked else None, None if span is None else (span, profile.body_slice)
+    wanted = fetched | {"deleted_at"}
+    columns, source = _entry_projection(tables, wanted, with_entry_id=with_entry_id, checked=checks, cut=cut)
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     addresses = {str(target): address_of(str(target)) for target in targets}
@@ -405,6 +367,7 @@ async def glob_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
+    fold: bool = False,
 ) -> Result:
     """Rows matching **any** pattern, one snapshot, statements chunked by budget; or one page of them.
 
@@ -457,6 +420,16 @@ async def glob_rows(
     rows per page, as one whole call does, and each candidate about once
     across a listing. One branch per arm, each with its own limit, would
     bound a prefixed arm, and waits for a measured need.
+
+    Under *fold* the patterns and exclusions match under case folding,
+    and every root is still read exactly: the side fetches by root
+    clauses, never composed, with no fact beside them. A folded arm
+    keeps only the facts no fold falsifies (see :func:`folded_terms`),
+    so an arm with no scope root, no caseless directory below the root
+    and no ``ext=`` reads its side once, filtered by the engine's
+    lowering where the profile declares it: rows visited in proportion
+    to the side, rows shipped in proportion to what the residual keeps.
+    A stored folded name key with its own index is the direction.
     """
     paged = after is not None or limit is not None
     try:
@@ -472,12 +445,12 @@ async def glob_rows(
     # beneath it, every other the live rows; exclusions side the same way.
     sides = {
         trashed: _side_gates(
-            addresses, excluded, ext, ext_not, trashed=trashed, scope=side_scope(scope, trashed=trashed)
+            addresses, excluded, ext, ext_not, trashed=trashed, scope=side_scope(scope, trashed=trashed), fold=fold
         )
         for trashed in (False, True)
     }
     facts = NO_SCOPE_FACTS
-    if scope is not None and (scope.live or scope.trashed):
+    if scope is not None and (scope.live or scope.trashed) and not fold:
         facts = scope_facts(entry, profile, parameter_budget, membership_budget, scope.channel.arms)
     ride = ext_membership(entry, wanted, membership_budget)
     keyed_binds = PAGE_KEY_BINDS if paged else 0
@@ -488,7 +461,7 @@ async def glob_rows(
     live_arms: list[tuple[GlobFilter, bool, ColumnElement[bool]]] = []
     for trashed, gates in sides.items():
         prefilter = list(gates.admissions)
-        composed = None if scope is None else scope.composed(trashed=trashed)
+        composed = None if scope is None or fold else scope.composed(trashed=trashed)
         if composed is not None:
             prefilter += [compile_filter(pattern) for pattern in composed]
         elif scope is not None:
@@ -500,11 +473,13 @@ async def glob_rows(
                 for part in chunked(list(roots), per_statement)
             ]
         for glob in prefilter:
-            arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed)
+            arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, fold=fold)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
     arm_parts = list(chunked(live_arms, chunk))
-    arm_builders = [partial(_arms_where, entry, part, wanted, profile, membership_budget, kind) for part in arm_parts]
+    arm_builders = [
+        partial(_arms_where, entry, part, wanted, profile, membership_budget, kind, fold) for part in arm_parts
+    ]
     # A statement whose arms span both sides can return a live row and its trash twin; the generation orders them.
     twinned = [len({trashed for _glob, trashed, _arm in part}) == 2 for part in arm_parts]
     twinned += [False] * len(builders)
@@ -841,6 +816,7 @@ def pattern_arm(
     kind: str | None = None,
     trashed: bool = False,
     after: str | None = None,
+    fold: bool = False,
 ) -> ColumnElement[bool] | None:
     """One pattern's self-contained OR-arm, or ``None`` when provably empty.
 
@@ -854,12 +830,15 @@ def pattern_arm(
     different shape, admitted per engine by its own plan pin). The caller's ext
     membership stands down when the empty extension (stored NULL) is
     wanted or the set outgrows one chunk; a derived ext contradicting
-    the caller's set makes the arm dead.
+    the caller's set makes the arm dead. A folded arm carries
+    :func:`folded_terms` in place of the case-bearing LIKE and derived
+    extension, and is never dead by its derived extension.
     """
     subject = entry.c.path if glob.by_path else entry.c.name
-    like = _glob_like(glob.pattern)
+    like = glob_like(glob.pattern)
     prefilter = like if like is not None else escape_like(literal_prefix(glob.pattern), profile) + "%"
-    terms: list[ColumnElement[bool]] = [entry.c.path != "/", subject.like(prefilter, escape=LIKE_ESCAPE)]
+    terms: list[ColumnElement[bool]] = [entry.c.path != "/"]
+    terms += folded_terms(entry, glob, profile) if fold else [subject.like(prefilter, escape=LIKE_ESCAPE)]
     if after is not None:
         terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
@@ -867,7 +846,7 @@ def pattern_arm(
     ride = ext_membership(entry, wanted, membership_budget)
     if ride.predicate is not None:
         terms.append(ride.predicate)
-    derived = derive_ext(glob.pattern)
+    derived = None if fold else derive_ext(glob.pattern)
     if derived is not None:
         if wanted and "" not in wanted and derived.ext not in wanted:
             return None
@@ -935,6 +914,7 @@ def _side_gates(
     *,
     trashed: bool,
     scope: ScopeChannel | None = None,
+    fold: bool = False,
 ) -> GlobGates:
     """One side's gates: its addressed patterns and exclusions, its scope, the ext channels, the meta heads marked."""
     return compile_gates(
@@ -944,94 +924,8 @@ def _side_gates(
         ext_not=ext_not,
         marked=meta_scoped,
         scope=scope,
+        fold=fold,
     )
-
-
-async def _point_rows(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    targets: Sequence[Path],
-    fetched: frozenset[str],
-    *,
-    content_only: bool,
-    view: Visibility | None = None,
-    mint: VidMint,
-) -> tuple[list[Observation], list[ResultError]]:
-    """Fetch, classify, and observe *targets* one row at a time, in order.
-
-    A road directory answers as a bare name to ``stat`` and as a
-    directory to ``read`` (``wrong_kind``, as any directory would); a
-    row the caller holds only ``list`` on answers bare to ``stat`` and
-    ``permission_denied`` to ``read``.
-    """
-    found = await mappings_by_path(
-        session, tables, profile, membership_budget, targets, fetched, with_entry_id=False, judged=view is not None
-    )
-    shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
-    rows: list[Observation] = []
-    errors: list[ResultError] = []
-    for target in targets:
-        mapping = shown.get(target)
-        if mapping is None:
-            # The trash view's head is a directory by synthesis, as a road directory is.
-            if target in road or target == TRASH_ROOT:
-                if content_only:
-                    errors.append(wrong_kind("directory", target))
-                else:
-                    rows.append(road_observation(target))
-                continue
-            errors.append(missing[target])
-            continue
-        kind = mapping["kind"]
-        if content_only and kind not in CONTENT_KINDS:
-            errors.append(wrong_kind(kind, target))
-            continue
-        if content_only and view is not None and not view.reads(mapping):
-            # A row the caller may name but not read: the refusal confirms only what a listing shows.
-            errors.append(denied(target))
-            continue
-        rows.append(observe_for(view, mapping, fetched, mint))
-    return rows, errors
-
-
-def render_notes(rows: Sequence[Observation]) -> tuple[list[Observation], list[ResultError]]:
-    """What a read says about a bytes-sourced row's text, by its render status.
-
-    The text is a rendering, so a status that left no content row is
-    reported beside the row rather than invented: pending is a
-    transient absence (run ``rebuild``), a failure is a permanent one
-    naming its reason, and an empty rendering is the empty string. A
-    cut rendering is served with an info note. Text rows pass untouched.
-    """
-    shown: list[Observation] = []
-    notes: list[ResultError] = []
-    for row in rows:
-        status = row.render_status
-        if row.source != "bytes" or status in (None, "ok"):
-            shown.append(row)
-            continue
-        if status == "empty":
-            shown.append(row.model_copy(update={"content": ""}))
-            continue
-        shown.append(row)
-        if status == "pending":
-            detail = "the binary awaits a rendering; run rebuild"
-            kind, severity, retryable = ErrorKind.unavailable, Severity.warning, True
-        elif status in RENDERED_STATUSES:
-            detail = f"the rendering was cut short ({status})"
-            kind, severity, retryable = ErrorKind.truncated, Severity.info, False
-        else:
-            assert status in FAILURE_STATUSES
-            detail = f"no text rendering ({status})"
-            kind, severity, retryable = ErrorKind.unsupported, Severity.warning, False
-        notes.append(
-            classified(
-                kind, row.path, severity=severity, retryable=retryable, detail=detail, data={"render_status": status}
-            )
-        )
-    return shown, notes
 
 
 def road_observation(path: str) -> Observation:
@@ -1051,6 +945,7 @@ def _arms_where(
     profile: DialectProfile,
     membership_budget: int,
     kind: str | None,
+    fold: bool,
     position: str | None,
 ) -> ColumnElement[bool]:
     """One statement's OR of pattern arms, each on its side of the tombstone, the key inside each; none is dead.
@@ -1060,7 +955,9 @@ def _arms_where(
     if position is None:
         return or_(*(arm for _glob, _trashed, arm in arms))
     built = [
-        pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, after=position)
+        pattern_arm(
+            entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, after=position, fold=fold
+        )
         for glob, trashed, _arm in arms
     ]
     return or_(*(arm for arm in built if arm is not None))
@@ -1100,9 +997,20 @@ def _scope_where(
 
 
 def _entry_projection(
-    tables: VFSTables, fetched: frozenset[str], *, with_entry_id: bool
+    tables: VFSTables,
+    fetched: frozenset[str],
+    *,
+    with_entry_id: bool,
+    checked: DialectProfile | None = None,
+    cut: tuple[ByteRange, BodySlice | None] | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
-    """The select list serving *fetched*, plus the FROM override when a body joins."""
+    """The select list serving *fetched*, plus the FROM override when a body joins.
+
+    A body *checked* under its profile adds its row's hash and source, and its text as bytes where the profile says.
+    A *cut* selects each body's window under its form instead, its row's source, and the body row's key.
+    """
+    if cut is not None and cut[1] is not None and fetched & BODY_FIELDS:
+        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id)
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1110,40 +1018,29 @@ def _entry_projection(
     bodies = fetched & BODY_FIELDS
     if not bodies:
         return columns, None
+    if checked is not None:
+        columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
     if "content" in bodies:
-        columns.append(tables.content.c.content)
+        text = tables.content.c.content
+        columns.append(cast(text, LargeBinary).label("content") if checked and checked.content_bytes else text)
     if "data" in bodies:
         columns.append(tables.blobs.c.data)
     return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
 
 
-def _glob_like(pattern: str) -> str | None:
-    """Superset LIKE translation of the glob; ``None`` when inexpressible.
-
-    A whole ``**`` component fuses with its trailing separator into one
-    ``%`` (zero-or-more components — a separate ``/`` would demand a
-    depth the glob does not); ``*`` -> ``%`` and ``?`` -> ``_`` stay
-    deliberately loose (both cross ``/``). ``[`` classes and
-    mid-component ``**`` are inexpressible: callers fall back to the
-    escaped literal-prefix LIKE.
-    """
-    if "[" in pattern:
-        return None
-    segments = pattern.split("/")
-    if any("**" in segment and segment != "**" for segment in segments):
-        return None
-    out: list[str] = []
-    for index, segment in enumerate(segments):
-        if segment == "**":
-            out.append("%")
-            continue  # fuse: the following separator lives inside the %
-        for ch in segment:
-            if ch in _GLOB_TRANSLATED:
-                out.append("%" if ch == "*" else "_")
-            elif ch in ("%", "_", LIKE_ESCAPE):
-                out.append(LIKE_ESCAPE + ch)
-            else:
-                out.append(ch)
-        if index < len(segments) - 1:
-            out.append("/")
-    return "".join(out)
+def _cut_projection(
+    tables: VFSTables, fetched: frozenset[str], span: ByteRange, form: BodySlice, *, with_entry_id: bool
+) -> tuple[list[ColumnElement[Any]], FromClause | None]:
+    """The select list of a ranged read: the text window or the raw slice, and the key that says a body row exists."""
+    entry, bodies = tables.entry, fetched & BODY_FIELDS
+    columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
+    columns = [entry.c.entry_id, *columns] if with_entry_id else columns
+    columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
+    if "content" in bodies:
+        window = text_window(*span, SQL_INT_MAX)
+        text = content_slice(tables.content.c.content, offset=window.offset, length=window.length, form=form)
+        columns += [text.label("content"), tables.content.c.entry_id.label(BODY_PRESENT)]
+    else:
+        raw = data_slice(tables.blobs.c.data, offset=span.offset, length=span.length, form=form)
+        columns += [raw.label("data"), tables.blobs.c.entry_id.label(BODY_PRESENT)]
+    return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)

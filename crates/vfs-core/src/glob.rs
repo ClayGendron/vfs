@@ -27,6 +27,8 @@
 //! program a row matches, so one batch overruns it by at most 64 matches
 //! a thread.
 
+use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+
 use crate::deadline::{BatchOutcome, CHECK_EVERY, Deadline, par_batch};
 
 /// One atom of the host's program, in pattern order.
@@ -52,6 +54,36 @@ pub enum Atom {
     Mid,
     /// A final `**`: zero or more of any character.
     Tail,
+}
+
+/// The atoms under Unicode simple case folding, the fold `grep`'s verifier parses with.
+///
+/// A literal becomes the class of its orbit (itself when the orbit is
+/// itself alone), a class gains the orbits of its members, and a negated
+/// class refuses every member of those orbits; every other atom is kept.
+/// Nothing changes length, so the wildcards and separators keep their
+/// meaning and the subject is matched as it is.
+pub fn fold_atoms(atoms: &[Atom]) -> Vec<Atom> {
+    atoms
+        .iter()
+        .map(|atom| match atom {
+            Atom::Lit(ch) => match folded_ranges(&[(*ch, *ch)]).as_slice() {
+                [(lo, hi)] if lo == hi => Atom::Lit(*lo),
+                orbit => Atom::Class(orbit.to_vec()),
+            },
+            Atom::Class(ranges) => Atom::Class(folded_ranges(ranges)),
+            Atom::NClass(ranges) => Atom::NClass(folded_ranges(ranges)),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// *ranges* widened by every member's orbit, sorted and disjoint.
+fn folded_ranges(ranges: &[(char, char)]) -> Vec<(char, char)> {
+    let mut class = ClassUnicode::new(ranges.iter().map(|(lo, hi)| ClassUnicodeRange::new(*lo, *hi)));
+    // The crate's default features carry the simple case-folding table, so the fold cannot fail.
+    class.case_fold_simple();
+    class.iter().map(|range| (range.start(), range.end())).collect()
 }
 
 /// A program the host built out of the closure's invariants or a class's order.
@@ -195,14 +227,15 @@ impl GlobProgram {
                 self.stars[word] |= bit;
             }
             Step::Lit(ch) if (*ch as u32) >= 128 => self.wide_steps.push((index, WideStep::Lit(*ch))),
-            Step::Class { negated, ranges } => {
+            // A class inside ASCII accepts no wide character, so it costs a wide one nothing.
+            Step::Class { negated, ranges } if *negated || ranges.iter().any(|(_, hi)| (*hi as u32) >= 128) => {
                 self.wide_steps.push((index, WideStep::Class { negated: *negated, ranges: ranges.clone() }));
             }
             Step::GroupAny => {
                 self.wide_accept[word] |= bit;
                 self.group_starts[word] |= bit;
             }
-            Step::Lit(_) | Step::Never => {}
+            Step::Lit(_) | Step::Class { .. } | Step::Never => {}
         }
     }
 }
@@ -741,5 +774,48 @@ mod tests {
         assert!(!matched);
         let live = (4 + 5 * "é".repeat(255).len()) / 64 + 1;
         assert!(cost.step_reads <= 255 * 64 * live, "{cost:?}");
+    }
+
+    fn folded(atoms: Vec<Atom>) -> GlobProgram {
+        program(fold_atoms(&atoms))
+    }
+
+    #[test]
+    fn a_folded_literal_matches_its_orbit_and_nothing_else() {
+        let a = folded(vec![Atom::Lit('a')]);
+        assert!(a.is_match("a") && a.is_match("A") && !a.is_match("b"));
+        let k = folded(vec![Atom::Lit('k')]);
+        assert!(k.is_match("k") && k.is_match("K") && k.is_match("\u{212A}"));
+        let s = folded(vec![Atom::Lit('s')]);
+        assert!(s.is_match("S") && s.is_match("\u{017F}"));
+        let i = folded(vec![Atom::Lit('i')]);
+        assert!(i.is_match("I") && !i.is_match("\u{0130}") && !i.is_match("\u{0131}"));
+        let sigma = folded(vec![Atom::Lit('σ')]);
+        assert!(sigma.is_match("Σ") && sigma.is_match("ς"));
+        assert!(!folded(vec![Atom::Lit('ß')]).is_match("ss"));
+        assert_eq!(fold_atoms(&[Atom::Lit('1')]), vec![Atom::Lit('1')]);
+    }
+
+    #[test]
+    fn a_folded_class_and_its_negation_read_the_orbit() {
+        assert!(folded(vec![Atom::Class(vec![('a', 'c')])]).is_match("B"));
+        let not_a = folded(vec![Atom::NClass(vec![('a', 'a')])]);
+        assert!(!not_a.is_match("A") && !not_a.is_match("a") && not_a.is_match("b"));
+        let every = vec![Atom::Class(vec![('\0', char::MAX)])];
+        assert_eq!(fold_atoms(&every), every);
+    }
+
+    #[test]
+    fn fold_leaves_wildcards_and_separators_alone() {
+        let atoms = vec![Atom::One, Atom::Star, Atom::Dot, Atom::Never, Atom::Sep, Atom::Mid, Atom::Tail];
+        assert_eq!(fold_atoms(&atoms), atoms);
+    }
+
+    #[test]
+    fn an_ascii_class_reads_no_wide_step() {
+        let reads = |atoms: Vec<Atom>| program(atoms).match_cost("é").1.step_reads;
+        assert_eq!(reads(vec![Atom::Class(vec![('a', 'z')])]), 0);
+        assert_eq!(reads(fold_atoms(&[Atom::Lit('a')])), 0);
+        assert_eq!(reads(fold_atoms(&[Atom::Lit('k')])), 1);
     }
 }

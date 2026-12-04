@@ -19,7 +19,7 @@ from vfs.deadline import Deadline
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
 from vfs.storage.backends.database import addressing as addressing_module
-from vfs.storage.backends.database.addressing import addressed_by, scope_judged
+from vfs.storage.backends.database.addressing import addressed_by, addressed_directory, caseless_prefix, scope_judged
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -143,3 +143,18 @@ def test_scope_judged_past_its_deadline_judges_nothing_beside_an_entry_wide_patt
     never addressed, or at the root alone, instead of refused."""
     scope = ScopeChannel(roots=(Path("/a"), Path("/b")), arms=("*.py",))
     assert scope_judged(("/z/*.md",), scope, deadline=Deadline(at=-1.0)) is None
+
+
+def test_a_folded_pattern_is_judged_at_its_caseless_directory() -> None:
+    assert caseless_prefix("/2024/11/Reports/*.md") == "/2024/11/"
+    assert addressed_directory("/2024/11/Reports/*.md", fold=True) == "/2024/11"
+    assert addressed_directory("/2024/11/Reports/*.md") == "/2024/11/Reports"
+    assert addressed_by(("/pub/**",), fold=True) == ["/"]
+    assert addressed_by(("/2024/pub/**",), fold=True) == ["/2024"]
+    assert addressed_by(("/2024/pub/**",)) == ["/2024/pub"]
+
+
+def test_scope_judged_folds_the_arms_and_keeps_the_roots_exact() -> None:
+    scope = ScopeChannel(roots=(Path("/pub"),), arms=("Src/**", "1/**"))
+    assert scope_judged((), scope, deadline=Deadline.never(), fold=True) == ["/pub", "/pub/1"]
+    assert scope_judged((), scope, deadline=Deadline.never()) == ["/pub/Src", "/pub/1"]

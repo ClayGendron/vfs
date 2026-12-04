@@ -437,7 +437,9 @@ class Observation(BaseModel):
     facts about
     *(entry, operation)* — a score, the matched regions, a walk's depth,
     a write status, where ``destroyed`` is a deleted row a destroy removed
-    for good and ``deleted`` one a restore can bring back — and are never
+    for good and ``deleted`` one a restore can bring back, the byte interval
+    a ranged read served (``range_start`` and ``range_length``, in bytes of
+    the served body's UTF-8 or raw form) — and are never
     persisted. ``name`` / ``ext`` / ``parent_dir`` need no
     mirrors:
     ``path`` is a :class:`Path`, so they come free (``obs.path.name``).
@@ -483,6 +485,8 @@ class Observation(BaseModel):
     out_degree: int | None = None
     depth: int | None = None
     status: Literal["created", "updated", "unchanged", "deleted", "destroyed"] | None = None
+    range_start: int | None = None
+    range_length: int | None = None
 
     # --- Populated-field mask ------------------------------------------------
 
@@ -538,7 +542,18 @@ class Observation(BaseModel):
 # Mirror/query partition of Observation's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"vid", "score", "matches", "in_degree", "out_degree", "depth", "status", "populated"},
+    {
+        "vid",
+        "score",
+        "matches",
+        "in_degree",
+        "out_degree",
+        "depth",
+        "status",
+        "range_start",
+        "range_length",
+        "populated",
+    },
 )
 OBSERVATION_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(Observation.model_fields) - OBSERVATION_QUERY_FIELDS
 

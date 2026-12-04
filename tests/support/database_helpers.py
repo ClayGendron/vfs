@@ -18,8 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, event
+from sqlalchemy import Select, event, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from vfs.paths import Path, trash_path_of
 from vfs.storage.backends.database import DatabaseStorage
@@ -120,6 +121,38 @@ def writer_engine(engine: AsyncEngine) -> AsyncEngine:
     that writes through ``engine.begin()`` rather than a session.
     """
     return engine.execution_options(vfs_writer=True)
+
+
+async def backend_pid(session: AsyncSession) -> int:
+    """The Postgres backend that serves *session*'s connection."""
+    return int((await session.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+
+
+async def end_backend(url: str, pid: int) -> bool:
+    """End the Postgres backend *pid* from a short-lived engine on *url*, waiting until it has exited.
+
+    The role that owns a backend may end it with no other privilege, so
+    the leg's own role ends its own writer. Returns what the server says.
+    """
+    engine = create_async_engine(url, isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as conn:
+            ended = await conn.execute(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid})
+            return bool(ended.scalar_one())
+    finally:
+        await engine.dispose()
+
+
+async def end_connection(session: AsyncSession, url: str | None) -> None:
+    """Lose *session*'s connection as its engine can be made to: close SQLite's driver connection when *url* is
+    ``None``, else end its Postgres backend from the server at *url*."""
+    if url is None:
+        raw = await (await session.connection()).get_raw_connection()
+        driver = raw.driver_connection
+        assert driver is not None
+        await driver.close()
+        return
+    assert await end_backend(url, await backend_pid(session))
 
 
 UNBOUNDED_BUSY_MILLISECONDS = 2**31 - 1
