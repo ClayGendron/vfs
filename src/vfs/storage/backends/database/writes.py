@@ -18,17 +18,17 @@ torn path cache. Every function takes the op's live ``AsyncSession`` and
 never begins or commits — the protocol method in ``backend.py`` owns its
 one transaction.
 
-A deleted row stays at its path with a tombstone. The snapshot read
-carries it, the plan (``staging.py``) reads around it, and the guarded
-update that lands a file write at a tombstoned path is the revive: the
-material columns it writes clear the tombstone, the version mint
-(``versions.py``) keeps the body it replaced, and the parent bump
-affirms the member that returned. Every parent bump also proves its
-parent is live: a parent tombstoned mid-window misses the guard and
-the batch redrives into an honest refusal.
+A deleted row stays at its path and holds no name. The snapshot reads
+the live side alone, so a name that holds only deleted rows is free to
+the plan (``staging.py``): a write there makes a new row, and no write
+brings a deleted row back. A refusal that blames a path holding no live
+row asks the deleted side for the trashed hint. Every parent bump also
+proves its parent is live: a parent deleted mid-window misses the guard
+and the batch redrives into an honest refusal.
 
 Concurrent create arbitration follows the dialect's declared mode:
-``upsert`` rides ``ON CONFLICT`` on the ``(parent_id, name)`` index,
+``upsert`` rides ``ON CONFLICT`` on the ``(parent_id, name_generation,
+name)`` key, where a new row's generation is 0, so it meets a live rival alone;
 ``catch_retry`` inserts each chunk under its own savepoint and re-runs
 only a conflicted chunk row-by-row. Versions are per-entry monotone values —
 creation mints 1, every material write adds exactly one, and a parent
@@ -63,10 +63,10 @@ from vfs.results import ErrorKind, Result, ResultError, already_exists, classifi
 from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
+    hinted,
     miss_errors,
     rows_by_path,
     targets_with_ancestors,
-    tombstone_miss,
     tombstone_side,
 )
 from vfs.storage.backends.database.dialects import (
@@ -106,9 +106,8 @@ if TYPE_CHECKING:
 # The refusal of a content-kind write that carries no body to measure.
 BODILESS_DETAIL: Final = "a file write needs a body: content or data"
 
-# Columns an overwrite clobbers when arbitration lands on a rival's row:
-# identity stays, version increments SQL-side, material state is ours —
-# the tombstone included, so a write at a deleted path revives it.
+# Columns an overwrite clobbers when arbitration lands on a live rival's row: identity stays, version
+# increments SQL-side, material state is ours.
 _CLOBBER_COLUMNS: Final[tuple[str, ...]] = (
     "kind",
     "content_hash",
@@ -128,8 +127,6 @@ _CLOBBER_COLUMNS: Final[tuple[str, ...]] = (
     "media_width",
     "media_height",
     "updated_at",
-    "deleted_at",
-    "trash_root_id",
 )
 
 
@@ -251,7 +248,8 @@ async def mkdir_rows(
     directory occupant only, matching ``pathlib.Path.mkdir``. The forgiven
     arm still runs ``_finish`` so the observation equals a post-commit
     stat. With ``parents``, the minted ancestor chain reports alongside
-    the target, shallowest first.
+    the target, shallowest first. A name that holds only deleted rows is
+    free: the directory is made beside them.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {path})
     plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
@@ -265,11 +263,9 @@ async def mkdir_rows(
                 session, tables, profile, parameter_budget, membership_budget, plan, op="mkdir", overwrite=False
             )
         return Result(ops=("mkdir",), errors=[already_exists(path)])
-    # A tombstone at the site is absent to mkdir: only restore brings a deleted directory back.
-    if (tombstone := plan.tombstone_of(path)) is not None:
-        return Result(ops=("mkdir",), errors=[tombstone_miss(path, tombstone["deleted_at"])])
     if not plan.within_budget(path) or not plan.parent_gate(path, parents=parents, target=path):
-        return Result(ops=("mkdir",), errors=plan.errors)
+        errors = await hinted(session, tables.entry, plan.errors, profile, membership_budget)
+        return Result(ops=("mkdir",), errors=errors)
     minted = plan.mint_chain(path)
     plan.stage_create(path, kind="directory")
     plan.pending.extend((p, "created") for p in (*minted, path))
@@ -310,11 +306,10 @@ async def edit_rows(
     any live row under the mark, is ``conflict`` before its body is
     looked at; a target with no live row answers as it would without one.
     """
-    committed = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
-    live = {path: row for path, row in committed.items() if row["deleted_at"] is None}
+    live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(live, authority=authority, budget=profile.key_byte_budget, mint=mint)
     required = if_vids or {}
     await call_offloaded(executor, lambda: _stage_edits(plan, live, missing, targets, edits, required))
     return await _finish(session, tables, profile, parameter_budget, membership_budget, plan, op="edit", overwrite=True)
@@ -343,10 +338,10 @@ async def append_rows(
     One statement cannot do both: a locking read that waited checks the
     locked row again, and never the body row joined to it.
 
-    No live file at the path leaves the tail as the whole body: an
-    absent path is created and a deleted file comes back, as a write
-    does. The rest is a write's plan and a write's statements, the
-    guard included, with *expected* judged as a write judges it.
+    No live file at the path leaves the tail as the whole body: the
+    path is created, beside any deleted row there, as a write does. The
+    rest is a write's plan and a write's statements, the guard included,
+    with *expected* judged as a write judges it.
 
     A rival can still win where the lock cannot reach: two appends that
     both create an absent path. The loser raises :class:`StaleSnapshot`,
@@ -358,11 +353,12 @@ async def append_rows(
     The cost grows with the file, not the tail: each append reads the
     whole stored body, writes the whole joined body, and the version
     mint keeps the whole body it replaced. N appends to one file keep
-    N full copies in its history, which only the trash sweep removes.
+    N full copies in its history, which go when the file is deleted and swept.
     The direction is a version that keeps only what an append added.
     """
     target, rows = entry.path, tables.entry
-    await session.execute(locked_lookup(rows.c.path, [str(target)], [rows.c.entry_id], profile))
+    lock = locked_lookup(rows.c.path, [str(target)], [rows.c.entry_id], profile)
+    await session.execute(lock.where(tombstone_side(rows, trashed=False)))
     committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
     plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
     body = _body(entry)
@@ -370,7 +366,7 @@ async def append_rows(
     kind, mime_type = entry.kind, entry.mime_type
     metrics = BodyMetrics(entry.content_hash or "", entry.size_bytes, entry.lines)
     row = committed.get(str(target))
-    if row is not None and row["deleted_at"] is None and row["kind"] in CONTENT_KINDS:
+    if row is not None and row["kind"] in CONTENT_KINDS:
         stored = (row["data"] or b"") if row["source"] == "bytes" else (row["content"] or "")
         body = appended(stored, body)
         kind, mime_type = row["kind"], row["mime_type"]
@@ -428,7 +424,7 @@ async def _fetch_committed(
     with_content: bool = False,
     with_data: bool = False,
 ) -> dict[str, RowMapping]:
-    """One bounded fetch seeds the plan: targets, ancestors, the root — tombstones included, for the plan to judge.
+    """One bounded fetch of the live rows seeds the plan: targets, ancestors, the root.
 
     *with_content* joins each row's text, and *with_data* its bytes body beside the text.
     """
@@ -446,7 +442,6 @@ async def _fetch_committed(
         entry.c.source,
         entry.c.size_bytes,
         entry.c.content_hash,
-        entry.c.deleted_at,
     ]
     source: FromClause | None = None
     if with_data:
@@ -456,7 +451,7 @@ async def _fetch_committed(
         columns.append(tables.content.c.content)
         source = tables.content_joined()
     paths = targets_with_ancestors(targets)
-    return await rows_by_path(session, entry, paths, columns, profile, membership_budget, source=source)
+    return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live", source=source)
 
 
 async def _finish(
@@ -480,7 +475,7 @@ async def _finish(
     # equals the stored one, so only a caller who may change the row hears it.
     plan.settle()
     if plan.errors:
-        return Result(ops=(op,), errors=plan.errors)
+        return Result(ops=(op,), errors=await hinted(session, tables.entry, plan.errors, profile, membership_budget))
     # The guard's window: snapshot read and staging behind us, no
     # mutation statement run yet. Tests stage rival commits here.
     await seam("write:before-apply")
@@ -619,7 +614,7 @@ async def _upsert_layer(
     overwrite: bool,
     mint: VidMint,
 ) -> list[ResultError]:
-    """``ON CONFLICT`` arbitration on the ``(parent_id, name)`` index.
+    """``ON CONFLICT`` arbitration on the ``(parent_id, name_generation, name)`` key, a new row at generation 0.
 
     Directory creates never clobber (``DO NOTHING``), and neither does a
     file that only creates, under ``if_absent`` or the mark ``ABSENT``;
@@ -632,7 +627,7 @@ async def _upsert_layer(
     adopts it — its content rows must wire to the row that exists. A row
     missing from RETURNING lost arbitration; a live probe of the
     occupant classifies it. A unique violation escaping ``ON CONFLICT``
-    (the path index — arbitration declares only ``(parent_id, name)``)
+    (the path key — arbitration declares only the name key)
     rolls back to the chunk's savepoint and re-drives row-by-row for
     exact, classified blame.
     """
@@ -652,12 +647,12 @@ async def _upsert_layer(
                 set_: dict[str, ColumnElement[Any]] = {column: stmt.excluded[column] for column in _CLOBBER_COLUMNS}
                 set_["version"] = entry.c.version + 1
                 stmt = stmt.on_conflict_do_update(
-                    index_elements=["parent_id", "name"],
+                    index_elements=["parent_id", "name_generation", "name"],
                     set_=set_,
                     where=(entry.c.kind != "directory") & (entry.c.path == stmt.excluded["path"]),
                 )
             else:
-                stmt = stmt.on_conflict_do_nothing(index_elements=["parent_id", "name"])
+                stmt = stmt.on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
             try:
                 async with session.begin_nested():
                     result = await session.execute(stmt.returning(entry.c.entry_id, entry.c.path, entry.c.version))
@@ -717,9 +712,16 @@ async def _classify_arbitration_loss(
 
 
 def _occupant_query(entry: Table, row_values: Mapping[str, object]) -> Select[Any]:
-    """The row that holds the name a create lost: its identity, its address and what an ``exists`` names."""
+    """The live row that holds the name a create lost: its identity, its address and what an ``exists`` names.
+
+    Only a live row holds a name, so the live term keeps the deleted rows at the name out of the probe.
+    """
     columns = (entry.c.entry_id, entry.c.kind, entry.c.path, entry.c.version, entry.c.content_hash)
-    return select(*columns).where(entry.c.parent_id == row_values["parent_id"], entry.c.name == row_values["name"])
+    return select(*columns).where(
+        entry.c.parent_id == row_values["parent_id"],
+        entry.c.name == row_values["name"],
+        tombstone_side(entry, trashed=False),
+    )
 
 
 def _incoherent_row(path: Path) -> ResultError:
@@ -850,16 +852,10 @@ async def _update_materials(
     RETURNING or a read-back comparing the stored path; a miss raises
     :class:`StaleSnapshot` and the whole method redrives.
 
-    Every live-row arm also proves the row is live. A delete rewrites no
-    path and bumps no descendant, so a parent's delete inside the window
-    would pass a version-and-path guard alone and the clobber would
-    clear the child's tombstone — a live row under a deleted directory.
-    An ordinary update and an absorb require ``deleted_at IS NULL``. A
-    revive carries no tombstone term: only a set's root can be staged
-    for revive, and every clearing of a root's tombstone — a restore, a
-    rival's revive — bumps its version, so the version term already
-    refuses a stale revive. The guarded rows run in two groups, one per
-    side, and the term binds nothing.
+    Every arm also proves the row is live. A delete rewrites no path and
+    bumps no descendant, so a child's row deleted with its parent inside
+    the window would pass a version-and-path guard alone. An update and
+    an absorb require ``deleted_at IS NULL``, a term that binds nothing.
     """
     if not updates:
         return []
@@ -867,38 +863,24 @@ async def _update_materials(
     dialect = session.get_bind().dialect
     set_based = supports_values_update(profile, dialect)
     errors: list[ResultError] = []
-    for revive in (False, True):
-        guarded = [s for s in updates if s.persistence == "update" and s.revive is revive]
-        if not guarded:
-            continue
-        if set_based:
-            matched = await _values_update(
-                session,
-                entry,
-                parameter_budget,
-                membership_budget,
-                guarded,
-                now=now,
-                guard=True,
-                revive=revive,
-            )
-            missed = [s for s in guarded if s.entry_id not in matched]
-            errors.extend(await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint))
-        elif dialect.supports_sane_multi_rowcount:
-            errors.extend(
-                await _guarded_by_aggregate(
-                    session, entry, profile, membership_budget, guarded, now=now, revive=revive, mint=mint
-                )
-            )
-        elif dialect.supports_sane_rowcount:
-            errors.extend(
-                await _guarded_by_rowcount(
-                    session, entry, profile, membership_budget, guarded, now=now, revive=revive, mint=mint
-                )
-            )
-        else:
-            detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
-            return [classified(ErrorKind.unsupported, detail=detail)]
+    guarded = [s for s in updates if s.persistence == "update"]
+    if guarded and set_based:
+        matched = await _values_update(
+            session, entry, parameter_budget, membership_budget, guarded, now=now, guard=True
+        )
+        missed = [s for s in guarded if s.entry_id not in matched]
+        errors.extend(await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint))
+    elif guarded and dialect.supports_sane_multi_rowcount:
+        errors.extend(
+            await _guarded_by_aggregate(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
+        )
+    elif guarded and dialect.supports_sane_rowcount:
+        errors.extend(
+            await _guarded_by_rowcount(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
+        )
+    elif guarded:
+        detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
+        return [classified(ErrorKind.unsupported, detail=detail)]
     if unguarded:
         if set_based:
             learned = await _values_update(
@@ -922,7 +904,7 @@ async def _update_materials(
                 .where(
                     entry.c.entry_id == bindparam("b_id"),
                     entry.c.path == bindparam("b_path"),
-                    *_tombstone_terms(entry, revive=False),
+                    tombstone_side(entry, trashed=False),
                 )
                 .values(**material, version=entry.c.version + 1)
             )
@@ -955,13 +937,12 @@ async def _values_update(
     *,
     now: datetime,
     guard: bool,
-    revive: bool = False,
 ) -> dict[str, int]:
     """Set-based material update over a VALUES join, RETURNING what it matched.
 
     One tuple per staged row joins the entry table on ``entry_id`` and
-    ``path`` at snapshot, outside a *revive* on a clear tombstone (and,
-    guarded, on ``version = base``); the returned ``entry_id`` set is exactly the
+    ``path`` at snapshot, on the live side (and, guarded, on ``version =
+    base``); the returned ``entry_id`` set is exactly the
     rows this statement touched. Chunked by the tighter of the
     membership budget and the per-tuple bind cost, so a 10,000-entry
     batch stays batch-native and bounded on every engine.
@@ -972,7 +953,7 @@ async def _values_update(
         ordered = tuple(material[name] for name in _CLOBBER_COLUMNS)
         rows.append((entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path), *ordered))
     per_statement = statement_budget(
-        lambda probe: _values_update_stmt(entry, probe, guard=guard, revive=revive),
+        lambda probe: _values_update_stmt(entry, probe, guard=guard),
         rows[0],
         session.get_bind().dialect,
         parameter_budget=parameter_budget,
@@ -981,17 +962,15 @@ async def _values_update(
     )
     matched: dict[str, int] = {}
     for chunk in chunked(rows, per_statement):
-        result = await session.execute(_values_update_stmt(entry, chunk, guard=guard, revive=revive))
+        result = await session.execute(_values_update_stmt(entry, chunk, guard=guard))
         matched.update({mapping["entry_id"]: mapping["version"] for mapping in result.mappings()})
     return matched
 
 
-def _values_update_stmt(
-    entry: Table, rows: Sequence[tuple[object, ...]], *, guard: bool, revive: bool = False
-) -> Update:
+def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, guard: bool) -> Update:
     """One material-update VALUES join over staged *rows*.
 
-    Both arms prove the address, and outside a revive a clear tombstone;
+    Both arms prove the address and that the row is live;
     only the guarded arm pins the version — the unguarded arm increments
     SQL-side, a fixed bind the budget helper measures off this construction.
     """
@@ -1007,7 +986,7 @@ def _values_update_stmt(
     where = [
         entry.c.entry_id == incoming.c.v_id,
         entry.c.path == incoming.c.v_path,
-        *_tombstone_terms(entry, revive=revive),
+        tombstone_side(entry, trashed=False),
     ]
     if guard:
         set_["version"] = incoming.c.v_ver
@@ -1020,8 +999,8 @@ def _values_update_stmt(
 def _typed_cell(cell: ColumnElement[Any], target: Column[Any]) -> ColumnElement[Any]:
     """An all-NULL VALUES column has no type and Postgres infers text; every non-text target refuses it.
 
-    The tombstone columns are always NULL in a clobber, so they are the
-    steady case, not an edge: a timestamp, an identity and a flag each
+    A render stamp is NULL on every text row, so an all-NULL column is
+    the steady case, not an edge: a timestamp, an integer and a flag each
     take the cast, and a text target never needs one.
     """
     return sql_cast(cell, target.type) if isinstance(target.type, (Integer, DateTime, Boolean, ULIDKey)) else cell
@@ -1035,7 +1014,6 @@ async def _guarded_by_aggregate(
     guarded: list[StagedEntry],
     *,
     now: datetime,
-    revive: bool,
     mint: VidMint,
 ) -> list[ResultError]:
     """Executemany fast path: an aggregate rowcount of N proves N guards matched.
@@ -1048,16 +1026,14 @@ async def _guarded_by_aggregate(
     """
     params = [_guarded_params(s, now) for s in guarded]
     nested = await session.begin_nested()
-    result = cast("CursorResult[Any]", await session.execute(_guarded_stmt(entry, revive=revive), params))
+    result = cast("CursorResult[Any]", await session.execute(_guarded_stmt(entry), params))
     if result.rowcount == len(params):
         await nested.commit()
         return []
     await nested.rollback()
     if profile.guard_miss == "redrive":
         raise StaleSnapshot(f"{len(params) - result.rowcount} guarded update(s) missed their snapshot")
-    return await _guarded_by_rowcount(
-        session, entry, profile, membership_budget, guarded, now=now, revive=revive, mint=mint
-    )
+    return await _guarded_by_rowcount(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
 
 
 async def _guarded_by_rowcount(
@@ -1068,7 +1044,6 @@ async def _guarded_by_rowcount(
     guarded: list[StagedEntry],
     *,
     now: datetime,
-    revive: bool,
     mint: VidMint,
 ) -> list[ResultError]:
     """The per-row floor: each statement's own rowcount is the evidence.
@@ -1076,7 +1051,7 @@ async def _guarded_by_rowcount(
     SQLAlchemy's own choice when a version guard must be verified without
     RETURNING — one row per statement, bounded trivially.
     """
-    stmt = _guarded_stmt(entry, revive=revive)
+    stmt = _guarded_stmt(entry)
     missed: list[StagedEntry] = []
     for staged in guarded:
         result = cast("CursorResult[Any]", await session.execute(stmt, _guarded_params(staged, now)))
@@ -1125,7 +1100,7 @@ async def _classify_guard_misses(
     return errors
 
 
-def _guarded_stmt(entry: Table, *, revive: bool) -> Update:
+def _guarded_stmt(entry: Table) -> Update:
     material = {name: bindparam(f"b_{name}") for name in _CLOBBER_COLUMNS}
     return (
         update(entry)
@@ -1133,15 +1108,10 @@ def _guarded_stmt(entry: Table, *, revive: bool) -> Update:
             entry.c.entry_id == bindparam("b_id"),
             entry.c.version == bindparam("b_base"),
             entry.c.path == bindparam("b_path"),
-            *_tombstone_terms(entry, revive=revive),
+            tombstone_side(entry, trashed=False),
         )
         .values(**material, version=bindparam("b_ver"))
     )
-
-
-def _tombstone_terms(entry: Table, *, revive: bool) -> list[ColumnElement[bool]]:
-    """The live side's term; a revive adds none, its version guard already refusing a cleared tombstone. No bind."""
-    return [] if revive else [tombstone_side(entry, trashed=False)]
 
 
 def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
@@ -1351,14 +1321,11 @@ async def _bump_by_rowcount(
 def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
     """The clobber-column values for *staged* — never the owner, which a row keeps from its creation.
 
-    A write clears every render stamp: a bytes row starts over as
-    pending, a text row carries no render state at all. It clears the
-    tombstone too: a write at a deleted path is the revive. The owner
-    stays: an overwrite or an edit of another's row is a contribution
-    to it, not a taking, so the floor it grants never moves to the
-    last writer. ``encoded`` is :func:`~vfs.models.entry.encoded_at_creation`
-    for the kind: a directory has nothing awaiting the gram index, a
-    content row starts pending until a publish covers its grams.
+    A write clears every render stamp: a bytes row starts over as pending, a text row carries no render
+    state at all. The owner stays: an overwrite or an edit of another's row is a contribution to it, not a taking, so
+    the floor it grants never moves to the last writer. ``encoded`` is
+    :func:`~vfs.models.entry.encoded_at_creation` for the kind: a directory has nothing awaiting the gram
+    index, a content row starts pending until a publish covers its grams.
     """
     return {
         "kind": staged.kind,
@@ -1379,8 +1346,6 @@ def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
         "media_width": None,
         "media_height": None,
         "updated_at": now,
-        "deleted_at": None,
-        "trash_root_id": None,
     }
 
 

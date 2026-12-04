@@ -18,8 +18,9 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
-from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer
+from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
 from tests.support.vids import TEST_MINT
+from vfs.authority import Authority
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
@@ -27,6 +28,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Result, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database.descent import hinted
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -40,7 +42,7 @@ from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import claim
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, restore_rows, sweep_rows
+from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.writes import (
     _CLOBBER_COLUMNS,
     _bump_by_values,
@@ -339,7 +341,7 @@ class TestWriteVsTopologyCoherence:
         assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))])).success is True
         await storage.close()
 
-    async def test_restore_guard_misses_a_rival_revive(self, tmp_path) -> None:
+    async def test_restore_guard_misses_a_rival_that_restored_the_row(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
@@ -349,11 +351,11 @@ class TestWriteVsTopologyCoherence:
             await begin_as_writer(session)
 
             async def rival() -> None:
-                # An unserialized write revives the row after the ladder ran: the clear's guard must miss.
+                # An unserialized rival restores the row after the ladder ran: the clear's guard must miss.
                 await session.execute(
                     update(entry)
                     .where(entry.c.path == "/d/f.txt")
-                    .values(deleted_at=None, trash_root_id=None, version=entry.c.version + 1)
+                    .values(deleted_at=None, trash_root_id=None, name_generation=0, version=entry.c.version + 1)
                 )
 
             with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot):
@@ -365,6 +367,38 @@ class TestWriteVsTopologyCoherence:
                     host.membership_budget,
                     targets=[Path("/d/f.txt")],
                     authority=None,
+                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
+                    mint=host.mint,
+                )
+            await session.rollback()
+        await storage.close()
+
+    async def test_restore_claim_loses_to_a_rival_create_at_the_name(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
+        assert (await storage.delete(path=Path("/d/f.txt"))).success is True
+        host = storage._host
+        entry = host.tables.entry
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            gone = (await session.execute(select(entry).where(entry.c.path == "/d/f.txt"))).mappings().one()
+
+            async def rival() -> None:
+                # A new file takes the name after the ladder ran: the claim breaks the name key.
+                made = {key: value for key, value in gone.items() if key != "id"}
+                made |= {"entry_id": str(ULID()), "deleted_at": None, "trash_root_id": None}
+                await session.execute(insert(entry).values({**made, "name_generation": 0}))
+
+            with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot, match="took the name"):
+                await restore_rows(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    targets=[Path("/d/f.txt")],
+                    authority=None,
+                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
                     mint=host.mint,
                 )
             await session.rollback()
@@ -373,6 +407,7 @@ class TestWriteVsTopologyCoherence:
     async def test_purge_deletes_entries_first_so_a_rival_body_cannot_leak(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
+        assert (await storage.delete(path=Path("/d"))).success is True
         host = storage._host
         tables = host.tables
         entry = tables.entry
@@ -389,14 +424,14 @@ class TestWriteVsTopologyCoherence:
                 )
 
             with installed("purge:pre-entry-delete", rival):
-                result = await sweep_rows(
+                result = await destroy_rows(
                     session,
                     tables,
                     host.profile,
                     host.membership_budget,
-                    path=Path("/d"),
+                    path=Path("/.vfs/trash/d"),
                     trash_days=90,
-                    authority=None,
+                    authority=Authority.system(),
                     mint=host.mint,
                 )
             assert result.success is True
@@ -407,9 +442,9 @@ class TestWriteVsTopologyCoherence:
         assert leftovers == []
         await storage.close()
 
-    async def test_sweep_reclaims_only_aged_orphan_bodies(self, tmp_path) -> None:
+    async def test_a_retention_pass_reclaims_only_aged_orphan_bodies(self, tmp_path) -> None:
         # Both body tables drain the same way: an aged orphan text row and
-        # an aged orphan blob row go, the young ones stay for a later sweep.
+        # an aged orphan blob row go, the young ones stay for a later pass.
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.first_touch()).success is True
         host = storage._host
@@ -423,7 +458,7 @@ class TestWriteVsTopologyCoherence:
             await conn.execute(insert(tables.blobs).values(entry_id=old_blob, created_at=aged, data=b"\x00old"))
             await conn.execute(insert(tables.blobs).values(entry_id=young_blob, created_at=fresh, data=b"\x00new"))
             await session.commit()
-        result = await storage.sweep(path=Path("/.vfs/trash"))
+        result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True  # reclaims are warnings, not failures
         warnings = [e for e in result.errors if e.severity == Severity.warning]
         assert [w.data["entry_id"] for w in warnings if w.data] == [old_id, old_blob]
@@ -585,6 +620,7 @@ class TestWriteVsTopologyCoherence:
             entries=[Entry(path=Path("/d/a.txt"), content="a"), Entry(path=Path("/d/b.txt"), content="b")],
             parents=True,
         )
+        assert (await storage.delete(path=Path("/d"))).success is True
         host = storage._host
         entry = host.tables.entry
         async with host.session_factory() as session:
@@ -595,14 +631,14 @@ class TestWriteVsTopologyCoherence:
                 await session.execute(delete(entry).where(entry.c.path == "/d/a.txt"))
 
             with installed("purge:pre-entry-delete", rival), pytest.raises(StaleSnapshot):
-                await sweep_rows(
+                await destroy_rows(
                     session,
                     host.tables,
                     host.profile,
                     host.membership_budget,
-                    path=Path("/d"),
+                    path=Path("/.vfs/trash/d"),
                     trash_days=90,
-                    authority=None,
+                    authority=Authority.system(),
                     mint=host.mint,
                 )
             await session.rollback()
@@ -778,7 +814,7 @@ class TestWriteVsTopologyCoherence:
         with installed("restore:post-resolve", recorder("restore:post-resolve")):
             assert (await storage.restore(path=Path("/d"))).success is True
         with installed("purge:pre-entry-delete", recorder("purge:pre-entry-delete")):
-            assert (await storage.sweep(path=Path("/n.txt"))).success is True
+            assert (await purge(storage, "/n.txt")).success is True
         assert fired == [
             "delete:post-collect",
             "transfer:post-collect",
@@ -1170,15 +1206,15 @@ class TestWriteVsTopologyCoherence:
         dialect = postgresql.dialect()
         width = len(_CLOBBER_COLUMNS) + 4
         now = datetime.now(UTC)
-        # The eight render-state columns ride between the flags and the stamps.
+        # The eight render-state columns ride between the flags and the stamp.
         render = ("text", None, None, None, None, None, None, None)
         full = (
             *(str(ULID()), 1, 2, "/full.txt", "file", "h" * 64, "text/plain", "txt", 1, 4),
-            *(False, False, False, *render, now, None, None),
+            *(False, False, False, *render, now),
         )
         sparse = (
             *(str(ULID()), 1, 2, "/sparse", "file", None, None, None, 0, 0, False, False, False),
-            *(*render, now, None, None),
+            *(*render, now),
         )
 
         def budget(row: tuple[object, ...]) -> int:

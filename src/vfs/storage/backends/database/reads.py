@@ -43,13 +43,14 @@ from vfs.models.media import FAILURE_STATUSES
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
-    METADATA_ROOT,
+    ROOT,
     TRASH_ROOT,
     Address,
     Path,
     _under_meta_root,
     address_of,
     normalize_ext_channel,
+    trash_path_of,
 )
 from vfs.pattern_matching import (
     ROW_GATE_FIELDS,
@@ -67,15 +68,24 @@ from vfs.results import ErrorKind, Result, ResultError, Severity, classified, wr
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
-    classify_miss,
+    classify_unresolved,
     descendant_filter,
     escape_like,
     liveness_filters,
+    reported_path,
     rows_by_path,
     targets_with_ancestors,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked
-from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed
+from vfs.storage.backends.database.keyset import (
+    filled,
+    first_unjudged,
+    keyed,
+    merged_statements,
+    page_order,
+    seek,
+    statement_streams,
+)
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
@@ -91,7 +101,6 @@ if TYPE_CHECKING:
     from vfs.models.rows import EntryId, VFSTables
     from vfs.pattern_matching import Body, GlobChannel
     from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.keyset import Fetch
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
@@ -126,11 +135,6 @@ ROAD_FIELDS: Final = LIST_FIELDS
 # Glob character classes have no LIKE equivalent; those patterns fall
 # back to a literal-prefix prefilter with the compiled glob as the filter.
 _GLOB_TRANSLATED: Final[frozenset[str]] = frozenset("*?")
-
-# The trash view's heads as the descent ladder sees them: synthesized
-# directories, never stored rows, so neither is ever the missing component.
-_VIEW_HEADS: Final[dict[str, str]] = {METADATA_ROOT: "directory", TRASH_ROOT: "directory"}
-
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -207,10 +211,16 @@ async def stat_rows(
 
 
 class Fetched(NamedTuple):
-    """The point fetch: the row each target addresses, keyed by the target, and every row fetched, by stored path."""
+    """The point fetch: the row each target addresses, keyed by the target, and every row fetched, by stored path.
+
+    *rows* are the live rows of every target and its ancestors; *gone* the
+    newest deleted row at each stored path of a trash-view target and of
+    its ancestors.
+    """
 
     by_target: dict[str, RowMapping]
     rows: dict[str, RowMapping]
+    gone: dict[str, RowMapping]
 
 
 async def mappings_by_path(
@@ -224,22 +234,31 @@ async def mappings_by_path(
     with_entry_id: bool,
     judged: bool = False,
 ) -> Fetched:
-    """One bounded fetch for the batch and its ancestor chain; *judged* rows carry the rights fields.
+    """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
-    Every row carries its tombstone beside *fetched*, so the caller can
-    tell which side of it the row sits on; a trash-view target fetches
-    the row at the path beneath the head. The targets' ancestors ride in
-    the same membership, so the descent ladder classifies every miss from
-    this one fetch — a tombstoned or hidden target costs no second query.
+    Every row carries its tombstone beside *fetched*. A live target reads
+    the live side; a trash-view target reads the newest deleted row at
+    the path beneath the head, the one the view shows, and the deleted
+    side is read only when a target addresses it. The targets' ancestors
+    ride in the same fetch, so the descent ladder classifies every miss
+    from it, and only a refusal asks for the trashed hint.
     """
     columns, source = _entry_projection(tables, fetched | {"deleted_at"}, with_entry_id=with_entry_id)
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     addresses = {str(target): address_of(str(target)) for target in targets}
     stored = targets_with_ancestors(Path._brand(address.stored) for address in addresses.values())
-    rows = await rows_by_path(session, tables.entry, stored, columns, profile, membership_budget, source=source)
-    by_target = {key: rows[address.stored] for key, address in addresses.items() if address.stored in rows}
-    return Fetched(by_target, rows)
+    entry, budget = tables.entry, membership_budget
+    rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
+    trashed = targets_with_ancestors(Path._brand(a.stored) for a in addresses.values() if a.trashed) - {str(ROOT)}
+    newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
+    gone = await newest(source=source) if trashed else {}
+    by_target = {
+        key: side[address.stored]
+        for key, address in addresses.items()
+        if address.stored in (side := gone if address.trashed else rows)
+    }
+    return Fetched(by_target, rows, gone)
 
 
 async def screen(
@@ -286,7 +305,8 @@ async def screen(
             if doors:
                 road |= {str(stored[path]) for path in await view.road(session, doors, trashed=trashed)}
         unresolved.extend(target for target in hidden if str(target) not in road)
-    misses = await _classify_unresolved(session, found.rows, unresolved, view)
+    entry, budget = tables.entry, membership_budget
+    misses = await classify_unresolved(session, entry, profile, budget, found.rows, found.gone, unresolved, view)
     return shown, road, misses
 
 
@@ -294,17 +314,20 @@ def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset
     """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``."""
     if view is None or view.reads(mapping):
         return observe(mapping, fetched, mint)
-    return bare_observation(mapping["path"], mapping["kind"])
+    return bare_observation(reported_path(mapping), mapping["kind"])
 
 
 def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Observation:
-    """The fetched row as an observation, its mask the fields fetched; a tombstoned row adds ``deleted_at``."""
+    """The fetched row as an observation, its mask the fields fetched; a deleted row adds ``deleted_at``.
+
+    A deleted row reports its trash path, the address it is read at.
+    """
     # A tombstoned row reaches here only through the trash view, which projects when it was deleted.
     if mapping.get("deleted_at") is not None:
         fetched = fetched | {"deleted_at"}
     # Stored paths are canonical by invariant: re-brand, never re-gate.
     values: dict[str, object] = {field: mapping[field] for field in fetched - DERIVED_FIELDS}
-    values["path"] = Path._brand(mapping["path"])
+    values["path"] = Path._brand(reported_path(mapping))
     if "vid" in fetched:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = fetched
@@ -480,10 +503,11 @@ async def glob_rows(
             arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
-    arm_builders = [
-        partial(_arms_where, entry, part, wanted, profile, membership_budget, kind)
-        for part in chunked(live_arms, chunk)
-    ]
+    arm_parts = list(chunked(live_arms, chunk))
+    arm_builders = [partial(_arms_where, entry, part, wanted, profile, membership_budget, kind) for part in arm_parts]
+    # A statement whose arms span both sides can return a live row and its trash twin; the generation orders them.
+    twinned = [len({trashed for _glob, trashed, _arm in part}) == 2 for part in arm_parts]
+    twinned += [False] * len(builders)
     builders = [*arm_builders, *builders]
 
     # name and ext ride for the row-fact gate; the observation mask stays
@@ -510,22 +534,25 @@ async def glob_rows(
                 if not gates.admits(verdict, mapping["ext"], marked_only=_under_meta_root(mapping["path"])):
                     continue
                 if view is None or view.shows(mapping):
-                    matched.setdefault(mapping["path"], mapping)
+                    matched.setdefault(reported_path(mapping), mapping)
                 elif mapping["kind"] == "directory":
                     hidden[trashed].append(mapping["path"])
         observed = {path: observe_for(view, mapping, fetched, mint) for path, mapping in matched.items()}
         for trashed, paths in hidden.items():
             if view is not None and paths:
-                observed |= {path: road_observation(path) for path in await view.road(session, paths, trashed=trashed)}
-        return [observed[path] for path in sorted(observed)]
+                roads = await view.road(session, paths, trashed=trashed)
+                reported = [trash_path_of(path) if trashed else path for path in roads]
+                observed |= {path: road_observation(path) for path in reported}
+        return [observed[path] for path in sorted(observed, key=page_order)]
 
     key: Path | None = None
     if paged:
-        streams = _candidate_streams(session, entry, queried, builders)
+        streams = statement_streams(session, entry, entry_columns(entry, queried), builders, twinned)
         found = await filled(streams, judged, after=after, limit=limit, cut=lambda: cut[0])
         served, key = keyed(found.rows, found.frontier, after=after, limit=limit)
     else:
-        served = await judged(await _pattern_candidates(session, entry, queried, [build(None) for build in builders]))
+        wheres = [build(None) for build in builders]
+        served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
         served = served if max_count is None else served[:max_count]
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
     return Result(ops=("glob",), observations=served, errors=errors, next_after=key)
@@ -668,7 +695,7 @@ def scope_root_arm(
     """
     terms: list[ColumnElement[bool]] = [entry.c.path != "/", descendant_filter(entry, root, profile)]
     if after is not None:
-        terms.append(entry.c.path > after)
+        terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
         terms.append(entry.c.kind == kind)
     ride = ext_membership(entry, wanted, membership_budget)
@@ -834,7 +861,7 @@ def pattern_arm(
     prefilter = like if like is not None else escape_like(literal_prefix(glob.pattern), profile) + "%"
     terms: list[ColumnElement[bool]] = [entry.c.path != "/", subject.like(prefilter, escape=LIKE_ESCAPE)]
     if after is not None:
-        terms.append(entry.c.path > after)
+        terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:
         terms.append(entry.c.kind == kind)
     ride = ext_membership(entry, wanted, membership_budget)
@@ -1015,83 +1042,6 @@ def road_observation(path: str) -> Observation:
 def bare_observation(path: str, kind: str) -> Observation:
     """A row the caller holds ``list`` on: its path and kind, nothing else populated."""
     return Observation.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
-
-
-async def _classify_unresolved(
-    session: AsyncSession, chain: dict[str, RowMapping], targets: Sequence[Path], view: Visibility | None
-) -> dict[Path, ResultError]:
-    """The descent ladder for every target no row answered, walked on the side each addresses.
-
-    *chain* is the point fetch — the targets' stored rows and their
-    ancestors, with what a view judges by — so no second query is
-    issued. The live side climbs the live rows the view shows and hints
-    at the tombstones it admits. The trash side climbs the tombstoned
-    rows it shows — admitted, or a directory on the road to one — keyed
-    at their view addresses beneath the synthesized heads, so the first
-    missing component is named in the caller's own coordinates and a
-    hidden row reads as an absent one.
-    """
-    if not targets:
-        return {}
-    gone = {path: row for path, row in chain.items() if row["deleted_at"] is not None}
-    if view is None:
-        kinds = {path: row["kind"] for path, row in chain.items() if path not in gone}
-        tombstones = {path: row["deleted_at"] for path, row in gone.items()}
-        viewed = {path: row["kind"] for path, row in gone.items()}
-    else:
-        kinds = await view.seen_kinds(session, chain)
-        tombstones = view.tombstones(chain, "read")
-        viewed = {path: row["kind"] for path, row in gone.items() if view.shows(row)}
-        doors = [path for path, row in gone.items() if path not in viewed and row["kind"] == "directory"]
-        if doors:
-            viewed |= dict.fromkeys(await view.road(session, doors, trashed=True), "directory")
-    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in viewed.items()}
-    misses: dict[Path, ResultError] = {}
-    for target in targets:
-        if address_of(str(target)).trashed:
-            misses[target] = classify_miss(target, trash_kinds)
-        else:
-            misses[target] = classify_miss(target, kinds, tombstones)
-    return misses
-
-
-async def _pattern_candidates(
-    session: AsyncSession, entry: Table, fetched: frozenset[str], wheres: Sequence[ColumnElement[bool]]
-) -> list[RowMapping]:
-    """Prefiltered candidates from the chunked OR fan and the scope's root fan, in path order.
-
-    Each pattern chunk's WHERE is the pure OR of its arms — nothing
-    rides beside that fan; each scope statement's WHERE is one of the
-    scope's clauses, already chunked. Overlapping arms yield a row once
-    per statement; the merge dict dedups across statements, and one
-    Python sort restores path order — codepoint order equals the
-    binary-collated byte order.
-    """
-    columns = entry_columns(entry, fetched)
-    merged: dict[str, RowMapping] = {}
-    for where in wheres:
-        result = await session.execute(select(*columns).where(where))
-        merged.update({mapping["path"]: mapping for mapping in result.mappings()})
-    return [merged[path] for path in sorted(merged)]
-
-
-def _candidate_streams(
-    session: AsyncSession,
-    entry: Table,
-    fetched: frozenset[str],
-    builders: Sequence[Callable[[str | None], ColumnElement[bool]]],
-) -> list[Fetch]:
-    """One stream for each statement of the fan, in path order, its key inside every arm of that statement alone."""
-    columns = entry_columns(entry, fetched)
-
-    def stream(build: Callable[[str | None], ColumnElement[bool]]) -> Fetch:
-        async def fetch(position: str | None, batch: int | None) -> Sequence[RowMapping]:
-            stmt = select(*columns).where(build(position)).order_by(entry.c.path)
-            return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
-
-        return fetch
-
-    return [stream(build) for build in builders]
 
 
 def _arms_where(

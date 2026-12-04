@@ -73,7 +73,6 @@ from vfs.mounts import (
     Mount,
     MountJudgement,
     Removals,
-    is_tombstoned_site,
     mount_point_owner,
     mount_table_refusal,
     normalize_mount_path,
@@ -101,9 +100,10 @@ from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
     TRASH_ROOT,
+    TRASH_TARGET_VERBS,
     Path,
-    check_reserved_path,
-    is_trash_path,
+    address_of,
+    check_target_path,
     resolve_path,
 )
 from vfs.pattern_matching import PatternError, compile_gates, expand_channel
@@ -150,8 +150,8 @@ if TYPE_CHECKING:
 _hop_budget: ContextVar[int | None] = ContextVar("vfs_hop_budget", default=None)
 
 # Single-path mutations whose addressed site the EBUSY guard protects:
-# delete removes it, restore lands on it, sweep destroys beneath it.
-_BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "sweep"})
+# delete removes it, restore lands on it, destroy removes what was deleted there.
+_BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 
 # The kernel's own storage calls for a mount change (the mount-point check
 # and the delete of its directory) run as the system actor, not as any caller.
@@ -352,7 +352,7 @@ class AsyncVirtualFileSystem:
         absent, it is made by the caller's own ``mkdir``, so a caller who may not make the directory may
         not mount there. Its parents must exist unless ``parents`` is true. If it exists and is empty, it
         is used as it is, which is how a mount is added again after a restart. If a removed mount deleted
-        it, it is restored. The mount itself lives only in the kernel's table, and nothing about it is stored.
+        it, a new one is made. The mount itself lives only in the kernel's table, and nothing is stored.
 
         If ``path`` is omitted, the storage's ``name`` names the mount point, so
         ``add_mount(InMemoryStorage(name="data"))`` mounts at ``/data``. ``permissions`` sets rules
@@ -410,8 +410,6 @@ class AsyncVirtualFileSystem:
         judge = await self._require_mount_rights("mount at", mount_path, authority)
 
         made = await self.mkdir(str(mount_path), parents=parents, exist_ok=True, authority=authority)
-        if not made.success and is_tombstoned_site(made, mount_path):
-            made = await self.restore(str(mount_path), authority=authority)
         if not made.success:
             detail = made.error_message or "storage refused the mount-point directory"
             msg = f"Cannot mount at {mount_path}: {detail}"
@@ -806,10 +804,10 @@ class AsyncVirtualFileSystem:
         self._listing = MountListing(self._mounts)
 
     def _is_the_roots_trash(self, path: str) -> bool:
-        """Whether ``path`` names the root :term:`mount`'s trash view, whose sweep reclaims the kernel's records."""
-        resolved = resolve_path(path, mutation=True)
-        assert resolved.path is not None, "the sweep's own route refuses a path that does not resolve"
-        # A close since the sweep's route leaves no mount, and no pass.
+        """Whether ``path`` names the root :term:`mount`'s trash view, whose destroy reclaims the kernel's records."""
+        resolved = resolve_path(path, mutation=True, verb="destroy")
+        assert resolved.path is not None, "the destroy's own route refuses a path that does not resolve"
+        # A close since the destroy's route leaves no mount, and no pass.
         mount = self._match_mount(resolved.path)
         return mount is not None and mount.path == ROOT and resolved.path.without_mount(ROOT) == TRASH_ROOT
 
@@ -961,43 +959,41 @@ class AsyncVirtualFileSystem:
         ``data``. The single form builds the same :term:`entry` that a batch of one would hold. The
         text of a bytes body is rendered later, by ``rebuild``.
 
-        ``entries`` is any iterable of :class:`Entry`, and it is read once. Each entry goes to the
-        :term:`mount` that holds its path. Within a mount a parent is written before its child, so a
-        directory in the batch serves the entries beneath it whatever order the caller gave. When two
-        entries name one path, the later one wins. Under ``if_absent`` the second meets the first, and
-        the call is refused with ``exists``.
+        ``entries`` is any iterable of :class:`Entry`, and it is read once. Each entry goes to the :term:`mount`
+        that holds its path. Within a mount a parent is written before its child, so a directory in the batch serves
+        the entries beneath it whatever order the caller gave. When two entries name one path, the later one wins.
+        Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
 
         A write of the body a file already holds changes nothing. Its row comes back with the status
         ``unchanged``, and the file keeps its version.
 
-        ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read
-        of the file returned it. If the row at the path is another file, or the same file at another
-        version, the write is refused with ``conflict``, nothing is written, and the error carries the
-        ``version`` and the ``vid`` of what is there now. A directory standing where the file was is
-        ``conflict`` too. Use it to read a file, change it and write it back without erasing a change
-        made in between, or a file that came to stand at the path. Read the file again before sending
-        those values back. A file that is missing or deleted is refused with ``not_found``, and is not
-        made. ``if_vids`` is the same for a batch: it maps a path to the vid required there. Each key must
-        be the path of a file in ``entries``, no two keys may name one file, and a file with no key is
-        replaced as a plain write replaces it. One stale file refuses every entry that goes to the same
-        mount. ``ABSENT`` in place of a vid requires that the path holds no live row: that entry only
-        creates, as ``if_absent`` does for every entry. A mount whose storage issues no vid refuses a
-        call that requires one there with ``unsupported``.
+        ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read of the file
+        returned it. If the row at the path is another file, or the same file at another version, the write is
+        refused with ``conflict``, nothing is written, and the error carries the ``version`` and the ``vid`` of what
+        is there now. A directory standing where the file was is ``conflict`` too. Use it to read a file, change it
+        and write it back without erasing a change made in between, or a file that came to stand at the path. Read
+        the file again before sending those values back. A file that is missing or deleted is refused with
+        ``not_found``, and is not made. ``if_vids`` is the same for a batch: it maps a path to the vid required
+        there. Each key must be the path of a file in ``entries``, no two keys may name one file, and a file with no
+        key is replaced as a plain write replaces it. One stale file refuses every entry that goes to the same
+        mount. ``ABSENT`` in place of a vid requires that the path holds no live row: that entry only creates, as
+        ``if_absent`` does for every entry. A mount whose storage issues no vid refuses a call that requires one
+        there with ``unsupported``.
 
-        If ``if_absent`` is true, the write only creates. A path that already holds a file or a
-        directory is refused with ``exists``. The error carries the ``version`` and ``vid`` of what is there and,
-        for a file, the ``content_hash`` of its body, so a caller that never heard the answer to its own
-        create can tell that it landed. An entry that meets another entry of the same call is refused
-        with no ``data``. A deleted file counts as absent, and the write brings it back with the new
-        body. ``if_absent`` cannot be given with ``if_vid`` or ``if_vids``, because an absent file has no vid.
+        If ``if_absent`` is true, the write only creates. A path that already holds a file or a directory is refused
+        with ``exists``. The error carries the ``version`` and ``vid`` of what is there and, for a file, the
+        ``content_hash`` of its body, so a caller that never heard the answer to its own create can tell that it
+        landed. An entry that meets another entry of the same call is refused with no ``data``. A deleted file
+        counts as absent, and the write makes a new file beside it. ``if_absent`` cannot be given with ``if_vid`` or
+        ``if_vids``, because an absent file has no vid.
 
-        If ``append`` is true, the body is added to the end of the file and nothing already in it is
-        changed. It takes ``path`` with ``content`` or ``data``, and never ``entries``. The file is read
-        and written inside the storage in one step, so callers that append to one file at the same time
-        each keep what they added. A path that holds no file is created with the body as its whole
-        contents. A text file stays text while what is added is text, and becomes a bytes file when it
-        is not. An append sent twice adds its body twice. Give ``if_vid`` with it to add at most
-        once: the second call then finds a later vid and is refused with ``conflict``.
+        If ``append`` is true, the body is added to the end of the file and nothing already in it is changed. It
+        takes ``path`` with ``content`` or ``data``, and never ``entries``. The file is read and written inside the
+        storage in one step, so callers that append to one file at the same time each keep what they added. A path
+        that holds no file is created with the body as its whole contents. A text file stays text while what is
+        added is text, and becomes a bytes file when it is not. An append sent twice adds its body twice. Give
+        ``if_vid`` with it to add at most once: the second call then finds a later vid and is refused with
+        ``conflict``.
 
         If ``parents`` is false, every parent directory must already exist. If ``parents`` is true, the
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
@@ -1118,29 +1114,27 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Delete the :term:`entry` at ``path``, or each row in ``observations``. A delete can be undone.
 
-        A deleted row stays where it is and is marked as deleted. It reads as absent everywhere, and a
-        refusal at its path carries the ``vfs.trashed`` hint. The ``/.vfs/trash`` view lists it at its
-        own path. :meth:`restore` brings it back. A ``write`` at its path revives it and keeps the body
-        it replaced as a version. If ``cascade`` is true, a directory is deleted with everything
-        beneath it, and all of it comes back when the directory is restored. Only :meth:`sweep`
-        destroys, and it is a developer's verb.
+        A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
+        name. It reads as absent everywhere, a refusal at its path carries the ``vfs.trashed`` hint, and the
+        ``/.vfs/trash`` view lists the newest deleted row at each path, at its trash path. :meth:`restore` brings it
+        back; make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a
+        pipeline that replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is
+        destroyed. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
+        when the directory is restored. Only :meth:`destroy` removes for good, and it is a developer's verb.
 
-        The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that
-        is a mount point, or that holds one, is refused with ``busy``, and the :term:`mount` must be
-        removed first. If ``cascade`` is false, a directory that is not empty is refused with
-        ``not_empty``.
+        The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that is a mount
+        point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
+        ``cascade`` is false, a directory that is not empty is refused with ``not_empty``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the :class:`~vfs.vid.Vid` of
-        what the caller was shown. A row whose vid is not the one required is refused with
-        ``conflict``, and nothing is deleted on the mount that holds it; the error carries the
-        ``version`` and the ``vid`` of what is there now. A directory's vid changes when a child is
-        made in it, removed from it or renamed in it, and not when something deeper changes. A
-        caller that emptied a directory itself moved its vid by doing so, and deletes it without one.
-        ``ABSENT`` in place of a vid refuses a row that is there with ``conflict``. Each key of
-        ``if_vids`` must be the path of a row in ``observations``, and no two keys may name one path.
-        A mount whose storage issues no vid refuses a call that requires one there with
-        ``unsupported``. The vids of the rows passed as ``observations`` are not read: only
-        ``if_vid`` and ``if_vids`` require anything.
+        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the :class:`~vfs.vid.Vid` of what the caller
+        was shown. A row whose vid is not the one required is refused with ``conflict``, and nothing is deleted on
+        the mount that holds it; the error carries the ``version`` and the ``vid`` of what is there now. A
+        directory's vid changes when a child is made in it, removed from it or renamed in it, and not when something
+        deeper changes. A caller that emptied a directory itself moved its vid by doing so, and deletes it without
+        one. ``ABSENT`` in place of a vid refuses a row that is there with ``conflict``. Each key of ``if_vids``
+        must be the path of a row in ``observations``, and no two keys may name one path. A mount whose storage
+        issues no vid refuses a call that requires one there with ``unsupported``. The vids of the rows passed as
+        ``observations`` are not read: only ``if_vid`` and ``if_vids`` require anything.
         """
         refusal = self._gate_params(
             "delete",
@@ -1167,25 +1161,24 @@ class AsyncVirtualFileSystem:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        """Bring back a deleted :term:`entry` at its own path.
+        """Bring back the newest deleted :term:`entry` at a path, at that path.
 
-        ``path`` is the path the delete reported, because a deleted row never moves. Only a row that a
-        delete named can be restored, and everything deleted with it comes back too.
+        ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
+        gated as the path beneath it. Only a row that a delete named can be restored, and everything deleted with it
+        comes back too; an older deleted row there comes back next. Where another caller's deleted row is the newest
+        at a path, a caller still restores its own by the row's own path: the trash path names the newer row, and a
+        restore of it is refused. A row handed back from the trash view names the newest deleted row at its trash
+        path when the call runs, and ``if_vids`` holds the restore to the row that was listed.
 
-        The call returns a :class:`Result`. A row inside a deleted directory is refused with
-        ``not_found``, and the refusal names the directory to restore. A path that now holds a live row
-        is refused with ``exists``. No verb pushes out what is there, so the caller deletes it and
-        restores again. A storage that keeps no trash refuses with ``unsupported``. A path that is a
-        mount point, or that holds one, is refused with ``busy``.
+        A row inside a deleted directory is refused with ``not_found``, naming the directory to restore. A path that
+        holds a live row is refused with ``exists``: move or delete it, and restore again. A storage that keeps no
+        trash refuses with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid of the deleted row,
-        which its row in the ``/.vfs/trash`` view carries. A deleted row with another vid is refused
-        with ``conflict``, and nothing is restored on the mount that holds it: it is not the delete
-        the caller saw. The row a ``delete`` returns carries the vid from before the delete, which is
-        not the deleted row's. Each key of ``if_vids`` must be the path of a row in ``observations``,
-        and no two keys may name one path. A mount whose storage issues no vid refuses a call that
-        requires one there with ``unsupported``. The vids of the rows passed as ``observations`` are
-        not read: only ``if_vid`` and ``if_vids`` require anything.
+        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid the trash view reports for the
+        deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
+        mount. The vid a ``delete`` reports is from before the delete. Each key of ``if_vids`` is a row's path in
+        the spelling the row was named by, and no two keys may name one path. A storage that issues no vid refuses a
+        required one with ``unsupported``. The vids of the rows passed as ``observations`` are not read.
         """
         refusal = self._gate_params(
             "restore", path=path, observations=observations, if_vid=if_vid, if_vids=if_vids, authority=authority
@@ -1195,44 +1188,45 @@ class AsyncVirtualFileSystem:
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single("restore", path, observations, required=required, authority=authority)
 
-    async def sweep(
+    async def destroy(
         self,
         path: str = "/.vfs/trash",
         *,
         authority: Authority | None = None,
     ) -> Result:
-        """Destroy what is at ``path``. A sweep cannot be undone.
+        """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
-        ``sweep`` is a developer's verb, meant to be left off the tools an agent is given. If
-        ``path`` is a trash view, the call runs retention. Every row deleted longer ago than the
-        mount's ``trash_days`` is destroyed, with everything that was deleted alongside it. If ``path``
-        is anything else, that whole subtree is destroyed at once, whatever its age. The default path
-        sweeps the trash of the root :term:`mount`. Pass ``/m/.vfs/trash`` to sweep the mount at
-        ``/m``. A storage does no work in the background, so nothing is destroyed until this is
-        called, and calling it twice is safe.
+        ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
+        what is already deleted. At a trash view's head it runs retention: every row deleted longer ago than the
+        mount's ``trash_days`` is destroyed, with everything deleted alongside it. At a trash path,
+        ``/.vfs/trash/<path>``, it destroys the newest deleted row there and everything deleted with it, whatever its
+        age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
+        The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
+        Nothing is destroyed until this is called, and calling it twice is safe.
 
-        A sweep of the root's trash also removes the kernel's own expired records: jobs past
-        ``job_lifetime``, and sessions past ``session_lifetime`` where one is set. A session is never
-        removed for its age unless a lifetime is set. They are removed once the trash's retention has
-        succeeded, in chunks of their own. A root that masks ``sweep``, or a caller who may not write
-        the root's trash, removes none of them, and no other call does: a deployment whose agents'
-        file system masks ``sweep`` calls it from a file system of its own over the same database.
+        Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
+        refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the
+        row is answered as at a path that holds nothing. At a trash view's head any other caller is refused
+        wherever a posture of the mount is below ``read_write``, so schedule the retention pass as the system actor.
 
-        The call returns a :class:`Result`. A path that is a mount point, or that holds one, is refused
-        with ``busy``. When the kernel's records could not be removed, the result carries one error of
-        severity ``warning`` and the trash's own outcome is kept.
+        A destroy of the root's trash also removes the kernel's own expired records: jobs past ``job_lifetime``, and
+        sessions past ``session_lifetime`` where one is set, once the retention has succeeded, in chunks of their
+        own. A root that masks ``destroy``, a trash path beneath the head and a refused caller remove none of them.
+
+        The call returns a :class:`Result` whose rows have status ``destroyed`` at their trash paths. A path that is
+        a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
+        result carries one error of severity ``warning`` and the trash's own outcome is kept.
         """
-        refusal = self._gate_params("sweep", path=path, authority=authority)
+        refusal = self._gate_params("destroy", path=path, authority=authority)
         if refusal is not None:
             return refusal
-        result = await self._route_single("sweep", path, None, authority=authority)
+        result = await self._route_single("destroy", path, None, authority=authority)
         if result.success and self._is_the_roots_trash(path):
             try:
-                await self._kernel_store.sweep()
+                await self._kernel_store.destroy_expired()
             except KernelStoreUnavailable as failure:
-                detail = (
-                    f"the trash is swept, and the kernel's expired records were not removed: {failure.error.message}"
-                )
+                why = failure.error.message
+                detail = f"the retention pass ran, and the kernel's expired records were not removed: {why}"
                 warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
                 result = result.model_copy(update={"errors": [*result.errors, warning]})
         return result
@@ -1247,12 +1241,13 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Make a directory at ``path``.
 
-        If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is
-        true, the missing ones are made. If ``exist_ok`` is true, a directory that is already there is
-        accepted.
+        If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is true, the
+        missing ones are made. If ``exist_ok`` is true, a directory that is already there is accepted.
 
-        The call returns a :class:`Result`. A path that already holds something is refused with
-        ``exists``. ``exist_ok`` forgives only a directory, so a file there is still refused.
+        The call returns a :class:`Result`. A path that already holds something is refused with ``exists``.
+        ``exist_ok`` forgives only a directory, so a file there is still refused. A path that holds only deleted
+        rows holds nothing, and the directory is made there. Beneath such a path the call is ``not_found`` there,
+        with the ``vfs.trashed`` hint, unless ``parents`` makes the missing directory.
         """
         refusal = self._gate_params("mkdir", path=path, parents=parents, exist_ok=exist_ok, authority=authority)
         if refusal is not None:
@@ -1342,22 +1337,21 @@ class AsyncVirtualFileSystem:
     ) -> Result:
         """Move one :term:`entry`, or each pair in ``moves``, to a new path.
 
-        Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs,
-        each a :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything
-        beneath it.
+        Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
+        :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything beneath it.
 
-        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the
-        pair is refused with ``cross_mount``. A move is never turned into a copy and a delete. A path
-        that is a mount point, or that holds one, is refused with ``busy``. Every pair is checked
-        before any storage is called, so one bad pair refuses the whole call. After that each mount
-        moves its own pairs, so one mount can succeed where another fails.
+        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the pair is
+        refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
+        or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
+        pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
+        another fails.
 
-        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that
-        needs one to its vid. A source whose vid is not the one required is refused with ``conflict``,
-        and the mount moves none of its pairs. The destination takes no vid: a move never replaces
-        what is there. Each key of ``if_vids`` must be the path of a source in ``moves``, and no two
-        keys may name one path. A mount whose storage issues no vid refuses a call that requires one
-        there with ``unsupported``.
+        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
+        its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
+        of its pairs. The destination takes no vid: a move never replaces what is there, and a destination that
+        holds only deleted rows holds nothing. The deleted rows beneath a moved directory stay at their own paths.
+        Each key of ``if_vids`` must be the path of a source in ``moves``, and no two keys may name one path. A
+        mount whose storage issues no vid refuses a call that requires one there with ``unsupported``.
         """
         refusal = self._gate_params(
             "move", src=src, dest=dest, moves=moves, if_vid=if_vid, if_vids=if_vids, authority=authority
@@ -1434,17 +1428,17 @@ class AsyncVirtualFileSystem:
         mount points that match come first, then the mounts that ``paths`` names, and then the other
         mounts in table order.
 
-        ``after`` and ``limit`` page the matches in path order across every mount, as they page
-        :meth:`ls`, and take any path as the key. A page takes no ``max_count`` and no ``observations``.
-        A page cut short by the time budget carries the ``truncated`` warning, and its key resumes after
-        the last row it judged; a page that judged no row ends the listing there, with the warning.
+        ``after`` and ``limit`` page the matches in path order across every mount, as they page :meth:`ls`, and take any
+        path as the key. A result that holds live rows and trash entries is ordered by each row's own path, each trash
+        entry right after the live row at its path, and its pages repeat and lose nothing. A page takes no ``max_count``
+        and no ``observations``. A page cut short by the time budget carries the ``truncated`` warning, and its key
+        resumes after the last row it judged; a page that judged no row ends the listing there, with the warning.
 
-        The call returns a :class:`Result`. The set of matches is the same wherever the mounts are
-        placed. The order is not, so the first ``max_count`` rows can differ from one layout to
-        another. A root that is not there is an error for that root, beside the rows of the roots that
-        are. Each stage that matches rows runs within a time budget. A stage that reaches it returns
-        what it finished, with one ``truncated`` warning that says what would shrink the search. A
-        pattern that cannot be parsed is refused with ``invalid``.
+        The call returns a :class:`Result`. The set of matches is the same wherever the mounts are placed. The order is
+        not, so the first ``max_count`` rows can differ from one layout to another. A root that is not there is an error
+        for that root, beside the rows of the roots that are. Each stage that matches rows runs within a time budget. A
+        stage that reaches it returns what it finished, with one ``truncated`` warning that says what would shrink the
+        search. A pattern that cannot be parsed is refused with ``invalid``.
         """
         refusal = self._gate_params(
             "glob",
@@ -1938,7 +1932,7 @@ class AsyncVirtualFileSystem:
         has already refused anything else. With ``observations``, the rows are grouped by
         :term:`mount` and the mounts are asked at the same time. With ``path``, one mount is found and
         the gate is asked. The storage is then called once, unless a listing reaches the mounts beneath
-        the path, as :meth:`_dispatch_read` says. A delete, a restore or a sweep is refused with
+        the path, as :meth:`_dispatch_read` says. A delete, a restore or a destroy is refused with
         ``busy`` first when the path is a mount point or holds one. A ``cursor`` pages the listing, and
         a key that cannot resume it is refused with ``invalid`` before any storage is called. ``required``
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
@@ -1951,24 +1945,21 @@ class AsyncVirtualFileSystem:
             )
 
         assert path is not None
-        resolved = resolve_path(path, mutation=op in MUTATING_OPS)
+        resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
         if resolved.path is None:
             return self._invalid_path(resolved, path, op)
         full = resolved.path
-
-        if op in _BUSY_GUARDED_OPS:
-            busy = self._busy_guard(op, full, subtree=True)
-            if busy is not None:
-                return busy
-
         terminal = self._resolve_terminal(full)
+        gated = _gated(op, terminal.rel).with_mount(terminal.mount.path)
+        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(op, gated, subtree=True)) is not None:
+            return busy
         subtree = _reaches_beneath(op, terminal.rel, kwargs)
         err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)
         if err is not None:
             return err
         if required:
             site = {full: Site(terminal.mount.path, terminal.rel)}
-            keyed = routed_vids(required, site, {terminal.mount.path: terminal.mount}, noun="the path")
+            keyed = routed_vids(required, site, {terminal.mount.path: terminal.mount}, noun="the path", verb=op)
             if isinstance(keyed, ResultError):
                 return Result(ops=(op,), errors=[keyed])
             kwargs["if_vids"] = keyed[terminal.mount.path]
@@ -2013,14 +2004,14 @@ class AsyncVirtualFileSystem:
         groups: dict[Path, tuple[Mount, list[Observation]]] = {}
         sites: dict[Path, Site] = {}
         for obs in rows:
-            resolved = resolve_path(obs.path, mutation=op in MUTATING_OPS)
+            resolved = resolve_path(obs.path, mutation=op in MUTATING_OPS, verb=op)
             if resolved.path is None:
                 return self._invalid_path(resolved, obs.path, op)
-            if op in _BUSY_GUARDED_OPS:
-                busy = self._busy_guard(op, resolved.path, subtree=True)
-                if busy is not None:
-                    return busy
             mount = self._resolve_terminal(resolved.path).mount
+            if op in _BUSY_GUARDED_OPS:
+                gated = _gated(op, resolved.path.without_mount(mount.path)).with_mount(mount.path)
+                if (busy := self._busy_guard(op, gated, subtree=True)) is not None:
+                    return busy
             _b, obs_list = groups.setdefault(mount.path, (mount, []))
             obs_list.append(local := obs.without_mount(mount.path))
             sites[resolved.path] = Site(mount.path, local.path)
@@ -2036,7 +2027,7 @@ class AsyncVirtualFileSystem:
                 return err
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations")
+        keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations", verb=op)
         if isinstance(keyed, ResultError):
             return Result(ops=(op,), errors=[keyed])
         if ranked is not None and len(groups) > 1:
@@ -2876,12 +2867,13 @@ class AsyncVirtualFileSystem:
         for rel, written in gated:
             full = rel.with_mount(mount.path)
             if op in MUTATING_OPS:
-                ok, reason = check_reserved_path(rel, head_ok=op == "sweep")
+                ok, reason = check_target_path(rel, verb=op)
                 if not ok:
                     return self._error(ErrorKind.invalid, op=op, path=full, detail=reason)
             if not written:
                 continue
-            err = check_writable_composed(self._permission_layers(full), op, subtree=subtree)
+            layers = self._permission_layers(_gated(op, rel).with_mount(mount.path))
+            err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
                 return err
         return None
@@ -3049,10 +3041,10 @@ class AsyncVirtualFileSystem:
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
                     return await storage.restore(authority=authority, **kwargs)
-                case "sweep":
+                case "destroy":
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
-                    return await storage.sweep(authority=authority, **kwargs)
+                    return await storage.destroy(authority=authority, **kwargs)
                 case "mkdir":
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
@@ -3208,15 +3200,19 @@ class AsyncVirtualFileSystem:
 # ---------------------------------------------------------------------------
 
 
+def _gated(op: Op, rel: Path) -> Path:
+    """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
+    beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
+    return Path._brand(address_of(str(rel)).stored) if beneath else rel
+
+
 def _reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
     """Return whether ``op`` at ``rel`` acts on every path beneath it.
 
-    A delete that cascades does, and so do a move, a copy and a sweep outside a trash view. A delete
-    that does not cascade, a restore and a sweep of a trash view only finish or undo an earlier
-    delete, so a permission map judges them at their own path alone.
+    A delete that cascades does, and so do a move and a copy. A delete that does not cascade, a
+    restore and a destroy only finish or undo an earlier delete, so a permission map judges them at
+    their own path alone.
     """
     if op in ("move", "copy"):
         return True
-    if op == "delete":
-        return bool(kwargs.get("cascade", True))
-    return op == "sweep" and not is_trash_path(str(rel))
+    return op == "delete" and bool(kwargs.get("cascade", True))

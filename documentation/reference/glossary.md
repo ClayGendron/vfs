@@ -26,6 +26,24 @@ An arm is one of two kinds.
 
 One pattern may expand to at most 64 arms, the value of [`MAX_PATTERN_ARMS`](https://github.com/ClayGendron/vfs/blob/main/src/vfs/pattern_matching/glob.py). A pattern that expands past it is refused with the error "expands past the arm cap". That error is the one place a caller meets the word.
 
+## Deleted row
+
+A deleted row is a file or a directory that was deleted and is kept, so that it can be brought back. A delete in VFS can be undone. The [entry](#entry) is not removed. It is marked as deleted and stays in its [storage](#storage).
+
+A deleted row gives up its name at once. It reads as absent everywhere, and a new file can be made at its path straight away. That file is a new file and takes nothing from the deleted one. A path that is written and deleted many times holds one deleted row for each delete, so a pipeline that replaces its files overwrites them.
+
+A deleted row stays at the path it was deleted at, also when a directory above it is moved. The [trash](#trash) lists it, and `restore` brings it back to that path. A read at the path that finds nothing live, where the caller may see the deleted row, is refused with `not_found` and carries the hint `vfs.trashed`, with the time of the delete as `vfs.deleted_at`.
+
+Only `destroy` removes a deleted row for good, which is to [destroy](#destroy) it. It is a developer's verb, and no call undoes it.
+
+## Destroy
+
+To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes it. It is the one word VFS uses for the permanent act, in the verb `destroy` and in the kernel's own records.
+
+`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/.vfs/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/.vfs/trash`, it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at the root's trash it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path is refused with `invalid`. Each row destroyed is reported at its trash path with the status `destroyed`.
+
+Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
+
 ## Entry
 
 An entry is one file or one directory in the file tree. A file is an entry with content, and a directory is an entry with none.
@@ -156,6 +174,16 @@ In code a storage is any object with the members of `StorageBackend`. It has a n
 | `DatabaseStorage` | Any SQL database SQLAlchemy reaches. The three above are built on it, and a database other than SQLite and Postgres is fit for testing only |
 
 A kernel that is given no storage makes an `InMemoryStorage` for its root. A storage can also wrap another kernel, and that is the only way two file trees are joined.
+
+## Trash
+
+The trash is a view of the [deleted rows](#deleted-row) of a [mount](#mount). For the root mount it is at `/.vfs/trash`, and for a mount at `/m` it is at `/m/.vfs/trash`. The view holds no rows of its own. It shows the deleted rows where they lie.
+
+The trash shows the newest deleted row at each path. Each row reports its trash path, `/.vfs/trash/<path>`. For example, a file deleted at `/notes/plan.md` is listed as `/.vfs/trash/notes/plan.md`. Reading that path reads the deleted file, and listing a directory of the trash lists the deleted rows one level beneath it. A `glob` whose matches hold live rows and trash entries orders them by each row's own path, each trash entry right after the live row at its path, so `/.vfs/trash/p/f.txt` comes between `/p/f.txt` and `/q/f.txt`, and its pages repeat and lose nothing.
+
+`restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
+
+Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
 
 ## Turn
 

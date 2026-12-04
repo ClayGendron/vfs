@@ -7,7 +7,7 @@ page at a time, in ``listings.py``, both on the descent ladder of
 ``descent.py``; grep's indexed pipeline in ``grep.py``; write, edit and
 mkdir batches, each planned and executed as one transaction, in
 ``writes.py``; move and copy in ``topology.py`` and delete, restore and
-sweep in ``trash.py``, over the kit in ``serialized.py``; and
+destroy in ``trash.py``, over the kit in ``serialized.py``; and
 ``mkedge``/``rmedge``, over the table of the fs mirror, in ``edges.py``.
 
     storage = DatabaseStorage(url="sqlite+aiosqlite:///vfs.sqlite")
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -84,7 +84,7 @@ from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_refusal
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, restore_rows, sweep_rows
+from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
@@ -880,29 +880,26 @@ class DatabaseStorage:
         ) -> ResultError | None:
             """The caller's verdict on one target, worded from the path it sent.
 
-            The tombstoned row is judged at its own path with the label
-            it kept, and a restore never mints an owner, so its owner may
-            put back what it deleted. A row the caller cannot see is
-            answered as the gate answers any target it cannot act on —
-            absent, or denied when it is a directory on the road through
-            the trash view. The ladder's own verdict stands only once the
-            caller may see the row it names.
+            A deleted row is judged at its own path with the label it kept; a live occupant the caller may
+            see is left to the ladder's exists. A row it cannot see is absent, or denied on the road.
             """
             assert checks is not None
             if checks.whole:
                 return None
+            if (trashed := address_of(str(target)).trashed) and (row is None or not checks.view.shows(row)):
+                return classified(ErrorKind.not_found, target)
             if row is None or not checks.view.shows(row):
-                road = (
-                    row is not None
-                    and row["kind"] == "directory"
-                    and await checks.view.road(session, [row["path"]], trashed=row["deleted_at"] is not None)
-                )
-                return denied(target) if road else await checks.missing(session, target)
+                door = row is not None and row["kind"] == "directory"
+                if door and await checks.view.road(session, [target], trashed=True):
+                    return denied(target)
+                return await checks.missing(session, target)
+            if row["deleted_at"] is None:
+                return None
             refused = checks.row(target, row["path"], row["owner_id"], row["everyone_level"], checks.needs.primary)
             if refused is None and row["kind"] == "directory":
                 beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)
                 refused = denied(target) if beneath else None
-            if refused is None and verdict is not None and verdict.path != target:
+            if refused is None and verdict is not None and verdict.path != target and not trashed:
                 # The ladder named an ancestor: it is worded over what the caller may see.
                 return await checks.missing(session, target)
             return refused
@@ -919,41 +916,42 @@ class DatabaseStorage:
                 authority=authority,
                 gate=gate,
                 permit=permit,
+                reach=lambda row: checks is None or checks.whole or checks.view.holds(row, checks.needs.primary),
+                hint=lambda session, errors: cast("WriteGate", checks).view.hint(session, errors),
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
         )
 
-    async def sweep(
+    async def destroy(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
     ) -> Result:
+        checks: WriteGate | None = None
+
         async def gate(session: AsyncSession) -> list[ResultError]:
-            checks = await self._gate(session, authority, VERB_RUNGS["sweep"])
-            if isinstance(checks, ResultError):
-                return [checks]
-            if checks.whole:
-                return []
-            if path == TRASH_ROOT:
-                # The retention arm may destroy a deleted row anywhere: it needs write over the whole mount.
-                return [denied(path)] if await checks.subtrees(session, [ROOT], checks.needs.primary) else []
-            if refused := await checks.targets(session, [path], "modify"):
-                return refused
-            return await checks.subtrees(session, [path], checks.needs.primary)
+            nonlocal checks
+            resolved = await self._gate(session, authority, VERB_RUNGS["destroy"])
+            if isinstance(resolved, ResultError):
+                return [resolved]
+            checks = resolved
+            stored = Path._brand(address_of(str(path)).stored)
+            return [] if path == TRASH_ROOT else await checks.anonymous(session, [stored])
 
         return await self._execute_topology(
-            "sweep",
-            lambda session: sweep_rows(
+            "destroy",
+            lambda session: destroy_rows(
                 session,
                 self._host.tables,
                 self._host.profile,
                 self._host.membership_budget,
                 path=path,
                 trash_days=self._trash_days,
-                authority=authority,
+                authority=self._named(authority),
                 gate=gate,
+                shows=lambda row: checks is None or checks.whole or checks.view.shows(row),
                 mint=self._host.mint,
             ),
         )
@@ -1295,6 +1293,7 @@ class DatabaseStorage:
                 host.membership_budget,
                 host.parameter_budget,
                 road=not who.is_anonymous,
+                owner=None if who.is_system else who.owner_subject,
             )
             await view.prepare(session)
             return await build(session, view)
@@ -1412,9 +1411,8 @@ class DatabaseStorage:
     async def _rows(self, op: str, fn: Callable[[AsyncSession], Awaitable[T]]) -> T:
         """One read session under retry, answering whatever *fn* answers; driver failures escape raw.
 
-        ``_execute`` wraps this with first touch and classification for
-        the verbs; the embed step calls it bare, past first touch, for
-        selects that answer rows rather than envelopes.
+        ``_execute`` wraps this with first touch and classification for the verbs; the embed step calls it
+        bare, past first touch, for selects that answer rows rather than envelopes.
         """
 
         async def attempt() -> T:

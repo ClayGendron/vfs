@@ -15,16 +15,12 @@ row for updates), the ``base_version`` guard, and ``persistence`` — which
 execution pass writes the row's material columns. That is why it lives here
 beside the plan and not among the session-free models.
 
-A deleted row stays at its path with a tombstone, and the plan reads
-around it: a tombstoned row is absent to every gate — a tombstoned
-ancestor refuses ``not_found`` with the trashed hint, with or without
-``parents`` — except at a file write's own target, where a tombstoned
-file is the revive: the write stages an update that keeps the row's
-identity, clears its tombstone and replaces its body, and the parent
-learns a member returned. A file where a directory was deleted refuses
-``wrong_kind``; a directory anywhere a tombstone sits refuses
-``not_found`` — a tombstoned directory comes back only through
-``restore``. Nothing is written into the trash view itself.
+The snapshot holds live rows alone. A deleted row holds no name, so a
+name that holds only deleted rows is free: a write or a ``mkdir`` there
+stages a create, and no staged row lands on a deleted one. A refusal
+that blames a path holding no live row is ``not_found``, and
+``writes.py`` asks the deleted side for its hint. Nothing is written
+into the trash view itself.
 """
 
 from __future__ import annotations
@@ -37,7 +33,7 @@ from ulid import ULID
 from vfs.models.rows import vid_at
 from vfs.paths import TRASH_ROOT, byte_length, is_trash_path
 from vfs.results import ErrorKind, ResultError, already_exists, classified, stale_vid, wrong_kind
-from vfs.storage.backends.database.descent import ancestor_chain, tombstone_miss, trashed_hint
+from vfs.storage.backends.database.descent import ancestor_chain
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -81,7 +77,6 @@ class StagedEntry:
     base_content: str | None = None  # the replaced text body, when the snapshot joined it; the mint keeps it unread
     base_data: bytes | None = None  # the replaced bytes body, when the snapshot joined it; its text rides base_content
     version: int = 1  # "insert" mints 1; "update" stages base + 1; "absorb"/bumped "adopt" learn post-execution
-    revive: bool = False  # the update lands on a tombstoned row: its guard expects the tombstone, and its parent bumps
     expected: Vid | None = None  # the vid the caller said it replaces; settle refuses any other
     exclusive: bool = False  # the entry only creates: arbitration never lands it on a rival's row
 
@@ -172,17 +167,12 @@ class WritePlan:
         self.pending: list[tuple[Path, Status]] = []
 
     def kind_of(self, path: Path) -> str | None:
-        """The kind of the live row at *path* through the staged overlay; a tombstone is absent."""
+        """The kind of the live row at *path* through the staged overlay."""
         staged = self.staged.get(path)
         if staged is not None:
             return staged.kind
         row = self.committed.get(str(path))
-        return row["kind"] if row is not None and row["deleted_at"] is None else None
-
-    def tombstone_of(self, path: Path) -> RowMapping | None:
-        """The tombstoned committed row at *path*; asked only where :meth:`kind_of` found no live row."""
-        row = self.committed.get(str(path))
-        return row if row is not None and row["deleted_at"] is not None else None
+        return row["kind"] if row is not None else None
 
     def material_of(self, path: Path) -> tuple[str, str | None]:
         """Current kind and content through the staged overlay.
@@ -222,7 +212,7 @@ class WritePlan:
         return False
 
     def within_namespace(self, path: Path) -> bool:
-        """The trash view is an address for reading tombstoned rows, never a place a write lands."""
+        """The trash view is an address for reading deleted rows, never a place a write lands."""
         if not is_trash_path(str(path)):
             return True
         detail = f"{TRASH_ROOT} is a view over deleted rows; nothing is written there"
@@ -232,17 +222,12 @@ class WritePlan:
     def parent_gate(self, path: Path, *, parents: bool, target: Path) -> bool:
         """The POSIX parent rule: wrong_kind is unconditional; absence needs the flag.
 
-        A tombstoned ancestor is absent whatever the flag says — the
-        flag mints missing directories, never revives deleted ones — and
-        its refusal carries the trashed hint.
+        An ancestor that holds only deleted rows is absent: with the flag
+        it is made again, a new directory beside them.
         """
         for ancestor in ancestor_chain(path):
             kind = self.kind_of(ancestor)
             if kind is None:
-                tombstone = self.tombstone_of(ancestor)
-                if tombstone is not None:
-                    self.errors.append(tombstone_miss(ancestor, tombstone["deleted_at"], target=target))
-                    return False
                 if parents:
                     return True
                 self.errors.append(classified(ErrorKind.not_found, ancestor, target=target))
@@ -271,15 +256,14 @@ class WritePlan:
     ) -> Status | None:
         """Gate and stage one content-bearing row; ``None`` means an error was appended.
 
-        A tombstoned file at the site is the revive: an update that keeps
-        the row's identity, whatever ``overwrite`` says, since no live row
-        occupies the path. A tombstoned directory refuses ``wrong_kind``
-        with the trashed hint, as a live one refuses without it.
+        Deleted rows at the site hold no name: the write stages a create
+        beside them.
 
         *expected* is the vid the caller requires at the path, or the mark
         ``ABSENT``. A row that is required exists, so nothing is made for
-        it: no parent, no file, and no revive of a deleted one, and a live
-        directory standing at the path is the file changed, so ``conflict``.
+        it: no parent and no file, and a path with no live row is
+        ``not_found``; a live directory standing at the path is the file
+        changed, so ``conflict``.
         Whether the vid is the row's is judged later, by :meth:`settle`.
         The mark makes this one entry create-only, as ``overwrite`` false
         makes every entry.
@@ -290,15 +274,14 @@ class WritePlan:
         if not self.parent_gate(target, parents=parents and not required, target=target):
             return None
         occupant = self.kind_of(target)
-        tombstone = self.tombstone_of(target) if occupant is None else None
         # Occupied is answered before the occupant's kind, as O_EXCL answers EEXIST over a directory.
         if occupant is not None and (not overwrite or expected == ABSENT):
             self.errors.append(self.occupied(target))
             return None
         # A key is judged against the state before the call, never against this batch's own rows.
         stored = self.committed.get(str(target)) if required else None
-        if required and (stored is None or stored["deleted_at"] is not None):
-            self.errors.append(tombstone_miss(target, None if stored is None else stored["deleted_at"]))
+        if required and stored is None:
+            self.errors.append(classified(ErrorKind.not_found, target))
             return None
         if stored is not None and stored["kind"] == "directory":
             self.errors.append(stale_vid(target, stored["version"], self.vid_of(stored)))
@@ -306,12 +289,8 @@ class WritePlan:
         if occupant == "directory":
             self.errors.append(wrong_kind("directory", target))
             return None
-        if tombstone is not None and tombstone["kind"] == "directory":
-            hint = {"kind": "directory", **trashed_hint(tombstone["deleted_at"])}
-            self.errors.append(classified(ErrorKind.wrong_kind, target, detail="directory", data=hint))
-            return None
         self.mint_chain(target)
-        stage = self.stage_create if occupant is None and tombstone is None else self.stage_update
+        stage = self.stage_create if occupant is None else self.stage_update
         stage(
             target,
             kind=kind,
@@ -324,11 +303,9 @@ class WritePlan:
             data=data,
             source=source,
         )
-        if tombstone is not None:
-            self.staged[target].revive = True
         self.staged[target].expected = expected if required else None
         self.staged[target].exclusive = expected == ABSENT or not overwrite
-        return "created" if occupant is None and tombstone is None else "updated"
+        return "created" if occupant is None else "updated"
 
     def occupied(self, path: Path) -> ResultError:
         """The ``exists`` of a create-only write at the live row at *path*, naming what the stored row holds.
@@ -342,7 +319,7 @@ class WritePlan:
         return occupant_exists(path, row["version"], row["content_hash"], self.vid_of(row))
 
     def put_dir(self, target: Path, *, parents: bool, exclusive: bool = False) -> Status | None:
-        """Gate and stage one directory; a tombstone at the site is absent, and only ``restore`` brings it back.
+        """Gate and stage one directory; deleted rows at the site hold no name, so it is made beside them.
 
         *exclusive* refuses any live occupant with ``exists``, a
         directory too, as ``mkdir`` does without ``exist_ok``.
@@ -358,10 +335,6 @@ class WritePlan:
                 self.errors.append(wrong_kind(occupant, target))
                 return None
             return "unchanged"
-        tombstone = self.tombstone_of(target)
-        if tombstone is not None:
-            self.errors.append(tombstone_miss(target, tombstone["deleted_at"]))
-            return None
         if not self.within_budget(target) or not self.parent_gate(target, parents=parents, target=target):
             return None
         self.mint_chain(target)
@@ -476,10 +449,9 @@ class WritePlan:
         """Drop each staged update that would leave its row as it is, then refuse each stale required vid.
 
         It runs once, after every entry is staged, so a path written twice
-        is judged on its last body. A revive is a change whatever its
-        body, since it clears a tombstone, and a create has no row to
-        equal. A dropped row reports ``unchanged`` and writes nothing: its
-        version, its stamps and its index marks stay as they were.
+        is judged on its last body. A create has no row to equal. A dropped
+        row reports ``unchanged`` and writes nothing: its version, its
+        stamps and its index marks stay as they were.
 
         The drop comes first, so a call sent twice meets its own body and
         hears ``unchanged``, whatever vid it required. Every row left
@@ -488,9 +460,7 @@ class WritePlan:
         same = frozenset(
             path
             for path, staged in self.staged.items()
-            if staged.persistence == "update"
-            and not staged.revive
-            and _same_material(staged, self.committed[str(path)])
+            if staged.persistence == "update" and _same_material(staged, self.committed[str(path)])
         )
         for path in same:
             del self.staged[path]
@@ -516,13 +486,11 @@ class WritePlan:
         acquired at arbitration (adopt), whose identity the staged entry
         carries — owes a guarded bump proving it still lives at its
         address. Absorb and adopt rows attach nothing themselves: the
-        occupant they resolved to already held the address. A revive
-        attaches too: its row was hidden, and the parent's listing changes.
+        occupant they resolved to already held the address.
         """
         bumps: dict[str, str] = {}
         for staged in self.staged.values():
-            # A revive returns a member to its parent's listing as a create adds one.
-            if staged.persistence != "insert" and not staged.revive:
+            if staged.persistence != "insert":
                 continue
             parent = self.staged.get(staged.parent)
             if parent is None:

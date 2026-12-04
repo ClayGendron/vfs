@@ -26,8 +26,8 @@ To resolve a path:
 2. If one matches, use that override's permission.
 3. Otherwise, use the default.
 4. Then apply the :data:`~vfs.ops.WRITE_GATED_OPS` check.
-5. For a verb that reaches beneath its path (a cascading delete, a sweep
-   outside the trash view, a move or a copy), a path that resolves
+5. For a verb that reaches beneath its path (a cascading delete, a move
+   or a copy), a path that resolves
    ``read_write`` is still refused when a ``read`` override lies
    strictly beneath it.
 

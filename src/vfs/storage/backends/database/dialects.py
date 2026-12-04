@@ -74,6 +74,7 @@ class StaleSnapshot(Exception):  # noqa: N818 — a control-flow signal, not an 
 BulkInsertMode = Literal["driver", "copy", "core"]
 VectorDistance = Literal["none", "exact", "ann"]
 RangeSource = Literal["json_each", "unnest"]
+TargetSeek = Literal["lateral", "scalar_join"]
 
 RELABEL_ROWS: Final = 50_000
 """Entry rows per relabel chunk, the default every profile declares: the
@@ -232,7 +233,12 @@ class DialectProfile:
     one transaction per statement, was measured safe on every engine
     vfs has run, and is kept until it is measured on Postgres alone;
     the value is the same on every profile because no engine measured a
-    reason to differ.
+    reason to differ. A chunk is cut at a path, since the relabel's
+    cursor is a path, and deleted rows share a path with each other and
+    with a live row: a chunk holds at most ``relabel_rows`` rows and the
+    deleted rows that share its points and its boundary path. A cut
+    inside a path, which changes the cursor, is the direction where that
+    tail shows in a profile.
 
     ``vector_function`` declares the engine's cosine distance function
     as a precondition first touch proves and never installs on its own:
@@ -312,6 +318,17 @@ class DialectProfile:
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
+
+    ``target_seek`` names the spelling of a lookup on the deleted side that
+    is driven by its list of target paths, one seek of the deleted side's
+    path index for each target, which reads the newest deleted row there
+    as that index's last entry for the path. ``"lateral"`` joins each
+    target to its own ordered, limited select; ``"scalar_join"`` joins each
+    target to the row a scalar subquery names by id. Which spelling keeps
+    the target list driving the read at a full chunk is a matter of plan
+    SQLAlchemy takes no position on: Postgres was measured to keep it only
+    with the lateral join, which SQLite cannot spell, and on Postgres the
+    scalar form at 32,000 targets reads the table by a sequential scan.
     """
 
     name: str
@@ -348,6 +365,7 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    target_seek: TargetSeek = "scalar_join"
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -445,6 +463,8 @@ POSTGRESQL: Final = DialectProfile(
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
     stored_length="octet_length",
+    # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
+    target_seek="lateral",
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs
@@ -564,9 +584,13 @@ def arm_budget(profile: DialectProfile, parameter_budget: int, arm_binds: int) -
     depth reserve). The measured ceiling binds before either engine cap
     on every profiled dialect.
     """
-    by_binds = membership_budget(profile, parameter_budget) // max(1, arm_binds)
+    return arms_within(profile, membership_budget(profile, parameter_budget), arm_binds)
+
+
+def arms_within(profile: DialectProfile, membership: int, arm_binds: int) -> int:
+    """:func:`arm_budget` for a caller that holds the membership budget already worked out, *membership*."""
     by_depth = profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE
-    return max(1, min(_PATTERN_ARM_CEILING, by_binds, by_depth))
+    return max(1, min(_PATTERN_ARM_CEILING, membership // max(1, arm_binds), by_depth))
 
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.

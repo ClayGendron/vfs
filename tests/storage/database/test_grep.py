@@ -573,7 +573,7 @@ class TestScopeChannel:
         assert error.kind is ErrorKind.invalid
         assert "cannot mix with live paths" in error.message
         trashed = await storage.grep(pattern="needle", scope=scope)
-        assert _paths(trashed) == ["/gone/b.txt"]
+        assert _paths(trashed) == ["/.vfs/trash/gone/b.txt"]
         await storage.close()
 
 

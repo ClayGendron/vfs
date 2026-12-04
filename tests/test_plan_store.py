@@ -9,11 +9,13 @@ own judge is proven to name a walk a walk and a seek a seek without a server.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
-from sqlalchemy import Boolean, Column, Index, MetaData, String, Table
+from sqlalchemy import Boolean, Column, Index, MetaData, String, Table, create_engine
 
-from tests.support.plan_store import DIRTY_INDEXES, bounded_access, dirty_indexes, entry_access
+from tests.support.plan_store import DIRTY_INDEXES, PATH_KEYS, bounded_access, dirty_indexes, entry_access
+from vfs.models.rows import build_vfs_tables
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "plan_store"
 
@@ -85,3 +87,15 @@ def _plans(world: str) -> list[tuple[str, str, str]]:
         if engine in _ENGINES and rest.startswith(world):
             found.append((engine, path.name, path.read_text()))
     return found
+
+
+def test_the_sqlite_path_key_is_the_first_autoindex_on_path_and_generation() -> None:
+    # SQLite names a table's unique constraints by order alone, so the name is checked by its columns.
+    engine = create_engine("sqlite://")
+    build_vfs_tables().metadata.create_all(engine)
+    with engine.connect() as connection:
+        raw = connection.connection.dbapi_connection
+        assert isinstance(raw, sqlite3.Connection)
+        columns = [row[2] for row in raw.execute(f"PRAGMA index_info('{PATH_KEYS[0]}')")]
+    engine.dispose()
+    assert columns == ["path", "name_generation"]

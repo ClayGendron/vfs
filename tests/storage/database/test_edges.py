@@ -26,7 +26,7 @@ from ulid import ULID
 
 from tests.support.commit_worlds import BOB, EVE, SYSTEM, attempts, authored_edges, clearing, drop_world, row_at
 from tests.support.commit_worlds import replace as replace_row
-from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer
+from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer, purge
 from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
@@ -34,6 +34,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.edges import (
+    _endpoint_rows,
     _touch_rows,
     mkedge_rows,
 )
@@ -209,17 +210,17 @@ class TestTopologyMirror:
         assert (await storage.restore(path=Path("/a/x"))).success is True
         await _assert_mirror(storage)
 
-    async def test_sweep_purge_drops_the_subtree_rows(self, storage: DatabaseStorage) -> None:
+    async def test_destroy_drops_the_deleted_sets_rows(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         await _seed_edge(storage, "/a/x/g.txt", "/a/y/h.txt")
-        assert (await storage.sweep(path=Path("/a"))).success is True
+        assert (await purge(storage, "/a")).success is True
         await _assert_mirror(storage)
         assert await _authored(storage) == set()
 
-    async def test_sweep_at_the_trash_root_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
+    async def test_a_retention_pass_keeps_the_mirror(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         assert (await storage.delete(path=Path("/a/y"))).success is True
-        assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         await _assert_mirror(storage)
 
 
@@ -622,3 +623,37 @@ class TestEndpointsAreJudged:
         assert result.success is True, result.errors
         assert len(sessions) == 2
         assert await authored_edges(storage) == [(bobs["entry_id"], target["entry_id"])]
+
+
+async def test_an_edge_made_at_a_path_with_deleted_rows_reads_one_row(tmp_path) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+    host = storage._host
+    entry = host.tables.entry
+    async with host.session_factory() as session:
+        await begin_as_writer(session)
+        live = (await session.execute(select(entry).where(entry.c.path == "/a.txt"))).mappings().one()
+        stamp = {key: live[key] for key in ("parent_id", "path", "name", "kind", "version", "everyone_level")}
+        deleted_at = live["created_at"]
+        gone = [
+            {**stamp, "entry_id": str(ULID()), "deleted_at": deleted_at, "name_generation": n + 1} for n in range(2_000)
+        ]
+        await session.execute(
+            insert(entry), [{**row, "created_at": deleted_at, "updated_at": deleted_at} for row in gone]
+        )
+        await session.commit()
+    returned: list[int] = []
+    async with host.session_factory() as session:
+        real = session.execute
+
+        async def counted(statement: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await real(statement, *args, **kwargs)
+            rows = result.mappings().all()
+            returned.append(len(rows))
+            return SimpleNamespace(mappings=lambda: rows)
+
+        session.execute = counted  # ty: ignore[invalid-assignment]
+        edge = Edge(source=Path("/a.txt"), target=Path("/a.txt"), edge_type="ref")
+        found = await _endpoint_rows(session, host.tables, host.profile, host.membership_budget, [edge])
+    assert (list(found), returned) == (["/a.txt"], [1])
+    await storage.close()

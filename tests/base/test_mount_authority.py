@@ -120,13 +120,13 @@ async def test_add_mount_makes_its_directories_as_the_caller_would() -> None:
 
 async def test_update_mount_is_refused_where_the_mount_above_is_read_only() -> None:
     fs = AsyncVirtualFileSystem()
-    await fs.add_mount(InMemoryStorage(), "/data", deny_ops={"sweep"})
+    await fs.add_mount(InMemoryStorage(), "/data", deny_ops={"destroy"})
     await fs.update_mount("/", permissions="read")
     # The root is read-only at /data, so the mount there can be neither removed nor added, nor changed in place.
     with pytest.raises(MountError, match="Cannot update the mount at /data") as exc:
         await fs.update_mount("/data", deny_ops=())
     assert exc.value.errors[0].kind is ErrorKind.read_only
-    assert fs.mounts()[1].deny_ops == frozenset({"sweep"})
+    assert fs.mounts()[1].deny_ops == frozenset({"destroy"})
     # The root mount has no mount above it, so its own policy can always be changed back.
     await fs.update_mount("/", permissions="read_write")
     await fs.update_mount("/data", deny_ops=())
@@ -164,13 +164,13 @@ class RestoreRecorder(InMemoryStorage):
         return await super().restore(authority=authority, **kwargs)
 
 
-async def test_a_mount_added_again_restores_its_directory_as_the_caller() -> None:
+async def test_a_mount_added_again_makes_its_directory_again_and_restores_nothing() -> None:
     root = RestoreRecorder()
     fs = AsyncVirtualFileSystem(storage=root)
     await fs.add_mount(InMemoryStorage(), "/data", authority=ADA)
     await fs.remove_mount("/data", authority=ADA)
     await fs.add_mount(InMemoryStorage(), "/data", authority=ADA)
-    assert root.restored_as == [ADA]
+    assert root.restored_as == []
     assert paths(fs) == ["/", "/data"]
 
 
@@ -292,7 +292,7 @@ async def test_a_mount_replaced_while_rights_were_judged_refuses_the_update(abov
     root = SlowRights(name="root")
     fs = AsyncVirtualFileSystem(storage=root)
     await fs.add_mount(RecorderStorage(name="first"), "/x/y", authority=SYSTEM)
-    pending = asyncio.create_task(fs.update_mount("/x/y", no_overlay=True, deny_ops={"sweep"}, authority=ADA))
+    pending = asyncio.create_task(fs.update_mount("/x/y", no_overlay=True, deny_ops={"destroy"}, authority=ADA))
     await root.asked.wait()
     replacement = await replace_the_mount_at_x_y(fs, above=above)
     root.release.set()

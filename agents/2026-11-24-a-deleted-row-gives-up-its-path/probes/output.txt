@@ -259,3 +259,41 @@ Run on 2026-11-24 at 27f3d24 of dev, Python 3.13, SQLite 3.53.1 in memory, Postg
     with the owner index beside it: 3 targets, 3 rows, buffers=12, a target=4.0, sequential scans of the table=0
     with the owner index beside it: 1000 targets, 1000 rows, buffers=4000, a target=4.0, sequential scans of the table=0
     with the owner index beside it: 32000 targets, 32000 rows, buffers=128000, a target=4.0, sequential scans of the table=0
+
+Run on 2026-12-03 at e78af8d5, whose `src/` is that of dev at bd9bc4d1, Python 3.13, SQLite 3.53.1 in memory.
+
+######## p08_a_vid_at_a_deleted_path.py
+== 1. a write at a deleted file's path that requires a vid
+  if_vid=<the trash view's vid>: ERROR vfs.not_found at /w/0.txt 'Not found'
+      data keys: vfs.deleted_at, vfs.trashed=True
+  if_vid=<the vid the delete reported>: ERROR vfs.not_found at /w/1.txt 'Not found'
+      data keys: vfs.deleted_at, vfs.trashed=True
+  if_vid=<the trash view's vid>, append=True: ERROR vfs.not_found at /w/2.txt 'Not found'
+      data keys: vfs.deleted_at, vfs.trashed=True
+  if_vid="absent": 1 row(s): (/w/3.txt kind=file version=3 status=updated)
+  if_vid="absent", append=True: ERROR vfs.invalid at None 'Invalid: write takes append or if_absent, not both: an append to an absent path already creates it'
+== 2. the vid a delete reports, the vid the trash view reports, and a restore that requires each
+  the live row: path=/r/seen.txt version=1
+  the delete's row: path=/r/seen.txt version=1 status=deleted
+      its vid is the live row's: True
+  the trash view's row: path=/r/seen.txt version=2
+      its vid is the delete's: False
+  restore, if_vid=<the vid the delete reported>: ERROR vfs.conflict at /r/seen.txt 'Conflict: the vid required is not the vid of what is stored'
+      data: version=2, vid is the trash view's: True
+  restore, if_vid=<another vid>: ERROR vfs.conflict at /r/seen.txt 'Conflict: the vid required is not the vid of what is stored'
+  restore, if_vid=<the trash view's vid>: 1 row(s): (/r/seen.txt kind=file version=3 status=created)
+  restore, if_vid="absent": 1 row(s): (/r/mark.txt kind=file version=3 status=created)
+== 3. a trash path beside a vid: the kernel's resolve, a key of if_vids, and the storage's lookup of a key
+  resolve_path('/.vfs/trash/t/f.txt', mutation=True): "Cannot mutate the trash view beneath '/.vfs/trash'"
+  restore of the trash path: ERROR vfs.invalid at None "Invalid: Cannot mutate the trash view beneath '/.vfs/trash'"
+  restore of the trash path, if_vid=<the trash view's vid>: ERROR vfs.invalid at None "Invalid: Cannot mutate the trash view beneath '/.vfs/trash'"
+  required_by_mount, a key that is the trash path of its target: vfs.invalid 'Invalid: each key of if_vids must be the path of the path'
+  _is_the_roots_trash('/.vfs/trash/t/f.txt'): AssertionError "the sweep's own route refuses a path that does not resolve"
+  the row the trash view hands back reports path=/t/f.txt
+  restore(observations=[that row], if_vids={its path: another vid}): ERROR vfs.conflict at /t/f.txt 'Conflict: the vid required is not the vid of what is stored'
+  restore(observations=[that row], if_vids={its trash path: another vid}): ERROR vfs.invalid at None 'Invalid: each key of if_vids must be the path of a row in observations'
+  restore(observations=[that row, that row]): ERROR vfs.exists at /t/f.txt 'Already exists'
+  the storage's restore of /t/f.txt, if_vids={its trash path: another vid}: 1 row(s): (/t/f.txt kind=file version=3 status=created)
+== 4. a write over a deleted directory, with the mark and plain
+  write, if_vid="absent": ERROR vfs.wrong_kind at /gone 'Wrong kind: directory'
+  write, plain: ERROR vfs.wrong_kind at /gone 'Wrong kind: directory'

@@ -51,7 +51,7 @@ from tests.support.commit_worlds import (
     row_at,
     version_count,
 )
-from tests.support.database_helpers import _url, begin_as_writer, writer_engine
+from tests.support.database_helpers import _url, begin_as_writer, purge, writer_engine
 from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
@@ -116,7 +116,7 @@ class TestForwardOrdering:
     """The bump guard: no carrier may let a create commit a torn path."""
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    @pytest.mark.parametrize("carrier", ["delete", "move", "sweep"])
+    @pytest.mark.parametrize("carrier", ["delete", "move", "destroy"])
     async def test_write_under_a_relocating_parent_never_tears(self, env_var: str, carrier: str) -> None:
         async with server_storage(env_var) as storage:
             assert (await storage.mkdir(path=Path("/d"), parents=True)).success
@@ -126,7 +126,7 @@ class TestForwardOrdering:
                     return await storage.delete(path=Path("/d"))
                 if carrier == "move":
                     return await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/m"))])
-                return await storage.sweep(path=Path("/d"))
+                return await purge(storage, "/d")
 
             handler, rival_results = _self_clearing("write:before-apply", rival)
             with seams.installed("write:before-apply", handler):
@@ -159,13 +159,13 @@ class TestForwardOrdering:
             assert (await storage.stat(path=Path("/d/f.txt"))).success is False
             assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).observations[0].content == "old"
             # Retention purges the root's whole set: no child survives its parent.
-            assert (await storage.sweep(path=Path("/.vfs/trash"))).success is True
+            assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_a_revive_racing_a_restore_leaves_one_live_row(self, env_var: str) -> None:
-        # The victim writes at a deleted file's path (the revive) while the
-        # rival restores it mid-window: one row, live once, never torn.
+    async def test_a_create_racing_a_restore_leaves_one_live_row(self, env_var: str) -> None:
+        # The victim creates at a deleted file's path while the rival
+        # restores it mid-window: one row live at the name, never two.
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success is True
@@ -176,7 +176,8 @@ class TestForwardOrdering:
             with seams.installed("write:before-apply", handler):
                 victim = await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="mine")])
             assert rival_results and rival_results[0].success is True
-            # The guard flipped: the redrive overwrote the restored row, or refused honestly.
+            # The create lost the name: the redrive overwrote the restored row, or refused honestly.
+            assert await _sides_at(storage, "/d/f.txt") == (1, 0)
             if not victim.success:
                 assert {e.kind for e in victim.errors} <= _RACE_KINDS
             body = (await storage.read(path=Path("/d/f.txt"))).observations[0].content
@@ -642,7 +643,8 @@ class TestGhostRefusal:
 
 class TestAddressRaceClassification:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_restore_losing_to_a_revive_classifies_exists(self, env_var: str) -> None:
+    async def test_a_create_inside_a_restores_window_answers_exists(self, env_var: str) -> None:
+        # A rival create takes the deleted file's name after the restore read it; the claim's key refuses.
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success
@@ -653,14 +655,32 @@ class TestAddressRaceClassification:
             )
             with seams.installed("restore:post-resolve", handler):
                 victim = await storage.restore(path=Path("/d/f.txt"))
-            assert rival_results and rival_results[0].success is True
-            assert victim.success is False
-            [error] = victim.errors
-            assert error.kind in {ErrorKind.exists, ErrorKind.conflict}
+            assert rival_results and [o.status for o in rival_results[0].observations] == ["created"]
+            assert [error.kind for error in victim.errors] == [ErrorKind.exists]
             # No raw driver text on the public surface; detail is machine data.
-            lowered = error.message.lower()
+            lowered = victim.errors[0].message.lower()
             assert not any(t in lowered for t in ("unique", "duplicate", "ora-", "sqlstate", "constraint"))
+            assert await _sides_at(storage, "/d/f.txt") == (1, 1)
             assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "rival"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_two_creates_at_a_deleted_name_leave_one_live_row(self, env_var: str) -> None:
+        # Twenty callers create where a deleted file lies, all at once: one makes the file, and every other
+        # meets it and is refused; the deleted row stays as it was.
+        async with server_storage(env_var) as storage:
+            assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
+            assert (await storage.delete(path=Path("/d/f.txt"))).success
+
+            def create(n: int) -> Any:
+                return storage.write(entries=[Entry(path=Path("/d/f.txt"), content=f"caller {n}")], if_absent=True)
+
+            results = await asyncio.gather(*(create(n) for n in range(20)))
+            made = [o.status for result in results for o in result.observations]
+            assert made == ["created"]
+            refused = {error.kind for result in results for error in result.errors}
+            assert refused <= {ErrorKind.exists, ErrorKind.conflict}, refused
+            assert await _sides_at(storage, "/d/f.txt") == (1, 1)
             await _audit(storage)
 
 
@@ -671,36 +691,37 @@ class TestAddressRaceClassification:
 
 class TestPurgeWindows:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_a_revive_mid_retention_sweep_survives(self, env_var: str) -> None:
-        # The retention arm's lost-update window: the revive lands between the
-        # collect and the entry delete; the tombstone proof misses and the redrive spares it.
+    async def test_a_write_mid_retention_pass_survives_and_the_deleted_row_goes(self, env_var: str) -> None:
+        # A write between the collect and the entry delete makes a new file; the deleted
+        # row it never touched is still purged, and the new file is spared.
         async with server_storage(env_var, trash_days=0) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
             assert (await storage.delete(path=Path("/d/f.txt"))).success
 
             handler, rival_results = _self_clearing(
                 "purge:post-collect",
-                lambda: storage.write(entries=[Entry(path=Path("/d/f.txt"), content="revived")]),
+                lambda: storage.write(entries=[Entry(path=Path("/d/f.txt"), content="made")]),
             )
             with seams.installed("purge:post-collect", handler):
-                victim = await storage.sweep(path=Path("/.vfs/trash"))
+                victim = await storage.destroy(path=Path("/.vfs/trash"))
             assert rival_results and rival_results[0].success is True
             assert victim.success is True, victim.errors
-            assert victim.observations == []
-            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "revived"
+            assert [(str(o.path), o.status) for o in victim.observations] == [("/.vfs/trash/d/f.txt", "destroyed")]
+            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "made"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_rival_body_replace_mid_purge_leaves_no_orphan(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
+            assert (await storage.delete(path=Path("/d"))).success is True
 
             handler, rival_results = _self_clearing(
                 "purge:pre-entry-delete",
                 lambda: storage.edit(edits=[EditOperation(old="x", new="fresh")], path=Path("/d/f.txt")),
             )
             with seams.installed("purge:pre-entry-delete", handler):
-                victim = await storage.sweep(path=Path("/d"))
+                victim = await storage.destroy(path=Path("/.vfs/trash/d"))
             assert victim.success is True, victim.errors
             # Whatever the rival managed, no body may outlive its entry.
             assert rival_results
@@ -710,13 +731,14 @@ class TestPurgeWindows:
     async def test_a_rival_create_mid_purge_is_swept_or_refused(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)).success
+            assert (await storage.delete(path=Path("/d"))).success is True
 
             handler, rival_results = _self_clearing(
                 "purge:pre-entry-delete",
                 lambda: storage.write(entries=[Entry(path=Path("/d/late.txt"), content="rival")]),
             )
             with seams.installed("purge:pre-entry-delete", handler):
-                victim = await storage.sweep(path=Path("/d"))
+                victim = await storage.destroy(path=Path("/.vfs/trash/d"))
             assert victim.success is True, victim.errors
             assert rival_results
             # Landed before the entry delete → re-collected and swept;
@@ -944,7 +966,7 @@ class TestSearchChunkConsistency:
         "/src/parser.py": "def parse_tokens(stream):\n    return tokens_from(stream)\n",
     }
 
-    @pytest.mark.parametrize("rival", ["sweep", "rewrite"])
+    @pytest.mark.parametrize("rival", ["destroy", "rewrite"])
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_chunk_removed_before_its_text_read_never_raises(
         self, env_var: str, rival: str, monkeypatch: pytest.MonkeyPatch
@@ -957,8 +979,8 @@ class TestSearchChunkConsistency:
             assert (await storage.rebuild()).success is True
 
             async def commit_rival() -> Result:
-                if rival == "sweep":
-                    return await storage.sweep(path=Path("/notes.txt"))
+                if rival == "destroy":
+                    return await purge(storage, "/notes.txt")
                 rewritten = [Entry(path=Path("/notes.txt"), content="A stream of tokens, rewritten.\n")]
                 written = await storage.write(entries=rewritten)
                 return written if not written.success else await storage.rebuild()
@@ -979,7 +1001,7 @@ class TestSearchChunkConsistency:
             answered = sorted(str(o.path) for o in raced.observations)
             if storage._host.profile.op_isolation is not None:
                 assert (answered, len(reads)) == (sorted(self.FILES), 1)  # the snapshot hides the rival
-            elif rival == "sweep":
+            elif rival == "destroy":
                 assert (answered, len(reads)) == (sorted(set(self.FILES) - {"/notes.txt"}), 2)
             else:
                 assert (answered, len(reads)) == (sorted(self.FILES), 1)
@@ -1027,6 +1049,14 @@ async def _lexical_entries(storage: DatabaseStorage) -> set[str]:
     stmt = select(docs.c.entry_id).where(docs.c.epoch == await _epoch(storage)).distinct()
     async with storage._host.engine.connect() as conn:
         return set((await conn.execute(stmt)).scalars())
+
+
+async def _sides_at(storage: DatabaseStorage, path: str) -> tuple[int, int]:
+    """The live and the deleted rows stored at *path*."""
+    entry = storage._host.tables.entry
+    async with storage._host.engine.connect() as conn:
+        flags = list((await conn.execute(select(entry.c.deleted_at.is_(None)).where(entry.c.path == path))).scalars())
+    return sum(flags), len(flags) - sum(flags)
 
 
 async def _row(storage: DatabaseStorage, path: str) -> Any:
@@ -1774,7 +1804,6 @@ def _kinds_and_paths(result: Result) -> list[tuple[str, str | None]]:
 _TOPOLOGY_SEAMS = {
     "delete": "delete:post-collect",
     "move": "transfer:post-collect",
-    "sweep": "purge:post-collect",
     "copy": "transfer:post-snapshot",
 }
 
@@ -1909,7 +1938,7 @@ class TestRightsAtCommit:
 
             async def rival() -> Result:
                 if verb != "write":
-                    assert (await storage.sweep(path=Path(target))).success is True
+                    assert (await purge(storage, target)).success is True
                 return await storage.write(entries=alices, authority=ALICE)
 
             handler, rivals = _self_clearing("write:before-snapshot", rival)
@@ -1933,16 +1962,15 @@ class TestRightsAtCommit:
             ("delete", "/drop/e/sub/late.txt"),
             ("move", "/drop/e/late.txt"),
             ("move", "/drop/e/sub/late.txt"),
-            ("sweep", "/drop/e/sub/late.txt"),
             ("copy", "/s/priv/secret.txt"),
         ],
-        ids=["delete-1", "delete-2", "move-1", "move-2", "sweep-2", "copy"],
+        ids=["delete-1", "delete-2", "move-1", "move-2", "copy"],
     )
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_row_landed_beneath_a_topology_root_is_never_acted_on_unjudged(
         self, env_var: str, verb: str, landed: str
     ) -> None:
-        """A row alice commits beneath eve's root after the gate is never deleted, moved, purged or copied by eve."""
+        """A row alice commits beneath eve's root after the gate is never deleted, moved or copied by eve."""
         async with server_storage(env_var, posture="none") as storage:
             await (copy_world if verb == "copy" else drop_world)(storage)
             seam_name = _TOPOLOGY_SEAMS[verb]
@@ -1952,8 +1980,6 @@ class TestRightsAtCommit:
             with seams.installed(seam_name, handler):
                 if verb == "delete":
                     result = await storage.delete(path=Path("/drop/e"), authority=EVE)
-                elif verb == "sweep":
-                    result = await storage.sweep(path=Path("/drop/e"), authority=EVE)
                 elif verb == "move":
                     moved = [ResolvedPair(src=Path("/drop/e"), dest=Path("/drop/f"))]
                     result = await storage.move(operations=moved, authority=EVE)
@@ -2036,7 +2062,7 @@ class TestRightsAtCommit:
                 assert await _liveness(storage) == before
             await _audit(storage)
 
-    @pytest.mark.parametrize("verb", ["write", "delete", "move", "copy", "sweep"])
+    @pytest.mark.parametrize("verb", ["write", "delete", "move", "copy"])
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_revoke_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
         """A revoke of bob committed inside his call's window is seen: the call answers from the later rights.
@@ -2275,10 +2301,10 @@ class TestRightsAtCommit:
 
     @pytest.mark.slow
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
-    async def test_mints_posture_writes_relabel_chunks_and_a_sweep_finish_without_a_deadlock(
+    async def test_mints_posture_writes_relabel_chunks_and_a_retention_pass_finish_without_a_deadlock(
         self, env_var: str
     ) -> None:
-        """Sixteen writers, three posture writes with their relabels and a sweep run together and none deadlocks.
+        """Sixteen writers, three posture writes with their relabels and a retention pass run together; none deadlocks.
 
         A mint's shared stamp lock is the last lock it takes and a posture
         write reads no entry row after it takes the stamp, so neither new
@@ -2311,13 +2337,13 @@ class TestRightsAtCommit:
                     await asyncio.sleep(0)
                     tally(await handles[writers].set_posture(path=Path("/p"), posture=level))
 
-            async def sweeper() -> None:
-                tally(await handles[writers + 1].sweep(path=Path("/.vfs/trash")))
+            async def retention() -> None:
+                tally(await handles[writers + 1].destroy(path=Path("/.vfs/trash")))
 
             # aioodbc runs each driver call on the loop's default executor: more threads than calls in flight.
             asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(64))
             try:
-                await asyncio.gather(*(writer(index) for index in range(writers)), admin(), sweeper())
+                await asyncio.gather(*(writer(index) for index in range(writers)), admin(), retention())
             finally:
                 for handle in handles:
                     await handle.close()
@@ -2392,5 +2418,4 @@ def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
         "delete": ("delete:post-collect", lambda: storage.delete(path=Path("/g/d"), authority=BOB)),
         "move": ("transfer:post-collect", transfer("move", "/g/e")),
         "copy": ("transfer:post-collect", transfer("copy", "/g/c")),
-        "sweep": ("purge:post-collect", lambda: storage.sweep(path=Path("/g/d"), authority=BOB)),
     }

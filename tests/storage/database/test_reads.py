@@ -647,7 +647,8 @@ class TestNamespaceScopes:
         batch = [Observation(path=Path("/")), Observation(path=Path("/.vfs")), Observation(path=Path("/.vfs/trash"))]
         listing = await storage.ls(observations=batch)
         assert listing.success is True
-        assert [str(o.path) for o in listing.observations] == ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/gone.txt"]
+        listed = ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in listing.observations] == listed
 
     async def test_glob_meta_bypass_is_per_pattern_not_query_wide(self, storage: DatabaseStorage) -> None:
         # A broad arm plus a meta-prefixed arm: only the meta-prefixed
@@ -668,15 +669,16 @@ class TestNamespaceScopes:
     async def test_a_deleted_row_serves_through_every_read_verb_under_the_view(self, storage: DatabaseStorage) -> None:
         viewed = Path("/.vfs/trash/gone.txt")
         read = await storage.read(path=viewed)
-        assert read.observations[0].content == "needle in the trash" and str(read.observations[0].path) == "/gone.txt"
+        assert read.observations[0].content == "needle in the trash"
+        assert str(read.observations[0].path) == "/.vfs/trash/gone.txt"
         assert (await storage.stat(path=viewed)).observations[0].kind == "file"
         listing = await storage.ls(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in listing.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in listing.observations] == ["/.vfs/trash/gone.txt"]
         assert all(o.deleted_at is not None for o in listing.observations)
         scoped = await storage.glob(patterns=("/.vfs/trash/**/*",))
-        assert [str(o.path) for o in scoped.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in scoped.observations] == ["/.vfs/trash/gone.txt"]
         found = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",))
-        assert [str(o.path) for o in found.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
 
     async def test_descent_through_a_deleted_file_names_it_with_the_hint(self, storage: DatabaseStorage) -> None:
         # A child under a deleted FILE classifies not_found naming the
@@ -799,7 +801,7 @@ class TestUnlandedVerbStubs:
             "rmedge",
             "delete",
             "restore",
-            "sweep",
+            "destroy",
             "move",
             "copy",
             "grant",
@@ -1019,7 +1021,7 @@ class TestGlobWall:
         assert [str(o.path) for o in live.observations] == ["/live.txt"]
         assert len(spy.threads) == 1
         both = await storage.glob(patterns=("/.vfs/trash/*.txt", "*.txt"))
-        assert [str(o.path) for o in both.observations] == ["/gone.txt", "/live.txt"]
+        assert [str(o.path) for o in both.observations] == ["/.vfs/trash/gone.txt", "/live.txt"]
         assert len(spy.threads) == 3
         assert all(name.startswith("vfs-offload") for name in spy.threads), spy.threads
         await storage.close()
@@ -1237,7 +1239,7 @@ class TestScopeChannel:
         assert (await storage.delete(path=Path("/.vfs/state/s.txt"))).success is True
         scope = ScopeChannel(roots=(Path("/.vfs/trash/.vfs"),), arms=("**",))
         result = await storage.glob(patterns=(), scope=scope)
-        assert (_paths(result), result.errors) == (["/.vfs/state/s.txt"], [])
+        assert (_paths(result), result.errors) == (["/.vfs/trash/.vfs/state/s.txt"], [])
         await storage.close()
 
     @pytest.mark.parametrize("limit", [0, 200, 10**9], ids=["fan", "declared", "composed"])
@@ -1281,9 +1283,9 @@ class TestScopeChannel:
         unmarked = "/.vfs/trash/**/*.txt"
         meta_root = Path("/.vfs/trash/.vfs/gone")
         missed = await storage.glob(patterns=(unmarked,), scope=ScopeChannel(roots=(meta_root,), arms=("[z]*",)))
-        assert (_paths(missed), missed.errors) == (["/dead/d.txt"], [])
+        assert (_paths(missed), missed.errors) == (["/.vfs/trash/dead/d.txt"], [])
         rooted = await storage.glob(patterns=(unmarked,), scope=ScopeChannel(roots=(meta_root,), arms=("**",)))
-        assert (_paths(rooted), rooted.errors) == (["/.vfs/gone/g.txt", "/dead/d.txt"], [])
+        assert (_paths(rooted), rooted.errors) == (["/.vfs/trash/.vfs/gone/g.txt", "/.vfs/trash/dead/d.txt"], [])
         await storage.close()
 
     async def test_a_defective_arm_refuses_before_any_statement(self, tmp_path) -> None:

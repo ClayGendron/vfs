@@ -236,7 +236,7 @@ class SupportsMutation(Protocol):
         authority: Authority | None = None,
     ) -> Result: ...
 
-    async def sweep(
+    async def destroy(
         self,
         *,
         path: Path,

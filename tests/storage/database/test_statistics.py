@@ -344,7 +344,7 @@ class TestPlannerStatistics:
         storage = DatabaseStorage(url=_copied(large_store, tmp_path))
         rows = await _stat_rows(storage, "vfs_entries")
         indexes = await _index_list(storage, "vfs_entries")
-        assert len(rows) == len(indexes) == 16
+        assert len(rows) == len(indexes) == 18
         assert await _trash_root_stat(storage) == "11201 11201"
         await storage.close()
 
@@ -881,7 +881,7 @@ class TestPlannerStatistics:
         assert (await storage.write(entries=plan_shaped_entries(LARGE_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         rows = await _stat_rows(storage, "vfs_entries")
-        assert len(rows) == len(await _index_list(storage, "vfs_entries")) == 16
+        assert len(rows) == len(await _index_list(storage, "vfs_entries")) == 18
         assert invalidations == []
         await storage.close()
         assert (await storage.first_touch()).success is True

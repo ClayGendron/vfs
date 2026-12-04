@@ -93,6 +93,7 @@ from vfs.pattern_matching import PatternError, compile_gates, escape_glob
 from vfs.pattern_matching.grep import split_lines
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.results.preview import select_preview
+from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.distance import cosine_distance
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
@@ -499,6 +500,7 @@ async def search_rows(
         "fused": "client",
         "signals": signals.explain,
     }
+    observed = reported_rows(observed, trashed=trashed)
     return Result(ops=("search",), observations=observed, errors=errors, lexical_stats=export, legs=legs)
 
 
