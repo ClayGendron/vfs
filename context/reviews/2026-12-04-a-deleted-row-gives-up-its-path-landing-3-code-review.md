@@ -88,7 +88,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+- L1: fixed in `f2bffdfd`. The three markers no longer name `rebuild`, and `_rebuilder_of` does the skipping. `test_a_trash_view_row_reports_its_trash_path`, `test_a_scoped_grep_at_a_path_with_deleted_rows_keeps_its_side` and `test_an_edge_rebuild_after_a_destroy_reports_no_drift` pass on the memory host, SQLite and Postgres, EXECUTED. The edge mutant `missing = parent_id is not None and` at `src/vfs/storage/backends/database/edges.py:324` now fails the edge test on the memory host and SQLite with a drift error, EXECUTED, the file restored from a scratchpad copy after. No other `@needs(...)` under `tests/` names a capability outside the `Op` names, READ.
+- L2: written as a draft in the commit that fills this section, `agents/2026-12-04-a-tree-by-a-named-caller-reads-no-deleted-row/spec.md`, linked from the deletes spec's Out list; `ranges.py` is unchanged.
+- L3: fixed in `d81fab50`. `_purge` takes `proof` as required and `open_only` and `judged` as keywords, and the `None` branch is gone; the two calls in `trash.py` and the two in `tests/storage/database/test_trash.py` pass a proof. `tests/storage/database/test_trash.py` passes on SQLite (84), and the conformance destroy and retention tests on Postgres (25), EXECUTED.
 
 ## Verdict
 
