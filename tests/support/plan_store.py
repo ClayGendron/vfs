@@ -339,7 +339,7 @@ async def _refused_texts(storage: DatabaseStorage) -> None:
         for side, (model, cap, batch) in enumerate(models)
         for n in range(REFUSED_TEXTS)
     ]
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         await begin_as_writer(session)
         for page in chunked(rows, 500):
             await session.execute(refusals.insert(), page)
@@ -350,7 +350,7 @@ async def _embed_readings(storage: DatabaseStorage, paths: list[str]) -> dict[st
     """A refresh's embed reads over *paths*' entries as the backend issues them: the read of the pass's rows
     without a vector, the probe of their texts' refusals, and the first page of ids."""
     host, entry = storage._host, storage._host.tables.entry
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         ids = list((await session.execute(select(entry.c.entry_id).where(entry.c.path.in_(paths)))).scalars())
         statements: list[Any] = []
         recording = cast("AsyncSession", RecordingSession(session, statements))
@@ -366,7 +366,7 @@ async def pending_content_rows(storage: DatabaseStorage) -> int:
     """The live content rows awaiting the index: the rows the scan tier's dirty-row seek returns."""
     entry = storage._host.tables.entry
     stmt = select(func.count()).where(kind_membership(entry).predicate, ~entry.c.encoded, entry.c.deleted_at.is_(None))
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return int((await session.execute(stmt)).scalar_one())
 
 
@@ -409,7 +409,7 @@ async def read_plan(storage: DatabaseStorage, *, facts: bool) -> PlanReading:
     columns = [entry.c[field] for field in sorted(ENTRY_OBSERVATION_FIELDS | {"name", "ext"})]
     statement = select(*columns).where(first)
     literal = _literal(storage, statement)
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         return await _READERS[profile.name](session, literal)
 
 
@@ -580,7 +580,7 @@ async def _measured(url: str, schema: str | None) -> dict[str, Any]:
 async def _gather_statistics(storage: DatabaseStorage) -> None:
     """The planner statistics settled: SQLite's are vfs's own step, the server engines take their own command."""
     await storage._host.settle_statistics()
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         for statement in _statistics(storage):
             await session.execute(text(statement))
         await session.commit()
@@ -617,7 +617,7 @@ def _table_statistics(storage: DatabaseStorage, table: Table) -> list[str]:
 async def _median_chunk_id(storage: DatabaseStorage) -> int:
     """The middle chunk id of the store, ascending: where a page of a full scan typically starts."""
     chunks = storage._host.tables.chunks
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         ids = (await session.execute(select(chunks.c.id).order_by(chunks.c.id))).scalars().all()
     assert ids, "the store holds no chunk rows to plan a chunk page over"
     return ids[len(ids) // 2]
@@ -644,7 +644,7 @@ def _ulid_literal(_type: ULIDKey, dialect: Any) -> Callable[[str], str]:
 
 async def _plan_text(storage: DatabaseStorage, literal: str) -> str:
     """The engine's plan of *literal* as it printed it, read on a session of the store's own."""
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return await _PLAN_TEXTS[storage._host.profile.name](session, literal)
 
 

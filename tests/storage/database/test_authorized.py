@@ -112,7 +112,7 @@ async def _effect(storage: DatabaseStorage, verb: str) -> bool:
 async def _authored(storage: DatabaseStorage) -> set[tuple[str, str]]:
     tables = storage._host.tables
     entry, edges = tables.entry, tables.edges
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         paths = {row.entry_id: row.path for row in await session.execute(entry.select())}
         found = await session.execute(edges.select().where(edges.c.edge_type == "ref"))
         return {(paths[row.source_id], paths[row.target_id]) for row in found}

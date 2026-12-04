@@ -695,7 +695,7 @@ class TestBulkInsert:
     async def _landed(self, storage: DatabaseStorage, table: str) -> list[tuple[object, ...]]:
         tables = storage._host.tables
         target = tables.lex_postings if table == "lex_postings" else tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             rows = (await session.execute(select(target).order_by(*target.primary_key.columns))).all()
         return [tuple(row) for row in rows]
 
@@ -708,11 +708,11 @@ class TestBulkInsert:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/warm"))
         tables = storage._host.tables
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await begin_as_writer(session)
             await session.execute(insert(tables.entry), [_entry_row(_ULID_A, "/a")])
         self._pin_mode(monkeypatch, mode)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await begin_as_writer(session)
             await bulk_insert(session, tables.entry, [_entry_row(_ULID_B, "/b")])
         core_row, bulk_row = [row for row in await self._landed(storage, "entry") if row[4] in ("/a", "/b")]
@@ -728,7 +728,7 @@ class TestBulkInsert:
         await storage.mkdir(path=Path("/warm"))
         self._pin_mode(monkeypatch, "core")
         calls = self._spy_driver(monkeypatch)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await begin_as_writer(session)
             await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(5))
         assert calls == []
@@ -746,7 +746,7 @@ class TestBulkInsert:
         calls = self._spy_driver(monkeypatch)
         budget = storage._host.parameter_budget
         page = rows_per_statement(budget, [dict.fromkeys(_BLOCK_KEYS)])
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(page + 329))
             await session.commit()
@@ -764,7 +764,7 @@ class TestBulkInsert:
         calls = self._spy_driver(monkeypatch)
         dialect = storage._host.engine.dialect
         monkeypatch.setattr(dialect, "insertmanyvalues_max_parameters", 3)
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(3))
             await session.commit()
@@ -797,7 +797,7 @@ class TestBulkInsert:
         statements = self._spy_statements(monkeypatch)
         dialect = storage._host.engine.dialect
         monkeypatch.setattr(dialect, "insertmanyvalues_max_parameters", 14)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(3))
         # The adapter opens its transaction on a statement, so one precedes the raw COPY.
         assert statements == ["SELECT 1"]
@@ -831,7 +831,7 @@ class TestBulkInsert:
             return await original(self, statement, parameters, execution_options)
 
         monkeypatch.setattr(AsyncConnection, "exec_driver_sql", spy)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await begin_as_writer(session)
             await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(2))
         assert all(isinstance(row, dict) and set(row) == set(_BLOCK_KEYS) for row in handed)
@@ -873,7 +873,7 @@ class TestBulkInsert:
             return _Raw()
 
         monkeypatch.setattr(AsyncConnection, "get_raw_connection", raw)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             with pytest.raises(expected) as caught:
                 await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(1))
         assert type(caught.value) is expected
@@ -886,7 +886,7 @@ class TestBulkInsert:
         await storage.mkdir(path=Path("/warm"))
         self._pin_mode(monkeypatch, "driver")
         calls = self._spy_driver(monkeypatch)
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await bulk_insert(session, storage._host.tables.lex_postings, [])
         assert calls == []
         await storage.close()
@@ -897,7 +897,7 @@ class TestBulkInsert:
         self._pin_mode(monkeypatch, "driver")
         rows = _block_rows(2)
         del rows[1]["dls"]
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             with pytest.raises(TypeError, match="one key set"):
                 await bulk_insert(session, storage._host.tables.lex_postings, rows)
         await storage.close()
@@ -912,7 +912,7 @@ class TestBulkInsert:
             Column("k", Integer, primary_key=True),
             Column("stamp", Integer, default=lambda: 1),
         )
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             with pytest.raises(TypeError, match="scalar Python-side default"):
                 await bulk_insert(session, table, [{"k": 1}])
         await storage.close()

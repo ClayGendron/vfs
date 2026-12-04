@@ -178,7 +178,7 @@ async def test_the_clauses_admit_exactly_what_the_rights_admit(layout: Layout) -
         host = storage._host
         entry = host.tables.entry
         try:
-            async with host.session_factory() as session:
+            async with host.sessions() as session:
                 judged = select(entry.c.path, entry.c.owner_id, entry.c.everyone_level)
                 stored = (await session.execute(judged)).mappings().all()
                 for subjects in SUBJECT_SETS:
@@ -213,7 +213,7 @@ async def test_the_range_join_admits_exactly_what_the_rights_admit(layout: Layou
         entry = host.tables.entry
         assert host.profile.range_source is not None
         try:
-            async with host.session_factory() as session:
+            async with host.sessions() as session:
                 judged = select(entry.c.path, entry.c.owner_id, entry.c.everyone_level)
                 stored = (await session.execute(judged)).mappings().all()
                 for subjects in SUBJECT_SETS:
@@ -456,7 +456,7 @@ async def test_a_failed_relabel_chunk_returns_the_posture_with_its_grant(tmp_pat
         assert result.success is False
         assert _granted(result)[0]["path_prefix"] == "/d"
         host = storage._host
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).scalars().all()
         assert pending == ["/d"]
     finally:
@@ -633,11 +633,11 @@ async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_rememb
 
     monkeypatch.setattr(rights_module, "read_revision", drifting)
     cache = RightsCache()
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         first = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert isinstance(first, Resolution) and cache.ids(ann.subject_names) is None
     monkeypatch.setattr(rights_module, "read_revision", real)
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         second = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert second is not first and cache.ids(ann.subject_names) == ("ann",)
         third = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
@@ -695,7 +695,7 @@ async def test_nesting_past_the_cap_on_read_is_an_authority_budget_refusal(stora
     assert (await storage.first_touch()).success is True
     host = storage._host
     chain = ["ann", *(f"group:g{n}" for n in range(12))]
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         await session.execute(
             host.tables.memberships.insert(),
@@ -756,7 +756,7 @@ async def _hold_posture(storage: InMemoryStorage, path: str, level: GrantLevel) 
     """
     host = storage._host
     grants = host.tables.grants
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         revision = await bump_revision(session, host.tables)
         key = and_(grants.c.principal_id == EVERYONE_NAME, grants.c.path_prefix == path)
@@ -782,7 +782,7 @@ async def _finish_relabels(storage: InMemoryStorage) -> None:
     host = storage._host
     relabeller = Relabeller(host.tables, host.profile, host.membership_budget)
     while True:
-        async with host.session_factory() as session, session.begin():
+        async with host.sessions() as session, session.begin():
             await begin_as_writer(session)
             if await relabeller.step(session) is None:
                 return
@@ -800,7 +800,7 @@ async def _locked_admin_write(
     """
     grants = cast("Any", revoke_in_gap)
     tables, profile, budget = host.tables, host.profile, host.membership_budget
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         await begin_as_writer(session)
         await session.execute(delete(grants).where(grants.c.principal_id == "ann", grants.c.path_prefix == "/x"))
         revision = await bump_revision(session, tables)
@@ -841,7 +841,7 @@ async def _locked_admin_write(
 async def _assert_labels(storage: InMemoryStorage, world: GrantWorld) -> None:
     """Every row's stored label equals the oracle's everyone level at its path — deleted rows included."""
     entry = storage._host.tables.entry
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         stmt = select(entry.c.path, entry.c.everyone_level)
         stored = (await session.execute(stmt)).all()
     assert stored
@@ -900,7 +900,7 @@ def _nothing() -> Resolution:
 
 async def _resolution(storage: InMemoryStorage, authority: Authority) -> Resolution:
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         resolved = await resolve_authority(
             session, host.tables, host.profile, host.membership_budget, authority, RightsCache()
         )

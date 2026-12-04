@@ -80,7 +80,7 @@ class Row(NamedTuple):
 async def _rows(storage: DatabaseStorage) -> dict[str, Row]:
     """Every stored entry row by path."""
     entry = storage._host.tables.entry
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         stmt = select(entry.c.path, entry.c.entry_id, entry.c.deleted_at, entry.c.trash_root_id, entry.c.version)
         rows = await session.execute(stmt)
         return {row.path: Row(row.entry_id, row.deleted_at, row.trash_root_id, row.version) for row in rows}
@@ -88,7 +88,7 @@ async def _rows(storage: DatabaseStorage) -> dict[str, Row]:
 
 async def _count(storage: DatabaseStorage, table_name: str) -> int:
     table = getattr(storage._host.tables, table_name)
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return (await session.execute(select(func.count()).select_from(table))).scalar_one()
 
 
@@ -281,7 +281,7 @@ class TestTombstone:
         entry = storage._host.tables.entry
 
         async def encoded() -> dict[str, bool]:
-            async with storage._host.session_factory() as session:
+            async with storage._host.sessions() as session:
                 rows = await session.execute(select(entry.c.path, entry.c.encoded).where(entry.c.path.like("/d%")))
                 return {row.path: row.encoded for row in rows}
 
@@ -377,7 +377,7 @@ class TestRestore:
 async def _versions(storage: DatabaseStorage, path: str) -> list[dict[str, Any]]:
     tables = storage._host.tables
     entry, versions, subjects = tables.entry, tables.versions, tables.version_subjects
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         entry_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == path))).scalar_one()
         rows = (
             await session.execute(
@@ -574,7 +574,7 @@ asyncio.run(main())
 async def _stale_plan(storage: DatabaseStorage, entry: Entry, *, overwrite: bool, status: str = "updated") -> WritePlan:
     """A write plan staged from the committed state at call time — the victim's snapshot."""
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         committed = await _fetch_committed(session, host.tables, host.profile, host.membership_budget, {entry.path})
     plan = WritePlan(committed, authority=None, budget=host.profile.key_byte_budget, mint=host.mint)
     staged = plan.put_file(
@@ -604,7 +604,7 @@ async def _apply_stale(storage: DatabaseStorage, plan: WritePlan) -> bool:
     pass, committed in between.
     """
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         await begin_as_writer(session)
         try:
             errors = await _apply(
@@ -1022,7 +1022,7 @@ class TestEdges:
         assert await _count(storage, "edges") == 6  # five fs rows and the authored edge, all kept
 
         async def graph_edges() -> int:
-            async with storage._host.session_factory() as session:
+            async with storage._host.sessions() as session:
                 return len((await collect_graph(session, storage._host.tables)).sources)
 
         assert await graph_edges() == 0
@@ -1198,7 +1198,7 @@ class TestScale:
         literal = subtree
         for value in params or ():
             literal = literal.replace("?", f"'{value}'", 1)
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             plan = (await session.execute(text("EXPLAIN QUERY PLAN " + literal))).all()
         details = [row[-1] for row in plan]
         assert any(d.startswith("SEARCH vfs_entries USING INDEX") for d in details), details
@@ -1276,7 +1276,7 @@ class TestClaimRows:
         rows = await _rows(storage)
         assert rows["/a.txt"].deleted_at is not None and rows["/b.txt"].deleted_at is not None
         entry = host.tables.entry
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await session.connection(execution_options=op_execution_options(host.profile, writer=True))
             stale = [Claim(rows["/a.txt"].id, rows["/a.txt"].version + 7)]
             with pytest.raises(StaleSnapshot, match="moved"):
@@ -1327,7 +1327,7 @@ class TestPurgeHardening:
         host = storage._host
         tables = host.tables
         entry = tables.entry
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await session.connection(execution_options=op_execution_options(host.profile, writer=True))
             parent_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
 
@@ -1366,7 +1366,7 @@ class TestPurgeHardening:
         tables = host.tables
         entry = tables.entry
         root_id = (await _rows(storage))["/d/f.txt"].id
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await session.connection(execution_options=op_execution_options(host.profile, writer=True))
 
             async def revive() -> None:
@@ -1397,7 +1397,7 @@ class TestPurgeHardening:
         assert written.success is True, written.errors
         tables = storage._host.tables
         entry = tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             found = await session.execute(select(entry.c.entry_id).where(entry.c.path.like("/d/%")))
             ids = [row.entry_id for row in found]

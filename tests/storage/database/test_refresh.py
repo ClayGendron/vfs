@@ -718,7 +718,7 @@ class TestRefusals:
         [*_, (built, base, published)] = await _gram_epochs(storage)
         assert (base, published) == (state[0], False)
         assert await _state(storage) == state
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             assert await indexing.live_set(session, storage._host.tables, base) == (base,)
         assert (await _row(storage, "/b.txt")).encoded is False
         await _set_lease(storage, None, None)
@@ -815,7 +815,7 @@ class TestPhases:
         await _written(storage, {"/b.txt": "needle bravo words"})
         assert (await storage.refresh()).success is True
         host, postings = storage._host, storage._host.tables.posting_list
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             live = await indexing.live_set(session, host.tables, 1)
             meta_rows = select(postings.c.gram_key, postings.c.doc_count, postings.c.byte_size)
             rows = (await session.execute(meta_rows)).all()
@@ -1365,7 +1365,7 @@ class TestScale:
                 assert (await storage.rebuild()).success is True
                 await storage._host.settle_statistics()
             with _recorded(storage) as statements:
-                async with storage._host.session_factory() as session:
+                async with storage._host.sessions() as session:
                     await render_module.count_unrendered(session, storage._host.tables, storage._host.profile)
             path = str(storage._host.engine.url.database)
             await storage.close()

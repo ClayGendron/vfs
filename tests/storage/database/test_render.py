@@ -558,7 +558,7 @@ class TestLanding:
             row.entry_id, row.content_hash, row.render_generation, Rendering("ok", "other text\n"), cached=False
         )
         report = RenderReport()
-        async with storage._host.session_factory() as session, session.begin():
+        async with storage._host.sessions() as session, session.begin():
             await begin_as_writer(session)
             tables = storage._host.tables
             await land_renderings(session, tables, storage._host.profile, 500, [item], report)
@@ -569,7 +569,7 @@ class TestLanding:
     async def test_an_empty_landing_is_a_no_op(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         await storage.first_touch()
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             result = await land_renderings(
                 session, storage._host.tables, storage._host.profile, 500, [], RenderReport()
             )

@@ -99,7 +99,7 @@ async def test_a_batch_takes_its_labels_from_the_deepest_covering_posture(storag
     assert (await storage.set_posture(path=Path("/a"), posture="none", authority=SYSTEM)).success is True
     assert (await storage.set_posture(path=Path("/a/b"), posture="read_write", authority=SYSTEM)).success is True
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         labels = await labels_for(
             session, host.tables, host.profile, host.membership_budget, ["/x.md", "/a/x.md", "/a/b/x.md", "/a/b"]
         )
@@ -121,7 +121,7 @@ async def test_a_posture_change_reports_what_it_relabelled(storage: InMemoryStor
     assert (result.model_extra or {})["relabel"] == {"rows": 6, "statements": 2, "transactions": 1}
     host = storage._host
     relabeller = Relabeller(host.tables, host.profile, host.membership_budget)
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         await begin_as_writer(session)
         assert await relabeller.step(session) is None
 
@@ -134,13 +134,13 @@ async def test_the_rebuild_repairs_every_label_from_the_posture_rows(storage: In
         assert (await storage.set_posture(path=Path(path), posture=posture, authority=SYSTEM)).success is True
     host = storage._host
     entry = host.tables.entry
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         await session.execute(update(entry).values(everyone_level=LEVEL_RANK["read_write"]))
         done = await rebuild_labels(session, host.tables, host.profile, host.membership_budget)
     assert done.rows >= len(paths) and done.statements >= 3
     world = GrantWorld([GrantRow("*", "/", "read"), *(GrantRow("*", p, posture) for p, posture in postures)])
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         stored = (await session.execute(select(entry.c.path, entry.c.everyone_level))).all()
     assert {row.path: row.everyone_level for row in stored} == {
         row.path: everyone_rank(world, row.path) for row in stored
@@ -155,7 +155,7 @@ async def test_a_relabel_walks_a_large_subtree_in_bounded_chunks(storage: InMemo
     assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
     host = storage._host
     profile = replace(host.profile, relabel_rows=7)
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         revision = await bump_revision(session, host.tables)
         await session.execute(
@@ -167,7 +167,7 @@ async def test_a_relabel_walks_a_large_subtree_in_bounded_chunks(storage: InMemo
     relabeller = Relabeller(host.tables, profile, host.membership_budget)
     steps: list[Relabel] = []
     while True:
-        async with host.session_factory() as session, session.begin():
+        async with host.sessions() as session, session.begin():
             await begin_as_writer(session)
             done = await relabeller.step(session)
         if done is None:
@@ -177,7 +177,7 @@ async def test_a_relabel_walks_a_large_subtree_in_bounded_chunks(storage: InMemo
     assert sum(step.rows for step in steps) >= 51 and len(steps) >= 8
     assert all(step.transactions == 1 for step in steps)
     entry = host.tables.entry
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         levels = set((await session.execute(select(entry.c.everyone_level))).scalars())
         pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).all()
     assert levels == {0} and pending == []
@@ -191,7 +191,7 @@ async def test_a_dead_relabel_resumes_and_reads_stay_exact_meanwhile(storage: In
     assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
     host = storage._host
     profile = replace(host.profile, relabel_rows=7)
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         revision = await bump_revision(session, host.tables)
         await session.execute(
@@ -201,11 +201,11 @@ async def test_a_dead_relabel_resumes_and_reads_stay_exact_meanwhile(storage: In
         )
         await mark_relabel(session, host.tables, "/", revision)
     dying = Relabeller(host.tables, profile, host.membership_budget)
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         assert await dying.step(session) is not None
     entry = host.tables.entry
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         stale = set((await session.execute(select(entry.c.everyone_level))).scalars())
         marks = await inflight_marks(session, host.tables)
         postures = await inflight_postures(session, host.tables, host.profile, host.membership_budget, marks)
@@ -219,12 +219,12 @@ async def test_a_dead_relabel_resumes_and_reads_stay_exact_meanwhile(storage: In
     # A fresh driver resumes from the cursor and clears the mark.
     resumed = Relabeller(host.tables, host.profile, host.membership_budget)
     while True:
-        async with host.session_factory() as session, session.begin():
+        async with host.sessions() as session, session.begin():
             await begin_as_writer(session)
             if await resumed.step(session) is None:
                 break
     world = GrantWorld([GrantRow("*", "/", "none")])
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         rows = (await session.execute(select(entry.c.path, entry.c.everyone_level))).all()
         left = (await session.execute(select(host.tables.relabels.c.path_prefix))).all()
     assert left == []
@@ -236,11 +236,11 @@ async def test_the_marks_and_the_pending_postures_follow_the_table(storage: InMe
     assert (await storage.set_posture(path=Path("/a"), posture="read", authority=SYSTEM)).success is True
     assert (await storage.set_posture(path=Path("/a/b"), posture="none", authority=SYSTEM)).success is True
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         none = await inflight_marks(session, host.tables)
         empty = await inflight_postures(session, host.tables, host.profile, host.membership_budget, none)
     assert none == () and empty == {}
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         await mark_relabel(session, host.tables, "/a", 7)
         # A second mark on the same path resets the cursor and restamps, never doubles the row.
@@ -249,7 +249,7 @@ async def test_the_marks_and_the_pending_postures_follow_the_table(storage: InMe
         marks = await inflight_marks(session, host.tables)
         postures = await inflight_postures(session, host.tables, host.profile, host.membership_budget, marks)
     assert marks == (Mark("/a", 9),) and postures == {"/a": "read", "/a/b": "none"}
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         row = (await session.execute(select(host.tables.relabels))).one()
     assert row.path_prefix == "/a" and row.cursor is None and row.revision == 9
 
@@ -283,7 +283,7 @@ async def test_the_generic_floor_relabels_with_literal_ranges_and_counts_one_at_
     assert (await storage.set_posture(path=Path("/d/sub"), posture="read_write", authority=SYSTEM)).success is True
     host = storage._host
     profile = replace(host.profile, range_source=None)
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         revision = await bump_revision(session, host.tables)
         await session.execute(
@@ -294,13 +294,13 @@ async def test_the_generic_floor_relabels_with_literal_ranges_and_counts_one_at_
         await mark_relabel(session, host.tables, "/", revision)
     relabeller = Relabeller(host.tables, profile, host.membership_budget)
     while True:
-        async with host.session_factory() as session, session.begin():
+        async with host.sessions() as session, session.begin():
             await begin_as_writer(session)
             if await relabeller.step(session) is None:
                 break
     world = GrantWorld([GrantRow("*", "/", "none"), GrantRow("*", "/d/sub", "read_write")])
     entry = host.tables.entry
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         rows = (await session.execute(select(entry.c.path, entry.c.everyone_level))).all()
     assert {row.path: row.everyone_level for row in rows} == {row.path: everyone_rank(world, row.path) for row in rows}
 
@@ -308,7 +308,7 @@ async def test_the_generic_floor_relabels_with_literal_ranges_and_counts_one_at_
 async def test_hold_revision_locks_without_advancing(storage: InMemoryStorage) -> None:
     await storage.first_touch()
     host = storage._host
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         before = await read_revision(session, host.tables)
         held = await hold_revision(session, host.tables)
@@ -320,11 +320,11 @@ async def test_a_mount_with_no_root_posture_rebuilds_to_none(storage: InMemorySt
     assert (await storage.write(entries=[Entry(path=Path("/k.md"), content="x")])).success is True
     host = storage._host
     grants, entry = host.tables.grants, host.tables.entry
-    async with host.session_factory() as session, session.begin():
+    async with host.sessions() as session, session.begin():
         await begin_as_writer(session)
         await session.execute(grants.delete())
         await rebuild_labels(session, host.tables, host.profile, host.membership_budget)
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         levels = set((await session.execute(select(entry.c.everyone_level))).scalars())
     assert levels == {0}
 
@@ -367,7 +367,7 @@ class TestProof:
         """
         host = storage._host
         seen = _statements(storage)
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await hold_postures(session, host.tables, host.profile)
             assert await labels_for(session, host.tables, host.profile, host.membership_budget, []) == {}
         assert _proof_reads(seen) == []
@@ -387,7 +387,7 @@ class TestProof:
         """Two label reads in one attempt share one watch: the stamp is the one read before the first of them."""
         host = storage._host
         seen = _statements(storage)
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await labels_for(session, host.tables, host.profile, host.membership_budget, ["/a/x.md"])
             assert _stamp_then_postures(seen)
             await labels_for(session, host.tables, host.profile, host.membership_budget, ["/b/y.md"])
@@ -400,7 +400,7 @@ class TestProof:
         """``posture_beneath`` reads the stamp first: a posture read ahead of the watch could be older than it."""
         host = storage._host
         seen = _statements(storage)
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await posture_beneath(session, host.tables, host.profile, host.membership_budget, "/a")
         assert _stamp_then_postures(seen)
 
@@ -472,7 +472,7 @@ class TestProof:
         hold would pass on a lock that holds nothing.
         """
         host = storage._host
-        async with host.session_factory() as session, session.begin():
+        async with host.sessions() as session, session.begin():
             await begin_as_writer(session)
             await session.execute(host.tables.principal_revisions.delete())
         result = await storage.write(entries=[Entry(path=Path("/new.txt"), content="x")], authority=SYSTEM)
@@ -498,7 +498,7 @@ class TestProof:
                 await watch_postures(session, tables)
                 await hold_postures(session, tables, profile)
 
-            factory = host.session_factory
+            factory = host.sessions
             async with factory() as session:
                 standing = (await session.execute(stamp_of_everyone)).scalar_one()
             async with factory() as first, factory() as second, factory() as third, factory() as fifth:

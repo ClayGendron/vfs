@@ -226,7 +226,7 @@ async def row_at(storage: DatabaseStorage, path: str) -> dict[str, Any] | None:
     tables = storage._host.tables
     entry, content = tables.entry, tables.content
     stmt = select(entry, content.c.content).select_from(tables.content_joined()).where(entry.c.path == path)
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         found = (await session.execute(stmt)).mappings().one_or_none()
     return None if found is None else dict(found)
 
@@ -235,7 +235,7 @@ async def paths_under(storage: DatabaseStorage, root: str) -> set[str]:
     """Every row's path at *root* or beneath it, live or tombstoned."""
     entry = storage._host.tables.entry
     stmt = select(entry.c.path).where((entry.c.path == root) | entry.c.path.startswith(root + "/"))
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return set((await session.execute(stmt)).scalars())
 
 
@@ -243,7 +243,7 @@ async def version_count(storage: DatabaseStorage, entry_id: str) -> int:
     """How many version rows name *entry_id*."""
     versions = storage._host.tables.versions
     stmt = select(func.count()).select_from(versions).where(versions.c.entry_id == entry_id)
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return int((await session.execute(stmt)).scalar_one())
 
 
@@ -251,7 +251,7 @@ async def authored_edges(storage: DatabaseStorage) -> list[tuple[str, str]]:
     """Every authored edge as ``(source_id, target_id)``; the fs mirror rows are left out."""
     edges = storage._host.tables.edges
     stmt = select(edges.c.source_id, edges.c.target_id).where(edges.c.edge_type != RESERVED_EDGE_TYPE)
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return [(row.source_id, row.target_id) for row in await session.execute(stmt)]
 
 

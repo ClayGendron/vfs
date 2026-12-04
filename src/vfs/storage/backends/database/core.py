@@ -13,12 +13,14 @@ from the dialect, never redeclared: the parameter budget is
 ``dialect.insertmanyvalues_max_parameters`` and transport-down
 classification uses ``dialect.is_disconnect()``.
 
-On SQLite the core takes over the start of a transaction: session
-settings stamp every pool checkout, and an explicit ``BEGIN`` is sent at
-transaction start instead of the driver's deferred implicit one, same
-semantics, earlier lock acquisition for writers only. Each checkout
-loads the vector extension unless the core is built with
-``vector=False``. An attempt runs out of its cancelled caller's reach
+On SQLite the core takes over the start of a transaction: the session
+settings are sent once, when a connection opens, and an explicit
+``BEGIN`` is sent at transaction start instead of the driver's deferred
+implicit one, same semantics, earlier lock acquisition for writers only.
+A new connection loads the vector extension unless the core is built
+with ``vector=False``. A checkout sends nothing unless the connection's
+last use changed a setting: a lowered ``busy_timeout`` is restored, and
+a driver isolation level SQLAlchemy reset is set back. An attempt runs out of its cancelled caller's reach
 (``attempts.py``), and a database that lives in one connection takes
 turns and tells a subclass when a second connection, a new and empty
 database, is opened.
@@ -56,7 +58,7 @@ from vfs.storage.backends.database.dialects import (
     membership_budget,
     profile_for,
 )
-from vfs.storage.backends.database.drivers import has_sqlite_vec, load_sqlite_vec, merge_engine_arguments
+from vfs.storage.backends.database.drivers import claim_pool, has_sqlite_vec, load_sqlite_vec, merge_engine_arguments
 from vfs.storage.backends.database.oneconnection import SerializedSessions, rearm_on_fresh_connection
 
 if TYPE_CHECKING:
@@ -75,8 +77,11 @@ BUSY_TIMEOUT_CAP: Final = "vfs_busy_timeout_ms"
 """The execution option that lowers, before a SQLite transaction's ``BEGIN``, the milliseconds it waits for the writer.
 
 It never raises the connection's ``busy_timeout``, and the next checkout
-sets the profile's own again.
+restores the value it lowered.
 """
+
+# The connection record's note of the busy_timeout a BEGIN lowered, which the next checkout restores.
+_LOWERED_FROM: Final = "vfs_busy_timeout_lowered_from"
 
 
 # ---------------------------------------------------------------------------
@@ -111,8 +116,10 @@ class EngineCore:
         retry_base_delay: float = 0.05,
         vector: bool = True,
     ) -> None:
-        # The engine is the core's own: an application puts listeners on it, and opens no connection or session.
-        self.engine: AsyncEngine = create_async_engine(url, **merge_engine_arguments(url, engine_arguments))
+        arguments = merge_engine_arguments(url, engine_arguments)
+        if "pool" in arguments:
+            claim_pool(arguments["pool"])
+        self._engine: AsyncEngine = create_async_engine(url, **arguments)
         self.engine_arguments = engine_arguments
         bind = self.engine.sync_engine
         # The declared policy and the live dialect it is read beside, both known with no IO.
@@ -130,11 +137,16 @@ class EngineCore:
         if isinstance(bind.pool, StaticPool):
             sessions = SerializedSessions(sessions)
             rearm_on_fresh_connection(bind, self._rearm)
-        self.session_factory = sessions
+        self.sessions = sessions
         if self._profile.name == "sqlite":
             _install_sqlite_transaction_control(bind, self._profile, vector=vector)
         self._retry_attempts = retry_attempts
         self._retry_base_delay = retry_base_delay
+
+    @property
+    def engine(self) -> AsyncEngine:
+        """The engine the core built and owns: an application puts listeners on it, and opens nothing on it."""
+        return self._engine
 
     @property
     def profile(self) -> DialectProfile:
@@ -225,7 +237,7 @@ class EngineCore:
         """
         if not self._profile.file_settings:
             return
-        async with self.session_factory() as session:
+        async with self.sessions() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             for statement in self._profile.file_settings:
                 await conn.exec_driver_sql(statement)
@@ -269,18 +281,19 @@ class EngineCore:
 
 
 def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectProfile, *, vector: bool) -> None:
-    """Take over BEGIN emission and stamp session settings at checkout.
+    """Take over BEGIN emission and send the session settings once per connection.
 
     The documented SQLAlchemy recipe: the driver's deferred implicit
-    BEGIN is disabled so the begin event controls transaction start —
-    writers (``vfs_writer`` execution option) get ``BEGIN IMMEDIATE``,
-    and ``BUSY_TIMEOUT_CAP`` lowers the wait for the writer before it.
-    Session settings are connection state applied at every pool checkout
-    (op-session start), and with *vector* the extension is loaded there.
+    BEGIN is disabled when the connection opens, so the begin event
+    controls transaction start — writers (``vfs_writer`` execution
+    option) get ``BEGIN IMMEDIATE``, and ``BUSY_TIMEOUT_CAP`` lowers the
+    wait for the writer before it. Session settings are connection state,
+    sent when the connection opens, and with *vector* the extension is
+    loaded there. A checkout puts back only what a use changed.
     """
 
-    @event.listens_for(sync_engine, "checkout")
-    def _on_checkout(dbapi_connection, _record, _proxy) -> None:  # noqa: ANN001
+    @event.listens_for(sync_engine, "connect")
+    def _on_connect(dbapi_connection, _record) -> None:  # noqa: ANN001
         dbapi_connection.isolation_level = None
         cursor = dbapi_connection.cursor()
         # A connection already carrying the function skips the load.
@@ -290,22 +303,36 @@ def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectPro
             cursor.execute(statement)
         cursor.close()
 
+    @event.listens_for(sync_engine, "checkout")
+    def _on_checkout(dbapi_connection, record, _proxy) -> None:  # noqa: ANN001
+        # SQLAlchemy's isolation reset gives the driver back its deferred BEGIN; reading the level costs no trip.
+        if dbapi_connection.isolation_level is not None:
+            dbapi_connection.isolation_level = None
+        lowered_from = record.info.pop(_LOWERED_FROM, None)
+        if lowered_from is not None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute(f"PRAGMA busy_timeout = {lowered_from}")
+            cursor.close()
+
     @event.listens_for(sync_engine, "begin")
     def _on_begin(conn) -> None:  # noqa: ANN001
         options = conn.get_execution_options()
         if options.get("vfs_no_begin"):
             return
         if (cap := options.get(BUSY_TIMEOUT_CAP)) is not None:
-            _lower_busy_timeout(conn.connection.dbapi_connection, int(cap))
+            pooled = conn.connection
+            _lower_busy_timeout(pooled.dbapi_connection, pooled.info, int(cap))
         conn.exec_driver_sql(begin_statement(writer=bool(options.get("vfs_writer")), tag=options.get(BEGIN_TAG)))
 
 
-def _lower_busy_timeout(dbapi_connection: Any, cap: int) -> None:
-    """Set the connection's ``busy_timeout`` to *cap* milliseconds when that is lower, through the driver's cursor."""
+def _lower_busy_timeout(dbapi_connection: Any, info: dict[Any, Any], cap: int) -> None:
+    """Lower the connection's ``busy_timeout`` to *cap* milliseconds, noting in *info* the value to restore."""
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA busy_timeout")
         (current,) = cursor.fetchone()
-        cursor.execute(f"PRAGMA busy_timeout = {min(int(current), cap)}")
+        if cap < int(current):
+            cursor.execute(f"PRAGMA busy_timeout = {cap}")
+            info.setdefault(_LOWERED_FROM, int(current))
     finally:
         cursor.close()

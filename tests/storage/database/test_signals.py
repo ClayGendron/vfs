@@ -56,7 +56,7 @@ async def _stored(storage: DatabaseStorage) -> dict[tuple[str, str], float]:
     """Every stored row as ``(signal, path) → value``."""
     tables = storage._host.tables
     entry, table = tables.entry, tables.signals
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         rows = (
             await session.execute(
                 select(table.c.signal, entry.c.path, table.c.value).join(entry, entry.c.entry_id == table.c.entry_id)
@@ -67,13 +67,13 @@ async def _stored(storage: DatabaseStorage) -> dict[tuple[str, str], float]:
 
 async def _pointers(storage: DatabaseStorage) -> dict[str, tuple[str, str, int]]:
     epochs = storage._host.tables.signal_epochs
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         rows = (await session.execute(select(epochs))).all()
     return {row.signal: (row.generation, row.options_hash, row.row_count) for row in rows}
 
 
 async def _count(storage: DatabaseStorage, table) -> int:
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return (await session.execute(select(func.count()).select_from(table))).scalar_one()
 
 
@@ -119,7 +119,7 @@ class TestPhase:
         second = (await _pointers(storage))["centrality"][0]
         assert second != first
         table = storage._host.tables.signals
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             generations = set((await session.execute(select(table.c.generation))).scalars())
         assert generations == {second}
         await storage.close()
@@ -153,7 +153,7 @@ class TestPhase:
         storage = _mount(tmp_path)
         await _seed(storage)
         assert (await storage.delete(path=Path("/a.md"))).success is True
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             graph = await collect_graph(session, storage._host.tables)
         # b and c are the live files; a is deleted where it sits, and the
         # edge on it hides with it.
@@ -165,7 +165,7 @@ class TestPhase:
     async def test_path_shape_favours_the_shallow_by_default(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         await _seed(storage, edges=False)
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             graph = await collect_graph(session, storage._host.tables)
         shallow = signal_values(graph, Signal("shape", measure=PathShape()))
         deep = signal_values(graph, Signal("shape", measure=PathShape(sign=1)))
@@ -178,11 +178,11 @@ class TestPhase:
     async def test_path_shape_is_empty_without_files_or_without_a_range(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         assert (await storage.mkdir(path=Path("/only"))).success is True
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             graph = await collect_graph(session, storage._host.tables)
         assert signal_values(graph, Signal("shape", measure=PathShape())) == {}
         assert (await storage.write(entries=[Entry(path=Path("/flat.md"), content="x")])).success is True
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             graph = await collect_graph(session, storage._host.tables)
         assert signal_values(graph, Signal("shape", measure=PathShape())) == {}
         await storage.close()
@@ -278,13 +278,13 @@ class TestProbe:
         await _seed(storage)
         assert (await storage.rebuild()).success is True
         tables = storage._host.tables
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             ids = list((await session.execute(select(tables.entry.c.entry_id))).scalars())
             answer = await signal_factors(session, tables, storage._host.profile, 3, storage._ranker, ids)
         stored = await _stored(storage)
         assert answer.factors and len(answer.factors) == len(stored)
         assert max(answer.factors.values()) == pytest.approx(1.0 + Log1p().apply(1.0))
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             empty = await signal_factors(session, tables, storage._host.profile, 3, storage._ranker, [])
         assert empty.factors == {} and empty.records == [] and empty.explain == {}
         await storage.close()

@@ -326,7 +326,7 @@ class TestReferee:
         provider = HashEmbeddingProvider(24)
         storage = await _indexed(tmp_path, files, embedder=provider)
         chunks, entry = storage._host.tables.chunks, storage._host.tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             joined = select(chunks.c.id, entry.c.path, chunks.c.embedding).select_from(
                 chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
             )

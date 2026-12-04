@@ -8,13 +8,15 @@ These tests hold the cursor in hand across the close, as a traceback does.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool, StaticPool
+from sqlalchemy import create_engine, event
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool, Pool, StaticPool
 
 from vfs.models import Entry
 from vfs.paths import Path
@@ -44,6 +46,24 @@ def is_closed(cursor: sqlite3.Cursor) -> bool:
     return False
 
 
+async def _never() -> Any:
+    """An async creator nothing calls: each test that names one is refused before any connection."""
+    raise AssertionError("no connection is opened")
+
+
+@pytest.fixture
+def connects() -> Iterator[list[object]]:
+    """Every connection any pool opens while the test runs."""
+    opened: list[object] = []
+
+    def connected(*connection: object) -> None:
+        opened.append(connection)
+
+    event.listen(Pool, "connect", connected)
+    yield opened
+    event.remove(Pool, "connect", connected)
+
+
 @pytest.fixture
 def connection() -> Iterator[ClosingConnection]:
     """An in-memory database with one table whose column is unique."""
@@ -56,10 +76,19 @@ UNSUPPORTED = "mssql+aioodbc://sa:pw@host/db"
 """A URL of an engine vfs no longer supports, which the generic floor serves."""
 SQLITE = "sqlite+aiosqlite:////tmp/vfs.sqlite"
 POSTGRES = "postgresql+asyncpg://vfs:vfs@host/vfs"
-IN_MEMORY = ["sqlite+aiosqlite://", "sqlite+aiosqlite:///:memory:", "sqlite+aiosqlite:///file:one?mode=memory&uri=true"]
-"""Each way a URL names a database that SQLAlchemy itself gives one connection."""
-SHARED_CACHE = ["sqlite+aiosqlite:///file::memory:?cache=shared&uri=true", "sqlite+aiosqlite:///file::memory:?uri=true"]
-"""Two in-memory spellings that SQLAlchemy takes for a file, and gives a pool of many connections."""
+READ_AS_FILE = [
+    "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true",
+    "sqlite+aiosqlite:///file::memory:?uri=true",
+    "sqlite+aiosqlite:///file:/memx?vfs=memdb&uri=true",
+]
+"""The in-memory spellings that SQLAlchemy takes for a file, and would give a pool of many connections."""
+IN_MEMORY = [
+    "sqlite+aiosqlite://",
+    "sqlite+aiosqlite:///:memory:",
+    "sqlite+aiosqlite:///file:one?mode=memory&uri=true",
+    *READ_AS_FILE,
+]
+"""Each way a URL names a database in memory, which VFS holds in one connection."""
 
 
 class TestTheEngineArguments:
@@ -120,11 +149,28 @@ class TestTheEngineArguments:
         pool = create_engine("sqlite://").pool
         assert merge_engine_arguments(SQLITE, {"pool": pool})["pool"] is pool
 
-    @pytest.mark.parametrize("url", SHARED_CACHE)
-    def test_a_file_memory_spelling_is_not_held_to_one_connection(self, url) -> None:
-        """Pins what is so, and what the docstrings say: SQLAlchemy takes these URLs for a file, so nothing is asked."""
-        given = {"poolclass": NullPool, "pool_recycle": 3600}
-        assert merge_engine_arguments(url, given) == {**given, "connect_args": {"factory": ClosingConnection}}
+    @pytest.mark.parametrize("url", [SQLITE, IN_MEMORY[0], POSTGRES, UNSUPPORTED])
+    def test_a_creator_is_refused_on_every_dialect(self, url) -> None:
+        """Guards a synchronous creator, which an async engine cannot use, answered retryable at first touch."""
+        with pytest.raises(ValueError, match=r"engine_arguments\['creator'\]") as refused:
+            merge_engine_arguments(url, {"creator": sqlite3.connect})
+        assert "async_creator" in str(refused.value)
+
+    @pytest.mark.parametrize("url", [SQLITE, IN_MEMORY[0]], ids=["file", "memory"])
+    def test_an_async_creator_is_refused_on_sqlite(self, url) -> None:
+        """Guards a SQLite connection VFS does not open, whose failed cursors stay open."""
+        with pytest.raises(ValueError, match=r"engine_arguments\['async_creator'\]") as refused:
+            merge_engine_arguments(url, {"async_creator": _never})
+        assert "ClosingConnection" in str(refused.value)
+
+    def test_an_async_creator_passes_through_on_postgres(self) -> None:
+        assert merge_engine_arguments(POSTGRES, {"async_creator": _never}) == {"async_creator": _never}
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_a_driver_autocommit_is_refused_on_sqlite(self, value) -> None:
+        """Guards a driver that commits for VFS, or never does, where VFS sends its own ``BEGIN``."""
+        with pytest.raises(ValueError, match=r"engine_arguments\['connect_args'\]\['autocommit'\]"):
+            merge_engine_arguments(SQLITE, {"connect_args": {"autocommit": value}})
 
     @pytest.mark.parametrize("options", [None, ["no", "mapping"]], ids=["none", "a list"])
     def test_execution_options_that_are_no_mapping_are_left_to_sqlalchemy(self, options) -> None:
@@ -277,6 +323,45 @@ class TestTheConnection:
         with pytest.raises(sqlite3.OperationalError, match="no such table"):
             connection.execute("SELECT x FROM missing")
         assert [is_closed(one) for one in made] == [True]
+
+
+class TestAStorageRefusedAnArgument:
+    @pytest.mark.parametrize(
+        ("url", "given", "named"),
+        [
+            (SQLITE, {"creator": sqlite3.connect}, r"\['creator'\]"),
+            (SQLITE, {"async_creator": _never}, r"\['async_creator'\]"),
+            (SQLITE, {"connect_args": {"autocommit": True}}, r"\['connect_args'\]\['autocommit'\]"),
+            (READ_AS_FILE[0], {"poolclass": NullPool}, r"\['poolclass'\]"),
+        ],
+        ids=["creator", "async creator", "driver autocommit", "shared cache without its one connection"],
+    )
+    def test_is_refused_when_it_is_built_and_opens_no_connection(self, url, given, named, connects) -> None:
+        with pytest.raises(ValueError, match=named):
+            DatabaseStorage(url=url, engine_arguments=given)
+        assert connects == []
+
+    async def test_a_pool_given_to_a_second_storage_is_refused(self, tmp_path, connects) -> None:
+        """Guards two storages on one raw pool: each one's listeners fire on the other's connections."""
+        url = f"sqlite+aiosqlite:///{tmp_path / 'vfs.sqlite'}"
+        pool = create_async_engine(url).sync_engine.pool
+        first = DatabaseStorage(url=url, engine_arguments={"pool": pool})
+        with pytest.raises(ValueError, match=r"engine_arguments\['pool'\] is held by another storage"):
+            DatabaseStorage(url=url, engine_arguments={"pool": pool})
+        assert connects == []
+        await first.close()
+        with pytest.raises(ValueError, match=r"engine_arguments\['pool'\] is held by another storage"):
+            DatabaseStorage(url=url, engine_arguments={"pool": pool})
+
+    async def test_a_shared_cache_in_memory_takes_turns_on_its_one_connection(self) -> None:
+        """Guards a queue pool on ``file::memory:``: of eight writes at once, seven failed with the table locked."""
+        storage = DatabaseStorage(url=READ_AS_FILE[0])
+        assert isinstance(storage.engine.sync_engine.pool, StaticPool)
+        writes = await asyncio.gather(
+            *(storage.write(entries=[Entry(path=Path(f"/f{n}.txt"), content="x")]) for n in range(8))
+        )
+        assert [write.success for write in writes] == [True] * 8
+        await storage.close()
 
 
 class TestAStorageOpenedFromAUrl:

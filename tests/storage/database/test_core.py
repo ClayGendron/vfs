@@ -9,25 +9,32 @@ host's own lifecycle is pinned in ``test_engine.py``.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import Pool
 
+from vfs.models import Entry
+from vfs.paths import Path
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
 from vfs.storage.backends.database.dialects import SQLITE, SQLITE_VEC_PROBE
+from vfs.storage.backends.database.drivers import ClosingCursor
 from vfs.storage.backends.database.engine import EngineHost
 
 if TYPE_CHECKING:
     import pathlib
 
+SETTINGS_PER_CONNECTION = len(SQLITE.session_settings) + 1
+"""The profile's settings and the vector probe, sent when a connection opens."""
+
 # The members any database needs, as the core declares them.
 CORE_MEMBERS = (
     "engine",
-    "session_factory",
+    "sessions",
     "profile",
     "parameter_budget",
     "membership_budget",
@@ -147,11 +154,92 @@ class TestTransactionControl:
             waits.append((statement, cursor.fetchone()[0]))
             cursor.close()
 
-        async with core.session_factory() as session:
+        async with core.sessions() as session:
             await session.connection(execution_options={"vfs_writer": True, BUSY_TIMEOUT_CAP: lowest})
             await session.commit()
         await core.close()
         assert waits == [("BEGIN IMMEDIATE", carried)]
+
+
+# ---------------------------------------------------------------------------
+# Session settings, once per connection
+# ---------------------------------------------------------------------------
+
+
+class TestSessionSettings:
+    async def test_a_second_call_on_an_in_memory_storage_sends_no_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards the stamp at every checkout: 7 of the 9 statements of a ``stat`` changed nothing."""
+        sent = _driver_statements(monkeypatch)
+        storage = DatabaseStorage(url="sqlite+aiosqlite://")
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        await storage._host.settle_statistics()
+        sent.clear()
+        assert (await storage.stat(path=Path("/a.txt"))).success is True
+        assert (_settings(sent), len(sent)) == (0, 2)
+        await storage.close()
+
+    async def test_a_file_storage_sends_its_settings_once_per_connection_and_never_per_call(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent = _driver_statements(monkeypatch)
+        storage = DatabaseStorage(url=_file_url(tmp_path))
+        opened: list[object] = []
+        event.listen(storage.engine.sync_engine, "connect", lambda *connection: opened.append(connection))
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        await storage._host.settle_statistics()
+        # First touch probes the vector function as a statement of its own; count from after it.
+        assert len(opened) >= 1
+        sent.clear()
+        opened.clear()
+        for _ in range(5):
+            assert (await storage.stat(path=Path("/a.txt"))).success is True
+        await storage._host.settle_statistics()
+        assert _settings(sent) == SETTINGS_PER_CONNECTION * len(opened)
+        await storage.close()
+
+    async def test_a_clean_checkout_sends_nothing(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        core = EngineCore(url=_file_url(tmp_path))
+        async with core.sessions() as session:
+            await session.execute(text("SELECT 1"))
+        sent = _driver_statements(monkeypatch)
+        async with core.sessions() as session:
+            await session.execute(text("SELECT 1"))
+        assert sent == ["BEGIN", "SELECT 1"]
+        await core.close()
+
+    async def test_a_lowered_busy_timeout_is_restored_at_the_next_checkout(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards a connection that keeps a flush's lowered wait for every later call it serves."""
+        core = EngineCore(url=_file_url(tmp_path), vector=False)
+        async with core.sessions() as session:
+            await session.connection(execution_options={"vfs_writer": True, BUSY_TIMEOUT_CAP: 1_500})
+            await session.commit()
+        sent = _driver_statements(monkeypatch)
+        async with core.sessions() as session:
+            wait = (await session.execute(text("PRAGMA busy_timeout"))).scalar_one()
+        assert (wait, sent[0]) == (5_000, "PRAGMA busy_timeout = 5000")
+        sent.clear()
+        async with core.sessions() as session:
+            await session.execute(text("SELECT 1"))
+        assert sent == ["BEGIN", "SELECT 1"]
+        await core.close()
+
+    async def test_a_driver_isolation_level_is_set_back_to_none_at_the_next_checkout(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """Guards SQLAlchemy's isolation reset, which gives the driver back its own deferred ``BEGIN``."""
+        core = EngineCore(url=_file_url(tmp_path), vector=False)
+        async with core.engine.connect() as conn:
+            await conn.run_sync(lambda sync: setattr(sync.connection.dbapi_connection, "isolation_level", ""))
+        async with core.engine.connect() as conn:
+            level = await conn.run_sync(lambda sync: cast("Any", sync.connection.dbapi_connection).isolation_level)
+        assert level is None
+        await core.close()
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +253,42 @@ class TestTheHost:
         host = EngineHost(url=_file_url(tmp_path))
         assert isinstance(host, EngineCore)
         assert [name for name in CORE_MEMBERS if not hasattr(host, name)] == []
-        shared = [name for name in CORE_MEMBERS if name not in {"engine", "session_factory", "close"}]
+        shared = [name for name in CORE_MEMBERS if name not in {"engine", "sessions", "close"}]
         assert [name for name in shared if getattr(EngineHost, name) is not getattr(EngineCore, name)] == []
         await host.close()
+
+    async def test_the_engine_cannot_be_replaced(self, tmp_path: pathlib.Path) -> None:
+        host = EngineHost(url=_file_url(tmp_path))
+        with pytest.raises(AttributeError):
+            host.engine = host.engine  # ty: ignore[invalid-assignment]
+        await host.close()
+
+    async def test_a_session_keeps_its_rows_after_a_commit(self, tmp_path: pathlib.Path) -> None:
+        """Pins the configuration: no storage session loads an ORM instance, so nothing else observes it."""
+        host = EngineHost(url=_file_url(tmp_path))
+        async with host.sessions() as session:
+            assert session.sync_session.expire_on_commit is False
+        await host.close()
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _driver_statements(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every statement any SQLite connection runs from now on, counted at the driver, which listeners reach too."""
+    sent: list[str] = []
+    real = ClosingCursor.execute
+
+    def counted(cursor: Any, statement: str, *arguments: Any) -> Any:
+        sent.append(statement)
+        return real(cursor, statement, *arguments)
+
+    monkeypatch.setattr(ClosingCursor, "execute", counted)
+    return sent
+
+
+def _settings(sent: list[str]) -> int:
+    """How many of *sent* are the profile's session settings or the vector probe."""
+    return sum(1 for statement in sent if statement in {*SQLITE.session_settings, SQLITE_VEC_PROBE})

@@ -1122,7 +1122,7 @@ class TestScanMergeBounds:
         storage = await _fresh(tmp_path, {"/a.txt": "needle one", "/b.txt": "needle two"})
         host = storage._host
         gates = [compile_filter("*.txt")]
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             nominated, overflow = await grep_module.entries_for_scan(
                 session,
                 host.tables,
@@ -1147,7 +1147,7 @@ class TestScanMergeBounds:
         host = storage._host
         for gates in ([], [compile_filter("*.txt")]):
             recorded: list[Any] = []
-            async with host.session_factory() as session:
+            async with host.sessions() as session:
                 nominated, overflow = await scope_module.entries_for_scan(
                     cast("AsyncSession", RecordingSession(session, recorded)),
                     host.tables,
@@ -1173,7 +1173,7 @@ class TestScanMergeBounds:
         storage = await _fresh(tmp_path, files)
         host = storage._host
         gates = [compile_filter("*.txt"), compile_filter("*.log")]
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             nominated, overflow = await scope_module.entries_for_scan(
                 session,
                 host.tables,
@@ -1253,7 +1253,7 @@ class TestOverlayGate:
         # A malformed store degrades to the scan side, never a crash.
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
         host = storage._host
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             await begin_as_writer(session)
             await session.execute(host.tables.index_state.delete())
             missing = indexing_module.IndexSnapshot(None, 0, False)
@@ -1429,7 +1429,7 @@ class TestBytesContentPath:
     async def test_sqlite_fetches_bodies_as_bytes(self, tmp_path: Any) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "hé body\n"})
         host = storage._host
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             entries = (await session.execute(select(host.tables.entry.c.entry_id))).scalars().all()
             contents = await grep_module.content_for_entries(
                 session, host.tables, host.profile, host.membership_budget, list(entries)
@@ -1441,7 +1441,7 @@ class TestBytesContentPath:
         storage = await _fresh(tmp_path, {"/a.txt": "hé body\n"})
         host = storage._host
         floor = replace(host.profile, content_bytes=False)
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             entries = (await session.execute(select(host.tables.entry.c.entry_id))).scalars().all()
             contents = await grep_module.content_for_entries(
                 session, host.tables, floor, host.membership_budget, list(entries)
@@ -1662,7 +1662,7 @@ class TestPushdownBindAccounting:
         assert (await storage.rebuild()).success is True
         host = storage._host
         captured: list[int] = []
-        async with host.session_factory() as session:
+        async with host.sessions() as session:
             real = session.execute
 
             async def spying(stmt: Any, *args: Any, **kwargs: Any) -> Any:

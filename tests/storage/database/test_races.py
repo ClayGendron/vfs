@@ -78,7 +78,7 @@ async def _audit(storage: DatabaseStorage) -> None:
     """The campaign's integrity audit: path caches coherent, no orphan bodies."""
     tables = storage._host.tables
     entry = tables.entry
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         found = await session.execute(select(entry.c.entry_id, entry.c.parent_id, entry.c.path, entry.c.name))
         rows = found.all()
         bodies = {row.entry_id for row in await session.execute(select(tables.content.c.entry_id))}
@@ -606,7 +606,7 @@ class TestGhostRefusal:
             entry = host.tables.entry
             now = datetime.now(UTC)
             ghost_id = str(ULID())
-            async with host.session_factory() as session:
+            async with host.sessions() as session:
                 conn = await begin_as_writer(session)
                 d_id = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
                 await conn.execute(
@@ -628,7 +628,7 @@ class TestGhostRefusal:
             victim = await storage.write(entries=[Entry(path=Path("/d/late.txt"), content="mine")])
             assert victim.success is False
             assert all(e.kind == ErrorKind.conflict and e.retryable for e in victim.errors)
-            async with host.session_factory() as session:
+            async with host.sessions() as session:
                 conn = await session.connection()
                 found = await conn.execute(select(entry.c.version, entry.c.path).where(entry.c.entry_id == ghost_id))
                 row = found.one()
@@ -1384,7 +1384,7 @@ class TestLeaseFence:
             async with storage._host.engine.connect() as conn:
                 existing = dict((await conn.execute(select(*columns))).mappings().one())
             for row, unique in ((existing, True), ({**existing, "entry_id": None}, False)):
-                async with storage._host.session_factory() as session:
+                async with storage._host.sessions() as session:
                     await begin_as_writer(session)
                     with pytest.raises(IntegrityError) as raised:
                         await dialects.bulk_insert(session, chunks, [row])
@@ -1411,7 +1411,7 @@ async def _generation(storage: DatabaseStorage) -> tuple[int | None, int]:
 
 async def _live_epochs(storage: DatabaseStorage) -> tuple[int, ...]:
     tables = storage._host.tables
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return await indexing.live_set(session, tables, await indexing.current_epoch(session, tables))
 
 
@@ -1761,7 +1761,7 @@ async def _gram_rows(storage: DatabaseStorage) -> list[int]:
 async def _liveness(storage: DatabaseStorage) -> dict[str, bool]:
     """Every row's path and whether it is live: the world as the system actor reads it."""
     entry = storage._host.tables.entry
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         found = await session.execute(select(entry.c.path, entry.c.deleted_at))
         return {row.path: row.deleted_at is None for row in found}
 
@@ -1819,14 +1819,14 @@ _REFUSED_MINT = frozenset({(ErrorKind.permission_denied, False), (ErrorKind.conf
 async def _relabel_marks(storage: DatabaseStorage) -> int:
     """How many relabels stand in flight: zero once every posture change has settled."""
     relabels = storage._host.tables.relabels
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return int((await session.execute(select(func.count()).select_from(relabels))).scalar_one())
 
 
 async def _standing_labels(storage: DatabaseStorage, paths: tuple[str, ...]) -> dict[str, int]:
     """The everyone level the posture rows as they now stand give each of *paths*."""
     host = storage._host
-    async with host.session_factory() as session:
+    async with host.sessions() as session:
         return await labels_for(session, host.tables, host.profile, host.membership_budget, paths)
 
 
@@ -2326,7 +2326,7 @@ class TestRightsAtCommit:
             assert (await storage._settled(Result(ops=("set_posture",)))).success is True
             assert await _relabel_marks(storage) == 0
             entry = storage._host.tables.entry
-            async with storage._host.session_factory() as session:
+            async with storage._host.sessions() as session:
                 found = await session.execute(
                     select(entry.c.path, entry.c.everyone_level).where(entry.c.path.like("/p/w%"))
                 )

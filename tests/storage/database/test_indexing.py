@@ -323,7 +323,7 @@ class TestRebuild:
             assert (await storage.mkdir(path=Path(f"/{name}"))).success is True
         entry = storage._host.tables.entry
         predated = entry.c.path.in_(["/a", "/b", "/c"])
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             conn = await begin_as_writer(session)
             await conn.execute(update(entry).where(predated).values(encoded=False))
             await session.commit()
@@ -355,7 +355,7 @@ class TestRebuild:
             assert (await storage.mkdir(path=Path(f"/{name}"))).success is True
         entry = storage._host.tables.entry
         predated = entry.c.path.in_(["/a", "/b"])
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             conn = await begin_as_writer(session)
             await conn.execute(update(entry).where(predated).values(encoded=False))
             await session.commit()
@@ -363,7 +363,7 @@ class TestRebuild:
 
         async def rekinded(session, tables, state) -> Result:
             result = await collect(session, tables, state)
-            async with storage._host.session_factory() as rival:
+            async with storage._host.sessions() as rival:
                 conn = await begin_as_writer(rival)
                 await conn.execute(update(entry).where(entry.c.path == "/b").values(kind="file"))
                 await rival.commit()
@@ -385,7 +385,7 @@ class TestRebuild:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.mkdir(path=Path("/a"))).success is True
         entry = storage._host.tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             conn = await begin_as_writer(session)
             await conn.execute(update(entry).where(entry.c.path == "/a").values(encoded=False))
             await session.commit()
@@ -1057,7 +1057,7 @@ class TestReclaim:
     async def test_reclaim_before_any_publish_is_a_no_op(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="abc")])
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             result = await indexing.reclaim_epochs(session, storage._host.tables)
         assert result.success is True
         await storage.close()
@@ -1066,7 +1066,7 @@ class TestReclaim:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="abc")])
         assert (await storage.rebuild()).success is True
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             result = await indexing.reclaim_built_epoch(session, storage._host.tables, 1)
         assert result.success is True
         assert await _count(storage, storage._host.tables.posting_list) > 0  # the published rows stand
@@ -1488,7 +1488,7 @@ class TestChunkProvenance:
         return storage
 
     async def _pointer(self, storage: DatabaseStorage) -> int | None:
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             return await indexing.current_epoch(session, storage._host.tables)
 
     async def _chunk_ids(self, storage: DatabaseStorage) -> tuple[set[int], set[int]]:
@@ -2129,11 +2129,11 @@ class TestIndexedStamp:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha body")])).success is True
         assert (await storage.rebuild()).success is True
         tables = storage._host.tables
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             assert await indexing._work_pending(session, tables, 1) is False
         assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="bravo body")])).success is True
         assert (await storage.refresh()).success is True
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             assert await indexing._work_pending(session, tables, 1) is True
         await storage.close()
 

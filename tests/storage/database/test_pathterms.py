@@ -302,7 +302,7 @@ class TestSupersetLaw:
 
 async def _paths_by_id(storage: DatabaseStorage) -> dict[int, str]:
     entry = storage._host.tables.entry
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         rows = (await session.execute(select(entry.c.id, entry.c.path))).all()
     return {row.id: row.path for row in rows}
 
@@ -316,7 +316,7 @@ async def _allow_list(
 ) -> list[int] | None:
     channel = compile_channel(patterns)
     horizon = deadline if deadline is not None else Deadline.after(60)
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         return await allow_list_ids(
             session,
             storage._host.tables,
@@ -333,7 +333,7 @@ async def _recorded(
 ) -> tuple[list[int] | None, list[str]]:
     """One allow-list build and the shape of every statement it issued, in order."""
     shapes: list[str] = []
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         real = session.execute
 
         async def spying(stmt, *args, **kwargs):
@@ -444,7 +444,7 @@ class TestAllowListSeam:
         # anchor condition must name the rarest term, not the first.
         channel = compile_channel(("docs/img1/**",))
         captured: list[Any] = []
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             real = session.execute
 
             async def spying(stmt, *args, **kwargs):
@@ -496,7 +496,7 @@ class TestAllowListSeam:
         # searches, so a deleted row at the path is never dropped here.
         assert (await storage.delete(path=Path("/src/app/main.py"))).success is True
         entry = storage._host.tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             query = select(entry.c.id, entry.c.deleted_at).where(entry.c.path == "/src/app/main.py")
             [row] = (await session.execute(query)).all()
         assert row.deleted_at is not None

@@ -406,7 +406,7 @@ class TestLifecycle:
 
         assert asyncio.run(touch_and_close()) is not None
 
-    async def test_every_checkout_stamps_the_session_settings(self, tmp_path) -> None:
+    async def test_every_connection_carries_the_session_settings(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         assert (await storage.first_touch()).success is True
         async with storage.engine.connect() as conn:
@@ -494,13 +494,13 @@ class TestLifecycle:
                 await asyncio.sleep(60)
 
         real_engine = host.engine
-        host.engine = cast("AsyncEngine", _ParkedEngine())
+        host._engine = cast("AsyncEngine", _ParkedEngine())
         closing = asyncio.ensure_future(storage.close())
         await parked.wait()
         closing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await closing
-        host.engine = real_engine
+        host._engine = real_engine
         await storage.close()
         assert pool.checkedin() == 0
 
@@ -520,7 +520,7 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.session_factory()
+        session = host.sessions()
         assert ran != [asyncio.current_task()]
         assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (AttemptSession, 1)
         await host.close()
@@ -538,7 +538,7 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.session_factory()
+        session = host.sessions()
         assert ran == [asyncio.current_task()]
         assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (Session, 0)
         await host.close()
@@ -612,7 +612,7 @@ async def _stamps(storage: DatabaseStorage) -> list[tuple[str, int]]:
     """Every row of the stamps table once *storage* has made its first touch."""
     assert (await storage.first_touch()).success is True
     revisions = storage._host.tables.principal_revisions
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         found = await session.execute(select(revisions.c.principal_id, revisions.c.revision))
         return [(row.principal_id, row.revision) for row in found]
 
@@ -631,3 +631,22 @@ async def test_provisioning_seeds_the_everyone_stamp(env_var: str | None, tmp_pa
         return
     async with server_storage(env_var) as served:
         assert await _stamps(served) == [(EVERYONE_NAME, 0)]
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_engine_arguments_reach_a_server_engine(env_var: str) -> None:
+    """A pool class and a ``do_connect`` hook, the uses the arguments are for behind a pooler, serve a write and a read.
+
+    Guards arguments merged but never run on a server: with no pool every
+    call opens its own connection, and the hook sees each one.
+    """
+    connected: list[object] = []
+    async with server_storage(env_var, engine_arguments={"poolclass": NullPool}) as served:
+        event.listen(served.engine.sync_engine, "do_connect", lambda *connect: connected.append(connect))
+        assert isinstance(served.engine.sync_engine.pool, NullPool)
+        assert (await served.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        assert (await served.read(path=Path("/a.txt"))).one().content == "a"
+        opened = len(connected)
+        assert (await served.stat(path=Path("/a.txt"))).success is True
+    assert opened >= 2
+    assert len(connected) == opened + 1

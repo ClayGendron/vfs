@@ -58,6 +58,8 @@ Each was shown by a script that ran, unless it says "read".
 
 Decisions 1 to 7. It stands alone: no public argument is added, and the refusals are new `ValueError`s at construction.
 
+Measured after it was built, by probe 01 again ([its output](probe-01-output-after.txt)), run: a `stat` on an in-memory storage sends 2 statements, `BEGIN` and the select, where it sent 9; a file storage sent 14 setting statements over a write and three `stat`s, 7 for each of the 2 connections it opened, the second a replacement after the planner statistics moved, whose 7 fall across the windows of three `stat`s because the statistics pass runs beside them; Postgres is unchanged at 3 statements a `stat` and none a setting.
+
 Tests, each written and seen failing first:
 
 - `tests/storage/database/test_core.py`: a second `stat` on an in-memory storage sends 0 statements outside the verb's own (no `PRAGMA`, no `SELECT vec_version()`), counted at `ClosingCursor.execute`; on a file storage, N `stat`s send 7 setting statements per `connect` event and none per call; after a begin with `vfs_busy_timeout_ms`, the next checkout reads `busy_timeout` 5000, and a checkout after a clean transaction sends 0 statements; a connection whose driver `isolation_level` was set to `""` is `None` after its next checkout.

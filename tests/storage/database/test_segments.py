@@ -50,7 +50,7 @@ async def storage(tmp_path) -> AsyncIterator[DatabaseStorage]:
 async def _mirror_sets(storage: DatabaseStorage) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """(stored postings, recomputed truth) over every entry row of every kind."""
     tables = storage._host.tables
-    async with storage._host.session_factory() as session:
+    async with storage._host.sessions() as session:
         entries = (await session.execute(select(tables.entry.c.entry_id, tables.entry.c.path))).all()
         postings = (await session.execute(select(tables.segments.c.segment, tables.segments.c.entry_id))).all()
     truth = {(segment, entry_id) for entry_id, path in entries for segment in path_segments(path)}
@@ -290,7 +290,7 @@ class TestSegmentRebuild:
         assert (await storage.write(entries=[Entry(path=Path("/a/b/f.txt"), content="x")], parents=True)).success
         tables = storage._host.tables
         entry = tables.entry
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             victim = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/b/f.txt"))).scalar_one()
             ghost_host = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/b"))).scalar_one()
@@ -313,7 +313,7 @@ class TestSegmentRebuild:
 
     async def test_a_second_rebuild_after_repair_is_quiet(self, storage: DatabaseStorage) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a/b/f.txt"), content="x")], parents=True)).success
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             await session.execute(delete(storage._host.tables.segments))
             await session.commit()
@@ -328,7 +328,7 @@ class TestSegmentRebuild:
         # writer's synchronous maintenance is the truth, so no repair runs.
         assert (await storage.write(entries=[Entry(path=Path("/a/b/f.txt"), content="x")], parents=True)).success
         tables = storage._host.tables
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             entry = tables.entry
             victim = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/b/f.txt"))).scalar_one()
@@ -358,7 +358,7 @@ class TestSegmentRebuild:
             return real(column, chunk, columns, profile)
 
         monkeypatch.setattr(segments_module, "locked_lookup", spy)
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             entry = tables.entry
             rows = (await session.execute(select(entry.c.entry_id, entry.c.path).where(entry.c.path.in_(paths)))).all()
@@ -380,7 +380,7 @@ class TestSegmentRebuild:
     async def test_a_matching_guard_applies_the_delta(self, storage: DatabaseStorage) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a/b/f.txt"), content="x")], parents=True)).success
         tables = storage._host.tables
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             entry = tables.entry
             victim = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/b/f.txt"))).scalar_one()
@@ -441,7 +441,7 @@ class TestSegmentPhaseBoundaries:
 
     async def test_a_failed_repair_returns_its_classification(self, storage: DatabaseStorage, monkeypatch) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
-        async with storage._host.session_factory() as session:
+        async with storage._host.sessions() as session:
             await begin_as_writer(session)
             await session.execute(insert(storage._host.tables.segments), [{"segment": "gone", "entry_id": str(ULID())}])
             await session.commit()

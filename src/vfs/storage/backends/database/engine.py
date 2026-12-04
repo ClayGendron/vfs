@@ -461,7 +461,7 @@ class EngineHost(EngineCore):
 
     async def _install_vector_function(self, install: str) -> None:
         """Run the profile's install statement once, under a savepoint so a rival's earlier install is benign."""
-        async with self.session_factory() as session:
+        async with self.sessions() as session:
             conn = await session.connection()
             try:
                 async with conn.begin_nested():
@@ -487,7 +487,7 @@ class EngineHost(EngineCore):
         and classifier, so a busy or dropped engine is never reported
         as a missing extension.
         """
-        async with self.session_factory() as session:
+        async with self.sessions() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             try:
                 raw = (await conn.exec_driver_sql(function.probe)).scalar_one_or_none()
@@ -505,7 +505,7 @@ class EngineHost(EngineCore):
         version_and_identity = select(
             meta.c.schema_format_version, meta.c.mount_identity, meta.c.embedding_model, meta.c.embedding_dimension
         )
-        async with self.session_factory() as session:
+        async with self.sessions() as session:
             # First touch is a topology mutation: writer marker (SQLite's
             # BEGIN IMMEDIATE) plus the declared topology-isolation pin.
             conn = await session.connection(execution_options=topology_execution_options(self.profile))
@@ -582,12 +582,12 @@ class EngineHost(EngineCore):
     async def _read_in_memory(self) -> bool:
         """Whether the mount's schema is held in memory: ``database_list`` gives it an empty file name.
 
-        Keyed on the database, never the pool class: a queue pool holds
-        ``file::memory:?cache=shared`` too, and replacing the last
-        connection to any in-memory database drops it.
+        Keyed on the database, never the pool class: an application's
+        ``attach`` listener can put a schema in memory beside a file, and
+        replacing the last connection to any in-memory database drops it.
         """
         schema = self.tables.entry.schema or "main"
-        async with self.session_factory() as session:
+        async with self.sessions() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             rows = (await conn.exec_driver_sql(f"PRAGMA {self._statistics_schema()}.database_list")).all()
         return any(str(row[1]) == schema and not row[2] for row in rows)
@@ -754,7 +754,7 @@ class EngineHost(EngineCore):
         statement = begin_statement(writer=True, tag=STATISTICS_NAME)
         pooled: PoolProxiedConnection | None = None
         try:
-            async with self.session_factory() as session:
+            async with self.sessions() as session:
                 state.pool = self.engine.sync_engine.pool
                 conn = await session.connection(execution_options={"vfs_writer": True, BEGIN_TAG: STATISTICS_NAME})
                 pooled = _record_of(conn)

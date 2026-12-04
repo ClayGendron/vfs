@@ -281,7 +281,7 @@ class TestSignalArms:
         try:
             loaded = await load_corpus(storage, golden)
             edges = loaded.storage._host.tables.edges
-            async with loaded.storage._host.session_factory() as session:
+            async with loaded.storage._host.sessions() as session:
                 stmt = select(func.count()).select_from(edges).where(edges.c.provenance == "extracted")
                 extracted = (await session.execute(stmt)).scalar_one()
             numbers = evaluate(golden.qrels, await search_run(loaded))
