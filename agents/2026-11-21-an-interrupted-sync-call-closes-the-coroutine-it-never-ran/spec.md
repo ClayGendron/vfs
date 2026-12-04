@@ -4,7 +4,7 @@ Written on 2026-11-21 from a warning in one gate run of the bounded-waits work. 
 
 ## The outcome wanted
 
-A `VirtualFileSystem` call interrupted before its loop has started it leaves no coroutine unawaited. No `RuntimeWarning: coroutine ... was never awaited` follows a Ctrl-C, whenever it lands.
+A `VirtualFileSystem` call interrupted before its loop has started it leaves no coroutine unawaited. No `RuntimeWarning: coroutine ... was never awaited` follows a Ctrl-C that lands once the call is submitted. An interrupt that lands inside the submit itself, a window a few bytecodes wide that this work did not open, can still strand the tracking coroutine; that window is left as it was.
 
 ## The problem
 
@@ -15,6 +15,7 @@ Seen once, in a `scripts/ci.sh` run of 6,043 tests.
   - If the cancel lands before the loop has run the submit callback, the callback still builds the task and chains it to the cancelled future. The chain's done callback runs at once, on the loop thread, and cancels the task before its first step.
   - The task's first step then throws `CancelledError` into `_tracked` before its body starts, so nothing in `_tracked` runs, a `finally` included.
   - The verb's coroutine is then collected unstarted, and Python warns.
+  - This holds from Python 3.13. On 3.11 and 3.12 `_chain_future` schedules the cancel behind the task's first step, so the coroutine is started and no warning follows. The test pins the fix on the 3.13 and 3.14 legs and passes by construction on 3.11 and 3.12.
 - **It stays a warning.** The suite makes `ResourceWarning` and the unraisable and thread warnings errors, not `RuntimeWarning`. So the warning does not fail the test, and the call is still cancelled as the test asserts.
 
 ## Decisions
@@ -25,7 +26,7 @@ Seen once, in a `scripts/ci.sh` run of 6,043 tests.
 
 ### 2. A caller sees what it saw before.
 
-The interrupted call is still cancelled and the interrupt is raised unchanged; every other call returns or raises what it did. Every `call` the hops pass is a coroutine function, whose call builds a coroutine and runs no code, so moving that call onto the loop moves no work. The context a verb sees is still the caller's, copied at submit time, because `call_soon_threadsafe` copies it and the task runs in that copy.
+The interrupted call is still cancelled and the interrupt is raised unchanged; every other call returns or raises what it did. Every `call` the hops pass is a coroutine function, whose call builds a coroutine and runs no code, so moving that call onto the loop moves no work. The context a verb sees is still the caller's, copied at submit time, because `call_soon_threadsafe` copies it and the task runs in that copy. An argument error the coroutine function's call would raise now raises on the loop and reaches the caller through the future, as the same type.
 
 ### 3. A test pins it.
 

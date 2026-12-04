@@ -66,7 +66,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+- L1: taken as written. The spec's Problem section now says the defect exists from Python 3.13 and that the test can go red on the 3.13 and 3.14 legs only.
+- L2: taken as wording. The spec's outcome now reads "a Ctrl-C that lands once the call is submitted" and names the window inside the submit as left as it was. The code fix was not taken: the window predates this change, is a few bytecodes wide, and closing it adds a second cleanup path to `_submit` for a warning no run has shown.
+- L3: taken as written. The spec's decision 2 now says an argument error raises on the loop and reaches the caller through the future, as the same type.
 
 ## Verdict
 
