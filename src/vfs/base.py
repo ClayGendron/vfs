@@ -3008,14 +3008,16 @@ class AsyncVirtualFileSystem(Kernel):
         An error made here names the root of the :term:`mount` as the storage sees it. The step that
         restores paths then turns that into the mount's path. Every call on a storage comes here, so
         once ``close()`` has emptied the mount table every verb is refused here, before the storage.
-        A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
+        A call a close overtook in the storage gets that refusal for any failed answer, rows and all. A success is
+        kept, and so is an in-doubt answer: its change may have landed, so the caller must read before a retry.
         """
         if not self._mounts:
             return self._closed_error(op)
         answer = await self._storage_answer(
             mount.storage, op, caller_for(authority, self._default_authority, op=op), kwargs
         )
-        return answer if answer.success or self._mounts else self._closed_error(op)
+        kept = answer.success or self._mounts or any(error.kind is ErrorKind.in_doubt for error in answer.errors)
+        return answer if kept else self._closed_error(op)
 
     async def _storage_answer(
         self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]

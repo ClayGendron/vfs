@@ -1580,6 +1580,20 @@ async def test_a_two_mount_write_in_doubt_on_one_mount_keeps_the_other_mounts_ro
     await root.close()
 
 
+async def test_an_in_doubt_commit_a_close_overtook_keeps_its_doubt() -> None:
+    """Guards the closed refusal hiding a doubt: the change may have landed, so the caller must read before a retry."""
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(InMemoryStorage(), "/m")
+
+    async def closed_then_lost() -> None:
+        await root.close()
+        await _lost_reply()
+
+    with seams.installed("mutate:after-commit", closed_then_lost):
+        result = await root.write(path="/m/f.txt", content="x")
+    assert [(error.kind, error.source) for error in result.errors] == [(ErrorKind.in_doubt, Path("/m"))]
+
+
 # ----------------------------------------------------------------------
 # router edge and error branches
 # ----------------------------------------------------------------------
