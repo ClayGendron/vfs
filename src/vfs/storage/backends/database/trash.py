@@ -65,7 +65,7 @@ from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
 from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists, classified
 from vfs.results.kinds import TRASH_ROOT_KEY
-from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, live_beneath
+from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, left_nothing_live, live_beneath
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
     ancestor_chain,
@@ -171,7 +171,8 @@ async def delete_rows(
     Nothing is written until every target is judged: a covered target
     that carries a key is held by one guarded set, the claims run as
     one guarded set, the descendant stamps once per chunk of claimed
-    directories, and each distinct parent is bumped once.
+    directories, a seek then proves nothing live is left beneath them,
+    and each distinct parent is bumped once.
     """
     del authority
     entry = tables.entry
@@ -240,6 +241,10 @@ async def delete_rows(
         return Result(ops=("delete",), errors=[refused])
     directories = [row for row in claims if row["kind"] == "directory"]
     await _tombstone_descendants(session, entry, profile, membership_budget, directories, now)
+    if cascade:
+        await left_nothing_live(
+            session, entry, profile, parameter_budget, [row["path"] for row in directories], "delete's stamp"
+        )
     # Judged again only where the gate judged it: without cascade a claimed directory had no live child.
     await admit_beneath(session, [Path._brand(row["path"]) for row in directories] if cascade else [])
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])

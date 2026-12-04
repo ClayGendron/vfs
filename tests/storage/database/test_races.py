@@ -30,7 +30,7 @@ from typing import Any, ClassVar, NamedTuple
 
 import pytest
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -59,12 +59,13 @@ from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Result, ResultError
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import search as search_module
+from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.revision import hold_revision
 from vfs.storage.grants import LEVEL_RANK, Posture
@@ -80,7 +81,9 @@ async def _audit(storage: DatabaseStorage) -> None:
     tables = storage._host.tables
     entry = tables.entry
     async with storage._host.session_factory() as session:
-        found = await session.execute(select(entry.c.entry_id, entry.c.parent_id, entry.c.path, entry.c.name))
+        found = await session.execute(
+            select(entry.c.entry_id, entry.c.parent_id, entry.c.path, entry.c.name, entry.c.deleted_at)
+        )
         rows = found.all()
         bodies = {row.entry_id for row in await session.execute(select(tables.content.c.entry_id))}
     by_id = {row.entry_id: row for row in rows}
@@ -90,6 +93,8 @@ async def _audit(storage: DatabaseStorage) -> None:
             continue
         parent = by_id.get(row.parent_id)
         assert parent is not None, f"dangling parent_id: {row.path}"
+        live_orphan = row.deleted_at is None and parent.deleted_at is not None
+        assert not live_orphan, f"live row under a deleted directory: {row.path}"
         prefix = "" if parent.path == "/" else parent.path
         assert row.path == f"{prefix}/{row.name}", f"torn path cache: {row.path} under {parent.path}"
     leaked = bodies - set(by_id)
@@ -338,6 +343,91 @@ class TestReverseOrdering:
             assert victim.success is True, victim.errors
             assert (await storage.stat(path=Path("/.vfs/trash/d/sub/new.txt"))).success is True
             assert (await storage.stat(path=Path("/d/sub/new.txt"))).success is False
+            await _audit(storage)
+
+
+# ---------------------------------------------------------------------------
+# A cascade waits on a create's parent bump, then commits after it
+# ---------------------------------------------------------------------------
+
+_LOCK_WAITERS = text(
+    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND position(:schema IN query) > 0"
+)
+"""How many server backends queue behind another transaction's lock on a statement naming ``:schema``."""
+
+
+async def _until_a_call_waits_on_a_lock(storage: DatabaseStorage, task: asyncio.Future[Result]) -> None:
+    """Return once a statement on *storage*'s schema waits on a lock, or *task* has ended."""
+    schema = {"schema": f"{storage._host.tables.entry.schema}."}
+    async with storage._host.engine.connect() as probe:
+        await probe.execution_options(isolation_level="AUTOCOMMIT")
+        async with asyncio.timeout(30):
+            while not task.done() and not (await probe.execute(_LOCK_WAITERS, schema)).scalar():
+                await asyncio.sleep(0.01)
+
+
+def _read_committed(profile: dialects.DialectProfile, *, writer: bool) -> dict[str, str | bool]:
+    """The op connection's options with plain writes moved to READ COMMITTED, as the cascade runs."""
+    options = dialects.op_execution_options(profile, writer=writer)
+    if "isolation_level" in options:
+        options["isolation_level"] = "READ COMMITTED"
+    return options
+
+
+class TestCascadeAfterALateCreate:
+    """A create holds its parent's row lock from its bump to its commit; a cascade that waited there carries it."""
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    @pytest.mark.parametrize(("rival", "targets"), [("delete", "one"), ("delete", "two"), ("move", "one")])
+    @pytest.mark.parametrize("create", ["write", "write_parents", "mkdir_parents"])
+    @pytest.mark.parametrize("isolation", ["pinned", "read_committed"])
+    async def test_a_cascade_leaves_no_row_the_create_made_beneath_it(
+        self, env_var: str, rival: str, targets: str, create: str, isolation: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both answer ``ok`` and the created path lies in the trash or under ``/z``, never live beneath ``/a``.
+
+        With ``two`` targets the delete claims ``/0`` first and ``/a`` second, so a seek
+        beneath the first claimed directory alone leaves the create's rows live.
+        """
+        if isolation == "read_committed":
+            monkeypatch.setattr(backend_module, "op_execution_options", _read_committed)
+        async with server_storage(env_var) as storage:
+            seeded = [Entry(path=Path("/a/b/old.md"), content="o")]
+            if targets == "two":
+                seeded.append(Entry(path=Path("/0/x.md"), content="x"))
+            assert (await storage.write(entries=seeded, parents=True)).success
+            made = "/a/b/new.md" if create == "write" else "/a/b/c/d/new.md"
+            rivals: list[asyncio.Future[Result]] = []
+            bump = writes_module._bump_parents
+
+            async def cascade_waits_on_the_bump(*args: Any, **kwargs: Any) -> list[ResultError]:
+                # The bump holds each parent's row lock until commit: the cascade reaching /a/b waits on it.
+                errors = await bump(*args, **kwargs)
+                if not rivals:
+                    if rival == "delete":
+                        named = [Path("/0"), Path("/a")] if targets == "two" else [Path("/a")]
+                        call = storage.delete(observations=[Observation(path=path) for path in named])
+                    else:
+                        call = storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/z"))])
+                    rivals.append(asyncio.ensure_future(call))
+                    await _until_a_call_waits_on_a_lock(storage, rivals[0])
+                return errors
+
+            monkeypatch.setattr(writes_module, "_bump_parents", cascade_waits_on_the_bump)
+            if create == "mkdir_parents":
+                created = await storage.mkdir(path=Path("/a/b/c/d"), parents=True)
+            else:
+                created = await storage.write(entries=[Entry(path=Path(made), content="n")], parents=True)
+            cascaded = await rivals[0]
+            assert created.success is True, created.errors
+            assert cascaded.success is True, cascaded.errors
+            # The create committed first, so the cascade that answered ok carried what it made.
+            left = "/a/b/c/d" if create == "mkdir_parents" else made
+            assert (await storage.stat(path=Path(left))).success is False
+            if rival == "delete":
+                assert (await storage.stat(path=Path(f"/.vfs/trash{left}"))).success is True
+            else:
+                assert (await storage.stat(path=Path("/z" + left[2:]))).success is True
             await _audit(storage)
 
 
