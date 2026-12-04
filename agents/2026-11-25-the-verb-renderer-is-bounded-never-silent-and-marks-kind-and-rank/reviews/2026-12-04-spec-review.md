@@ -46,6 +46,10 @@ The rank column breaks a host that parses `score=` from default search text: che
 
 The budget's opt-in default leaves `str(result)` unchanged; the renderer issues no statement and takes no lock; the import ladder keeps `vfs.params` out of `render.py`; `OBSERVATION_FIELDS` still equals the model's fields less `populated`; the shell's one `to_str` call is the facts of `LineResult`.
 
+## Disposition
+
+M1, M2, M3 and M4 are closed by the amendment of 2026-12-04, as written above. L1, L2, L3 and L4 are applied as written.
+
 ## Verdict
 
 Fit to build, in two landings, once the fix text of M1 to M4 is in the spec.
