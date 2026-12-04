@@ -39,7 +39,8 @@ the call's wall and counted by the engine's overlay kernel (tokenized
 with the index's own rules, the query terms counted in place, no body
 kept past its batch), the postings encoded as blocks at query time and
 scored by the same engine with the epoch's statistics, so the two
-sides share one formula, one accumulation order and one scale. The
+sides share one formula, one accumulation order and one scale. A pending
+binary the gates admit is counted on one retryable record, never scored. The
 previews of the overlay entries that answer come from one bounded read
 of those entries' live bodies after the order is settled. The generation
 read is advisory and re-issued after the fetch (the two-read protocol);
@@ -119,6 +120,7 @@ from vfs.storage.backends.database.reads import (
     side_scope,
     vid_of,
 )
+from vfs.storage.backends.database.render import unrendered_records
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.backends.database.scope import (
     FETCH_RIDE,
@@ -274,7 +276,8 @@ async def search_rows(
     direct callers honest. *vector* is the embedded query and its tier,
     or ``None`` for a lexical-only answer; *ranker* names the fusion;
     *records* are the backend's per-call notes (an absent provider, a
-    stale space) that ride the envelope.
+    stale space) that ride the envelope; the admitted pending binaries add
+    one ``pending_rendering`` record (``unrendered``, ``exact``).
 
     Under a partial *view* the statistics are the visible set's — ``N``,
     mean length and every term's ``df`` counted over the rows the caller
@@ -411,7 +414,7 @@ async def search_rows(
 
     if deadline.expired():
         _record_wall(truncations)
-    skip_verified = False
+    skip_verified, pending = False, []
     if overlay_empty:
         again = await pointer_with_overlay(session, tables)
         if again.generation != snapshot.generation:
@@ -427,7 +430,7 @@ async def search_rows(
             (*gated.gates.admissions, *channels.prefilter),
             gated.gates.wanted,
             everything=False,
-            fetched=fetched,
+            fetched=fetched | {"render_status"},
             limit=SCAN_TIER_BUDGET,
             deadline=deadline,
             trashed=gated.trashed,
@@ -439,6 +442,8 @@ async def search_rows(
         if not completed:
             _record_wall(truncations)
         admitted = [m for m in nominees.rows if gated.admits(m, verdicts[m["entry_id"]])]
+        exact = completed and not nominees.overflow and not deadline.expired()
+        pending = [] if gated.trashed else unrendered_records(admitted, exact=exact)
         overlay, completed = await _overlay(
             session, tables, profile, membership_budget, executor, admitted, terms, stats, deadline
         )
@@ -484,6 +489,7 @@ async def search_rows(
         *records,
         *signals.records,
         *(_truncation_record(reason, data) for reason, data in truncations),
+        *pending,
     ]
     export = {
         "n_docs": stats.n_docs,

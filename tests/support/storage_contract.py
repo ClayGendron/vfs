@@ -2101,6 +2101,25 @@ class StorageContract:
         assert str(fresh.observations[0].path) == "/idx.txt" and fresh.observations[0].score == 1.0
         assert "/fresh.txt" not in [str(o.path) for o in fresh.observations if o.score == 1.0]
 
+    @needs("write", "search")
+    async def test_search_counts_the_pending_binaries_in_its_scope_until_a_pass_settles_them(
+        self, storage: ConformanceBackend
+    ) -> None:
+        """Guards: the count missing on this engine, lost under a projection, or left on after a pass."""
+        rebuilder = _rebuilder_of(storage)
+        await storage.write(entries=[Entry(path=Path("/idx.txt"), content="first magnet")])
+        assert (await rebuilder.rebuild()).success is True
+        binaries = [Entry(path=Path(f"/bin/b{n}.bin"), data=b"\x00\x01 opaque %d" % n) for n in range(2)]
+        assert (await storage.write(entries=binaries, parents=True)).success is True
+        expected = {"reason": "pending_rendering", "unrendered": 2, "exact": True}
+        for columns in (None, frozenset({"path"})):
+            found = await storage.search(query="magnet", columns=columns)
+            assert [str(o.path) for o in found.observations] == ["/idx.txt"]
+            assert [e.data for e in found.errors if (e.data or {}).get("unrendered")] == [expected], found.errors
+        assert (await rebuilder.rebuild()).success is True
+        settled = await storage.search(query="magnet")
+        assert [e for e in settled.errors if (e.data or {}).get("reason") == "pending_rendering"] == []
+
     @pytest.mark.slow
     @needs("write", "grep", "search")
     async def test_both_verbs_see_the_six_hundred_and_first_dirty_row(self, storage: ConformanceBackend) -> None:

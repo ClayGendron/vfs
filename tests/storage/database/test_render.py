@@ -23,7 +23,7 @@ from tests.support.documents import (
 )
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
-from vfs.models.media import DOCX, OCTET_STREAM, OOXML_TYPES, PDF, RENDERED_STATUSES
+from vfs.models.media import DOCX, OCTET_STREAM, OOXML_TYPES, PDF, RENDER_STATUSES, RENDERED_STATUSES
 from vfs.models.version import line_count
 from vfs.paths import Path
 from vfs.rendering import Builder, RendererRegistry, Rendering, RenderLimits, RenderSource
@@ -36,7 +36,13 @@ from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import render as render_module
 from vfs.storage.backends.database import topology as topology_module
 from vfs.storage.backends.database.maintenance import lease_lost
-from vfs.storage.backends.database.render import RenderReport, RenderRow, land_renderings, render_rows
+from vfs.storage.backends.database.render import (
+    RenderReport,
+    RenderRow,
+    land_renderings,
+    render_rows,
+    unrendered_records,
+)
 from vfs.storage.backends.database.seams import installed
 
 QUOKKA_PDF = pdf_bytes(["The quokka smiles", None, "Last page"])
@@ -834,3 +840,29 @@ class TestBounds:
             assert back.observations[0].data == pdf_bytes([f"Document number {index}"])
         assert (await storage.read(path=Path("/dst/t.md"))).observations[0].content == "text\n"
         await storage.close()
+
+
+class TestUnrenderedRecords:
+    async def test_only_pending_rows_are_counted(self) -> None:
+        """Guards: the predicate widened to any status, ``is not None`` in place of ``== "pending"``."""
+        rows: list[dict[str, Any]] = [{"render_status": status} for status in sorted(RENDER_STATUSES)]
+        rows.append({"render_status": None})
+        [record] = unrendered_records(rows, exact=True)
+        assert record.data == {"reason": "pending_rendering", "unrendered": 1, "exact": True}
+        settled = [row for row in rows if row["render_status"] != "pending"]
+        assert unrendered_records(settled, exact=True) == []
+
+    async def test_a_floor_is_marked_on_the_record(self) -> None:
+        """Guards: ``exact`` dropped from the record's data, or the floor's words left off its detail."""
+        rows = [{"render_status": "pending"}, {"render_status": "pending"}]
+        [floor] = unrendered_records(rows, exact=False)
+        assert (floor.kind, floor.severity, floor.retryable, floor.path) == (
+            ErrorKind.unavailable,
+            Severity.warning,
+            True,
+            None,
+        )
+        assert floor.data == {"reason": "pending_rendering", "unrendered": 2, "exact": False}
+        assert ": at least 2 binaries" in floor.message and floor.message.endswith("run refresh")
+        [whole] = unrendered_records(rows, exact=True)
+        assert ": 2 binaries" in whole.message and "at least" not in whole.message
