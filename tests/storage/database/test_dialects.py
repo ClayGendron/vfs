@@ -27,6 +27,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, dialects
+from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -34,7 +35,9 @@ from vfs.storage.backends.database.dialects import (
     SQLITE,
     DialectProfile,
     ShareLock,
+    StaleSnapshot,
     arm_budget,
+    is_disconnect,
     is_permanent_defect,
     is_retryable,
     is_unique_violation,
@@ -251,6 +254,59 @@ class TestDialectPolicy:
         error = host.classify_failure(DBAPIError("SELECT 1", None, _SqliteError(5)), context="stat")
         assert error.kind == ErrorKind.backend_unavailable
         assert error.retryable is True
+        await storage.close()
+
+    def test_an_invalidated_connection_is_a_disconnect_without_asking_the_dialect(self, monkeypatch) -> None:
+        """Guards a test that asks the dialect first: with no connection, asyncpg misses a loss in flight."""
+        dialect = sqlite_dialect.dialect()
+        asked: list[object] = []
+        monkeypatch.setattr(dialect, "is_disconnect", lambda *args: asked.append(args) or False)
+        lost = DBAPIError("COMMIT", None, Exception("lost"), connection_invalidated=True)
+        assert is_disconnect(dialect, lost) is True
+        assert asked == []
+
+    @pytest.mark.parametrize("verdict", [True, False])
+    def test_the_dialects_verdict_decides_when_the_flag_is_unset(self, monkeypatch, verdict: bool) -> None:
+        """Guards a flag-only test, which misses a loss the driver reports only by its own error class."""
+        dialect = sqlite_dialect.dialect()
+        monkeypatch.setattr(dialect, "is_disconnect", lambda *args: verdict)
+        assert is_disconnect(dialect, DBAPIError("SELECT 1", None, Exception("closed"))) is verdict
+        assert is_disconnect(dialect, OSError("reset")) is False
+
+    @pytest.mark.parametrize(
+        ("failure", "kind", "retryable", "message"),
+        [
+            pytest.param(
+                DBAPIError("SELECT 1", None, Exception("gone"), connection_invalidated=True),
+                ErrorKind.backend_unavailable,
+                True,
+                "Backend unavailable: write failed: gone",
+                id="an-invalidated-connection",
+            ),
+            pytest.param(
+                StaleSnapshot("x"),
+                ErrorKind.conflict,
+                True,
+                "write kept losing to concurrent changes: x",
+                id="a-stale-snapshot",
+            ),
+            pytest.param(
+                CommitInDoubt("lost"),
+                ErrorKind.in_doubt,
+                False,
+                "Outcome unknown: write failed at its commit: lost",
+                id="a-commit-in-doubt",
+            ),
+        ],
+    )
+    async def test_the_classifier_answers_each_escaped_failure(
+        self, tmp_path, failure: Exception, kind: ErrorKind, retryable: bool, message: str
+    ) -> None:
+        """Guards one classifier for every failure that leaves the retry: the runners keep no answer of their own."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        error = storage._host.classify_failure(failure, context="write")
+        assert (error.kind, error.retryable) == (kind, retryable)
+        assert error.message.endswith(message)
         await storage.close()
 
     async def test_a_statement_defect_classifies_internal_and_not_retryable(self, tmp_path) -> None:
