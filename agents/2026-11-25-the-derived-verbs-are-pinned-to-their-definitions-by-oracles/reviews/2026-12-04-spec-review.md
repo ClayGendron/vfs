@@ -51,3 +51,5 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 Not yet: M1, M2 and M3 are open in the draft as written.
 
 2026-12-04, re-read on the amended draft in the same commit as this file: Fit to build. Each Disposition line is READ, confirmed against the amended spec.
+
+2026-12-04, after the build: the tests of the amended spec pass on the memory, SQLite-file and Postgres 19 legs, each turned red by at least one mutation of `tree_rows` or of the oracle, and no difference beyond decision 6 was found (EXECUTED); the standing verdict is Fit to build.
