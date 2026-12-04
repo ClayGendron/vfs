@@ -12,11 +12,12 @@ statements in pinned order: entry inserts layered parents-before-children
 (chunked by the dialect's parameter budget), guarded material updates
 attributed from their own statements, content delete-then-insert, and
 guarded parent bumps — every bump proves its parent still lives at the
-snapshot's address, so a create under a concurrently relocated or
-destroyed directory aborts whole and redrives instead of committing a
-torn path cache. Every function takes the op's live ``AsyncSession`` and
-never begins or commits — the protocol method in ``backend.py`` owns its
-one transaction.
+planned address, so a create under a concurrently relocated or destroyed
+directory aborts whole and redrives instead of committing a torn path
+cache. A Postgres file write runs at READ COMMITTED: a create waits for
+a sibling's bump of their parent and re-checks the guard on its row.
+Every function takes the op's live ``AsyncSession`` and never begins or
+commits — the protocol method in ``backend.py`` owns its transaction.
 
 A deleted row stays at its path and holds no name. The snapshot reads
 the live side alone, so a name that holds only deleted rows is free to
@@ -689,12 +690,11 @@ async def _classify_arbitration_loss(
 ) -> ResultError | None:
     """Probe the occupant that beat *staged*; classify, adopt, or redrive.
 
-    A vanished occupant raises :class:`StaleSnapshot`: the probe may be
-    snapshot-blinded (REPEATABLE READ cannot see the rival), and even an
-    honest vanishing is exactly what a fresh snapshot resolves. A
-    directory losing to a directory at the matching address adopts it —
-    the mkdir-p forgiveness the sequential gates grant — and returns no
-    error.
+    A vanished occupant raises :class:`StaleSnapshot`: a winner rolled
+    back since, or one a snapshot hides, and a fresh attempt resolves
+    either. A directory losing to a directory at the matching address
+    adopts it — the mkdir-p forgiveness the sequential gates grant — and
+    returns no error.
     """
     occupant = (await session.execute(_occupant_query(entry, row_values))).one_or_none()
     if occupant is None:
@@ -782,8 +782,8 @@ async def _resolve_rows(
     requested path before any adoption: an incoherent row (a legacy torn
     ghost squatting the address) classifies a retryable ``conflict`` and
     is never absorbed into. A vanished occupant raises
-    :class:`StaleSnapshot` — the probe may be snapshot-blinded, and a
-    fresh snapshot resolves the race honestly either way. A directory
+    :class:`StaleSnapshot` — rolled back since, or hidden by a snapshot,
+    and a fresh attempt resolves the race honestly either way. A directory
     losing to a directory at the matching address adopts it silently.
     """
     errors: list[ResultError] = []
@@ -843,8 +843,8 @@ async def _update_materials(
     each statement's own rowcount; or a classified refusal — an
     unverifiable guarded write never proceeds. A guard miss classifies
     per the dialect's declared ``guard_miss`` mode: an honest re-probe
-    (``not_found`` vs ``conflict``), or a whole-method redrive where the
-    probe would lie. The absorb arm (arbitration clobbers) increments
+    (``not_found`` vs ``conflict``), or a whole-method redrive, on Postgres
+    and wherever the probe would lie. The absorb arm (arbitration clobbers) increments
     SQL-side, last-writer-wins between writers the landing admits — but
     it still proves its address: the update carries the path at probe time (a
     topology relocation always rewrites the path, so a row moved
