@@ -26,14 +26,16 @@ import os
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.ranking.pins import assert_top10_pin
+from tests.ranking.corpora import vfs_native
+from tests.ranking.driver import load_corpus
+from tests.ranking.pins import EXACT_VECTOR_SCAN, assert_top10_pin
 from tests.support.commit_worlds import attempts, row_at
 from tests.support.cursor_contract import CursorContract
 from tests.support.grants_contract import GrantsContract
@@ -50,6 +52,8 @@ from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
+from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
+from vfs.storage.backends.database.embed import unit_vector
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -741,16 +745,73 @@ class TestPostgresLexicalFidelity:
         await _lexical_fidelity("VFS_TEST_POSTGRES_URL")
 
 
-async def _ranking_pin(env_var: str) -> None:
-    """The golden corpus ranks to the same ordered top-10 on this engine as on sqlite."""
-    async with _server_storage(env_var) as storage:
-        await assert_top10_pin(storage)
+async def _ranking_pin(env_var: str, *, analyzed: bool = False) -> None:
+    """The golden corpus ranks to the same ordered top-10 on this engine as on sqlite.
+
+    The storage answers the vector leg by an exact scan: the pin holds
+    fusion and order, and the HNSW index's recall has a test of its own.
+    """
+    async with server_storage(env_var, embedder=HashEmbeddingProvider(), engine_arguments=EXACT_VECTOR_SCAN) as storage:
+        await assert_top10_pin(storage, analyzed=analyzed)
 
 
 @pytest.mark.postgres
 class TestPostgresRankingPin:
     async def test_ordered_top10_matches_the_pin(self) -> None:
         await _ranking_pin("VFS_TEST_POSTGRES_URL")
+
+    async def test_ordered_top10_matches_the_pin_with_statistics(self) -> None:
+        """Guards: the pin holds once the store is analyzed, the state autovacuum reaches on its own timer."""
+        await _ranking_pin("VFS_TEST_POSTGRES_URL", analyzed=True)
+
+
+HNSW_RECALL_FLOOR: Final = 340
+"""Of the golden queries' 400 exact top-10 chunks, how many the HNSW index must also return."""
+
+HNSW_INDEX: Final = "ix_vfs_chunks_embedding"
+
+
+async def _hnsw_recall(env_var: str) -> int:
+    """How many of each golden query's exact ten nearest chunks the HNSW index returns, summed.
+
+    The index path is forced and proved by the plan; the exact path is a
+    scan with index scans off, proved by its plan too. Both read the
+    product's own query vector. The index side orders by distance alone:
+    before Postgres 17 the planner walks an ordering index only when the
+    index answers every sort key, so a second key keeps it off the index.
+    """
+    async with _server_storage(env_var) as storage:
+        loaded = await load_corpus(storage, vfs_native())
+        by_distance = (
+            f"SELECT id FROM {storage._host.tables.chunks.fullname} WHERE embedding IS NOT NULL "
+            "ORDER BY embedding <=> CAST(:q AS vector)"
+        )
+        through_index = by_distance + " LIMIT 10"
+        nearest = by_distance + ", id LIMIT 10"
+        provider = HashEmbeddingProvider()
+        shared = 0
+        for query in loaded.corpus.queries.values():
+            bound = {"q": str(unit_vector(await provider.embed_query(query)))}
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+                await conn.exec_driver_sql(PGVECTOR_ITERATIVE_SCAN)
+                plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + through_index), bound)).all())
+                assert f"Index Scan using {HNSW_INDEX} " in plan, plan
+                indexed = set((await conn.execute(text(through_index), bound)).scalars())
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
+                plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + nearest), bound)).all())
+                assert HNSW_INDEX not in plan, plan
+                exact = set((await conn.execute(text(nearest), bound)).scalars())
+            assert len(exact) == 10
+            shared += len(indexed & exact)
+        return shared
+
+
+@pytest.mark.postgres
+class TestPostgresHnswRecall:
+    async def test_the_index_returns_most_of_the_exact_nearest_chunks(self) -> None:
+        assert await _hnsw_recall("VFS_TEST_POSTGRES_URL") >= HNSW_RECALL_FLOOR
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:
