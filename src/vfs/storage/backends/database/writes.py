@@ -49,7 +49,6 @@ from vfs.authority import owner_for
 from vfs.batching import byte_chunked
 from vfs.models import (
     CONTENT_KINDS,
-    MEASURE_OFFLOAD_BYTES,
     BodyMetrics,
     Entry,
     Observation,
@@ -58,7 +57,7 @@ from vfs.models import (
     measure_text,
 )
 from vfs.models.rows import ULIDKey, vid_at
-from vfs.offload import call_offloaded
+from vfs.offload import call_offloaded, offloaded_per_call
 from vfs.results import ErrorKind, Result, ResultError, already_exists, classified, stale_vid, wrong_kind
 from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
 from vfs.storage.backends.database.descent import (
@@ -159,7 +158,7 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     if refused:
         return [], refused
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
-    metrics = await _measured([body for _, body in bodies], executor)
+    metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure)
     measured = list(snapshots)
     for (index, _), found in zip(bodies, metrics, strict=True):
         measured[index] = snapshots[index].model_copy(update=found._asdict())
@@ -374,7 +373,7 @@ async def append_rows(
         stored = (row["data"] or b"") if row["source"] == "bytes" else (row["content"] or "")
         body = appended(stored, body)
         kind, mime_type = row["kind"], row["mime_type"]
-        (metrics,) = await _measured([body], executor)
+        (metrics,) = await offloaded_per_call(executor, [body], _measure)
     text = isinstance(body, str)
     status = plan.put_file(
         target,
@@ -1415,13 +1414,6 @@ def _body(entry: Entry) -> str | bytes | None:
 
 def _measure(body: str | bytes) -> BodyMetrics:
     return measure_text(body) if isinstance(body, str) else measure_bytes(body)
-
-
-async def _measured(bodies: list[str | bytes], executor: Executor) -> list[BodyMetrics]:
-    """Each of *bodies* measured: inline below ``MEASURE_OFFLOAD_BYTES`` in all, in one offloaded hop at it."""
-    if sum(len(body) for body in bodies) < MEASURE_OFFLOAD_BYTES:
-        return [_measure(body) for body in bodies]
-    return await call_offloaded(executor, lambda: [_measure(body) for body in bodies])
 
 
 def _stage_edits(
