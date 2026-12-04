@@ -129,7 +129,7 @@ class DialectProfile:
     count (the generic floor's 1,000 is the tightest vfs has met);
     ``arbitration`` names how concurrent create resolves (native upsert
     vs catch-and-retry — the portable fallback). ``session_settings``
-    run at every checkout of a connection (state that each connection
+    are sent once, when a connection opens (state that each connection
     must carry); ``file_settings`` run once at first
     touch (database-file state). Isolation pins are ``None`` where the
     engine's default is the declared choice.
