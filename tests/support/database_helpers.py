@@ -167,6 +167,14 @@ class _SqliteError(Exception):
         self.sqlite_errorcode = code
 
 
+class UnwrappedDriverError(Exception):
+    """A driver's own exception carrying a SQLSTATE, as one raised at connect reaches vfs: never wrapped."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"error {code}")
+        self.sqlstate = code
+
+
 def asyncpg_error(code: str, statement: str = "SELECT 1") -> DBAPIError:
     """A driver error for SQLSTATE *code* in the class the asyncpg adapter raises for it, wrapped by SQLAlchemy.
 

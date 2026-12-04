@@ -30,7 +30,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.lint.shapes import REPO
 from tests.support.cancelled_callers import turns_of_the_loop
-from tests.support.database_helpers import STEP, ended_after, spy_on_the_schema_step, starting, trace_of
+from tests.support.database_helpers import (
+    STEP,
+    UnwrappedDriverError,
+    ended_after,
+    spy_on_the_schema_step,
+    starting,
+    trace_of,
+)
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     EVERY_PLACE,
@@ -55,7 +62,13 @@ from tests.support.kernel_store import (
     statements_of,
     without_waiting,
 )
-from tests.support.server_schemas import absent_schema, server_role, server_storage, tables_in
+from tests.support.server_schemas import (
+    absent_schema,
+    public_connect_revoked,
+    server_role,
+    server_storage,
+    tables_in,
+)
 from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.kernel_store import store as store_module
@@ -339,7 +352,10 @@ async def test_a_role_that_may_not_create_is_told_the_grant(tables: str) -> None
             await owner.close()
         role = f"vfs_role_{uuid4().hex[:12]}"
         grant = f"GRANT USAGE ON SCHEMA {place.schema} TO {role}"
-        await _run_as_owner(f"CREATE ROLE {role} LOGIN PASSWORD 'pw'", grant)
+        database = make_url(os.environ["VFS_TEST_POSTGRES_URL"]).database
+        await _run_as_owner(
+            f"CREATE ROLE {role} LOGIN PASSWORD 'pw'", f"GRANT CONNECT ON DATABASE {database} TO {role}", grant
+        )
         url = make_url(os.environ["VFS_TEST_POSTGRES_URL"]).set(username=role, password="pw")
         store = KernelStore(RecordPlace(url=url, label=place.label, schema=place.schema))
         raised: list[KernelStoreUnavailable] = []
@@ -414,6 +430,46 @@ async def test_a_store_whose_role_may_not_make_the_schema_names_it_and_create() 
     errors = [(refusal.error.kind, refusal.error.retryable, refusal.error.data) for refusal in raised]
     assert errors == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
     assert left is None
+
+
+@pytest.mark.postgres
+async def test_a_store_whose_role_is_refused_connect_raises_its_one_exception() -> None:
+    """Guards: the driver's own exception, which SQLAlchemy does not wrap at connect, raised out of the store."""
+    refused = server_role("VFS_TEST_POSTGRES_URL", connect=False)
+    revoked = public_connect_revoked("VFS_TEST_POSTGRES_URL")
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (_url, name), refused as role, revoked:
+        store = KernelStore(RecordPlace(url=role, label=name, schema=name))
+        raised: list[KernelStoreUnavailable] = []
+        try:
+            await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+        except KernelStoreUnavailable as refusal:
+            raised.append(refusal)
+        finally:
+            await store.close()
+    errors = [(refusal.error.kind, refusal.error.retryable, refusal.error.data) for refusal in raised]
+    assert errors == [(ErrorKind.unavailable, False, {"schema": name})]
+
+
+async def test_an_unwrapped_driver_error_at_the_stores_first_touch_is_raised_as_its_one_exception_only_if_refused(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a refused privilege the driver raised unwrapped escaping the store, or every other error caught."""
+    place = SQLiteStorage(path=str(tmp_path / "knowledge.db")).record_place
+    assert place is not None
+    store = KernelStore(place)
+    raised: list[Exception] = [UnwrappedDriverError("42501")]
+
+    async def connect_fails() -> None:
+        raise raised[0]
+
+    monkeypatch.setattr(store._engine_core(), "apply_file_settings", connect_fails)
+    with pytest.raises(KernelStoreUnavailable) as refused:
+        await store.ensure_ready()
+    assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, False)
+    raised[0] = RuntimeError("not a driver's refusal")
+    with pytest.raises(RuntimeError):
+        await store.ensure_ready()
+    await store.close()
 
 
 async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reopen(

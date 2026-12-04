@@ -858,6 +858,19 @@ def is_insufficient_privilege(exc: BaseException) -> bool:
     return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INSUFFICIENT_PRIVILEGE
 
 
+def is_unwrapped_privilege_refusal(exc: BaseException) -> bool:
+    """Whether *exc* is a driver's own exception, never wrapped by SQLAlchemy, carrying SQLSTATE 42501.
+
+    SQLAlchemy's asyncpg adapter wraps no failure of the driver's connect,
+    so a role refused ``CONNECT`` on the database reaches vfs as the
+    driver's exception. The code is read off its own ``sqlstate`` or
+    ``pgcode`` attribute, which a SQLAlchemy wrapper does not carry, and
+    never off its class, so no driver is imported.
+    """
+    state = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return state == _SQLSTATE_INSUFFICIENT_PRIVILEGE
+
+
 def is_missing_schema(exc: BaseException) -> bool:
     """Whether *exc* reports that the schema a statement names, or the one its search path should give, is absent.
 

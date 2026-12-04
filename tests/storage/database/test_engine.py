@@ -16,8 +16,9 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+import asyncpg
 import pytest
-from sqlalchemy import Select, create_engine, event, insert, select, update
+from sqlalchemy import Select, create_engine, event, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool, QueuePool
@@ -26,6 +27,7 @@ from ulid import ULID
 from tests.support.database_helpers import (
     COMMIT,
     STEP,
+    UnwrappedDriverError,
     _fresh_url,
     _url,
     _waits_out_every_lock,
@@ -39,13 +41,15 @@ from tests.support.database_helpers import (
 from tests.support.server_schemas import (
     ENGINE_LEGS,
     absent_schema,
+    public_connect_revoked,
     run_as_owner,
     server_role,
     server_storage,
     tables_in,
 )
-from vfs import PostgresStorage
+from vfs import PostgresStorage, RecordPlace
 from vfs.authority import EVERYONE_NAME
+from vfs.kernel_store import KernelStore
 from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, ULID_LENGTH, build_vfs_tables
 from vfs.paths import Path
@@ -505,6 +509,23 @@ class TestSchemaAtFirstTouch:
         assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "main"})]
         await storage.close()
 
+    async def test_an_unwrapped_driver_error_at_first_touch_is_answered_only_for_a_refused_privilege(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a refused privilege the driver raised unwrapped escaping a verb, or every other error caught."""
+        storage = DatabaseStorage(url=_url(tmp_path), schema="vfs")
+        raised: list[Exception] = [UnwrappedDriverError("42501")]
+
+        async def connect_fails() -> None:
+            raise raised[0]
+
+        monkeypatch.setattr(storage._host, "apply_file_settings", connect_fails)
+        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "vfs"})]
+        raised[0] = RuntimeError("not a driver's refusal")
+        with pytest.raises(RuntimeError):
+            await storage.first_touch()
+        await storage.close()
+
     async def test_a_verbs_privilege_refusal_is_still_internal(self, tmp_path: pathlib.Path) -> None:
         """Guards: the first-touch reading of 42501 leaking into the classifier every verb's failure goes through."""
         host = EngineHost(url=_url(tmp_path))
@@ -617,6 +638,40 @@ class TestSchemaAtFirstTouch:
                 finally:
                     await storage.close()
         assert refused == [(ErrorKind.unavailable, False, {"schema": name})]
+
+    @pytest.mark.postgres
+    async def test_a_role_refused_connect_is_answered_unavailable_and_never_raises(self) -> None:
+        """Guards: the driver's own exception, which SQLAlchemy does not wrap at connect, raised out of a verb."""
+        refused_role = server_role(POSTGRES_URL, connect=False)
+        async with (
+            absent_schema(POSTGRES_URL) as (_url, name),
+            refused_role as role_url,
+            public_connect_revoked(POSTGRES_URL),
+        ):
+            storage = PostgresStorage(url=role_url, schema=name)
+            try:
+                written = await storage.write(entries=_a_file())
+                touched = await storage.first_touch()
+            finally:
+                await storage.close()
+        refused = [(ErrorKind.unavailable, False, {"schema": name})]
+        assert (_refusals(written), _refusals(touched)) == (refused, refused)
+
+    @pytest.mark.postgres
+    async def test_a_connect_failure_other_than_a_refused_privilege_is_raised_as_before(self) -> None:
+        """Guards: the catch for a privilege refused at connect widened to every error a connect raises."""
+        limited = server_role(POSTGRES_URL, options="CONNECTION LIMIT 0")
+        async with absent_schema(POSTGRES_URL) as (_url, name), limited as role_url:
+            storage = PostgresStorage(url=role_url, schema=name)
+            store = KernelStore(RecordPlace(url=role_url, label=name, schema=name))
+            try:
+                with pytest.raises(asyncpg.exceptions.TooManyConnectionsError):
+                    await storage.write(entries=_a_file())
+                with pytest.raises(asyncpg.exceptions.TooManyConnectionsError):
+                    await store.commit(lambda transaction: transaction.execute(select(text("1"))))
+            finally:
+                await storage.close()
+                await store.close()
 
     @pytest.mark.postgres
     async def test_two_first_touches_of_one_absent_schema_make_it_once_and_the_tables_once(self) -> None:

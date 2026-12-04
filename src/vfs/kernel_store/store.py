@@ -81,13 +81,20 @@ from vfs.storage.backends.database.dialects import (
     chunked,
     is_insufficient_privilege,
     is_permanent_defect,
+    is_unwrapped_privilege_refusal,
     is_value_too_large,
     rows_per_statement,
     upsert_constructor,
 )
 from vfs.storage.backends.database.drivers import url_of_place
 from vfs.storage.backends.database.engine import advisory_key
-from vfs.storage.backends.database.schemas import SchemaStep, ensure_schema, schema_step_due
+from vfs.storage.backends.database.schemas import (
+    SchemaStep,
+    ensure_schema,
+    first_touch_refusal,
+    named_schema,
+    schema_step_due,
+)
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import RecordPlace, SupportsRecordPlace
 
@@ -728,6 +735,13 @@ class KernelStore:
                     found = await core.with_retry(lambda: self._try(self._verify_or_make))
             except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
                 raise self._unavailable(exc) from exc
+            except Exception as exc:
+                # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
+                if not is_unwrapped_privilege_refusal(exc):
+                    raise
+                refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, core.engine.dialect))
+                assert refusal is not None, "a refused privilege always has a first-touch refusal"
+                raise KernelStoreUnavailable(refusal) from exc
             if found != KERNEL_FORMAT_VERSION:
                 refusal = self._format_refusal(found)
                 if not self._warned_of_format:

@@ -17,8 +17,10 @@ never tear each other down.
             ...
 
 A role is shared by the whole server, so each one is made per test with
-a fresh name and dropped by the test that made it. An empty URL variable
-reads as unset, as the collection hook reads it.
+a fresh name and dropped by the test that made it. Each is granted
+``CONNECT`` on the database by name, so a test that withdraws the grant
+``PUBLIC`` holds by default refuses only the role it means to. An empty
+URL variable reads as unset, as the collection hook reads it.
 
 On Postgres a schema is a schema. Names are lowercase ascii and digits,
 so none needs quoting.
@@ -128,24 +130,47 @@ async def absent_schema(env_var: str) -> AsyncIterator[tuple[str, str]]:
 
 
 @asynccontextmanager
-async def server_role(env_var: str, *grants: str) -> AsyncIterator[URL]:
+async def server_role(env_var: str, *grants: str, connect: bool = True, options: str = "") -> AsyncIterator[URL]:
     """The URL of a fresh login role on the server named by *env_var*, holding *grants* and nothing else.
 
     Skips when *env_var* is unset or empty. The role is ``vfs_r_`` and
-    twelve hex digits, with a password of its own; each grant is run as
-    the leg's own role with ``{role}`` set to the role's name. On exit
-    everything the role owns is dropped, then the role. The caller closes
-    every storage on the role's URL before it leaves.
+    twelve hex digits, with a password of its own and *options* added to
+    its ``CREATE ROLE``; it is granted ``CONNECT`` on the database unless
+    *connect* is false, when it connects only while ``PUBLIC`` may. Each
+    grant is run as the leg's own role with ``{role}`` set to the role's
+    name. On exit everything the role owns is dropped, then the role. The
+    caller closes every storage on the role's URL before it leaves.
     """
     url = os.environ.get(env_var)
     if not url:
         pytest.skip(f"{env_var} is not set")
     role, password = f"vfs_r_{uuid4().hex[:12]}", uuid4().hex
-    await run_as_owner(url, f"CREATE ROLE {role} LOGIN PASSWORD '{password}'", *(g.format(role=role) for g in grants))
+    made = [f"CREATE ROLE {role} LOGIN PASSWORD '{password}' {options}".rstrip()]
+    if connect:
+        made.append(f"GRANT CONNECT ON DATABASE {make_url(url).database} TO {role}")
+    await run_as_owner(url, *made, *(g.format(role=role) for g in grants))
     try:
         yield make_url(url).set(username=role, password=password)
     finally:
         await run_as_owner(url, f"DROP OWNED BY {role}", f"DROP ROLE {role}")
+
+
+@asynccontextmanager
+async def public_connect_revoked(env_var: str) -> AsyncIterator[None]:
+    """``CONNECT`` on the leg's database withdrawn from ``PUBLIC`` while the block runs, and given back on exit.
+
+    A role made with ``connect=False`` is then refused at connect, and
+    every other role :func:`server_role` makes keeps its own grant.
+    """
+    url = os.environ.get(env_var)
+    if not url:
+        pytest.skip(f"{env_var} is not set")
+    database = make_url(url).database
+    await run_as_owner(url, f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
+    try:
+        yield
+    finally:
+        await run_as_owner(url, f"GRANT CONNECT ON DATABASE {database} TO PUBLIC")
 
 
 async def run_as_owner(url: str, *statements: str) -> None:

@@ -73,6 +73,7 @@ from vfs.storage.backends.database.dialects import (
     driver_origin,
     is_insufficient_privilege,
     is_retryable,
+    is_unwrapped_privilege_refusal,
     topology_execution_options,
 )
 from vfs.storage.backends.database.rights import posture_row
@@ -268,6 +269,11 @@ class EngineHost(EngineCore):
                 # (TimeoutError) is an operating condition, never a raise.
                 refusal = first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
                 return refusal if refusal is not None else self.classify_failure(exc, context="First touch")
+            except Exception as exc:
+                # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
+                if not is_unwrapped_privilege_refusal(exc):
+                    raise
+                return first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
 
     async def install_extensions(self) -> ResultError | None:
         """Install what the dialect requires and this role may, then prove it; ``None`` when the mount can serve.

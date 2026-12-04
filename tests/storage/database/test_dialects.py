@@ -43,6 +43,7 @@ from vfs.storage.backends.database.dialects import (
     is_permanent_defect,
     is_retryable,
     is_unique_violation,
+    is_unwrapped_privilege_refusal,
     is_value_too_large,
     lock_rows,
     membership_budget,
@@ -124,6 +125,15 @@ class TestDialectPolicy:
         """Guards: a schema statement sent to SQLite, whose schema is an attached database, or to the floor."""
         assert POSTGRESQL.creates_schema is True
         assert [p.creates_schema for p in (SQLITE, GENERIC, profile_for("oracle"))] == [False] * 3
+
+    def test_a_privilege_refused_at_connect_is_read_off_the_drivers_own_error(self) -> None:
+        """Guards: a wrapped error read twice, another code read as a refusal, or the code read off a class."""
+        assert is_unwrapped_privilege_refusal(_PgError("42501")) is True
+        psycopg2_shaped = Exception("permission denied")
+        psycopg2_shaped.pgcode = "42501"  # ty: ignore[unresolved-attribute]
+        assert is_unwrapped_privilege_refusal(psycopg2_shaped) is True
+        others = [DBAPIError("SELECT", None, _PgError("42501")), _PgError("53300"), Exception("42501")]
+        assert [is_unwrapped_privilege_refusal(exc) for exc in others] == [False] * 3
 
     def test_a_missing_schema_is_read_from_its_sqlstate(self) -> None:
         """Guards: a missing schema told from a missing table, a refused privilege, or SQLite's generic code."""
