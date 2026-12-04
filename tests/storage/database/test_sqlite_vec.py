@@ -239,7 +239,7 @@ class TestInstallExtensions:
         _raising_for(monkeypatch, SQLITE_VEC_PROBE, gone)
         storage = DatabaseStorage(url=url)
         [refusal] = (await storage.install_extensions()).errors
-        assert refusal.kind == ErrorKind.unavailable and "connection gone" in refusal.message
+        assert refusal.kind == ErrorKind.backend_unavailable and "connection gone" in refusal.message
         assert "enable_load_extension" not in refusal.message
         await storage.close()
 

@@ -3,7 +3,7 @@
 Facts SQLAlchemy models are read off the live ``Dialect`` object, never
 copied here: the parameter budget is ``dialect.insertmanyvalues_max_parameters``
 (SQLAlchemy trusts it for its own insert batching on every dialect), and
-transport-down classification is ``dialect.is_disconnect()``.  What this
+a lost connection is :func:`is_disconnect`: SQLAlchemy's verdict, then ``dialect.is_disconnect()``.  What this
 module declares is only what SQLAlchemy takes no position on: retryable
 SQLSTATEs, connection/file settings, isolation pins, index-key byte
 budgets, create-arbitration mode, the shared-lock spelling, and the
@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 from sqlalchemy import Table
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.compiler import compiles
 
 if TYPE_CHECKING:
@@ -786,6 +786,28 @@ def is_retryable(profile: DialectProfile, exc: BaseException) -> bool:
         current = current.__context__
         seen += 1
     return False
+
+
+def is_disconnect(dialect: Dialect, exc: BaseException) -> bool:
+    """Whether *exc* reports its connection lost: SQLAlchemy's own verdict first, then the dialect's.
+
+    SQLAlchemy asks the dialect with the live connection in hand and writes
+    the answer on the wrapper as ``connection_invalidated``, so that flag
+    is read first: given no connection, asyncpg does not call a backend
+    ended mid-statement lost. Otherwise the dialect is asked about the
+    driver's exception alone, and a check that raises reads as no
+    disconnect. An exception SQLAlchemy did not wrap, a bare ``OSError``
+    among them, is none.
+    """
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    try:
+        # The runtime contract takes any driver exception; the stub's `Error` is the DBAPI module protocol.
+        return isinstance(exc.orig, Exception) and bool(dialect.is_disconnect(exc.orig, None, None))  # ty: ignore[invalid-argument-type]
+    except Exception:
+        return False
 
 
 def is_unique_violation(exc: BaseException) -> bool:
