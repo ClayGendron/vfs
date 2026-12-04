@@ -56,8 +56,15 @@ The four workflows and their triggers, the absence of any run on `dev`, the date
 
 ## Disposition
 
-Awaits the answers.
+1. H1: fixed: decision 2 now names the group key, `${{ github.workflow }}-dev` on a push to `dev` and the run's own id otherwise, with `cancel-in-progress: true`. READ, confirmed.
+2. M1: fixed: decision 5 is cut, the ratchet is left strict here under Left as it is, and its change is a draft of its own at [the ratchet spec](../../2026-12-04-the-line-ratchet-refuses-only-growth/spec.md). READ, confirmed.
+3. L1: fixed: Tests carries the fix text. READ, confirmed.
+4. L2: fixed: decision 6 is moved to Left as it is with the fix text. READ, confirmed.
+5. L3: fixed: What the docs must say names both sentences. READ, confirmed.
+6. L4: fixed: The problem carries the fix text. READ, confirmed.
 
 ## Verdict
 
 Not yet: H1, the concurrency group key undecided; M1, two landings in one spec. On the draft beginning `d874ccec97c7`.
+
+2026-12-04, re-read on the amended draft: Fit to build: the group key is decided and scoped to pushes to `dev`, the lint change is cut to its own spec, and every Low is written in.
