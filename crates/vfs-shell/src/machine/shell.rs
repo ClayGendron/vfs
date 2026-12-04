@@ -395,6 +395,23 @@ impl Shell {
         Var::scalar(text)
     }
 
+    /// Every exported variable that holds a scalar, as `printenv` prints them: by name.
+    pub fn exported(&self) -> Vec<(String, String)> {
+        self.vars
+            .names()
+            .into_iter()
+            .filter_map(|name| {
+                let var = self.vars.get(&name)?;
+                match var.value.as_ref()? {
+                    Value::Scalar(text) if var.has(super::vars::EXPORT) => {
+                        Some((name, text.clone()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     // -- output --------------------------------------------------------------
 
     /// Write to a descriptor of this shell. A closed or broken one reports why.
