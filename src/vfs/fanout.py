@@ -92,7 +92,7 @@ class _Walk:
         self._count = 0
 
     def residuals(self, pattern: str, bind_path: Path) -> frozenset[tuple[str, ...]]:
-        """:func:`~vfs.pattern_matching.residuals`, folded when the call folds, or :class:`_WallReached` past the deadline."""
+        """:func:`~vfs.pattern_matching.residuals`, folded as the call folds; :class:`_WallReached` past the wall."""
         self._step()
         return residuals(pattern, bind_path, fold=self._fold)
 
@@ -219,7 +219,9 @@ async def planned_scope(
     one hop to the process pool, within the time budget.
     """
     if not walks(roots, patterns, exclusions, skip_paths):
-        return plan_scope(owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, Deadline.never(), fold)
+        return plan_scope(
+            owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, Deadline.never(), fold
+        )
     deadline = Deadline.after(WALL_TIME_BUDGET)
     walk = partial(plan_scope, owners, keys, skip_paths, roots, patterns, exclusions, reach, literals, deadline, fold)
     return await call_offloaded(offload_pool(), walk)

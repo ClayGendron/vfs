@@ -49,6 +49,7 @@ from tests.support.plan_store import (
     plan_readings,
 )
 from tests.support.shared_builds import build_once, shared_directory
+from tests.support.statements import recorded as recorded_statements
 from vfs import _native
 from vfs.authority import Authority, Principal
 from vfs.embedding import EmbeddingProvider
@@ -72,7 +73,6 @@ from vfs.storage import (
 )
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.replace import EditOperation
-from tests.support.statements import recorded as recorded_statements
 
 needs = pytest.mark.needs
 """Ops a test requires; the gate fixture skips when capabilities lack any."""
@@ -1227,8 +1227,16 @@ class StorageContract:
                 path
                 for path, name in rows
                 if glob_oracle.passes_filters(
-                    path, name, None, canonical, [], frozenset(), frozenset(),
-                    marked=lambda text: text.startswith("/.vfs"), marked_only=False, fold=True,
+                    path,
+                    name,
+                    None,
+                    canonical,
+                    [],
+                    frozenset(),
+                    frozenset(),
+                    marked=lambda text: text.startswith("/.vfs"),
+                    marked_only=False,
+                    fold=True,
                 )
             )
             result = await storage.glob(patterns=(pattern,), case_mode="insensitive")
@@ -1240,7 +1248,7 @@ class StorageContract:
     async def test_glob_case_insensitive_issues_one_fan_statement(self, storage: ConformanceBackend) -> None:
         entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
         assert (await storage.write(entries=entries, parents=True)).success is True
-        statements = recorded_statements(storage)
+        statements = recorded_statements(cast("Any", storage))
         result = await storage.glob(patterns=("readme.md",), case_mode="insensitive")
         assert len(result.observations) == 3
         assert len([sql for sql in statements if sql.startswith("SELECT") and "lower(" in sql]) == 1
@@ -1261,8 +1269,10 @@ class StorageContract:
     async def test_glob_stays_case_sensitive_by_default(self, storage: ConformanceBackend) -> None:
         entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
         assert (await storage.write(entries=entries, parents=True)).success is True
-        for call in ({}, {"case_mode": "sensitive"}):
-            result = await storage.glob(patterns=("readme.md",), **call)
+        for result in (
+            await storage.glob(patterns=("readme.md",)),
+            await storage.glob(patterns=("readme.md",), case_mode="sensitive"),
+        ):
             assert [str(o.path) for o in result.observations] == ["/docs/readme.md"]
 
     @needs("write", "mkdir", "glob")

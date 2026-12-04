@@ -407,7 +407,7 @@ class TestJudgeRows:
         longer stops that stage."""
         events: list[object] = []
 
-        def built(programs: Any, groups: Any, *, budget: float | None) -> _RecordingSet:
+        def built(programs: Any, groups: Any, *, budget: float | None, fold: bool = False) -> _RecordingSet:
             events.append(("build", budget))
             return _RecordingSet(events)
 

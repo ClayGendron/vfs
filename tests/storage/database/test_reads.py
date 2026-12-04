@@ -24,8 +24,8 @@ from sqlalchemy.exc import DBAPIError
 from ulid import ULID
 
 from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, writer_engine
-from tests.support.oracles import glob as glob_oracle
 from tests.support.loop_ticks import LoopTicker
+from tests.support.oracles import glob as glob_oracle
 from tests.support.plan_store import PATH_INDEXES
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
@@ -1440,7 +1440,23 @@ class TestFoldedLikeTranslator:
     def test_no_row_the_oracle_admits_fails_the_translation(self) -> None:
         """Guards: a letter kept literal whose orbit leaves ASCII, a `?` read as one byte, or `**/` read as a depth."""
         rng = random.Random(20261204)
-        alphabet = ("a", "B", "k", "K", "\u212a", "s", "\u017f", "\u00e9", "\u00c9", "\u03c3", "\u03a3", "1", "_", "%", ".")
+        alphabet = (
+            "a",
+            "B",
+            "k",
+            "K",
+            "\u212a",
+            "s",
+            "\u017f",
+            "\u00e9",
+            "\u00c9",
+            "\u03c3",
+            "\u03a3",
+            "1",
+            "_",
+            "%",
+            ".",
+        )
         tails = ("*", "?", "**", "[ab]")
 
         def word(size: int) -> str:
@@ -1491,7 +1507,7 @@ class TestFoldedFan:
             recorded = _recorded(storage)
             result = await storage.glob(patterns=("/2024/11/report.md",), case_mode="insensitive")
             assert [str(o.path) for o in result.observations] == ["/2024/11/Report.MD"]
-            [(fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
+            [(_fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
             assert "/2024/11/%" in params
         finally:
             await storage.close()
@@ -1511,7 +1527,9 @@ class TestFoldedFan:
             for mode in ("sensitive", "insensitive"):
                 recorded = _recorded(storage)
                 await storage.glob(patterns=sent, case_mode=mode)
-                counts.append(len([s for s, _ in recorded if s.startswith("SELECT") and "vfs_entries" in s and "OR" in s]))
+                counts.append(
+                    len([s for s, _ in recorded if s.startswith("SELECT") and "vfs_entries" in s and "OR" in s])
+                )
             assert counts == [fan, fan]
         finally:
             await storage.close()

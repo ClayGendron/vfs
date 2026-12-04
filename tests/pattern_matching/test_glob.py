@@ -1207,7 +1207,9 @@ class TestFoldedGates:
         admission_sets = [subset for size in range(3) for subset in combinations(TestGlobGates.PARITY_PATTERNS, size)]
         exclusion_sets = [(), ("DOCS/*",), ("*.PY",), ("readme*",)]
         compared = 0
-        for admissions, exclusions, (ext, ext_not) in product(admission_sets, exclusion_sets, TestGlobGates.EXT_CHANNELS):
+        for admissions, exclusions, (ext, ext_not) in product(
+            admission_sets, exclusion_sets, TestGlobGates.EXT_CHANNELS
+        ):
             gates = compile_gates(admissions, exclusions, ext=ext, ext_not=ext_not, marked=_is_marked, fold=True)
             native = gates.native(Deadline.never())
             assert native is not None

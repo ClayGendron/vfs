@@ -138,7 +138,6 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
 
-    from vfs.fanout import ScopePlan
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
@@ -1418,9 +1417,10 @@ class AsyncVirtualFileSystem:
         matches it, when ``ext`` or ``ext_not`` rules its extension out, or when it is not of ``kind``.
         ``case_mode`` says how letter case is treated, as in :meth:`grep`: a folded call matches
         ``pattern`` and ``globs_not`` under grep's fold, while ``paths``, ``/.vfs`` and the trash view's
-        head are still read exactly. ``paths`` are the roots to search beneath. Each root is checked while the search runs. The
-        root's own row is returned when the pattern matches it and nothing drops it. A :term:`mount`
-        point that matches is returned as the root of its storage, as in :meth:`ls`.
+        head are still read exactly. ``paths`` are the roots to search beneath. Each root is checked
+        while the search runs. The root's own row is returned when the pattern matches it and nothing
+        drops it. A :term:`mount` point that matches is returned as the root of its storage, as in
+        :meth:`ls`.
 
         If ``observations`` is given, the call filters those rows and searches nothing. The rows that
         pass come back exactly as they were given, in the order given, however old they are. A storage
@@ -2302,7 +2302,9 @@ class AsyncVirtualFileSystem:
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         name_arms = tuple(arm for arm in arms if "/" not in arm)
         gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold) if name_arms else None
-        scope = await planned_scope(owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset(), fold)
+        scope = await planned_scope(
+            owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset(), fold
+        )
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
         kind = cast("str | None", kwargs.get("kind"))

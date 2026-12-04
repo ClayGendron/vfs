@@ -70,13 +70,13 @@ def literal_prefix(pattern: str) -> str:
 
 
 def caseless_prefix(text: str) -> str:
-    """The text of *text* before its first metacharacter, ASCII letter or character outside ASCII: what no fold changes."""
+    """The text of *text* before its first metacharacter, ASCII letter or character outside ASCII: no fold moves it."""
     index = next((i for i, ch in enumerate(text) if ch in "*?[" or not ch.isascii() or ch.isalpha()), len(text))
     return text[:index]
 
 
 def addressed_directory(pattern: str, *, fold: bool = False) -> str:
-    """The deepest directory every match of *pattern* lies beneath, cut at its literal prefix or, folded, its caseless one.
+    """The deepest directory every match of *pattern* lies beneath, cut at its literal or, folded, caseless prefix.
 
     ``/2024/11/Reports/*.md`` names ``/2024/11/Reports``, and folded
     ``/2024/11``, because the fold also reaches ``/2024/11/REPORTS``. A
@@ -181,7 +181,7 @@ def scope_judged(
 
 
 def _addressed_paths(addresses: Sequence[Address], *, fold: bool = False) -> list[str]:
-    """Each admitted pattern's addressed path: the deepest directory its literal, or folded its caseless, prefix names."""
+    """Each admitted pattern's addressed path: the directory its literal, or folded its caseless, prefix names."""
     return [addressed_directory(address.stored, fold=fold) for address in addresses]
 
 
