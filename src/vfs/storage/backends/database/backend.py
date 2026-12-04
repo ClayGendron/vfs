@@ -1403,10 +1403,7 @@ class DatabaseStorage:
             return Result(ops=(op,), errors=[refusal])
         try:
             return await self._rows(op, fn)
-        except StaleSnapshot as exc:
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
             # SQLAlchemyError and not just DBAPIError: pool exhaustion is an operating condition, never a raise.
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
 
@@ -1554,11 +1551,7 @@ class DatabaseStorage:
 
         try:
             result = await self._host.with_retry(attempt)
-        except StaleSnapshot as exc:
-            # Guards kept proving the snapshot stale through every redrive: a transient outcome, never a torn commit.
-            detail = f"{op} kept losing to concurrent changes: {exc.context}"
-            return Result(ops=(op,), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
-        except (SQLAlchemyError, OSError) as exc:
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
             return Result(ops=(op,), errors=[self._host.classify_failure(exc, context=op)])
         if isinstance(due, frozenset) and due:
             self._host.request_analysis()

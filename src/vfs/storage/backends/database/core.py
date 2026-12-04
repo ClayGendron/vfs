@@ -11,7 +11,8 @@ The dialect is known once the engine is built, so its declared policy is
 resolved at construction, with no IO. Facts SQLAlchemy models are read
 from the dialect, never redeclared: the parameter budget is
 ``dialect.insertmanyvalues_max_parameters`` and transport-down
-classification uses ``dialect.is_disconnect()``.
+classification uses ``dialect.is_disconnect()``. A classified failure
+carries the engine's own code in ``data["vfs.engine_error"]``.
 
 On SQLite the core takes over the start of a transaction: session
 settings stamp every pool checkout, and an explicit ``BEGIN`` is sent at
@@ -57,6 +58,7 @@ from vfs.storage.backends.database.dialects import (
     profile_for,
 )
 from vfs.storage.backends.database.drivers import has_sqlite_vec, load_sqlite_vec, merge_engine_arguments
+from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.oneconnection import SerializedSessions, rearm_on_fresh_connection
 
 if TYPE_CHECKING:
@@ -193,8 +195,15 @@ class EngineCore:
 
         A statement defect (syntax class) is a vfs bug, classified
         ``internal`` and never retryable — retrying a broken statement
-        forever would disguise the bug as an operating condition.
+        forever would disguise the bug as an operating condition. A stale
+        snapshot that outlived the retry is a retryable ``conflict``.
+        Every branch carries the engine's own code in ``vfs.engine_error``
+        where the driver reports one (``failures.py``).
         """
+        data = engine_error_data(self.profile, exc)
+        if isinstance(exc, StaleSnapshot):
+            detail = f"{context} kept losing to concurrent changes: {exc.context}"
+            return classified(ErrorKind.conflict, retryable=True, detail=detail, data=data)
         origin = driver_origin(exc)
         try:
             # The runtime contract takes any driver exception; the stub's
@@ -207,14 +216,16 @@ class EngineCore:
         except Exception:
             disconnected = False
         if disconnected:
-            return classified(ErrorKind.backend_unavailable, retryable=True, detail=f"{context} failed: {origin}")
+            detail = f"{context} failed: {origin}"
+            return classified(ErrorKind.backend_unavailable, retryable=True, detail=detail, data=data)
         if is_value_too_large(exc):
             # The engine's own single-value cap, named by the engine: not a vfs ceiling.
             detail = f"{context} exceeded this engine's single-value limit: {origin}"
-            return classified(ErrorKind.unsupported, detail=detail)
+            return classified(ErrorKind.unsupported, detail=detail, data=data)
         if is_permanent_defect(exc):
-            return classified(ErrorKind.internal, detail=f"{context} hit a permanent statement defect: {origin}")
-        return classified(ErrorKind.unavailable, retryable=True, detail=f"{context} failed: {origin}")
+            detail = f"{context} hit a permanent statement defect: {origin}"
+            return classified(ErrorKind.internal, detail=detail, data=data)
+        return classified(ErrorKind.unavailable, retryable=True, detail=f"{context} failed: {origin}", data=data)
 
     async def apply_file_settings(self) -> None:
         """Send the profile's database-file settings, outside any transaction; nothing when it declares none.

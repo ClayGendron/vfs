@@ -69,6 +69,7 @@ from vfs.storage.backends.database.dialects import (
     is_retryable,
     topology_execution_options,
 )
+from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
@@ -247,8 +248,7 @@ class EngineHost(EngineCore):
             try:
                 return await self.with_retry(self._first_touch)
             except StaleSnapshot as exc:
-                detail = f"first touch kept losing to concurrent changes: {exc.context}"
-                return classified(ErrorKind.conflict, retryable=True, detail=detail)
+                return self.classify_failure(exc, context="first touch")
             except (SQLAlchemyError, OSError) as exc:
                 # SQLAlchemyError, not just DBAPIError: pool exhaustion
                 # (TimeoutError) is an operating condition, never a raise.
@@ -283,7 +283,7 @@ class EngineHost(EngineCore):
             origin = driver_origin(exc)
             if is_insufficient_privilege(origin):
                 detail = f"this role may not install the extension ({origin}); {function.missing}"
-                return classified(ErrorKind.permission_denied, detail=detail)
+                return classified(ErrorKind.permission_denied, detail=detail, data=engine_error_data(self.profile, exc))
             return self.classify_failure(exc, context="Install extensions")
 
     # -------------------------------------------------------------------
@@ -329,7 +329,8 @@ class EngineHost(EngineCore):
                 f"the planner-statistics detection inside a write failed at {_failed_statement(exc, statement)!r}: "
                 f"{driver_origin(exc)}; the write is committed and the next write detects again"
             )
-            advisory = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+            data = engine_error_data(self.profile, exc)
+            advisory = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
             self._advisories.append(advisory)
             return advisory
         return frozenset(due)
@@ -781,7 +782,10 @@ class EngineHost(EngineCore):
                 f"{driver_origin(exc)}; that write is committed, this call is unaffected, and the next crossing "
                 "write retries the pass"
             )
-            self._advisories.append(classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail))
+            data = engine_error_data(self.profile, exc)
+            self._advisories.append(
+                classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
+            )
 
     def _adopt(self, row: Any) -> ResultError | None:
         """Verify the meta row and adopt its identities; a refusal names the mismatch.

@@ -21,6 +21,8 @@ from typing import Final, NamedTuple
 TRASHED_KEY: Final = "vfs.trashed"
 DELETED_AT_KEY: Final = "vfs.deleted_at"
 TRASH_ROOT_KEY: Final = "vfs.trash_root"
+# The data key a failure classified from a database engine's error carries: the engine's own code, never its text.
+ENGINE_ERROR_KEY: Final = "vfs.engine_error"
 
 # ---------------------------------------------------------------------------
 # Kind vocabulary
@@ -56,10 +58,15 @@ class ErrorKind(StrEnum):
     already holds that state may go on from; any other reads it first);
     ``exists`` from a create-only write may carry the ``version``, the
     ``vid`` and the ``content_hash`` of the file that is there.
+    A failure of any kind classified from a database engine's error may
+    carry ``vfs.engine_error``: ``dialect``, then whichever of
+    ``sqlstate``, ``code`` and ``name`` the driver reports, and never
+    the driver's message.
     A ``conflict`` is retryable only where the caller required no
     vid, since only then is the same call judged afresh. Envelope machinery writes only
     ``vfs.``-prefixed keys into ``data`` (``vfs.overflow``, ``vfs.rollup``,
-    ``vfs.quarantine``, ``vfs.claim``); producer keys are unprefixed.
+    ``vfs.quarantine``, ``vfs.claim``), a key declared in this module is
+    prefixed whoever writes it, and a free-form producer key is not.
 
     Each kind's retry class, agent-facing hint, and ``path`` referent live
     in :data:`KIND_CONTRACTS` — a normative contract table, not wire data.

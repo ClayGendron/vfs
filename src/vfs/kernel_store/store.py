@@ -87,6 +87,7 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.drivers import url_of_place
 from vfs.storage.backends.database.engine import advisory_key
+from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import RecordPlace, SupportsRecordPlace
 
@@ -788,7 +789,8 @@ class KernelStore:
         """A store failure that escaped the core's retry, as the one exception the store raises."""
         if isinstance(exc, StaleSnapshot):
             detail = f"kernel store kept losing to concurrent changes: {exc.context}"
-            return KernelStoreUnavailable(classified(ErrorKind.unavailable, retryable=True, detail=detail))
+            data = engine_error_data(self._engine_core().profile, exc)
+            return KernelStoreUnavailable(classified(ErrorKind.unavailable, retryable=True, detail=detail, data=data))
         return KernelStoreUnavailable(self._classify(exc))
 
     def _classify(self, exc: BaseException) -> ResultError:
@@ -799,7 +801,9 @@ class KernelStore:
                 f"the role may not make or write the kernel's tables in {self._place.label}: make them once with a "
                 f"role that may, and grant this role SELECT, INSERT, UPDATE and DELETE on these tables: {names}"
             )
-            return classified(ErrorKind.unavailable, detail=detail)
+            return classified(
+                ErrorKind.unavailable, detail=detail, data=engine_error_data(self._engine_core().profile, exc)
+            )
         return self._engine_core().classify_failure(exc, context=_CONTEXT)
 
     def _warn_of_memory(self) -> None:
