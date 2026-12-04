@@ -28,6 +28,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Result, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database.descent import hinted
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -366,6 +367,7 @@ class TestWriteVsTopologyCoherence:
                     host.membership_budget,
                     targets=[Path("/d/f.txt")],
                     authority=None,
+                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
                     mint=host.mint,
                 )
             await session.rollback()
@@ -396,6 +398,7 @@ class TestWriteVsTopologyCoherence:
                     host.membership_budget,
                     targets=[Path("/d/f.txt")],
                     authority=None,
+                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
                     mint=host.mint,
                 )
             await session.rollback()
