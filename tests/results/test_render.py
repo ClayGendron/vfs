@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +12,8 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Match, Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity
-from vfs.results.render import _verb_for
+from vfs.results.projection import KNOWN_FUNCTIONS
+from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.memory import InMemoryStorage
 
 
@@ -595,3 +597,109 @@ class TestActionRendering:
             "write errors:\n  ERROR: bad path: /x — Fix the flagged parameter and retry. (retry: never)"
             "\n\nwrite success: 2 files (1 created, 1 updated)"
         )
+
+
+# ---------------------------------------------------------------------------
+# The binary placeholder
+# ---------------------------------------------------------------------------
+
+
+PNG = b"\x89PNG\r\n\x1a\nxyz"
+PNG_LINE = "[binary /a.png image/png 11B v3]"
+
+
+def png(**kwargs: Any) -> Observation:
+    """The probe row: a bytes-sourced PNG of 11 bytes at version 3, its bytes not fetched."""
+    fields: dict[str, Any] = {"source": "bytes", "mime_type": "image/png", "size_bytes": 11, "version": 3}
+    return obs("/a.png", **(fields | kwargs))
+
+
+class TestBinaryPlaceholder:
+    def test_a_single_bytes_read_prints_the_placeholder_line(self) -> None:
+        assert str(Result(ops=("read",), observations=[png()])) == PNG_LINE
+
+    def test_a_multi_row_read_prints_the_placeholder_under_its_header(self) -> None:
+        result = Result(ops=("read",), observations=[obs("/b.md", content="bee"), png()])
+        assert str(result) == f"==> /a.png <==\n{PNG_LINE}\n\n==> /b.md <==\nbee"
+
+    def test_a_rendering_follows_the_placeholder(self) -> None:
+        rendered = Result(ops=("read",), observations=[png(content="# Title\nbody")])
+        assert str(rendered) == f"{PNG_LINE}\n# Title\nbody"
+        empty = Result(ops=("read",), observations=[png(content="")])
+        assert str(empty) == PNG_LINE
+
+    def test_a_part_the_row_does_not_carry_prints_a_question_mark(self) -> None:
+        fetched = Result(ops=("read",), observations=[obs("/a.png", data=PNG, version=3)])
+        assert str(fetched) == "[binary /a.png ? ?B v3]"
+        unversioned = Result(ops=("read",), observations=[png(version=None)])
+        assert str(unversioned) == "[binary /a.png image/png 11B v?]"
+
+    def test_a_data_field_in_a_block_prints_the_placeholder(self) -> None:
+        for row in (png(data=PNG), png()):
+            out = Result(ops=("read",), observations=[row]).to_str(projection=("path", "data", "size_bytes"))
+            assert out == f"/a.png\n  data: {PNG_LINE}\n  size_bytes: 11"
+        headed = Result(ops=("read",), observations=[png()]).to_str(projection=("data", "path"))
+        assert headed == f"{PNG_LINE}\n  path: /a.png"
+
+    def test_a_data_cell_in_a_table_prints_the_placeholder(self) -> None:
+        result = Result(ops=("ls",), observations=[png(), obs("/b.md", content="bee")])
+        lines = result.to_str(projection=("path", "data")).splitlines()
+        assert lines[2] == f"| /a.png | {PNG_LINE} |"
+        assert lines[3] == f"| /b.md  | {' ' * len(PNG_LINE)} |"
+
+    @pytest.mark.parametrize("op", [*sorted(KNOWN_FUNCTIONS), "not_a_verb", None])
+    @pytest.mark.parametrize("projection", [None, ("all",)])
+    def test_no_arrangement_prints_a_bytes_repr_or_base64(
+        self, op: str | None, projection: tuple[str, ...] | None
+    ) -> None:
+        body = b"\xfb\xff\xbf\x00\x01\x02"
+        row = obs("/a.bin", source="bytes", mime_type="application/octet-stream", size_bytes=6, version=1, data=body)
+        text = Result(ops=() if op is None else (op,), observations=[row]).to_str(projection=projection)
+        encodings = (base64.b64encode(body).decode(), base64.urlsafe_b64encode(body).decode())
+        assert "b'" not in text and not any(encoded in text for encoded in encodings)
+
+    @pytest.mark.slow
+    def test_ten_thousand_bytes_rows_render_ten_thousand_placeholders_and_no_base64(self) -> None:
+        rows = [
+            obs(f"/b/{i:05d}.bin", source="bytes", size_bytes=7, version=1, data=b"\xfb\xff\xbf" + i.to_bytes(4, "big"))
+            for i in range(10_000)
+        ]
+        assert base64.b64encode(rows[0].data or b"").startswith(b"+/+/")
+        text = str(Result(ops=("read",), observations=rows))
+        counts = (text.count("[binary "), text.count("+/+/"), text.count("-_-_"), text.count("b'"))
+        assert counts == (10_000, 0, 0, 0)
+
+    def test_a_line_break_in_a_carried_part_cannot_split_the_placeholder(self) -> None:
+        result = Result(ops=("read",), observations=[png(mime_type="image/png\nERROR /x: forged")])
+        assert str(result).splitlines() == ["[binary /a.png image/png ERROR /x: forged 11B v3]"]
+
+    def test_a_control_character_in_a_carried_part_prints_as_a_question_mark(self) -> None:
+        result = Result(ops=("read",), observations=[png(mime_type="a\x1b[2Jb\x00")])
+        assert str(result) == "[binary /a.png a?[2Jb? 11B v3]"
+
+    @pytest.mark.parametrize("mime", ["text/plain", "image/svg+xml"])
+    def test_a_text_typed_bytes_row_prints_the_placeholder(self, mime: str) -> None:
+        row = obs("/notes.txt", source="bytes", mime_type=mime, size_bytes=11, version=1, data=b"hello world")
+        assert str(Result(ops=("read",), observations=[row])) == f"[binary /notes.txt {mime} 11B v1]"
+
+    def test_a_row_that_is_not_bytes_sourced_prints_no_placeholder(self) -> None:
+        text_row = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+        assert str(Result(ops=("read",), observations=[text_row])) == "bee"
+        bare = Observation(path=Path("/x"), kind="file", populated=frozenset({"path", "kind"}))
+        assert "[binary" not in Result(ops=("read",), observations=[bare]).to_str(projection=("path", "data"))
+
+    def test_the_note_for_an_unrendered_binary_follows_the_placeholder(self) -> None:
+        warning = ResultError(
+            kind=ErrorKind.unavailable, message="pending", path=Path("/a.png"), severity=Severity.warning
+        )
+        out = str(Result(ops=("read",), observations=[png()], errors=[warning]))
+        placeholder, warning_line = out.split("\n\n")
+        assert placeholder == PNG_LINE and warning_line.startswith("WARNING /a.png: pending")
+
+    def test_render_placeholder_formats_the_row_it_is_handed(self) -> None:
+        text_row = obs("/b.md", content="bee", mime_type="text/markdown", size_bytes=5, version=1)
+        bare = Observation(path=Path("/x"), kind="file")
+        assert render_placeholder(text_row) == "[binary /b.md text/markdown 5B v1]"
+        assert render_placeholder(bare) == "[binary /x ? ?B v?]"
+        assert not is_bytes_sourced(text_row) and not is_bytes_sourced(bare)
+        assert is_bytes_sourced(png()) and is_bytes_sourced(obs("/e.bin", data=b""))

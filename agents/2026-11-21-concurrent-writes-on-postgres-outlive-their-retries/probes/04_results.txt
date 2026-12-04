@@ -1,0 +1,32 @@
+Probe 04 on dev at bd9bc4d1 plus the spec branch, PostgreSQL at localhost:54320/vfs_conc, 2026-12-04, pytest -n 4, tests/storage/database/test_races.py -m postgres (111 nodes).
+== VFS_PROBE_DESIGN=today
+........................................................................ [ 64%]
+.......................................                                  [100%]
+probe 04 design=today runner isolation per op: []
+111 passed in 58.64s
+== VFS_PROBE_DESIGN=rc (decisions 1 to 3 patched in)
+    async def test_a_revoke_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
+        """A revoke of bob committed inside his call's window is seen: the call answers from the later rights.
+    
+        Where a write's commit point is its snapshot (a pinned
+        ``op_isolation``), the write is ordered before the revoke and stands.
+        """
+        async with server_storage(env_var, posture="none") as storage:
+            await grant_world(storage)
+            before = await _liveness(storage)
+            seam_name, call = _grant_world_calls(storage)[verb]
+            handler, rivals = _self_clearing(seam_name, lambda: storage.revoke(path=Path("/g"), principal="bob"))
+            with seams.installed(seam_name, handler):
+                result = await call()
+            assert rivals and rivals[0].success is True
+            if verb == "write" and _snapshot_writes(storage):
+>               assert result.success is True, result.errors
+E               AssertionError: [ResultError(kind=<ErrorKind.not_found: 'vfs.not_found'>, message='Not found', severity=<Severity.error: 'error'>, path='/g', source=None, data={'vfs.target': '/g/new.txt'}, retryable=False)]
+E               assert False is True
+E                +  where False = Result(ops=('write',), observations=[], errors=[ResultError(kind=<ErrorKind.not_found: 'vfs.not_found'>, message='Not ...everity.error: 'error'>, path='/g', source=None, data={'vfs.target': '/g/new.txt'}, retryable=False)], next_after=None).success
+tests/storage/database/test_races.py:2056: AssertionError
+probe 04 design=rc runner isolation per op: []
+=========================== short test summary info ============================
+FAILED tests/storage/database/test_races.py::TestRightsAtCommit::test_a_revoke_committed_inside_the_window_is_seen[postgres-write]
+1 failed, 110 passed in 50.92s
+Note: the per-op isolation line prints empty because the counts live in the xdist workers, not the controller; the one node that fails only under rc is the evidence the patch took effect.
