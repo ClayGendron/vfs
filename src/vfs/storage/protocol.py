@@ -629,8 +629,11 @@ class SupportsRebuild(Protocol):
     The contract both share: idempotent-cheap when nothing is dirty, safe
     under rivals — one runner at a time holds the index lease, a live rival
     refuses with a retryable ``conflict``, a publish that loses its race
-    classifies ``conflict`` — and never required for correctness: between
-    passes ``grep`` and ``search`` serve correct results from their scan tier.
+    classifies ``conflict`` — and never required for correctness but in one
+    case: between passes ``grep`` and ``search`` serve correct results from
+    their scan tier. The case is an upgrade of vfs that changes the gram
+    options: until a ``rebuild`` publishes, a ``grep`` that reads the index
+    answers ``unavailable``, and every other call is served.
 
     ``rebuild`` is the full pass, O(corpus): it renders the binaries whose
     stamp misses, re-splits and rebuilds the whole index into one epoch,

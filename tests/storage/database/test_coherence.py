@@ -452,8 +452,9 @@ class TestWriteVsTopologyCoherence:
 
     async def test_guard_miss_mode_is_declared_per_dialect(self) -> None:
         assert GENERIC.guard_miss == "redrive"
-        for name in ("sqlite", "postgresql"):
-            assert PROFILES[name].guard_miss == "reprobe"
+        assert PROFILES["sqlite"].guard_miss == "reprobe"
+        # A Postgres file write reads the latest commit, so a miss is a rival's commit inside the attempt.
+        assert PROFILES["postgresql"].guard_miss == "redrive"
         # Unknown dialects inherit the conservative floor.
         assert profile_for("exotic").guard_miss == "redrive"
 

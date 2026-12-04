@@ -929,6 +929,16 @@ class TestBytesReads:
         assert row.populated == {"path", "kind", "version", "vid", "data", "content_hash"}
         await storage.close()
 
+    async def test_a_default_read_of_a_binary_renders_the_whole_placeholder(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=b"%PDF-1.4\x00")])).success is True
+        placeholder, warning = str(await storage.read(path=Path("/r.pdf"))).split("\n\n")
+        assert placeholder == "[binary /r.pdf application/pdf 9B v1]" and warning.startswith("WARNING /r.pdf:")
+        projected = await storage.read(path=Path("/r.pdf"), columns=frozenset({"data"}))
+        assert str(projected) == "[binary /r.pdf ? ?B v1]"
+        assert "data" not in projected.to_payload()["observations"][0]
+        await storage.close()
+
 
 # ---------------------------------------------------------------------------
 # Glob's wall: the candidates judged off the loop, under a deadline
