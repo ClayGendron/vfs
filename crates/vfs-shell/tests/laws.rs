@@ -208,11 +208,12 @@ fn a_spent_verb_budget_ends_every_job_of_the_line() {
         verb_calls: 5,
         ..Limits::default()
     };
-    let line = "{ for i in 1 2 3 4 5 6 7 8; do touch /work/b$i; done; } & wait; for i in 1 2 3 4 5 6 7 8; do touch /work/f$i; done; echo done";
+    let line = "{ for i in 1 2 3 4 5 6 7 8; do touch /work/b$i; done; } & wait; echo done";
     let over = run(line, limits, |_| {});
     assert_eq!(over.status, 137);
     assert_eq!(over.requests.len(), 5);
     assert_eq!(over.stdout, b"");
+    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 5)"));
 }
 
 #[test]

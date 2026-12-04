@@ -77,6 +77,7 @@ from vfs.mounts import (
     mount_point_owner,
     mount_table_refusal,
     normalize_mount_path,
+    rebase_grant_rows,
     require_gate_allows,
     require_judgement_stands,
     require_mount_site,
@@ -133,7 +134,6 @@ from vfs.storage import (
     TransportError,
 )
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import rebase_grant_rows
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
@@ -1765,9 +1765,9 @@ class AsyncVirtualFileSystem:
         """Run a line of bash as the caller, every file it reads, lists or writes a call of a public verb.
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
-        ``limits`` lowers the kernel's budgets for this line by name, as ``{"verb_calls": 100}``; a name that
-        is no budget, a value that is no count, or a value above the kernel's fails the call as ``invalid``
-        and runs nothing. A line ends with status 137, ``budget_exhausted``, at the first budget it spends.
+        ``limits`` lowers the kernel's budgets for this line, as ``{"verb_calls": 100}``; any other is ``invalid``.
+        A budget spent while the line runs, a program's verb calls counted, ends it with status 137; one spent
+        before it starts (``fuel``, ``tokens``, ``depth``, ``source_bytes``, ``memory_bytes``) fails it with status 2.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")

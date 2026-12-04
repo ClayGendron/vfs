@@ -143,7 +143,7 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 
 ## Budgets
 
-A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: a name that is no budget, or a value above the host's, fails the call as `invalid` with status 2 and runs nothing. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
+A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
 
 | Budget | Default |
 |---|---|
@@ -156,7 +156,7 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Compound commands and substitutions open inside one another | 1,000 |
 | Bytes the shell holds at once | 64 MiB |
 | Bytes written to standard output and error | 16 MiB |
-| Verb calls: every request the line sends its host but a clock reading and a program's next output | 10,000 |
+| Verb calls: every request the line sends its host but a clock reading and a program's next output, and every verb a program the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Seconds from the line's start to its end, its verbs included | 30 |

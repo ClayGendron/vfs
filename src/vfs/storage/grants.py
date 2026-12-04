@@ -60,13 +60,10 @@ from typing import TYPE_CHECKING, Final, NamedTuple, NewType, get_args
 
 from vfs.authority import EVERYONE_NAME
 from vfs.ops import RUNGS, Rung
-from vfs.paths import ROOT, resolve_path
+from vfs.paths import ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-
-    from vfs.paths import Path
-    from vfs.results import Result
 
 # ---------------------------------------------------------------------------
 # Module constants and shared types
@@ -644,28 +641,6 @@ def resolve(
                 owner_arms.append(OwnerArm(sub, trimmed))
     widening = [prefix for prefix in unsettled if LEVEL_RANK[postures[prefix]] >= need]
     return Rights(level, spans, tuple(owner_arms), _roots(spans, (*shared, *widening)), inflight.narrowed)
-
-
-# ---------------------------------------------------------------------------
-# Grant rows on a result
-# ---------------------------------------------------------------------------
-
-
-def rebase_grant_rows(result: Result, mount: Path) -> Result:
-    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
-
-    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
-    prefix that is not a valid path is left as the storage sent it.
-    """
-    rows = (result.model_extra or {}).get("grants")
-    if mount == ROOT or not isinstance(rows, list):
-        return result
-    rebased: list[object] = []
-    for row in rows:
-        prefix = row.get("path_prefix") if isinstance(row, dict) else None
-        local = resolve_path(prefix).path if isinstance(prefix, str) else None
-        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
-    return result.model_copy(update={"grants": rebased})
 
 
 # ---------------------------------------------------------------------------
