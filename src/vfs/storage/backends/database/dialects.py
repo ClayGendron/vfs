@@ -791,14 +791,7 @@ def is_retryable(profile: DialectProfile, exc: BaseException) -> bool:
     follows fails with its own error, and the transient cause sits one
     link down the exception's context chain.
     """
-    seen = 0
-    current: BaseException | None = exc
-    while current is not None and seen < _UNWIND_DEPTH:
-        if _is_retryable_alone(profile, current):
-            return True
-        current = current.__context__
-        seen += 1
-    return False
+    return retryable_link(profile, exc) is not None
 
 
 def is_disconnect(dialect: Dialect, exc: BaseException) -> bool:
@@ -891,6 +884,24 @@ def is_insufficient_privilege(exc: BaseException) -> bool:
     return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INSUFFICIENT_PRIVILEGE
 
 
+def retryable_link(profile: DialectProfile, exc: BaseException) -> BaseException | None:
+    """The first link of *exc*'s context chain, within the unwind depth, that is retryable alone; else ``None``."""
+    seen = 0
+    current: BaseException | None = exc
+    while current is not None and seen < _UNWIND_DEPTH:
+        if _is_retryable_alone(profile, current):
+            return current
+        current = current.__context__
+        seen += 1
+    return None
+
+
+def sqlstate_attribute(origin: object) -> str | None:
+    """The SQLSTATE a driver error names on ``sqlstate`` (asyncpg, psycopg) or ``pgcode`` (psycopg2), as a string."""
+    state = getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)
+    return state if isinstance(state, str) else None
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -928,8 +939,7 @@ def _sqlstate_of(origin: object) -> str | None:
     driver may instead put the SQLSTATE (not text) first in ``args``, as
     pyodbc does, and that convention is read for any driver.
     """
-    state = getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)
-    if isinstance(state, str):
+    if (state := sqlstate_attribute(origin)) is not None:
         return state
     first = next(iter(getattr(origin, "args", ())), None)
     if isinstance(first, str) and len(first) == _SQLSTATE_LENGTH:
