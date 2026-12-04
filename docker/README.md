@@ -17,9 +17,6 @@ and the new major joins.
 every version**, one matrix row each in
 `.github/workflows/test-dialects.yml`, from this same file:
 
-Each host port is 15400 plus the major version, below 32768, where Linux starts
-handing out ports to outgoing connections; `tests/lint` holds that rule.
-
 | Service | Version | Host port | Who runs it |
 |---|---|---|---|
 | `postgres` | 19 | 15419 | a laptop, and CI |
@@ -28,14 +25,17 @@ handing out ports to outgoing connections; `tests/lint` holds that rule.
 | `postgres16` | 16 | 15416 | CI |
 | `postgres15` | 15 | 15415 | CI |
 
+Each host port is 15400 plus the major version, below 32768, where Linux starts
+handing out ports to outgoing connections; `tests/lint` holds that rule.
+
 The older versions sit behind the `every-version` profile; naming one
 service starts it alone, so a failure CI reports on one version can be
 reproduced here. Each keeps its data on a tmpfs: 15, 16 and 17 at
 `/var/lib/postgresql/data`, and 18 and 19 at `/var/lib/postgresql`,
 since from 18 the image keeps its data under
-`/var/lib/postgresql/<version>/docker`. Host ports are offset from 5432
-so a container never collides with a Homebrew or Postgres.app install
-already holding the default port.
+`/var/lib/postgresql/<version>/docker`. No host port is 5432, so a
+container never collides with a Homebrew or Postgres.app install already
+holding the default port.
 
 The leg is reentrant: vfs's table names are fixed, so each test creates
 a schema of its own (`vfs_t_<hex>`) and drops it at teardown, and

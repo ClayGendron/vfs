@@ -62,7 +62,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written. The test checks the set of services and then every matrix row's port, so a second row for one service is checked wherever it sits.
+- L2: fixed as written. The README no longer says the host ports are offset from 5432.
+- L3: fixed as written. The paragraph that gives the rule sits below the table.
 
 ## Verdict
 

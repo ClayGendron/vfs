@@ -640,8 +640,10 @@ def test_the_test_databases_listen_below_the_ephemeral_range_on_one_rule() -> No
         assert published[name] < EPHEMERAL_PORT_FLOOR, f"{name} publishes {host}, inside the ephemeral range"
         assert published[name] == TEST_PORT_BASE + major, f"{name} (Postgres {major}) publishes {host}"
     rows = yaml.safe_load(DIALECT_WORKFLOW.read_text())["jobs"]["conformance"]["strategy"]["matrix"]["include"]
-    named = {row["service"]: int(row["port"]) for row in rows}
-    assert named == published, f"the workflow's matrix {named} disagrees with the compose file's {published}"
+    assert {row["service"] for row in rows} == set(published), "the workflow's matrix and the compose file differ"
+    for row in rows:
+        port = published[row["service"]]
+        assert int(row["port"]) == port, f"the matrix names {row['port']} for {row['service']}, which is on {port}"
 
 
 # ---------------------------------------------------------------------------
