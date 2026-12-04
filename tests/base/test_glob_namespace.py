@@ -825,6 +825,40 @@ async def test_a_close_during_the_planning_hop_answers_a_result(verb: str, yield
     assert not [w for w in caught if "never awaited" in str(w.message)]
 
 
+@pytest.mark.parametrize("verb", ["glob", "grep"])
+async def test_a_close_while_the_storage_reads_answers_one_refusal(verb: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards: the router passing on a failure its storage gave after close() disposed it under the
+    call, so the caller reads an unclassified error that carries the storage's SQL text. The close
+    waits for the root probe's ``stat`` to end: a close under a statement in flight can strand it."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    await fs.write(path="/docs/a.txt", content="needle", parents=True)
+    held, release, probed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real = storage._rows
+
+    async def held_rows(op: str, fn: Any) -> Any:
+        if op == verb:
+            held.set()
+            await release.wait()
+        answer = await real(op, fn)
+        if op == "stat":
+            probed.set()
+        return answer
+
+    monkeypatch.setattr(storage, "_rows", held_rows)
+    call = asyncio.ensure_future(
+        fs.glob("*.txt", paths=("/docs",)) if verb == "glob" else fs.grep("needle", paths=("/docs",))
+    )
+    await held.wait()
+    await probed.wait()
+    await fs.close()
+    release.set()
+    result = await call
+    assert [(e.kind, e.message) for e in result.errors] == [
+        (ErrorKind.backend_unavailable, "Backend unavailable: the filesystem is closed")
+    ]
+
+
 # ----------------------------------------------------------------------
 # The scope channel — roots ride beside the arms
 # ----------------------------------------------------------------------

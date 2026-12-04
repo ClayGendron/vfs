@@ -17,9 +17,8 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Acceptance criteria, countable as written
 
-1. `test_a_close_while_the_storage_reads_answers_one_refusal[glob|grep]`: countable, one error of one kind and one message; EXECUTED red on `bd9bc4d1` with two errors.
-2. `test_a_close_while_the_planning_hop_is_held_answers_one_refusal[glob|grep]`: countable; EXECUTED green on `bd9bc4d1`, with its mutant named.
-3. The racing test's 300 runs: countable, a count of failures.
+1. `test_a_close_while_the_storage_reads_answers_one_refusal[glob|grep]`: countable, one error of one kind and one message; EXECUTED red on `bd9bc4d1`; the landed form lets the root probe finish before the close, since a close under a statement in flight can strand it (EXECUTED, 3 of 600 runs), and is red on `bd9bc4d1` with the storage's `unavailable` "no such table".
+2. The racing test's 300 runs: countable, a count of failures.
 
 ## The tests and the scope
 
@@ -57,7 +56,7 @@ The outcome wanted, the scope's exclusion of the close timeout and the statistic
 
 - H1: fixed: Decisions 1 and 2 decide both choices, each naming the option not taken and why. READ, confirmed.
 - M1: fixed: What the code does today and The problem name the dispatch window with the executed probe. READ, confirmed.
-- M2: fixed: Tests names four node ids. READ, confirmed.
+- M2: fixed: Tests names the two node ids of the reproduction, and says why the planning-hop hold is a probe and not a test (its mutant, the check after the hop deleted, survives: EXECUTED). READ, confirmed.
 - L1: fixed: Not checked and Scope state the SQLite-file result and link the new draft. READ, confirmed.
 - L2: fixed: Cost states one dict test per storage call, no statement, no lock. READ, confirmed.
 
