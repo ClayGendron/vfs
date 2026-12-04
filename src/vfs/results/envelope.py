@@ -37,17 +37,18 @@ import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from vfs.models import Observation
 from vfs.paths import MAX_PATH_LENGTH, Path, rebase_overflows
-from vfs.results.kinds import (
-    _KIND_ALIASES,
+from vfs.result_errors import (
     KIND_CONTRACTS,
     ErrorKind,
     KindContract,
+    ResultError,
     RetryClass,
     Severity,
+    classified,
     kind_family,
 )
 from vfs.results.render import render_result
@@ -57,8 +58,8 @@ if TYPE_CHECKING:
 
     from vfs.vid import Vid
 
-# The vocabulary and contract tables live in vfs.results.kinds (shared with the
-# renderer); re-exported here as the envelope's one import surface.
+# The vocabulary, the error value and its construction live in vfs.result_errors, beneath
+# identity; re-exported here as the envelope's one import surface.
 __all__ = [
     "KIND_CONTRACTS",
     "ErrorKind",
@@ -67,224 +68,13 @@ __all__ = [
     "ResultError",
     "RetryClass",
     "Severity",
+    "classified",
     "kind_family",
 ]
 
 # ---------------------------------------------------------------------------
 # Structured errors
 # ---------------------------------------------------------------------------
-
-
-class ResultError(BaseModel):
-    """One structured failure carried on a result — a frozen fact.
-
-    ``kind`` is for code (dispatch, retry policy, the raise rule);
-    ``message`` is the prose an agent reads; ``severity`` is the trust
-    tier (:class:`Severity` — unknown reads as error); ``path`` pins the
-    failure to an entry when one is implicated, **in the reader's
-    namespace, rebased every hop** — ``None`` means "no single entry
-    implicated", in which case ``source`` carries the locus. ``source``
-    is provenance: the bind path of the producing hop in the reader's
-    namespace, stamped structurally by the rebase seam (``with_mount``),
-    never by producers. ``data`` carries optional machine-readable detail
-    that does not belong in prose — the JSON-RPC / MCP ``error.data``
-    analogue; envelope machinery writes only ``vfs.``-prefixed keys.
-
-    **Identity is value identity.** Frozen field equality is the dedup
-    key across merges and wire hops; two mounts failing identically stay
-    two facts because their ``source`` differs. Producers wanting
-    N-occurrence semantics from one source must add a ``data``
-    discriminator — distinct facts must differ in some field.
-
-    **No consumer may parse ``message``, and no producer authors it.**
-    It is non-load-bearing and truncatable; every load-bearing fact must
-    be a structured field. A ``vfs.*`` error is built only by
-    :func:`classified` and its two conveniences, which compose
-    ``message`` from the kind's contract phrase and a path-free detail;
-    the locus and the second entry (``data["vfs.target"]``) are fields
-    the renderer attaches last. Rebase seams touch ``path``/``source``/
-    ``data``, never ``message`` — which is why a message may never
-    carry a path.
-
-    The model is open (``extra='allow'``): fields from a newer peer ride
-    through this hop and join value equality. A kind outside this
-    client's vocabulary is kept as its raw string (round-trip safe);
-    dispatchers degrade it via :func:`kind_family`.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="allow")
-
-    kind: ErrorKind | str
-    message: str
-    severity: Severity | str = Severity.error
-    path: Path | None = None
-    source: Path | None = None
-    data: dict[str, Any] | None = None
-    retryable: bool = False
-
-    @field_validator("kind", mode="before")
-    @classmethod
-    def _coerce_known_kind(cls, value: object) -> object:
-        """Resolve aliases, map a known kind to the enum, keep unknowns as-is.
-
-        ``ErrorKind(value)`` rejects any non-member; ``TypeError`` covers
-        non-string values, which Pydantic then validates and refuses.
-        """
-        if isinstance(value, str):
-            value = _KIND_ALIASES.get(value, value)
-        try:
-            return ErrorKind(value)
-        except (ValueError, TypeError):
-            return value
-
-    @field_validator("severity", mode="before")
-    @classmethod
-    def _coerce_known_severity(cls, value: object) -> object:
-        """Map a known severity to the enum; keep an unknown string as-is."""
-        try:
-            return Severity(value)
-        except (ValueError, TypeError):
-            return value
-
-    @property
-    def is_fatal(self) -> bool:
-        """Whether this entry fails its envelope — unknown severity reads as error."""
-        return self.severity not in (Severity.warning, Severity.info)
-
-    @property
-    def retry_class(self) -> RetryClass | None:
-        """Contract-table retry class via :func:`kind_family`; unknown kind → ``None``."""
-        family = kind_family(self.kind)
-        return KIND_CONTRACTS[family].retry_class if family is not None else None
-
-    def with_mount(self, mount: str) -> ResultError:
-        """Frozen copy re-rooted under *mount* — the outbound rebase, and
-        the provenance stamp: always a copy, always transforms.
-
-        The first hop stamps ``source=mount``; every later hop re-roots
-        the existing ``source`` — so which mount produced this error
-        survives any merge depth and any number of wire crossings, with
-        zero producer discipline. A ``path`` whose rebased form would
-        exceed ``MAX_PATH_LENGTH`` cannot exist as a ``Path`` (hard
-        invariant), so it rebases to ``path=None`` with the producing
-        frame's entry-local path (``path`` stripped of ``source``)
-        preserved append-once in ``data["vfs.overflow"]`` — recorded
-        once, never clobbered; ``source`` keeps rebasing, so the row's
-        address reconstructs at any depth as ``source + local_path``. A
-        ``source`` that itself overflows clamps to *mount* — the seam
-        never raises, and the nearest addressable locus wins. The second
-        entry, ``data["vfs.target"]``, rebases by the same rule: an
-        overflowing target is dropped from ``data`` and its local form
-        kept once under ``data["vfs.overflow"]["target"]``.
-        """
-        mount = Path(mount)
-        clamps = self.source is None or rebase_overflows(mount, self.source)
-        source = mount if clamps else self.source.with_mount(mount)
-        updates: dict[str, Any] = {"source": source}
-        data = dict(self.data or {})
-        if self.path is not None:
-            if rebase_overflows(mount, self.path):
-                if "vfs.overflow" not in data:
-                    data["vfs.overflow"] = {"local_path": str(self._local(self.path))}
-                updates["path"] = None
-            else:
-                updates["path"] = self.path.with_mount(mount)
-        target = data.get("vfs.target")
-        if target is not None:
-            second = Path(target)
-            if rebase_overflows(mount, second):
-                overflow = dict(data.get("vfs.overflow") or {})
-                overflow.setdefault("target", str(self._local(second)))
-                data["vfs.overflow"] = overflow
-                del data["vfs.target"]
-            else:
-                data["vfs.target"] = str(second.with_mount(mount))
-        if data != (self.data or {}):
-            updates["data"] = data
-        return self.model_copy(update=updates)
-
-    def without_mount(self, mount: str) -> ResultError:
-        """Frozen copy with the *mount* prefix stripped from ``path``,
-        ``source`` and the second entry — the inbound rebase, inverse of
-        :meth:`with_mount`.
-
-        A ``source`` that strips to ``/`` returns to ``None``: in the
-        producer's own frame the error has no upstream hop, so the
-        round-trip ``e.with_mount(m).without_mount(m) == e`` holds.
-        """
-        updates: dict[str, Any] = {}
-        if self.path is not None:
-            updates["path"] = self.path.without_mount(mount)
-        if self.source is not None:
-            stripped = self.source.without_mount(mount)
-            updates["source"] = None if stripped == "/" else stripped
-        data = self.data or {}
-        target = data.get("vfs.target")
-        if target is not None:
-            updates["data"] = {**data, "vfs.target": str(Path(target).without_mount(mount))}
-        return self.model_copy(update=updates) if updates else self
-
-    def _local(self, path: Path) -> Path:
-        """*path* in the producing frame — stripped of ``source`` when it has one."""
-        if self.source is None:
-            return path
-        try:
-            return path.without_mount(self.source)
-        except ValueError:
-            return path
-
-
-# Kinds whose cause is never the kind alone: a producer must say what was wrong.
-_DETAIL_REQUIRED = frozenset({ErrorKind.invalid, ErrorKind.internal})
-
-
-def classified(
-    kind: ErrorKind,
-    path: Path | None = None,
-    *,
-    target: Path | None = None,
-    detail: str | None = None,
-    severity: Severity = Severity.error,
-    retryable: bool = False,
-    data: Mapping[str, Any] | None = None,
-    source: Path | None = None,
-) -> ResultError:
-    """The one construction of a ``vfs.*`` error: a kind, a locus and fields — never prose.
-
-    *source* is for the router alone: a coverage record it mints above
-    the rebase seam stamps its own bind path as provenance, since no seam
-    will run for it. Storage producers leave it ``None``.
-
-    ``message`` is composed here from the kind's contract phrase, then
-    ``: `` and *detail* when one is given. A detail is a path-free phrase
-    for the cause a kind alone cannot carry — a driver's own text, a
-    parameter — and never repeats the phrase or names a Python keyword.
-    *path* is the locus the renderer prints. *target* is the second
-    entry, kept at ``data["vfs.target"]``: rebased with ``path`` by the
-    seams, printed by the renderer, and the discriminator that keeps
-    value-identical failures from distinct batch rows distinct facts; a
-    target equal to the locus is not recorded, since the locus already
-    tells the rows apart.
-    ``invalid`` and ``internal`` require a detail; a producer that omits
-    one has a bug, so the omission raises rather than ships a bare word.
-    """
-    if detail is None and kind in _DETAIL_REQUIRED:
-        msg = f"{kind} needs a detail: its cause is never the kind alone"
-        raise ValueError(msg)
-    phrase = KIND_CONTRACTS[kind].phrase
-    message = phrase if detail is None else f"{phrase}: {detail}"
-    fields = dict(data) if data else {}
-    if target is not None and target != path:
-        fields["vfs.target"] = str(target)
-    return ResultError(
-        kind=kind,
-        message=message,
-        severity=severity,
-        path=path,
-        source=source,
-        data=fields or None,
-        retryable=retryable,
-    )
 
 
 def already_exists(path: Path, *, target: Path | None = None) -> ResultError:

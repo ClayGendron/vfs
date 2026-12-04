@@ -414,7 +414,7 @@ One line: vfs stops and describes; the host asks; the run continues from where i
 
 *Why.* Theme 6 needs a wall between a bearer token and an `Authority`. `provenance="edge"` is a value nobody mints today, so any caller can forge an edge proof in the audit. *Depends on.* Nothing. Decisions D13, D14, D35 (the JOSE library). *Acceptance.*
 1. `authority_from_token(claims) -> Authority | ResultError` is the fifth door and the only site in `src/` that mints `provenance="edge"`; the construction-site pin asserts exactly one.
-2. A `TokenVerifier` protocol with one method and one shipped implementation over the library D35 names, behind a new `vfs-py[serve]` extra; the core install imports neither.
+2. A `TokenVerifier` protocol with one method and one shipped implementation over the library D35 names, behind the `vfs-py[mcp]` extra the MCP adapter shares; the core install imports neither.
 3. Over a table of twelve claim shapes: a `sub` equal to the reserved system name, `anon`, `*` or a `group:` prefix is `vfs.invalid`; a verifier failure or a missing audience is `vfs.unauthenticated`.
 4. `act` present → the actor is the `act` principal and subjects are `{sub}`; absent → actor equals subject; `source_identity == sub` in both; a `groups` claim is ignored (D13).
 5. The door token: a bare `Authority(...)` constructed outside `vfs.authority` raises `TypeError` naming the doors (a programming error, not a classified refusal); `copy` and `pickle` round-trip.
@@ -1243,7 +1243,7 @@ A lean is the assistant's recommendation, not a decision.
 | D32 | Delete `src2/` and `tests2/`, or keep shrinking? | Delete what `MINING.md` marks mined; list the rest. Done on 2026-10-30 (commit `966e7441`), at Clay's direct ask: both deleted whole. | R6 |
 | D33 | K2 (174) before F3 (167 C)? | Yes. | a2 |
 | D34 | The 0.1.0 program table: all of 167, 168a and 168b in; 168c, `awk`, `jq` out; shell spellings for `grant`/`revoke`/`grants`? | As stated; add the three spellings in F4. | F4 |
-| D35 | The JOSE library behind `vfs-py[serve]`. | `joserfc`. | I1 |
+| D35 | The JOSE library behind `vfs-py[serve]`. | `pyjwt[crypto]` in the shared `vfs-py[mcp]` extra, with no `serve` extra; the verification of 2026-11-25 replaced the earlier `joserfc`. Done on 2026-12-04 by the verified-token unit. | I1 |
 | D36 | Creation attribution: the v1 version row carries the creator (K8 as written), or a `created_by` column on the entry row? | The version row. | K8 |
 | D37 | A precondition argument on every mutating verb now (H2 full form, size L) or stat-at-apply with a documented window? | Stat-at-apply at 0.1.0. | H2 |
 | D38 | A `/.vfs/mounts` view? | No; `mounts()` is the API. | T1 |

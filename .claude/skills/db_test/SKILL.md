@@ -63,11 +63,12 @@ docker compose -f docker/compose.test.yml up -d --wait postgres16       # one ol
 Install the Postgres driver and `documents` in one sync — `uv sync`
 makes the venv match exactly. `documents` is needed because the
 conformance contract renders real PDFs and Office files, and the test
-modules import those libraries at the top (the CI dialect job installs
-the same set):
+modules import those libraries at the top. `mcp` is needed because the
+rights and trash tests verify real tokens and import the token library
+at the top (the CI dialect job installs the same set):
 
 ```sh
-uv sync --extra postgres --extra documents --group dev
+uv sync --extra postgres --extra documents --extra mcp --group dev
 ```
 
 ## 3. Test

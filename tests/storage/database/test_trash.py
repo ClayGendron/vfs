@@ -10,6 +10,8 @@ tombstoned rows at their own paths, and nothing is written there.
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import subprocess
 import sys
 from collections import Counter
@@ -25,13 +27,14 @@ from ulid import ULID
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
 from tests.support.database_helpers import _ReturningSession, _url, begin_as_writer, writer_engine
 from tests.support.statements import is_statistics_statement, recorded
+from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
-from vfs.authority import Authority, Principal
+from vfs.authority import Authority, Principal, authority_from_token
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.pattern_matching import compile_gates
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Result, ResultError
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -414,6 +417,40 @@ class TestRevive:
         assert version["version_number"] == before.version + 1  # the delete's bump is the replaced version
         assert version["actor"] == "ann" and version["subjects"] == ["ann"] and version["lines"] == 1
         assert version["size_bytes"] == 3 and len(version["content_hash"]) == 64
+        await storage.close()
+
+    async def test_an_edge_overwrite_round_trips_without_its_bearer(
+        self, tmp_path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="one")])).success is True
+        granted = await storage.grant(
+            path=Path("/"), principal="member-7", level="read_write", authority=Authority.system()
+        )
+        assert granted.success is True
+        bearer = sign(lawful_claims(act={"sub": "worker", "kind": "service"}, canary="canary-1729"))
+        with caplog.at_level(logging.DEBUG):
+            verified = await verifier().verify_token(bearer)
+            assert not isinstance(verified, ResultError)
+            authority = authority_from_token(verified)
+            assert isinstance(authority, Authority)
+            result = await storage.write(entries=[Entry(path=Path("/f.md"), content="two")], authority=authority)
+        assert result.success is True
+        payload = result.to_payload()
+        assert Result.from_payload(payload) == result
+        [before] = await _versions(storage, "/f.md")
+        assert Result.from_payload(json.loads(json.dumps(payload))) == result
+        [after] = await _versions(storage, "/f.md")
+        attribution = {name: before[name] for name in ("actor", "provenance", "source_identity", "subjects")}
+        assert attribution == {
+            "actor": "worker",
+            "provenance": "edge",
+            "source_identity": "member-7",
+            "subjects": ["member-7"],
+        }
+        assert before == after and before["content"] == "one"
+        shown = json.dumps(payload, default=str) + repr(before) + caplog.text
+        assert bearer not in shown and "canary-1729" not in shown
         await storage.close()
 
     async def test_every_overwrite_keeps_the_body_it_replaced(self, tmp_path) -> None:
