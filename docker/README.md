@@ -52,6 +52,13 @@ VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
   uv run pytest -m postgres
 ```
 
+The psycopg 3 leg shares the same `postgres` service:
+
+```sh
+VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:54320/vfs" \
+  uv run pytest -m postgres_psycopg
+```
+
 To reproduce a failure CI found on an older version, start that service
 and point the URL at its port:
 

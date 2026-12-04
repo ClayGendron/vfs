@@ -31,6 +31,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from vfs.base import AsyncVirtualFileSystem
+from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Result, classified
@@ -86,7 +87,7 @@ FOREIGN_LOOP_WARNING: Final = (
 # ---------------------------------------------------------------------------
 
 
-class VirtualFileSystem:
+class VirtualFileSystem(Kernel):
     """One kernel, one loop, one thread: the kernel's verbs as plain calls.
 
     Construct it with the router's own parameters, or :meth:`wrap` a router
