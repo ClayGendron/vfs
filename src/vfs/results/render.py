@@ -169,15 +169,15 @@ def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str
     order; one pass over *errors*, one key per entry.
     """
     ordered = sorted(errors, key=lambda e: _SEVERITY_ORDER.get(e.severity, 0))
-    groups: dict[object, tuple[ResultError, list[str]]] = {}
+    groups: dict[object, tuple[ResultError, dict[str, None]]] = {}
     for index, error in enumerate(ordered):
         data = error.data or {}
         fact = (str(error.kind), str(error.severity), error.retryable, error.path, error.message, repr(data or None))
         key = index if "vfs.rollup" in data else fact
-        _head, sources = groups.setdefault(key, (error, []))
-        if error.source is not None and str(error.source) not in sources:
-            sources.append(str(error.source))
-    return list(groups.values())
+        _head, sources = groups.setdefault(key, (error, {}))
+        if error.source is not None:
+            sources.setdefault(str(error.source))
+    return [(head, list(sources)) for head, sources in groups.values()]
 
 
 def _error_line(error: ResultError, sources: list[str]) -> str:

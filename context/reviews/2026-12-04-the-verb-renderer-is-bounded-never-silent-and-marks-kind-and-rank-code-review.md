@@ -85,7 +85,10 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode; no run folder
 
 ## Disposition
 
-Awaits the author.
+- H1: fixed as written. `test_a_merged_line_names_each_mount_once_in_arrival_order` feeds the mounts out of order with one repeated; it fails when the sources are sorted and when a repeated source is kept.
+- L1: fixed as written. A group's sources are held in a dict, so naming a source is one lookup and the grouping is linear in its entries.
+- L2: fixed as written. The As built says a `tree` result whose only row is `/` still draws nothing.
+- L3: fixed as written. The As built says a shell line's printed output is unchanged and its facts fold equal errors.
 
 ## Verdict
 

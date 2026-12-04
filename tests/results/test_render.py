@@ -104,6 +104,10 @@ class TestErrorRendering:
         assert section.count("\n") == 0 and section.startswith("ERROR mounts /, /course, /mine: down — ")
         assert len(result.errors) == 3
 
+    def test_a_merged_line_names_each_mount_once_in_arrival_order(self) -> None:
+        errors = [_fanned(source) for source in ("/mine", "/", "/mine", "/course")]
+        assert _error_section(errors).startswith("ERROR mounts /mine, /, /course: down")
+
     def test_errors_differing_in_one_key_field_stay_apart(self) -> None:
         first = _fanned("/a")
         changes: list[dict[str, Any]] = [
