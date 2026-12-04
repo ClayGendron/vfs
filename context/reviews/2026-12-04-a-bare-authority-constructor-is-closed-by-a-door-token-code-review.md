@@ -83,7 +83,12 @@ Records: `rejected`, a forged `edge` through the constructor, `dataclasses.repla
 
 ## Disposition
 
-Awaits the author: one line per finding, H1 and L1 to L4.
+- H1: fixed in `dc725e8a`: the bare call with `door=mock.ANY` is in test 1's tuple, and the check written with `!=` fails that test.
+- L1: fixed in `dc725e8a`: the row names the base whose hook does not chain, and a sentence after the table links the ways that remain.
+- L2: fixed in `dc725e8a`: the module, class and hook docstrings say a class statement that subclasses it raises, and no longer that nothing else builds one.
+- L3: fixed in `dc725e8a`: the explanation names four more ways, the assignment of `__class__` among them.
+- L4: fixed in `dc725e8a`: the export test reads each door's name in backticks.
+- No second read was made: each fix is the review's own fix text, and the pull request's checks run the whole suite on it.
 
 ## Verdict
 
