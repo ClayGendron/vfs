@@ -1278,7 +1278,7 @@ class StorageContract:
             after = page.next_after
         assert paged == expected
 
-    @needs("write", "delete", "rebuild", "stat", "read", "ls", "tree", "glob", "grep")
+    @needs("write", "delete", "stat", "read", "ls", "tree", "glob", "grep")
     async def test_a_trash_view_row_reports_its_trash_path(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[_file("/d/a.txt", "needle")], parents=True)).success is True
         rebuilder = _rebuilder_of(storage)
@@ -1315,7 +1315,7 @@ class StorageContract:
         deleted = await storage.delete(path=Path("/d/b.txt"))
         assert sorted(str(o.path) for o in (listed - deleted).observations) == ["/d/a.txt", "/d/c.txt"]
 
-    @needs("write", "delete", "rebuild", "grep")
+    @needs("write", "delete", "grep")
     async def test_a_scoped_grep_at_a_path_with_deleted_rows_keeps_its_side(self, storage: ConformanceBackend) -> None:
         for body in ("needle one", "needle two", "needle live"):
             assert (await storage.write(entries=[_file("/a.txt", body)])).success is True
@@ -1577,7 +1577,7 @@ class StorageContract:
         shown = (await storage.read(path=Path("/.vfs/trash/e/f.txt"))).observations
         assert [o.content for o in shown] == ["first"]
 
-    @needs("write", "delete", "rebuild")
+    @needs("write", "delete")
     async def test_an_edge_rebuild_after_a_destroy_reports_no_drift(self, storage: ConformanceBackend) -> None:
         rebuilder = _rebuilder_of(storage)
         assert (await storage.write(entries=[_file("/d/f.txt", "x")], parents=True)).success is True
