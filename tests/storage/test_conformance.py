@@ -66,7 +66,6 @@ if TYPE_CHECKING:
     import pathlib
     from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
-    from typing import Any
 
     from sqlalchemy import Connection, Table
 
