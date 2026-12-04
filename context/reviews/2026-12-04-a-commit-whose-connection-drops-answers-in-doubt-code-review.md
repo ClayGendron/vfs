@@ -163,9 +163,16 @@ The records:
 
 ## Disposition
 
-Awaits the author: one line per finding, M1 and L1 to L5.
+- M1: fixed in `11580bc8`. Test 11 appends `x` to a file holding `a` and asserts the body `ax`, version 2 and one version row; staging the refusal at `mutate:after-commit` read `axx` and failed it; the spec's test 11 line and its As-built line are corrected.
+- L1: fixed in `11580bc8`. Test 7 asserts the message ends with "write failed at its commit: lost".
+- L2: fixed in `11580bc8`. The `storage` fixture of `tests/storage/database/test_commits.py` yields its storage and closes it.
+- L3: fixed in `11580bc8`. `CROSSING_ROOTS`, `plan_shaped_entries` and `fail_analyze` live in `tests/support/statistics_store.py`, and both test files import them from there.
+- L4: noted: the bulk-insert move lands first and frees 122 lines.
+- L5: fixed in `11580bc8`. The spec's As-built line for decision 13 carries the replacement text.
 
 Owed to a spec of its own (the tree's, not this change's): `tests/shell/test_host.py::test_two_opens_of_one_version_share_one_body_past_the_budget` runs a shell loop of 200,000 `read` builtins with 8 host reads in 7.6 to 9.4 seconds alone at load average 8.7 on 4 cores (EXECUTED, on the base export, whose `src/` and `tests/shell/` equal `origin/dev`). Its governing limit is the line's 30-second `DEADLINE_SECONDS` in `src/vfs/shell/host.py`, not the 10-second `WALL_TIME_BUDGET` of `src/vfs/deadline.py` that the build named. Shrinking `WALL_TIME_BUDGET` to 1 ms left the test passing, and shrinking `DEADLINE_SECONDS` to 2 s ended the line with `vfs.timeout` and empty output. So it fails when a loaded machine slows it about threefold, on `origin/dev` as on this branch, and the fix is the shape of `3e5d2f7b`: a smaller loop that still crosses the budget.
+
+The flaky shell test: fixed on the deletes branch in `f70e2976`, where the test reads 200 lines of 1,000 bytes; no spec of its own is owed.
 
 ## Verdict
 
