@@ -22,9 +22,11 @@ Unicode tables) are the identifiers; each identifier is emitted whole
     HTTPServer       ->  httpserver, http, server
 
 so a query for ``builder`` finds the class and a query for the whole
-identifier ranks it above its parts. Every term passes through the gram
-index's :func:`~vfs.models.code_grams.fold_content` (Turkic-i pre-fold,
-then casefold) so the two indexes agree on what a letter is. There is no
+identifier ranks it above its parts. Every term passes through the search
+fold, :func:`fold_content` (Turkic-i pre-fold, then casefold). It is this
+index's fold alone: the gram index folds by the matcher's case orbits
+(:func:`~vfs.models.code_grams.folded_bytes`), so the two do not share a
+fold. There is no
 stemming and no stop list: a code corpus's most frequent terms are
 language keywords whose low idf already discounts them, and stemming
 prose (``indexes`` → ``index``) would merge identifiers a programmer
@@ -140,6 +142,19 @@ class OverlayPostings(NamedTuple):
 # ---------------------------------------------------------------------------
 # Tokenizer
 # ---------------------------------------------------------------------------
+
+
+def fold_content(content: str) -> str:
+    """The search fold of *content*: a Turkic-i pre-fold, then ``casefold``.
+
+    The tokenizer's fold and the search preview's. The pre-fold sends U+0131
+    (dotless i) and U+0130 (dotted I) to ASCII ``i``, which ``casefold``
+    alone does not (U+0130 must map before casefold explodes it to ``i`` +
+    U+0307).
+    """
+    if not content.isascii():
+        content = content.replace("\u0131", "i").replace("\u0130", "i")
+    return content.casefold()
 
 
 def tokenize(content: str) -> list[str]:
@@ -370,6 +385,7 @@ __all__ = [
     "encode_block",
     "encode_postings",
     "encode_summary",
+    "fold_content",
     "idf",
     "lexical_builder",
     "options_fingerprint",
