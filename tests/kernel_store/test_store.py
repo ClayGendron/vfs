@@ -284,7 +284,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     storage = (
         SQLiteStorage(path=str(sqlite_file_of(place)))
         if place.schema is None
-        else PostgresStorage(url=os.environ["VFS_TEST_POSTGRES_URL"], schema=place.schema)
+        else PostgresStorage(url=place.url, schema=place.schema)
     )
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(path="/a.txt", content="kept")).success

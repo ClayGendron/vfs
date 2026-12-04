@@ -25,6 +25,7 @@ import asyncio
 import os
 import shutil
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -294,14 +295,15 @@ async def test_a_ten_thousand_file_write_on_psycopg_lands_through_core() -> None
     """Guards a psycopg mount that refuses its writes, or lands them without counted insert pages."""
     async with _server_storage("VFS_TEST_POSTGRES_PSYCOPG_URL") as storage:
         tables = storage._host.tables
-        pages = _insert_pages(storage, (tables.entry, tables.content))
+        inserts = _inserts(storage, (tables.entry, tables.content))
         files = _ten_thousand_files()
         result = await storage.write(entries=files, parents=True)
         assert result.success is True
         assert {entry.path for entry in files} <= {o.path for o in result.observations}
         assert _taken_mode(storage) == "core"
-        assert pages[tables.entry.name] >= 2
-        assert pages[tables.content.name] >= 1
+        assert inserts.pages[tables.entry.name] >= 2
+        assert inserts.pages[tables.content.name] >= 1
+        assert 0 < inserts.widest <= storage._host.parameter_budget
 
 
 @pytest.mark.slow
@@ -323,13 +325,14 @@ async def test_a_ten_thousand_file_write_on_asyncpg_copies_its_content(monkeypat
             return await original(self, table_name, records=records, columns=columns, **options)
 
         monkeypatch.setattr(driver_class, "copy_records_to_table", recording)
-        pages = _insert_pages(storage, (tables.entry, tables.content))
+        inserts = _inserts(storage, (tables.entry, tables.content))
         result = await storage.write(entries=_ten_thousand_files(), parents=True)
         assert result.success is True
         assert _taken_mode(storage) == "copy"
-        assert pages[tables.content.name] == 0
+        assert inserts.pages[tables.content.name] == 0
         assert any(name == tables.content.name for name, _records, _columns in copies)
         budget = storage._host.parameter_budget
+        assert 0 < inserts.widest <= budget
         assert all(records <= budget // columns for _name, records, columns in copies), copies
         assert sum(1 for name, _records, _columns in copies if name == tables.segments.name) >= 2
 
@@ -338,17 +341,27 @@ def _taken_mode(storage: DatabaseStorage) -> str:
     return bulk_insert_mode(storage._host.profile, storage._host.engine.sync_engine.dialect)
 
 
-def _insert_pages(storage: DatabaseStorage, tables: tuple[Table, ...]) -> dict[str, int]:
-    """A count, filled as the storage's engine sends them, of the ``INSERT`` statements into each of *tables*."""
-    pages = dict.fromkeys((table.name for table in tables), 0)
+@dataclass
+class _Inserts:
+    """The ``INSERT`` statements a storage's engine sent into each table, and the most binds one execution carried."""
+
+    pages: dict[str, int]
+    widest: int = 0
+
+
+def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
+    """A record, filled as the storage's engine sends them, of the ``INSERT`` statements into each of *tables*."""
+    inserts = _Inserts(dict.fromkeys((table.name for table in tables), 0))
 
     @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
-    def count(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+    def count(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, executemany: bool) -> None:
         for table in tables:
             if statement.startswith(f"INSERT INTO {table.fullname} "):
-                pages[table.name] += 1
+                inserts.pages[table.name] += 1
+                binds = max(len(row) for row in parameters) if executemany else len(parameters or ())
+                inserts.widest = max(inserts.widest, binds)
 
-    return pages
+    return inserts
 
 
 async def _one_increment_race(storage: DatabaseStorage) -> Result:

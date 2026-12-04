@@ -343,7 +343,7 @@ class _Marked:
     """A collected item marked for one engine leg and nothing else."""
 
     def __init__(self, leg: str) -> None:
-        self._marker = pytest.Mark(leg, (), {})
+        self._marker = getattr(pytest.mark, leg).mark
 
     def get_closest_marker(self, name: str) -> pytest.Mark | None:
         return self._marker if name == self._marker.name else None
