@@ -158,7 +158,7 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     if refused:
         return [], refused
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
-    metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure)
+    metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure, size=len)
     measured = list(snapshots)
     for (index, _), found in zip(bodies, metrics, strict=True):
         measured[index] = snapshots[index].model_copy(update=found._asdict())
@@ -373,7 +373,7 @@ async def append_rows(
         stored = (row["data"] or b"") if row["source"] == "bytes" else (row["content"] or "")
         body = appended(stored, body)
         kind, mime_type = row["kind"], row["mime_type"]
-        (metrics,) = await offloaded_per_call(executor, [body], _measure)
+        (metrics,) = await offloaded_per_call(executor, [body], _measure, size=len)
     text = isinstance(body, str)
     status = plan.put_file(
         target,

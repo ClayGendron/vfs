@@ -9,8 +9,8 @@ sighting raises :class:`StaleSnapshot`, the retry layer runs the call
 again in a fresh session, and the :class:`BodyCheck`, made once a call
 outside that loop, remembers what it saw.
 
-    check = BodyCheck(offload_pool(), mint)
-    screened = await check.screen(passed)    # raises StaleSnapshot on a new finding
+    check = BodyCheck(offload_pool())
+    screened = await check.screen(passed, mint)    # raises StaleSnapshot on a new finding
 
 What is checked: a text row's ``content`` and a bytes row's ``data``.
 A bytes row's ``content`` is its rendering, which has no hash of its
@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from vfs.models import content_digest
 from vfs.offload import offloaded_per_call
+from vfs.paths import Path
 from vfs.results import ErrorKind, Severity, classified
 from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.reads import vid_of
@@ -88,12 +89,11 @@ class _Digested(NamedTuple):
 class BodyCheck:
     """One read call's check, kept across the redrive so a finding is reported only on its second sighting."""
 
-    def __init__(self, executor: Executor, mint: VidMint) -> None:
+    def __init__(self, executor: Executor) -> None:
         self._executor = executor
-        self._mint = mint
         self._seen: set[Finding] = set()
 
-    async def screen(self, passed: Sequence[tuple[str, RowMapping]]) -> Screened:
+    async def screen(self, passed: Sequence[tuple[str, RowMapping]], mint: VidMint) -> Screened:
         """Check each body *passed* serves; raise :class:`StaleSnapshot` when any finding is new.
 
         *passed* holds the targets past every refusal, with their rows,
@@ -113,7 +113,7 @@ class BodyCheck:
             body, recorded = mapping[field], mapping["content_hash"]
             if body is None or recorded is None:
                 reason = "missing" if body is None else "unhashed"
-                findings[target] = self._finding(target, mapping, reason, None, field)
+                findings[target] = _finding(mint, target, mapping, reason, None, field)
             else:
                 hashed[target], fields[target] = (body, field == "content"), field
         digested = await offloaded_per_call(
@@ -126,10 +126,12 @@ class BodyCheck:
         for target in hashed:
             outcome, mapping = outcomes[target], rows[target]
             if outcome.digest != mapping["content_hash"]:
-                findings[target] = self._finding(target, mapping, "mismatch", outcome.digest, fields[target])
+                findings[target] = _finding(mint, target, mapping, "mismatch", outcome.digest, fields[target])
             elif not outcome.decodes:
                 refused.add(target)
-                errors.append(classified(ErrorKind.unavailable, target, retryable=False, detail=_UNDECODABLE_TEXT))
+                errors.append(
+                    classified(ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT)
+                )
             elif outcome.text is not None:
                 served[target] = _with_content(mapping, outcome.text)
         if set(findings.values()) - self._seen:
@@ -141,19 +143,22 @@ class BodyCheck:
             served[target] = _with_content(rows[target], outcome.text)
             if not outcome.decodes:
                 detail = _UNDECODABLE_RENDERING
-                errors.append(classified(ErrorKind.unavailable, target, severity=Severity.warning, detail=detail))
+                errors.append(
+                    classified(ErrorKind.unavailable, Path._brand(target), severity=Severity.warning, detail=detail)
+                )
         refused |= set(findings)
         errors.extend(_refusal(finding) for finding in findings.values())
         return Screened(frozenset(refused), errors, served)
-
-    def _finding(self, target: str, mapping: RowMapping, reason: str, actual: str | None, field: str) -> Finding:
-        vid = vid_of(self._mint, mapping)
-        return Finding(target, vid, mapping["version"], mapping["content_hash"], reason, actual, field)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _finding(mint: VidMint, target: str, mapping: RowMapping, reason: str, actual: str | None, field: str) -> Finding:
+    vid = vid_of(mint, mapping)
+    return Finding(target, vid, mapping["version"], mapping["content_hash"], reason, actual, field)
 
 
 def _checked_field(mapping: RowMapping) -> str | None:
@@ -195,5 +200,9 @@ def _refusal(finding: Finding) -> ResultError:
         "vid": finding.vid,
     }
     return classified(
-        ErrorKind.integrity, finding.target, retryable=False, detail=REASON_DETAILS[finding.reason], data=data
+        ErrorKind.integrity,
+        Path._brand(finding.target),
+        retryable=False,
+        detail=REASON_DETAILS[finding.reason],
+        data=data,
     )

@@ -852,5 +852,5 @@ class TestOffloadedPerCall:
 
         monkeypatch.setattr(offload_module, "call_offloaded", spy)
         bodies = [bytes([index % 251]) * size for index, size in enumerate(sizes)]
-        out = await offloaded_per_call(offload_pool(), bodies, len)
+        out = await offloaded_per_call(offload_pool(), bodies, len, size=len)
         assert (len(counted), out) == (hops, [len(body) for body in bodies])

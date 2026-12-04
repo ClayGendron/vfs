@@ -27,6 +27,8 @@ from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from vfs.results import Result, ResultError
     from vfs.storage.backends.database import DatabaseStorage
 
@@ -87,14 +89,14 @@ class IntegrityContract:
             result = await storage.read(path=Path(path), columns=columns)
             (error,) = result.errors
             assert (result.observations, error.kind) == ([], ErrorKind.integrity)
-            assert (error.data["reason"], error.data["actual_hash"]) == ("missing", None)
+            assert (_data(error)["reason"], _data(error)["actual_hash"]) == ("missing", None)
 
     async def test_a_row_with_no_recorded_hash_reads_as_unhashed(self, storage: DatabaseStorage) -> None:
         await _seeded(storage, "/f.txt", "text")
         await plant_null_hash(storage, "/f.txt")
         (error,) = (await storage.read(path=Path("/f.txt"))).errors
-        assert error.data["reason"] == "unhashed"
-        assert (error.data["expected_hash"], error.data["actual_hash"]) == (None, None)
+        assert _data(error)["reason"] == "unhashed"
+        assert (_data(error)["expected_hash"], _data(error)["actual_hash"]) == (None, None)
 
     async def test_a_batch_serves_the_healthy_rows_beside_the_damaged_one(self, storage: DatabaseStorage) -> None:
         paths = [Path(f"/d/{name}.txt") for name in "abcd"]
@@ -119,7 +121,7 @@ class IntegrityContract:
         plain = await storage.read(path=Path("/b.bin"))
         assert _integrity(plain) == []
         (error,) = _integrity(await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "data"})))
-        assert error.data["body"] == "data"
+        assert _data(error)["body"] == "data"
 
     async def test_a_text_file_read_for_its_data_alone_checks_nothing(
         self, storage: DatabaseStorage, counts: dict[str, int]
@@ -163,14 +165,14 @@ class IntegrityContract:
         await plant_rewrite(storage, "/f.txt", PLANTED)
         assert (await storage.move(operations=[ResolvedPair(Path("/f.txt"), Path("/g.txt"))])).success is True
         (error,) = (await storage.read(path=Path("/g.txt"))).errors
-        assert (error.kind, error.data["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
+        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
 
     async def test_a_copy_of_a_damaged_file_is_damaged_the_same_way(self, storage: DatabaseStorage) -> None:
         recorded_hash = await _seeded(storage, "/f.txt", "body")
         await plant_rewrite(storage, "/f.txt", PLANTED)
         assert (await storage.copy(operations=[ResolvedPair(Path("/f.txt"), Path("/c.txt"))])).success is True
         (error,) = (await storage.read(path=Path("/c.txt"))).errors
-        assert (error.kind, error.data["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
+        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
 
     async def test_a_write_over_a_damaged_file_heals_it(self, storage: DatabaseStorage) -> None:
         for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
@@ -340,6 +342,11 @@ def _body_statements(statements: list[str]) -> int:
 
 def _integrity(result: Result) -> list[ResultError]:
     return [error for error in result.errors if error.kind == ErrorKind.integrity]
+
+
+def _data(error: ResultError) -> Mapping[str, Any]:
+    assert error.data is not None
+    return error.data
 
 
 def _kinds(result: Result) -> list[ErrorKind | str]:

@@ -290,7 +290,7 @@ class DatabaseStorage:
     ) -> Result:
         targets = targets_of(path, observations)
         host = self._host
-        check = BodyCheck(offload_pool(), host.mint)
+        check = BodyCheck(offload_pool())
         return await self._execute(
             "read",
             self._viewed(

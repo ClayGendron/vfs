@@ -169,13 +169,14 @@ async def call_offloaded(executor: Executor, work: Callable[[], T]) -> T:
 
 
 async def offloaded_per_call(
-    executor: Executor, bodies: Sequence[B], work: Callable[[B], R], *, size: Callable[[B], int] = len
+    executor: Executor, bodies: Sequence[B], work: Callable[[B], R], *, size: Callable[[B], int]
 ) -> list[R]:
     """*work* over each of *bodies*, in input order: inline while they total under ``MEASURE_OFFLOAD_BYTES``.
 
-    At or past the threshold the whole call takes one hop, so one call
-    holds one pool thread and the loop never hashes more than one
-    threshold's worth; no bodies is no hop. *size* reads a body's length.
+        At or past the threshold the whole call takes one hop, so one call
+        holds one pool thread and the loop never hashes more than one
+        threshold's worth; no bodies is no hop. *size* reads a body's length,
+    ``len`` for a plain body.
     """
     if sum(size(body) for body in bodies) < MEASURE_OFFLOAD_BYTES:
         return [work(body) for body in bodies]

@@ -991,7 +991,7 @@ async def _point_rows(
             errors.append(denied(target))
             continue
         passed.append((target, mapping))
-    refused, notes, served = (frozenset(), [], {}) if check is None else await check.screen(passed)
+    refused, notes, served = (frozenset(), [], {}) if check is None else await check.screen(passed, mint)
     rows.extend(observe_for(view, served.get(t, m), fetched, mint) for t, m in passed if t not in refused)
     return rows, [*errors, *notes]
 
