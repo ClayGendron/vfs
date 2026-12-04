@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.ranking.pins import assert_top10_pin
+from tests.support.commit_worlds import attempts, row_at
 from tests.support.cursor_contract import CursorContract
 from tests.support.grants_contract import GrantsContract
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     import pathlib
     from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
+    from typing import Any
 
     from sqlalchemy import Connection
 
@@ -266,10 +268,10 @@ async def _one_increment_race(storage: DatabaseStorage) -> Result:
 @pytest.mark.postgres
 class TestPostgresRivalRedrive:
     async def test_one_increment_rival_redrives_to_success(self) -> None:
-        """REPEATABLE READ surfaces the rival as 40001 and the method redrives.
+        """The rival's commit makes the guarded update miss, and the method redrives.
 
         The staged race resolves to a clean success: the whole method
-        restarts from a fresh snapshot and lands on top of the rival's
+        restarts from the latest commit and lands on top of the rival's
         version, never a torn row.
         """
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
@@ -279,6 +281,114 @@ class TestPostgresRivalRedrive:
             after = read.observations[0]
             assert after.content == "mine"
             assert after.version == 3
+
+
+# Eight callers in the default tier; thirty-two, the depth the outcome is stated at, in the slow one.
+_BURSTS = [8, pytest.param(32, marks=pytest.mark.slow)]
+
+
+class ConcurrentFileWrites:
+    """Calls started together that create beneath one directory: each served on its first attempt, on every engine.
+
+    A subclass gives a storage whose pool holds one connection per
+    caller, so no call waits for a checkout. The attempt count is every
+    gate the calls ran, one per attempt.
+    """
+
+    def burst_storage(self, callers: int) -> AbstractAsyncContextManager[DatabaseStorage]:
+        raise NotImplementedError
+
+    @pytest.mark.parametrize("callers", _BURSTS)
+    async def test_creates_in_one_directory_are_served_with_no_retry(self, callers: int, monkeypatch) -> None:
+        """Guards: a create that loses its parent's version bump to a sibling's and restarts, or is refused."""
+        async with self.burst_storage(callers) as storage:
+            assert (await storage.mkdir(path=Path("/d"))).success is True
+            before = await _version(storage, "/d")
+            gates = attempts(monkeypatch, storage)
+            results = await _burst(storage, [f"/d/n{i}.md" for i in range(callers)], parents=False)
+            assert [result.errors for result in results] == [[]] * callers
+            assert len(gates) == callers
+            assert await _version(storage, "/d") == before + callers
+
+    @pytest.mark.parametrize("callers", _BURSTS)
+    async def test_creates_under_one_new_parent_are_served_with_no_retry(self, callers: int, monkeypatch) -> None:
+        """Guards: a create that loses the shared new parent's insert to a sibling's and restarts, or is refused."""
+        async with self.burst_storage(callers) as storage:
+            gates = attempts(monkeypatch, storage)
+            results = await _burst(storage, [f"/p/s{i}/n.md" for i in range(callers)], parents=True)
+            assert [result.errors for result in results] == [[]] * callers
+            assert len(gates) == callers
+            # Its creation's 1, then one bump from each create that adopted it.
+            assert await _version(storage, "/p") == callers
+
+    @pytest.mark.parametrize("callers", _BURSTS)
+    async def test_new_sibling_directories_are_served_with_no_retry(self, callers: int, monkeypatch) -> None:
+        """Guards: a create of a new directory that loses the existing parent's bump to a sibling's."""
+        async with self.burst_storage(callers) as storage:
+            assert (await storage.mkdir(path=Path("/r"))).success is True
+            before = await _version(storage, "/r")
+            gates = attempts(monkeypatch, storage)
+            results = await _burst(storage, [f"/r/s{i}/n.md" for i in range(callers)], parents=True)
+            assert [result.errors for result in results] == [[]] * callers
+            assert len(gates) == callers
+            assert await _version(storage, "/r") == before + callers
+
+
+async def _burst(storage: DatabaseStorage, paths: list[str], *, parents: bool) -> list[Result]:
+    """One write per path, all started together."""
+    calls = (storage.write(entries=[Entry(path=Path(path), content=path)], parents=parents) for path in paths)
+    return list(await asyncio.gather(*calls))
+
+
+async def _version(storage: DatabaseStorage, path: str) -> int:
+    row = await row_at(storage, path)
+    assert row is not None and row["deleted_at"] is None, path
+    return int(row["version"])
+
+
+def _pool_of(callers: int) -> dict[str, Any]:
+    return {"pool_size": callers, "max_overflow": 0}
+
+
+class TestSqliteConcurrentFileWrites(ConcurrentFileWrites):
+    """The single writer serves the burst in turn: the answers every engine must give."""
+
+    @pytest.fixture(autouse=True)
+    def _template(self, tmp_path: pathlib.Path, sqlite_template: pathlib.Path) -> None:
+        self.db = tmp_path / "vfs.sqlite"
+        shutil.copy(sqlite_template, self.db)
+
+    def burst_storage(self, callers: int) -> AbstractAsyncContextManager[DatabaseStorage]:
+        return _closing(SQLiteStorage(path=self.db, engine_arguments=_pool_of(callers)))
+
+
+@pytest.mark.postgres
+class TestPostgresConcurrentFileWrites(ConcurrentFileWrites):
+    """Writers that share a parent queue on its row for the length of a commit instead of failing serialization."""
+
+    def burst_storage(self, callers: int) -> AbstractAsyncContextManager[DatabaseStorage]:
+        return server_storage("VFS_TEST_POSTGRES_URL", engine_arguments=_pool_of(callers))
+
+    async def test_a_grant_still_runs_at_repeatable_read(self) -> None:
+        """Guards: a grant moved to the file writes' level, whose fences are argued against one snapshot."""
+        async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.mkdir(path=Path("/g"))).success is True
+            stamped: list[object] = []
+            sync = storage._host.engine.sync_engine
+
+            def record(conn: Connection, cursor, statement, parameters, context, executemany) -> None:
+                stamped.append(conn.get_execution_options().get("isolation_level"))
+
+            event.listen(sync, "before_cursor_execute", record)
+            try:
+                assert (await storage.grant(path=Path("/g"), principal="bob", level="read")).success is True
+                granted = set(stamped)
+                stamped.clear()
+                assert (await storage.write(entries=[Entry(path=Path("/g/f.txt"), content="x")])).success is True
+                written = set(stamped)
+            finally:
+                event.remove(sync, "before_cursor_execute", record)
+            assert (granted, written) == ({"REPEATABLE READ"}, {"READ COMMITTED"})
 
 
 async def _purge_sweeps_a_mid_purge_rival(env_var: str) -> None:
