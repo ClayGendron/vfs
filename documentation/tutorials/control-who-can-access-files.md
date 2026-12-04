@@ -127,8 +127,8 @@ ada.ls("/")
 ```
 
 ```text
-/finance
-/handbook
+/finance/
+/handbook/
 ```
 
 Then list the root as Grace.
@@ -138,7 +138,7 @@ grace.ls("/")
 ```
 
 ```text
-/handbook
+/handbook/
 ```
 
 It is the same file system and the same call, with two different answers. Now have each of them read the finance file. Ada first.
