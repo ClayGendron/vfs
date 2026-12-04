@@ -15,9 +15,10 @@ outside that loop, remembers what it saw.
 What is checked: a text row's ``content`` and a bytes row's ``data``.
 A bytes row's ``content`` is its rendering, which has no hash of its
 own. Where the profile declares ``content_bytes`` the text arrives as
-its stored bytes, is hashed as stored and decoded once here; a
-rendering that is not UTF-8 is served without its text and a warning,
-and a text body that meets its hash and is not UTF-8 is refused as
+its stored bytes, is hashed as stored and decoded once here. A
+rendering is decoded and never hashed, whatever else the read
+projects, nor counted toward the offload threshold; one that is not
+UTF-8 is served without its text and a warning, and a text body that meets its hash and is not UTF-8 is refused as
 ``vfs.unavailable``, never retryable, since a second read has nothing
 to confirm. The hashing follows the per-call offload rule, and a row
 refused for its kind or its rights never reaches here.
@@ -76,7 +77,7 @@ class Screened(NamedTuple):
 
 
 class _Digested(NamedTuple):
-    digest: str
+    digest: str | None
     text: str | None
     decodes: bool
 
@@ -105,10 +106,10 @@ class BodyCheck:
         fields: dict[str, str] = {}
         renderings: dict[str, bytes] = {}
         for target, mapping in rows.items():
+            if mapping.get("source") == "bytes" and isinstance(mapping.get("content"), bytes):
+                renderings[target] = mapping["content"]
             field = _checked_field(mapping)
             if field is None:
-                if isinstance(mapping.get("content"), bytes):
-                    renderings[target] = mapping["content"]
                 continue
             body, recorded = mapping[field], mapping["content_hash"]
             if body is None or recorded is None:
@@ -116,15 +117,16 @@ class BodyCheck:
                 findings[target] = _finding(mint, target, mapping, reason, None, field)
             else:
                 hashed[target], fields[target] = (body, field == "content"), field
-        digested = await offloaded_per_call(
-            self._executor, [*hashed.values(), *((body, True) for body in renderings.values())], _digested, size=_size
-        )
-        outcomes = dict(zip([*hashed, *renderings], digested, strict=True))
+        items = [(body, decode, True) for body, decode in hashed.values()]
+        items += [(body, True, False) for body in renderings.values()]
+        digested = await offloaded_per_call(self._executor, items, _digested, size=_size)
+        checked = dict(zip(hashed, digested[: len(hashed)], strict=True))
+        rendered = dict(zip(renderings, digested[len(hashed) :], strict=True))
         refused: set[str] = set()
         errors: list[ResultError] = []
         served: dict[str, RowMapping] = {}
         for target in hashed:
-            outcome, mapping = outcomes[target], rows[target]
+            outcome, mapping = checked[target], rows[target]
             if outcome.digest != mapping["content_hash"]:
                 findings[target] = _finding(mint, target, mapping, "mismatch", outcome.digest, fields[target])
             elif not outcome.decodes:
@@ -139,8 +141,8 @@ class BodyCheck:
             await seam("read:before-confirm")
             raise StaleSnapshot("a body failed its hash; confirming")
         for target in renderings:
-            outcome = outcomes[target]
-            served[target] = _with_content(rows[target], outcome.text)
+            outcome = rendered[target]
+            served[target] = _with_content(served.get(target, rows[target]), outcome.text)
             if not outcome.decodes:
                 detail = _UNDECODABLE_RENDERING
                 errors.append(
@@ -170,10 +172,10 @@ def _checked_field(mapping: RowMapping) -> str | None:
     return None
 
 
-def _digested(item: tuple[str | bytes, bool]) -> _Digested:
-    """The body's digest and, for text that arrived as bytes, its strict decode, taken after the digest."""
-    body, decode = item
-    digest = content_digest(body)
+def _digested(item: tuple[str | bytes, bool, bool]) -> _Digested:
+    """The body's digest, when it is hashed, and for text that arrived as bytes its strict decode, taken after."""
+    body, decode, hashes = item
+    digest = content_digest(body) if hashes else None
     if not (decode and isinstance(body, bytes)):
         return _Digested(digest, None, True)
     try:
@@ -182,8 +184,9 @@ def _digested(item: tuple[str | bytes, bool]) -> _Digested:
         return _Digested(digest, None, False)
 
 
-def _size(item: tuple[str | bytes, bool]) -> int:
-    return len(item[0])
+def _size(item: tuple[str | bytes, bool, bool]) -> int:
+    body, _decode, hashes = item
+    return len(body) if hashes else 0
 
 
 def _with_content(mapping: RowMapping, text: str | None) -> RowMapping:

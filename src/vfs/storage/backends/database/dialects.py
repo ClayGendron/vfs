@@ -162,6 +162,10 @@ class DialectProfile:
     matcher seam's re-encode; everywhere else bodies stay ``str``. Never
     declare it where the cast transcodes or where the database character
     set may not be UTF-8 — wrong bytes match nothing, silently.
+    ``text_encoding_probe`` is the statement that names the encoding
+    the database stores text in; first touch refuses a database whose
+    answer is not UTF-8, since every body fetched as bytes would fail
+    its recorded hash there.
 
     ``bulk_insert`` declares how a bulk insert reaches the engine —
     ``"core"`` (SQLAlchemy's executemany, paged as multirow statements),
@@ -331,6 +335,7 @@ class DialectProfile:
     values_join: bool = False
     tuple_in: bool = False
     content_bytes: bool = False
+    text_encoding_probe: str | None = None
     bulk_insert: BulkInsertMode = "core"
     vector_distance: VectorDistance = "none"
     ann_honours_scope: bool = False
@@ -388,6 +393,8 @@ SQLITE: Final = DialectProfile(
     retryable_sqlite_codes=frozenset({5}),
     tuple_in=True,
     content_bytes=True,
+    # A file's encoding is fixed when it is made; one made as UTF-16 before vfs provisioned it is refused.
+    text_encoding_probe="PRAGMA encoding",
     # sqlite3.executemany: no round trips to lose, only Core's per-row work (1.9 vs 6.7 µs).
     bulk_insert="driver",
     # vec_distance_cosine from sqlite-vec, loaded on every connection; brute force, exact.

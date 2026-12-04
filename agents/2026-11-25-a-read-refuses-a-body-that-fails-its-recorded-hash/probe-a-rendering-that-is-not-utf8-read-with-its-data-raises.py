@@ -2,6 +2,8 @@
 
 Run: ``uv run python <this file>``. With ``content`` alone the read serves the row without its
 text and one warning; with ``data`` beside it the whole batch raises pydantic's ``ValidationError``.
+Run again on 2026-12-04 after the check decodes every rendering: both projections serve both rows and
+one ``vfs.unavailable`` warning, and nothing raises.
 """
 
 from __future__ import annotations

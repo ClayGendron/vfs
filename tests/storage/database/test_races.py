@@ -52,6 +52,7 @@ from tests.support.commit_worlds import (
     version_count,
 )
 from tests.support.database_helpers import _url, begin_as_writer, writer_engine
+from tests.support.integrity_contract import plant_rewrite
 from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
@@ -514,6 +515,30 @@ class TestRequiredVidRivals:
             assert victim.success is True, victim.errors
             assert [(o.status, o.version) for o in victim.observations] == [("unchanged", 2)]
             await _audit(storage)
+
+
+# ---------------------------------------------------------------------------
+# A rival write between a read's two sightings of a damaged body
+# ---------------------------------------------------------------------------
+
+
+class TestReadConfirmation:
+    """A rival write commits between a read's two sightings of a damaged body, and the read serves it fresh."""
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_rival_write_between_the_two_reads_is_served_fresh(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            target = Path("/f.txt")
+            assert (await storage.write(entries=[Entry(path=target, content="first")])).success
+            await plant_rewrite(storage, "/f.txt", "rotten")
+            handler, rivals = _self_clearing(
+                "read:before-confirm", lambda: storage.write(entries=[Entry(path=target, content="fresh")])
+            )
+            with seams.installed("read:before-confirm", handler):
+                result = await storage.read(path=target)
+            assert rivals and rivals[0].success is True
+            (row,) = result.observations
+            assert (row.content, row.version, result.errors) == ("fresh", 2, [])
 
 
 # ---------------------------------------------------------------------------

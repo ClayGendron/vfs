@@ -102,7 +102,13 @@ Records: (1) rejected: a row the caller may not read never reaches the check, ta
 
 ## Disposition
 
-Awaits the author.
+- H1: fixed as written, with two additions. `_size` counts a rendering as nothing toward the threshold, so a rendering is neither hashed nor the cause of a hop; and the test also reads a batch of `/ok.txt` beside `/b.bin` under four projections, the healthy row served each time. `IntegrityContract::test_every_projection_of_a_body_answers_without_raising` reads a healthy and a damaged text file and a healthy and a damaged rendered bytes file under five projections on the memory, SQLite and Postgres 19 legs, and nothing raises. The test failed with `ValidationError` on the code before the fix.
+- H2: fixed as written; the inverted order `"unhashed" if recorded is None else "missing"` now fails `test_a_deleted_body_row_reads_as_missing` on the memory and SQLite legs.
+- M1: fixed as written; the test runs inside the suite's per-test deadline as its neighbours do, passes on Postgres 19, and fails with the `read:before-confirm` seam's call removed and with the confirmation removed.
+- M2: the first option, taken as written in substance: the profile's `text_encoding_probe`, `PRAGMA encoding` on SQLite, runs in `EngineHost._first_touch` beside the file settings and the vector probe, one statement a storage; a database that is not UTF-8 is refused as `vfs.unavailable.schema` with `data` `{"found", "expected"}` and a detail that names the encoding found and says vfs stores text as UTF-8, not the review's shorter phrase. Recorded as the spec's choice 10.
+- L1: fixed by H1's flag; `test_a_large_rendering_takes_no_hash_and_no_hop` pins one hash in all (the projected `data`) and no hop for a 200,000-character rendering read by default and with `data`, where the code before took two and one.
+- L2: fixed as written in the spec's Cost.
+- L3: fixed as written.
 
 ## Verdict
 

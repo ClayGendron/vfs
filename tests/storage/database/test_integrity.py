@@ -15,7 +15,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
-from tests.support.integrity_contract import _data, plant_hash, plant_rewrite
+from tests.support.integrity_contract import _data, plant_hash, plant_rendering, plant_rewrite
 from tests.support.statements import recorded
 from vfs import offload as offload_module
 from vfs.models import Entry, Observation
@@ -145,6 +145,38 @@ async def test_a_rendering_that_is_not_utf8_is_served_without_its_text(storage: 
         Severity.warning,
         False,
     )
+    both = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}))
+    (row,) = both.observations
+    (error,) = both.errors
+    assert (row.content, row.data) == (None, b"\x00bytes")
+    assert (error.kind, error.severity, error.retryable) == (ErrorKind.unavailable, Severity.warning, False)
+    assert (await storage.write(entries=[Entry(path=Path("/ok.txt"), content="fine")])).success is True
+    batch = [Observation(path=Path("/ok.txt")), Observation(path=Path("/b.bin"))]
+    for columns in ({"path"}, {"path", "data"}, {"path", "content"}, {"path", "content", "data"}):
+        result = await storage.read(observations=batch, columns=frozenset(columns))
+        rows = [(row.path, row.content, row.data) for row in result.observations]
+        data = b"\x00bytes" if "data" in columns else None
+        assert rows == [("/ok.txt", "fine" if "content" in columns else None, None), ("/b.bin", None, data)]
+        assert [error.kind for error in result.errors] == [ErrorKind.unavailable] * ("content" in columns)
+
+
+async def test_a_large_rendering_takes_no_hash_and_no_hop(
+    storage: DatabaseStorage, hashes: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
+    await plant_rendering(storage, "/b.bin", "r" * 200_000)
+    hops: list[int] = []
+    real = offload_module.call_offloaded
+
+    async def counted(executor: Any, work: Any) -> Any:
+        hops.append(1)
+        return await real(executor, work)
+
+    monkeypatch.setattr(offload_module, "call_offloaded", counted)
+    for columns in (None, frozenset({"path", "content", "data"})):
+        (row,) = (await storage.read(path=Path("/b.bin"), columns=columns)).observations
+        assert row.content == "r" * 200_000
+    assert (len(hashes), len(hops)) == (1, 0)
 
 
 async def test_a_rival_write_between_the_two_reads_is_served_fresh(storage: DatabaseStorage) -> None:

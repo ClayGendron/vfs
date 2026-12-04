@@ -2,6 +2,8 @@
 
 Run: ``uv run python <this file>``. ``CAST(content AS BLOB)`` returns the text in the database's
 own encoding, UTF-16 here, so its digest never meets the UTF-8 hash the write recorded.
+Run again on 2026-12-04 after first touch reads ``PRAGMA encoding``: the write and the read are each
+refused as ``vfs.unavailable.schema``, and no read reports a healthy body as damaged.
 """
 
 from __future__ import annotations

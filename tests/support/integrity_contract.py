@@ -13,7 +13,7 @@ import hashlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, insert, literal, select, update
 
 from tests.support.statements import recorded
 from vfs import offload as offload_module
@@ -90,6 +90,15 @@ class IntegrityContract:
             (error,) = result.errors
             assert (result.observations, error.kind) == ([], ErrorKind.integrity)
             assert (_data(error)["reason"], _data(error)["actual_hash"]) == ("missing", None)
+        await _seeded(storage, "/both.txt", "text")
+        await plant_delete(storage, "/both.txt", "content")
+        await plant_null_hash(storage, "/both.txt")
+        (error,) = (await storage.read(path=Path("/both.txt"))).errors
+        assert (_data(error)["reason"], _data(error)["expected_hash"], _data(error)["actual_hash"]) == (
+            "missing",
+            None,
+            None,
+        )
 
     async def test_a_row_with_no_recorded_hash_reads_as_unhashed(self, storage: DatabaseStorage) -> None:
         await _seeded(storage, "/f.txt", "text")
@@ -122,6 +131,36 @@ class IntegrityContract:
         assert _integrity(plain) == []
         (error,) = _integrity(await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "data"})))
         assert _data(error)["body"] == "data"
+
+    @pytest.mark.parametrize(
+        "columns", [None, {"path"}, {"path", "content"}, {"path", "data"}, {"path", "content", "data"}]
+    )
+    async def test_every_projection_of_a_body_answers_without_raising(
+        self, storage: DatabaseStorage, columns: set[str] | None
+    ) -> None:
+        entries = [Entry(path=Path(f"/{name}.txt"), content=f"{name} text") for name in ("ht", "dt")]
+        entries += [Entry(path=Path(f"/{name}.bin"), data=b"\x00" + name.encode()) for name in ("hb", "db")]
+        assert (await storage.write(entries=entries)).success is True
+        for name in ("hb", "db"):
+            await plant_rendering(storage, f"/{name}.bin", f"{name} rendering")
+        await plant_rewrite(storage, "/dt.txt", PLANTED)
+        await plant_blob_rewrite(storage, "/db.bin", b"\x00rotten")
+        projection = None if columns is None else frozenset(columns)
+        targets = [Observation(path=entry.path) for entry in entries]
+        result = await storage.read(observations=targets, columns=projection)
+        served = {str(row.path): (row.content, row.data) for row in result.observations}
+        content, data = projection is None or "content" in projection, projection is not None and "data" in projection
+        want = {
+            "/ht.txt": ("ht text" if content else None, None),
+            "/hb.bin": ("hb rendering" if content else None, b"\x00hb" if data else None),
+        }
+        if not content:
+            want["/dt.txt"] = (None, None)
+        if not data:
+            want["/db.bin"] = ("db rendering" if content else None, None)
+        refused = sorted({"/dt.txt", "/db.bin"} - set(want))
+        assert (served, sorted(str(error.path) for error in _integrity(result))) == (want, refused)
+        assert _kinds(result) == [ErrorKind.integrity] * len(refused)
 
     async def test_a_text_file_read_for_its_data_alone_checks_nothing(
         self, storage: DatabaseStorage, counts: dict[str, int]
@@ -297,6 +336,15 @@ async def plant_delete(storage: DatabaseStorage, path: str, table: str) -> None:
     """Delete the body row of *path* from *table*, ``content`` or ``blobs``."""
     body = getattr(storage._host.tables, table)
     await _planted(storage, delete(body).where(body.c.entry_id == _id_of(storage, path)))
+
+
+async def plant_rendering(storage: DatabaseStorage, path: str, text: str) -> None:
+    """Store *text* as the rendering of the bytes file *path*, as the renderer would."""
+    tables = storage._host.tables
+    entry, content = tables.entry, tables.content
+    rendering = select(entry.c.entry_id, entry.c.created_at, literal(text)).where(entry.c.path == path)
+    await _planted(storage, insert(content).from_select(["entry_id", "created_at", "content"], rendering))
+    await _planted(storage, update(entry).where(entry.c.path == path).values(render_status="ok"))
 
 
 async def plant_null_hash(storage: DatabaseStorage, path: str) -> None:
