@@ -203,11 +203,11 @@ def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:
     assert unnamed is not None
     assert (unnamed.kind, unnamed.retryable, unnamed.data) == (ErrorKind.unavailable, False, None)
     assert [first_touch_refusal(asyncpg_error(code, "SELECT"), "vfs") for code in ("42601", "40001")] == [None] * 2
-    tables = table_refusal(asyncpg_error("42501", "CREATE TABLE"), "vfs")
+    tables = table_refusal("vfs")
     assert (tables.kind, tables.retryable) == (ErrorKind.unavailable, False)
     assert tables.data == {"schema": "vfs", "privilege": "CREATE"}
     assert "grant it CREATE on that schema" in tables.message
-    assert table_refusal(asyncpg_error("42501", "CREATE TABLE"), None).data == {"privilege": "CREATE"}
+    assert table_refusal(None).data == {"privilege": "CREATE"}
 
 
 def test_every_refusal_reads_as_a_sentence_with_and_without_a_schema_name() -> None:
@@ -218,13 +218,18 @@ def test_every_refusal_reads_as_a_sentence_with_and_without_a_schema_name() -> N
         for schema in ("vfs_demo", None)
     }
     for schema in ("vfs_demo", None):
-        refusals["tables", schema] = table_refusal(asyncpg_error("42501", "CREATE TABLE"), schema)
+        refusals["tables", schema] = table_refusal(schema)
     for (_kind, schema), refusal in refusals.items():
         assert refusal is not None
         detail = refusal.message.removeprefix("Unavailable: ")
         assert detail[:1].isalpha(), detail
         assert ("vfs_demo" in detail) is (schema is not None), detail
-    assert refusals["3F000", None].message.startswith("Unavailable: no schema on this role's search path exists")
+    unnamed = refusals["3F000", None]
+    assert unnamed is not None
+    assert (
+        unnamed.message
+        == "Unavailable: no schema on this role's search path exists; create one, or name one with schema="
+    )
 
 
 def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:

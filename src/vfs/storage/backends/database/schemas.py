@@ -19,8 +19,10 @@ A database role that lacks a privilege first touch needs is answered
 ``unavailable``, never retryable, since no wait grants a privilege or
 makes a schema: ``data["schema"]`` names the schema the tables were
 headed for, and ``data["privilege"]`` is ``CREATE`` where the missing
-right is to create. Only first touch reads these codes; a verb's own
-failure keeps the engine core's classification.
+right is to create. Each message is vfs's own words naming the schema
+and the privilege, never the driver's text, which names the database.
+Only first touch reads these codes; a verb's own failure keeps the
+engine core's classification.
 
     refusal = await ensure_schema(host.session_factory, host.profile, host.engine.dialect, "vfs_demo")
 """
@@ -36,7 +38,6 @@ from sqlalchemy.schema import CreateSchema
 
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage.backends.database.dialects import (
-    driver_origin,
     is_insufficient_privilege,
     is_missing_schema,
     is_unique_violation,
@@ -102,7 +103,7 @@ async def ensure_schema(
             if is_unique_violation(exc):
                 return None
             if is_insufficient_privilege(exc):
-                return _schema_refusal(exc, schema)
+                return _schema_refusal(schema)
             raise
         await session.commit()
     return None
@@ -121,29 +122,27 @@ def named_schema(schema: str | None, dialect: Dialect) -> str | None:
 def first_touch_refusal(exc: BaseException, schema: str | None) -> ResultError | None:
     """First touch's answer for a refused privilege or a missing schema in *exc*; ``None`` for any other failure.
 
-    The privilege is not guessed: the engine names the denied object in
-    its own text, which the detail carries, and ``data`` holds the schema
-    alone.
+    The privilege is not guessed, and the driver's text, which names the
+    database, is not carried: the detail names the schema alone, and
+    ``data`` holds it.
     """
-    origin = driver_origin(exc)
     if is_insufficient_privilege(exc):
         where = f" on the schema {schema}" if schema is not None else ""
-        detail = f"this database role lacks a privilege first touch needs{where} ({origin})"
+        detail = f"this database role lacks a privilege first touch needs{where}"
         return classified(ErrorKind.unavailable, detail=detail, data=_named(schema))
     if is_missing_schema(exc):
         if schema is not None:
-            detail = f"the schema {schema} does not exist ({origin}); create it, or name one that exists"
+            detail = f"the schema {schema} does not exist; create it, or name one that exists"
         else:
-            detail = f"no schema on this role's search path exists ({origin}); create one, or name one with schema="
+            detail = "no schema on this role's search path exists; create one, or name one with schema="
         return classified(ErrorKind.unavailable, detail=detail, data=_named(schema))
     return None
 
 
-def table_refusal(exc: DBAPIError, schema: str | None) -> ResultError:
+def table_refusal(schema: str | None) -> ResultError:
     """The refusal of a role that may not create the mount's tables in *schema*, naming it and ``CREATE``."""
     where = f"the schema {schema}" if schema is not None else "its schema"
-    origin = driver_origin(exc)
-    detail = f"this database role may not create tables in {where} ({origin}); grant it CREATE on that schema"
+    detail = f"this database role may not create tables in {where}; grant it CREATE on that schema"
     data = {"privilege": _CREATE} if schema is None else {"schema": schema, "privilege": _CREATE}
     return classified(ErrorKind.unavailable, detail=detail, data=data)
 
@@ -157,9 +156,9 @@ def _has_schema(connection: Connection, schema: str) -> bool:
     return inspect(connection).has_schema(schema)
 
 
-def _schema_refusal(exc: DBAPIError, schema: str) -> ResultError:
+def _schema_refusal(schema: str) -> ResultError:
     detail = (
-        f"this database role may not create the schema {schema} ({driver_origin(exc)}); "
+        f"this database role may not create the schema {schema}; "
         "create it once with a role that may, or grant this role CREATE on the database"
     )
     return classified(ErrorKind.unavailable, detail=detail, data={"schema": schema, "privilege": _CREATE})

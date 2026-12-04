@@ -561,7 +561,7 @@ class EngineHost(EngineCore):
                 except DBAPIError as exc:
                     if not is_insufficient_privilege(exc):
                         raise
-                    return table_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
+                    return table_refusal(named_schema(self.tables.entry.schema, self._dialect))
             row = (await conn.execute(version_and_identity)).one_or_none()
             if row is None:
                 try:

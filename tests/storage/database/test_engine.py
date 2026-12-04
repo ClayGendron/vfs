@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 import asyncpg
 import pytest
 from sqlalchemy import Select, create_engine, event, insert, select, text, update
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool, QueuePool
@@ -49,7 +50,7 @@ from tests.support.server_schemas import (
 )
 from vfs import PostgresStorage, RecordPlace
 from vfs.authority import EVERYONE_NAME
-from vfs.kernel_store import KernelStore
+from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, ULID_LENGTH, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
@@ -687,6 +688,57 @@ class TestSchemaAtFirstTouch:
                 finally:
                     await storage.close()
         assert refused == [(ErrorKind.unavailable, False, {"schema": name})]
+
+    @pytest.mark.postgres
+    async def test_no_refusal_names_the_database_a_role_the_server_version_or_the_drivers_words(self) -> None:
+        """Guards: a refusal that carries the driver's text, which names the database, to an anonymous caller."""
+        refusals: list[tuple[str, ResultError]] = []
+
+        async def refused_write(url: Any, schema: str | None, role: str) -> None:
+            storage = PostgresStorage(url=url, schema=schema)
+            try:
+                (error,) = (await storage.write(entries=_a_file())).errors
+            finally:
+                await storage.close()
+            refusals.append((role, error))
+
+        async with absent_schema(POSTGRES_URL) as (url, name):
+            database = str(make_url(url).database)
+            async with server_role(POSTGRES_URL) as role_url:
+                await refused_write(role_url, name, str(role_url.username))
+                store = KernelStore(RecordPlace(url=role_url, label=name, schema=name))
+                try:
+                    with pytest.raises(KernelStoreUnavailable) as raised:
+                        await store.commit(lambda session: session.execute(text("SELECT 1")))
+                finally:
+                    await store.close()
+                refusals.append((str(role_url.username), raised.value.error))
+            await run_as_owner(url, f"CREATE SCHEMA {name}")
+            async with server_role(POSTGRES_URL, f"GRANT USAGE ON SCHEMA {name} TO {{role}}") as role_url:
+                await refused_write(role_url, name, str(role_url.username))
+            owner = PostgresStorage(url=url, schema=name)
+            try:
+                assert (await owner.first_touch()).success is True
+            finally:
+                await owner.close()
+            async with server_role(POSTGRES_URL) as role_url:
+                await refused_write(role_url, name, str(role_url.username))
+            nowhere = f"ALTER ROLE {{role}} SET search_path TO {name}_nowhere"
+            async with server_role(POSTGRES_URL, nowhere) as role_url:
+                await refused_write(role_url, None, str(role_url.username))
+            async with public_connect_revoked(POSTGRES_URL), server_role(POSTGRES_URL, connect=False) as role_url:
+                await refused_write(role_url, name, str(role_url.username))
+            engine = create_async_engine(url)
+            try:
+                async with engine.connect() as conn:
+                    version = (await conn.execute(text("SHOW server_version"))).scalar_one()
+            finally:
+                await engine.dispose()
+        assert [(error.kind, error.retryable) for _role, error in refusals] == [(ErrorKind.unavailable, False)] * 6
+        for role, error in refusals:
+            told = f"{error.message} {error.data}"
+            for secret in (database, role, version, version.split()[0], "permission denied", "asyncpg"):
+                assert secret not in told, (secret, told)
 
     @pytest.mark.postgres
     async def test_a_role_refused_connect_is_answered_unavailable_and_never_raises(self) -> None:
