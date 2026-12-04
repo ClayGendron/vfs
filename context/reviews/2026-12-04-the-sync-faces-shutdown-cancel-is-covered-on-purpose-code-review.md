@@ -76,7 +76,8 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode; no run folder
 
 ## Disposition
 
-Awaits the author.
+- L1: fixed as written. The spec says the gate measures lines and that no branch coverage is configured.
+- L2: fixed as written. The new test's task takes a hundred loop steps to finish cancelling, so the test fails when the runner's gather is removed as well as when its cancel is; the docstring says so.
 
 ## Verdict
 

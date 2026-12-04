@@ -16,7 +16,7 @@ The line runs only when a task is still pending at the moment `loop.run_forever(
 
 ## What was measured
 
-All runs on Python 3.13.18, coverage 7.13.3 with the `sysmon` core, `concurrency = thread` and branch coverage, as `pyproject.toml` configures it, with per-test contexts (`dynamic_context = test_function`, xdist off, since pytest-cov 7 accepts that setting only without xdist).
+All runs on Python 3.13.18, coverage 7.13.3 with the `sysmon` core and `concurrency = thread`, as `pyproject.toml` configures it (the gate measures lines; no branch coverage is configured), with per-test contexts (`dynamic_context = test_function`, xdist off, since pytest-cov 7 accepts that setting only without xdist).
 
 1. Run: ten coverage runs of `tests/test_sync.py`. Line 717 was covered in ten of ten, every time by `tests/test_sync.py::test_the_runner_sweeps_a_task_born_during_shutdown` alone. No other test reached it in any run.
 2. The pending task is an orphan: `RespawningReadStorage.read`, cancelled by the drain, creates in its `finally` a task waiting on an `asyncio.Event` nobody sets, and keeps no reference to it. The facade did not launch it and does not track it, so the drain is right to leave it; the runner's cancel at line 717 exists for exactly this task. It is not a finding against `src/vfs/sync.py`.

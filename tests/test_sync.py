@@ -484,13 +484,21 @@ def test_the_runner_sweeps_a_task_born_during_shutdown() -> None:
 def test_the_runner_cancels_a_task_still_pending_when_the_loop_stops() -> None:
     """A task the facade never launched outlives the drain; without the runner's cancel the join hangs.
 
-    The test holds the task itself, so garbage collection cannot take it
-    before the loop stops and leave the runner nothing to cancel.
+    Without the runner's gather the task is still cancelling when the loop
+    closes: its cleanup takes many loop steps. The test holds the task
+    itself, so garbage collection cannot take it before the loop stops.
     """
     fs = VirtualFileSystem(storage=InMemoryStorage())
 
+    async def linger() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            for _ in range(100):
+                await asyncio.sleep(0)
+
     async def spawn() -> asyncio.Task[Any]:
-        return asyncio.get_running_loop().create_task(asyncio.Event().wait())
+        return asyncio.get_running_loop().create_task(linger())
 
     task = asyncio.run_coroutine_threadsafe(spawn(), fs._loop).result(timeout=60)
     fs.close()
