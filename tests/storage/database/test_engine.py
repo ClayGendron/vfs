@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
@@ -24,6 +25,7 @@ from sqlalchemy.pool import NullPool, QueuePool
 from ulid import ULID
 
 from tests.support.database_helpers import _fresh_url, _waits_out_every_lock, writer_engine
+from tests.support.floor_dialect import FLOOR_URL
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import EVERYONE_NAME
 from vfs.models import Entry
@@ -35,12 +37,23 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database.attempts import AttemptSession
-from vfs.storage.backends.database.dialects import POSTGRESQL, PROFILES, SQLITE, StaleSnapshot, profile_for
+from vfs.storage.backends.database.dialects import (
+    POSTGRESQL,
+    PROFILES,
+    SQLITE,
+    DurabilityColumn,
+    DurabilityProbe,
+    StaleSnapshot,
+    VectorFunction,
+    profile_for,
+)
 from vfs.storage.backends.database.drivers import ClosingConnection
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from sqlalchemy import Engine
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -149,17 +162,195 @@ class TestConstruction:
         assert set(traits) <= TRAIT_KEYS
         assert all(value in TRAIT_VALUES[key] for key, value in traits.items())
 
-    def test_durability_full_is_declared_per_tuned_profile(self, tmp_path, monkeypatch) -> None:
-        # Durability is a contract a caller must be able to read: every
-        # tuned profile declares it full; the generic floor never does.
-        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+    async def test_the_call_is_the_atomic_unit_on_every_tuned_profile_and_undeclared_on_the_floor(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Only a tuned engine's rollback is proven by the conformance legs, so the floor declares nothing."""
         for profile in PROFILES.values():
-            monkeypatch.setattr(EngineHost, "profile", property(lambda self, p=profile: p))
-            traits = storage.traits()
-            assert traits["durability"] == "full"
-            assert traits["arbitration"] == profile.arbitration
-        monkeypatch.setattr(EngineHost, "profile", property(lambda self: profile_for("duckdb")))
+            with monkeypatch.context() as patched:
+                patched.setattr(EngineHost, "profile", property(lambda _host, profile=profile: profile))
+                assert DatabaseStorage(url=_fresh_url(tmp_path)).traits()["atomic_unit"] == "call"
+        floor = DatabaseStorage(url=FLOOR_URL)
+        assert floor._host.profile.name not in PROFILES
+        assert "atomic_unit" not in floor.traits()
+        await floor.close()
+
+
+# ---------------------------------------------------------------------------
+# Durability — read from the live connection once, at first touch
+# ---------------------------------------------------------------------------
+
+# The one statement each engine's probe sends, as the recorder sees it.
+_PROBES = {
+    "sqlite": 'PRAGMA "main".synchronous',
+    "postgresql": "SELECT current_setting('synchronous_commit'), current_setting('fsync')",
+}
+
+
+def _sets_on_checkout(storage: DatabaseStorage, *statements: str) -> None:
+    """Run *statements* at every checkout, after vfs's own settings, as an application's listener may."""
+
+    def run(dbapi_connection, _record, _proxy) -> None:
+        cursor = dbapi_connection.cursor()
+        for statement in statements:
+            cursor.execute(statement)
+        cursor.close()
+
+    event.listen(storage.engine.sync_engine, "checkout", run)
+
+
+def _probes_sent(storage: DatabaseStorage) -> list[str]:
+    """Every statement naming the commit setting that the storage sends, recorded from now on."""
+    sent: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        if "synchronous" in statement:
+            sent.append(statement)
+
+    event.listen(storage.engine.sync_engine, "before_cursor_execute", record)
+    return sent
+
+
+class TestDurability:
+    async def test_durability_is_declared_only_once_first_touch_has_read_it(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
         assert "durability" not in storage.traits()
+        assert (await storage.first_touch()).success is True
+        assert storage.traits()["durability"] == "full"
+        await storage.close()
+
+    @pytest.mark.parametrize(
+        ("setting", "declared"), [("OFF", "relaxed"), ("NORMAL", "relaxed"), ("FULL", "full"), ("EXTRA", "full")]
+    )
+    async def test_a_sqlite_file_declares_what_its_synchronous_setting_says(self, tmp_path, setting, declared) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        _sets_on_checkout(storage, f"PRAGMA synchronous = {setting}")
+        assert (await storage.first_touch()).success is True
+        assert storage.traits()["durability"] == declared
+        await storage.close()
+
+    @pytest.mark.parametrize(
+        ("settings", "declared"),
+        [(("PRAGMA main.synchronous = OFF",), "full"), (("PRAGMA tenant.synchronous = NORMAL",), "relaxed")],
+        ids=["main turned down", "tenant turned down"],
+    )
+    async def test_a_mount_in_an_attached_schema_reads_its_own_databases_setting(
+        self, tmp_path, settings, declared
+    ) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), schema="tenant")
+
+        def attach(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute(f"ATTACH DATABASE '{tmp_path}/tenant.sqlite' AS tenant")
+            cursor.close()
+
+        event.listen(storage.engine.sync_engine, "connect", attach)
+        _sets_on_checkout(storage, *settings)
+        assert (await storage.first_touch()).success is True
+        assert storage.traits()["durability"] == declared
+        await storage.close()
+
+    @pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+    async def test_the_probe_is_one_statement_at_first_touch_and_none_after(self, tmp_path, env_var) -> None:
+        async with _storage_on(tmp_path, env_var) as storage:
+            sent = _probes_sent(storage)
+            assert (await storage.first_touch()).success is True
+            assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+            assert (await storage.read(path=Path("/a.txt"))).success is True
+            assert (await storage.ls(path=Path("/"))).success is True
+            assert (await storage.first_touch()).success is True
+            assert sent == [_PROBES[storage._host.profile.name]]
+            assert storage.traits()["durability"] == "full"
+
+    @pytest.mark.postgres
+    @pytest.mark.parametrize(
+        ("value", "declared"),
+        [("on", "full"), ("remote_apply", "full"), ("remote_write", "full"), ("local", "full"), ("off", "relaxed")],
+    )
+    async def test_a_postgres_mount_declares_what_synchronous_commit_says(self, value, declared) -> None:
+        async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+
+            def per_connection(dbapi_connection, _record) -> None:
+                cursor = dbapi_connection.cursor()
+                cursor.execute(f"SET synchronous_commit = {value}")
+                cursor.close()
+                dbapi_connection.commit()
+
+            event.listen(storage.engine.sync_engine, "connect", per_connection)
+            assert (await storage.first_touch()).success is True
+            assert storage.traits()["durability"] == declared
+
+    async def test_a_refused_mount_declares_no_durability(self, tmp_path, monkeypatch) -> None:
+        absent = replace(SQLITE, vector_function=VectorFunction(probe="SELECT NULL", missing="absent"))
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: absent)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        sent = _probes_sent(storage)
+        refused = await storage.first_touch()
+        assert (refused.success, refused.errors[0].kind) == (False, ErrorKind.unavailable)
+        assert ("durability" in storage.traits(), sent) == (False, [])
+        await storage.close()
+
+    async def test_a_mount_its_schema_check_refuses_sends_no_probe_and_declares_nothing(self, tmp_path) -> None:
+        """Guards the probe's place: after the schema check, so a mount refused there declares nothing."""
+        await _seed_another_schema_version(tmp_path)
+        stale = DatabaseStorage(url=_fresh_url(tmp_path))
+        sent = _probes_sent(stale)
+        refused = await stale.first_touch()
+        assert (refused.success, refused.errors[0].kind) == (False, ErrorKind.schema_mismatch)
+        assert ("durability" in stale.traits(), sent) == (False, [])
+        await stale.close()
+
+    async def test_a_mount_refused_on_its_next_first_touch_forgets_what_it_read(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        assert storage.traits()["durability"] == "full"
+        await storage.close()
+        await _seed_another_schema_version(tmp_path)
+        _sets_on_checkout(storage, "PRAGMA synchronous = OFF")
+        assert (await storage.first_touch()).errors[0].kind == ErrorKind.schema_mismatch
+        assert "durability" not in storage.traits()
+        await storage.close()
+
+    async def test_a_probe_the_engine_refuses_leaves_the_mount_serving(self, tmp_path, monkeypatch) -> None:
+        refused = DurabilityProbe("SELECT no_such_function()", (DurabilityColumn(frozenset({"2"}), frozenset({"0"})),))
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: replace(SQLITE, durability_probe=refused))
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        assert "durability" not in storage.traits()
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "a"
+        await storage.close()
+
+    async def test_a_profile_with_no_probe_declares_nothing(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: replace(SQLITE, durability_probe=None))
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        sent = _probes_sent(storage)
+        assert (await storage.first_touch()).success is True
+        assert ("durability" in storage.traits(), sent) == (False, [])
+        await storage.close()
+
+
+async def _seed_another_schema_version(tmp_path) -> None:
+    """Provision the file at *tmp_path* if need be, then stamp its meta row with a schema version vfs refuses."""
+    seeded = DatabaseStorage(url=_fresh_url(tmp_path))
+    await seeded.first_touch()
+    async with writer_engine(seeded._host.engine).begin() as conn:
+        await conn.execute(update(seeded._host.tables.meta).values(schema_format_version=SCHEMA_FORMAT_VERSION + 1))
+    await seeded.close()
+
+
+@asynccontextmanager
+async def _storage_on(tmp_path, env_var: str | None) -> AsyncIterator[DatabaseStorage]:
+    """A SQLite file storage when *env_var* is ``None``, else a storage on that server in a schema of its own."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = DatabaseStorage(url=_fresh_url(tmp_path))
+    try:
+        yield storage
+    finally:
+        await storage.close()
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +459,32 @@ class TestFirstTouch:
         assert result.errors[0].data == {"found": SCHEMA_FORMAT_VERSION + 1, "expected": SCHEMA_FORMAT_VERSION}
         assert stale.mount_identity is None
         await stale.close()
+
+    @pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-8"])
+    async def test_a_sqlite_file_whose_text_is_not_utf8_is_refused_at_first_touch(self, tmp_path, encoding) -> None:
+        made = sqlite3.connect(tmp_path / "vfs.sqlite")
+        made.execute(f"PRAGMA encoding = '{encoding}'")
+        made.execute("CREATE TABLE app_own (x)")
+        made.commit()
+        made.close()
+        storage = DatabaseStorage(url=_fresh_url(tmp_path))
+        probes: list[str] = []
+        event.listen(
+            storage._host.engine.sync_engine,
+            "before_cursor_execute",
+            lambda *args: probes.append(args[2]) if args[2] == "PRAGMA encoding" else None,
+        )
+        first = await storage.first_touch()
+        later = [await storage.stat(path=Path("/")) for _ in range(3)]
+        await storage.close()
+        if encoding == "UTF-8":
+            assert (first.success, [result.success for result in later], len(probes)) == (True, [True] * 3, 1)
+            return
+        assert [result.errors[0].kind for result in later] == [ErrorKind.schema_mismatch] * 3
+        (error,) = first.errors
+        assert (error.kind, error.retryable) == (ErrorKind.schema_mismatch, False)
+        assert "stores text as UTF-16le" in error.message and "vfs stores text as UTF-8" in error.message
+        assert error.data == {"found": "UTF-16le", "expected": "UTF-8"}
 
     async def test_the_first_routed_op_triggers_first_touch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))

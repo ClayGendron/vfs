@@ -3,7 +3,7 @@
 Facts SQLAlchemy models are read off the live ``Dialect`` object, never
 copied here: the parameter budget is ``dialect.insertmanyvalues_max_parameters``
 (SQLAlchemy trusts it for its own insert batching on every dialect), and
-transport-down classification is ``dialect.is_disconnect()``.  What this
+a lost connection is :func:`is_disconnect`: SQLAlchemy's verdict, then ``dialect.is_disconnect()``.  What this
 module declares is only what SQLAlchemy takes no position on: retryable
 SQLSTATEs, connection/file settings, isolation pins, index-key byte
 budgets, create-arbitration mode, the shared-lock spelling, and the
@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 from sqlalchemy import Table
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.compiler import compiles
 
 if TYPE_CHECKING:
@@ -103,6 +103,27 @@ class VectorFunction(NamedTuple):
     install: str | None = None
 
 
+class DurabilityColumn(NamedTuple):
+    """One column of a durability probe's answer: the values, compared as text, that mean ``full`` and ``relaxed``."""
+
+    full: frozenset[str]
+    relaxed: frozenset[str]
+
+
+class DurabilityProbe(NamedTuple):
+    """The one statement that reads an engine's commit settings from a live connection, and how to read its row.
+
+    ``statement`` is the probe, with ``{schema}`` where a setting is kept
+    per database, and it answers one row with one column per entry of
+    ``columns``. The row means ``relaxed`` when any column does, and
+    ``full`` when every column does; a value in neither set, or a row of
+    another length, declares nothing.
+    """
+
+    statement: str
+    columns: tuple[DurabilityColumn, ...]
+
+
 class ShareLock(NamedTuple):
     """How a mint shares the lock on the everyone stamp, which a posture write takes whole.
 
@@ -168,6 +189,10 @@ class DialectProfile:
     matcher seam's re-encode; everywhere else bodies stay ``str``. Never
     declare it where the cast transcodes or where the database character
     set may not be UTF-8 — wrong bytes match nothing, silently.
+    ``text_encoding_probe`` is the statement that names the encoding
+    the database stores text in; first touch refuses a database whose
+    answer is not UTF-8, since every body fetched as bytes would fail
+    its recorded hash there.
 
     ``bulk_insert`` declares how a bulk insert reaches the engine —
     ``"core"`` (SQLAlchemy's executemany, paged as multirow statements),
@@ -263,6 +288,15 @@ class DialectProfile:
     pgvector's ``CREATE EXTENSION`` as the install. The generic floor
     declares none.
 
+    ``durability_probe`` declares how first touch reads what a returned
+    commit survives on this engine, which SQLAlchemy takes no position
+    on: SQLite's ``synchronous`` of the mount's own database, formatted
+    with its quoted schema, FULL and EXTRA meaning ``full``; Postgres's
+    ``synchronous_commit`` and ``fsync`` in one statement, ``off`` in
+    either meaning ``relaxed``. ``full_page_writes`` is not read: it is
+    safely off on storage that never tears a page, and vfs cannot tell
+    which storage it runs on. The generic floor declares none.
+
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
     subtree on the path index) when one OR of the arms' leaf-name and
@@ -273,6 +307,14 @@ class DialectProfile:
     roots-alone statement and the statement with the facts beside it,
     each read by plan operator on the path index); elsewhere the scope
     fan sends the roots alone, fetching more candidates and the same rows.
+
+    ``folded_residual`` declares that the engine's ``lower()`` of a key
+    column maps ``A`` to ``Z`` onto ``a`` to ``z`` and leaves every other
+    ASCII character as it is, so a case-folded glob arm may carry a
+    ``LIKE`` over the lowered column as a filter on the rows it reads.
+    SQLAlchemy renders ``lower()`` everywhere and takes no position on
+    what it does to a key column; on the floor the arm carries no
+    residual and fetches every row its other facts admit.
 
     ``statistics_listing`` declares the engine's own growth check for
     planner statistics, which the engine host runs inside every committed
@@ -355,6 +397,7 @@ class DialectProfile:
     values_join: bool = False
     tuple_in: bool = False
     content_bytes: bool = False
+    text_encoding_probe: str | None = None
     bulk_insert: BulkInsertMode = "core"
     vector_distance: VectorDistance = "none"
     ann_honours_scope: bool = False
@@ -365,7 +408,9 @@ class DialectProfile:
     range_fence: str | None = None
     relabel_rows: int = RELABEL_ROWS
     vector_function: VectorFunction | None = None
+    durability_probe: DurabilityProbe | None = None
     scope_facts_beside_fan: bool = False
+    folded_residual: bool = False
     statistics_listing: str | None = None
     rarity_hint: str | None = None
     probe_entry_filter: bool = False
@@ -418,6 +463,8 @@ SQLITE: Final = DialectProfile(
     retryable_sqlite_codes=frozenset({5}),
     tuple_in=True,
     content_bytes=True,
+    # A file's encoding is fixed when it is made; one made as UTF-16 before vfs provisioned it is refused.
+    text_encoding_probe="PRAGMA encoding",
     # sqlite3.executemany: no round trips to lose, only Core's per-row work (1.9 vs 6.7 µs).
     bulk_insert="driver",
     # vec_distance_cosine from sqlite-vec, loaded on every connection; brute force, exact.
@@ -429,12 +476,18 @@ SQLITE: Final = DialectProfile(
             "(enable_load_extension is missing); use a Python built with extension loading"
         ),
     ),
+    # OFF and NORMAL may lose a returned commit in a power loss; FULL and EXTRA do not.
+    durability_probe=DurabilityProbe(
+        "PRAGMA {schema}.synchronous", (DurabilityColumn(full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"})),)
+    ),
     range_source="json_each",
     body_slice="blob_cast",
     range_join="CROSS JOIN",
     range_fence="MATERIALIZED",
     # Plan-pinned: after ANALYZE every root clause still seeks the path index with the facts beside the OR.
     scope_facts_beside_fan=True,
+    # Built-in lower() folds ASCII alone over the binary-collated key columns.
+    folded_residual=True,
     # Every table checked, ANALYZE considered, list only, no cap bit: SQLite names what grew tenfold.
     statistics_listing="PRAGMA {schema}.optimize = 0x10003",
     rarity_hint="unlikely",
@@ -473,12 +526,24 @@ POSTGRESQL: Final = DialectProfile(
         ),
         install="CREATE EXTENSION IF NOT EXISTS vector",
     ),
+    # synchronous_commit = off returns before the WAL is on disk, and fsync = off never makes it wait for the disk.
+    durability_probe=DurabilityProbe(
+        "SELECT current_setting('synchronous_commit'), current_setting('fsync')",
+        (
+            DurabilityColumn(
+                full=frozenset({"on", "remote_apply", "remote_write", "local"}), relaxed=frozenset({"off"})
+            ),
+            DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
+        ),
+    ),
     range_source="unnest",
     body_slice="convert_to",
     range_settings=("SET LOCAL jit = off",),
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
+    # lower() over a COLLATE "C" key column folds ASCII alone.
+    folded_residual=True,
     stored_length="octet_length",
     bytewise_keys=True,
     oldest_server=(15,),
@@ -740,14 +805,29 @@ def is_retryable(profile: DialectProfile, exc: BaseException) -> bool:
     follows fails with its own error, and the transient cause sits one
     link down the exception's context chain.
     """
-    seen = 0
-    current: BaseException | None = exc
-    while current is not None and seen < _UNWIND_DEPTH:
-        if _is_retryable_alone(profile, current):
-            return True
-        current = current.__context__
-        seen += 1
-    return False
+    return retryable_link(profile, exc) is not None
+
+
+def is_disconnect(dialect: Dialect, exc: BaseException) -> bool:
+    """Whether *exc* reports its connection lost: SQLAlchemy's own verdict first, then the dialect's.
+
+    SQLAlchemy asks the dialect with the live connection in hand and writes
+    the answer on the wrapper as ``connection_invalidated``, so that flag
+    is read first: given no connection, asyncpg does not call a backend
+    ended mid-statement lost. Otherwise the dialect is asked about the
+    driver's exception alone, and a check that raises reads as no
+    disconnect. An exception SQLAlchemy did not wrap, a bare ``OSError``
+    among them, is none.
+    """
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    try:
+        # The runtime contract takes any driver exception; the stub's `Error` is the DBAPI module protocol.
+        return isinstance(exc.orig, Exception) and bool(dialect.is_disconnect(exc.orig, None, None))  # ty: ignore[invalid-argument-type]
+    except Exception:
+        return False
 
 
 def is_unique_violation(exc: BaseException) -> bool:
@@ -818,6 +898,24 @@ def is_insufficient_privilege(exc: BaseException) -> bool:
     return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INSUFFICIENT_PRIVILEGE
 
 
+def retryable_link(profile: DialectProfile, exc: BaseException) -> BaseException | None:
+    """The first link of *exc*'s context chain, within the unwind depth, that is retryable alone; else ``None``."""
+    seen = 0
+    current: BaseException | None = exc
+    while current is not None and seen < _UNWIND_DEPTH:
+        if _is_retryable_alone(profile, current):
+            return current
+        current = current.__context__
+        seen += 1
+    return None
+
+
+def sqlstate_attribute(origin: object) -> str | None:
+    """The SQLSTATE a driver error names on ``sqlstate`` (asyncpg, psycopg) or ``pgcode`` (psycopg2), as a string."""
+    state = getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)
+    return state if isinstance(state, str) else None
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -855,8 +953,7 @@ def _sqlstate_of(origin: object) -> str | None:
     driver may instead put the SQLSTATE (not text) first in ``args``, as
     pyodbc does, and that convention is read for any driver.
     """
-    state = getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)
-    if isinstance(state, str):
+    if (state := sqlstate_attribute(origin)) is not None:
         return state
     first = next(iter(getattr(origin, "args", ())), None)
     if isinstance(first, str) and len(first) == _SQLSTATE_LENGTH:

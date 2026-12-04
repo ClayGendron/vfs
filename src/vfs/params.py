@@ -4,8 +4,8 @@ One :class:`ParamSpec` row per public-verb parameter and one
 :class:`ShapeRule` set per op. Three consumers read the table: the router's
 ingress gate (``AsyncVirtualFileSystem._gate_params``), the signature drift test,
 and the wire dialect's schema projection. The module is a leaf — stdlib plus
-the ``vfs.ops``, ``vfs.authority``, ``vfs.paths`` and ``vfs.storage.grants``
-value modules, and the one refusal text ``vfs.results.paging`` shares with
+the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants`` and
+``vfs.storage.slicing`` value modules, and the one refusal text ``vfs.results.paging`` shares with
 the storage — so schema consumers never import the router.
 
     param_violation("tree", {"max_depth": "2"})
@@ -22,6 +22,7 @@ from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_MET
 from vfs.paths import ObjectKind, validate_segment
 from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
+from vfs.storage.slicing import one_body_violation, range_violation
 from vfs.vid import ABSENT, is_vid
 
 if TYPE_CHECKING:
@@ -50,6 +51,7 @@ ParamKind = Literal[
     "pairs",
     "edges",
     "authority",  # the verified Authority value; never on the wire
+    "range",  # a pair of integers (offset, length), each inside the int domain
 ]
 
 _MODEL_KINDS: Final[frozenset[str]] = frozenset({"observations", "entries", "edits", "pairs", "edges"})
@@ -144,7 +146,14 @@ class Segments(NamedTuple):
     param: str
 
 
-ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments
+class OneBody(NamedTuple):
+    """A range lawful only beside a projection of exactly one body field, ``content`` or ``data``."""
+
+    param: str
+    columns: str
+
+
+ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody
 
 
 _AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified authority behind the call; never on the wire")
@@ -173,6 +182,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("path", "path", doc="the entry to read"),
         _OBSERVATIONS,
         _COLUMNS,
+        ParamSpec("range", "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"),
         _AUTHORITY,
     ),
     "stat": (
@@ -296,6 +306,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
         ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
         ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
+        ParamSpec("case_mode", "str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity"),
         ParamSpec("kind", "str", choices=OBJECT_KINDS, doc="keep only rows of this kind; None keeps both"),
         ParamSpec("max_count", "int", minimum=1, maximum=INT_CEILING, doc="bound per entry and on the merged result"),
         _AFTER,
@@ -569,6 +580,7 @@ _ABSENT_HAS_NO_VID: Final = "write if_absent=True takes no if_vid or if_vids: an
 _APPEND_CREATES: Final = "write takes append or if_absent, not both: an append to an absent path already creates it"
 
 VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
+    "read": (OneBody("range", "columns"),),
     "traverse": (
         OnlyWith("minimal", True, "method", "meet", "traverse minimal=True is lawful only with method='meet'"),
         Disjoint("edge_types", "edge_types_not", "traverse edge_types and edge_types_not must not share a type"),
@@ -655,6 +667,9 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
         if not _in_int_domain(spec, value):
             return f"{op} {spec.name} must be an integer{_int_bounds(spec)}, got {value!r}"
         return None
+    if kind == "range":
+        problem = range_violation(value, INT_CEILING)
+        return None if problem is None else f"{op} {spec.name} {problem}"
     if kind == "bool":
         if not isinstance(value, bool):
             return f"{op} {spec.name} must be a boolean, got {type(value).__name__}"
@@ -754,6 +769,12 @@ def _check_value_rule(op: Op, rule: ValueRule, params: Mapping[str, object]) -> 
         return rule.msg if params.get(rule.param) == rule.value and params.get(rule.other) == rule.forbidden else None
     if isinstance(rule, NotBoth):
         return rule.msg if params.get(rule.left) is True and params.get(rule.right) is True else None
+    if isinstance(rule, OneBody):
+        columns = params.get(rule.columns)
+        if params.get(rule.param) is None or not isinstance(columns, (frozenset, set, tuple, list)):
+            return None
+        problem = one_body_violation(columns)
+        return None if problem is None else f"{op} {rule.param}: {problem}"
     if isinstance(rule, Disjoint):
         left = params.get(rule.left) or ()
         right = params.get(rule.right) or ()

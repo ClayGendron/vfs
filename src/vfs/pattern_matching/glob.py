@@ -4,7 +4,9 @@ Segment-aware semantics, the ones every coding agent already knows:
 ``*`` matches within one path segment, ``?`` one non-separator
 character, a whole-component ``**`` spans any number of segments, and
 ``[seq]``/``[!seq]`` character classes as usual. Matching is
-case-sensitive and dotfiles are ordinary rows. Any ``/`` anchors a
+case-sensitive unless a call folds case (:func:`folds`): a folded call
+matches the pattern under Unicode simple case folding, grep's fold, and
+dotfiles are ordinary rows. Any ``/`` anchors a
 pattern at the root — ``src/*.py`` means ``/src/*.py``, ``*/x.py``
 pins depth one, and the any-depth idiom is an explicit leading ``**/``
 — while a slash-free pattern matches leaf names at any depth. The ext
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from vfs.deadline import Deadline
+    from vfs.ops import CaseMode
 
 # Ceiling on the distinct arms one pattern may expand to; callers
 # refuse an over-cap expansion loudly rather than fan it out.
@@ -235,6 +238,19 @@ def canonical_pattern(pattern: str) -> str:
     return _canonical(pattern)
 
 
+def folds(case_mode: CaseMode, pattern: str) -> bool:
+    """Whether a call in *case_mode* folds case, judged once on the caller's raw *pattern*.
+
+    ``insensitive`` folds and ``sensitive`` does not. ``smart`` folds when
+    the pattern holds no uppercase character, so ``readme*`` folds and
+    ``README*`` does not. It is read before any root is joined to the
+    pattern, so a root's letters never change the mode.
+    """
+    if case_mode == "smart":
+        return not any(char.isupper() for char in pattern)
+    return case_mode == "insensitive"
+
+
 def compile_glob(pattern: str) -> GlobProgram:
     """Compile a defect-free pattern to its authoritative native program, canonicalized first.
 
@@ -299,8 +315,11 @@ class GlobGates:
         wanted: frozenset[str],
         unwanted: frozenset[str],
         scope: _ScopeGates | None = None,
+        *,
+        fold: bool = False,
     ) -> None:
         self.admissions = admissions
+        self.fold = fold
         self.exclusions = exclusions
         self.wanted = wanted
         self.unwanted = unwanted
@@ -354,7 +373,7 @@ class GlobGates:
                 [index[gate.pattern] for gate in self.admissions if gate.pattern in self._marked],
                 [index[gate.pattern] for gate in self.exclusions],
             ]
-            self._set = glob_set(programs, groups, budget=deadline.remaining())
+            self._set = glob_set(programs, groups, budget=deadline.remaining(), fold=self.fold)
             return self._set
 
     def scope_native(self, deadline: Deadline) -> GlobSet | None:
@@ -379,7 +398,7 @@ class GlobGates:
                 programs.append((_program(pattern, recursive=True), "/" in pattern))
             index = {pattern: position for position, pattern in enumerate(patterns)}
             groups = [[index[gate.pattern] for gate in scope.arms], [index[gate.pattern] for gate in scope.arms_not]]
-            self._scope_set = glob_set(programs, groups, budget=deadline.remaining())
+            self._scope_set = glob_set(programs, groups, budget=deadline.remaining(), fold=self.fold)
             return self._scope_set
 
     def pairs(self, path: str, name: str) -> Iterator[ScopePair]:
@@ -441,7 +460,8 @@ class GlobGates:
         An unjudged row (``None``) never passes: it may match no
         admission, or an exclusion. Under *marked_only* (storage's row
         beneath the meta root) only a marked admission admits; otherwise
-        any admission does, when the gates hold one or a scope. Any
+        only an unmarked one does, when the gates hold one or a scope, so
+        a folded ``/.vfs`` pattern never admits a caller's ``/.VFS``. Any
         exclusion rejects; then the wanted and unwanted extensions apply.
         """
         if verdict is None:
@@ -449,7 +469,7 @@ class GlobGates:
         if marked_only:
             if not verdict & _MARKED:
                 return False
-        elif (self.admissions or self._scope is not None) and not verdict & (_UNMARKED | _MARKED):
+        elif (self.admissions or self._scope is not None) and not verdict & _UNMARKED:
             return False
         if verdict & _EXCLUDED:
             return False
@@ -467,6 +487,7 @@ def compile_gates(
     ext_not: tuple[str, ...] = (),
     marked: Callable[[str], bool] | None = None,
     scope: ScopeChannel | None = None,
+    fold: bool = False,
 ) -> GlobGates:
     """One call's gates: the channels canonicalized and deduped, the ext sets normalized.
 
@@ -474,8 +495,9 @@ def compile_gates(
     pattern layer knows nothing of storage's meta subtree); with none,
     no admission is marked. A *scope* is compiled beside the entry-wide
     channels: its arms as given, a path arm anchored, and its roots
-    hashed, a root marked when the predicate marks its text. No program
-    is built here.
+    hashed, a root marked when the predicate marks its text. Under
+    *fold* every program the gates build matches under case folding; the
+    roots are still paired by their exact text. No program is built here.
     """
     admitted = _filters(admissions)
     excluded = _filters(exclusions)
@@ -486,7 +508,7 @@ def compile_gates(
         marked_roots = frozenset(root for root in roots if marked is not None and marked(root))
         part = _ScopeGates(roots, marked_roots, _filters(scope.arms), _filters(scope.arms_not))
     wanted, unwanted = normalize_ext_channel(ext), normalize_ext_channel(ext_not)
-    return GlobGates(admitted, excluded, flagged, wanted, unwanted, part)
+    return GlobGates(admitted, excluded, flagged, wanted, unwanted, part, fold=fold)
 
 
 # ---------------------------------------------------------------------------
@@ -570,7 +592,7 @@ def composed_pattern(root: Path, pattern: str) -> str:
     return _canonical(effective_pattern(root, pattern))
 
 
-def residuals(pattern: str, mount_path: Path) -> frozenset[tuple[str, ...]]:
+def residuals(pattern: str, mount_path: Path, *, fold: bool = False) -> frozenset[tuple[str, ...]]:
     """Residual component-tuples of an anchored *pattern* against one bind path.
 
     The segment-wise derivative: a literal, wildcard, or class component
@@ -581,6 +603,8 @@ def residuals(pattern: str, mount_path: Path) -> frozenset[tuple[str, ...]]:
     router's to return, and never a pattern sent to the mount. A
     live residual renders back via :func:`render_residual`. Input is
     canonicalized, so the zero-match arm never faces adjacent ``**``.
+    Under *fold* a component consumes a segment it matches under case
+    folding, so a folded arm reaches a mount bound at a path of another case.
     """
     state: set[tuple[str, ...]] = {tuple(_canonical(pattern).strip("/").split("/"))}
     for segment in (part for part in str(mount_path).split("/") if part):
@@ -591,9 +615,9 @@ def residuals(pattern: str, mount_path: Path) -> frozenset[tuple[str, ...]]:
             head, rest = candidate[0], candidate[1:]
             if head == "**":
                 advanced.add(candidate)
-                if rest and rest[0] != "**" and _component_matches(rest[0], segment):
+                if rest and rest[0] != "**" and _component_matches(rest[0], segment, fold=fold):
                     advanced.add(rest[1:])
-            elif _component_matches(head, segment):
+            elif _component_matches(head, segment, fold=fold):
                 advanced.add(rest)
         state = advanced
     return frozenset(state)
@@ -776,9 +800,9 @@ def _canonical(pattern: str) -> str:
     return "/".join(components)
 
 
-def _component_matches(component: str, segment: str) -> bool:
-    """One non-``**`` pattern component against one bind-path segment."""
-    return glob_program(_program(component, recursive=False)).is_match(segment)
+def _component_matches(component: str, segment: str, *, fold: bool) -> bool:
+    """One non-``**`` pattern component against one bind-path segment, folded under *fold*."""
+    return glob_program(_program(component, recursive=False), fold=fold).is_match(segment)
 
 
 def _program(pattern: str, *, recursive: bool) -> list[GlobAtom]:

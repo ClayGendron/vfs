@@ -103,6 +103,8 @@ _SUBTREE_COLUMNS: Final[tuple[str, ...]] = (
 )
 # The copied material beyond the snapshot: every column a copy carries verbatim.
 _COPIED_COLUMNS: Final[tuple[str, ...]] = _SUBTREE_COLUMNS[len(SNAPSHOT_COLUMNS) :]
+# A source's point read adds the hash its transfer reports.
+_SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "content_hash")
 
 _PATH_BUDGET: Final = f"the path would exceed {MAX_PATH_LENGTH} bytes"
 
@@ -169,7 +171,7 @@ async def transfer_rows(
         if src != ROOT and (move_srcs[src] > 1 or _covering_ancestor(src, move_srcs) is not None):
             errors.append(_overlap_error(src, move_srcs, committed_kinds, tombstones))
             continue
-        src_row = await point_row(session, entry, str(src))
+        src_row = await point_row(session, entry, str(src), _SOURCE_COLUMNS)
         if src_row is None or src_row["deleted_at"] is not None:
             errors.append((await classify_misses(session, entry, [src], profile, membership_budget))[0])
             continue
@@ -183,11 +185,7 @@ async def transfer_rows(
             continue
         if dest == src:
             # POSIX rename-to-self: a successful no-op, never a refusal.
-            pending.append(
-                PendingRow(
-                    dest, "unchanged", src_row["kind"], src_row["version"], src_row["size_bytes"], src_row["entry_id"]
-                )
-            )
+            pending.append(_pending(dest, "unchanged", src_row, src_row["version"], src_row["entry_id"]))
             continue
         parent_id = await dest_parent_id(session, entry, dest, profile, membership_budget)
         if isinstance(parent_id, ResultError):
@@ -223,7 +221,7 @@ async def transfer_rows(
                 errors.append(error)
                 continue
             own.add(src_row["entry_id"])
-            version, landed = src_row["version"] + 1, src_row["entry_id"]
+            version, landed, carried = src_row["version"] + 1, src_row["entry_id"], src_row
         else:
             created = [(new_paths[row["entry_id"]], row["entry_id"]) for row in subtree]
             if refusal := await admit_created(
@@ -247,18 +245,26 @@ async def transfer_rows(
                 now=now,
                 own=own,
             )
-            version = 1
-        pending.append(PendingRow(dest, "created", src_row["kind"], version, src_row["size_bytes"], landed))
+            # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
+            version, carried = 1, next(row for row in subtree if row["path"] == str(src))
+        pending.append(_pending(dest, "created", carried, version, landed))
     if errors:
         return Result(ops=(op,), errors=errors)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
-    rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
+    rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in pending]
     return Result(ops=(op,), observations=rows)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _pending(
+    dest: Path, status: Literal["created", "unchanged"], carried: RowMapping, version: int, landed: str
+) -> PendingRow:
+    """The captured observation of a pair: the carried row's kind, size and recorded hash at *dest*."""
+    return PendingRow(dest, status, carried["kind"], version, carried["size_bytes"], landed, carried["content_hash"])
 
 
 def _covering_ancestor(src: Path, move_srcs: Counter[Path]) -> Path | None:
