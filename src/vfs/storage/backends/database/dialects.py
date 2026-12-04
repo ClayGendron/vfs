@@ -75,6 +75,7 @@ BulkInsertMode = Literal["driver", "copy", "core"]
 VectorDistance = Literal["none", "exact", "ann"]
 RangeSource = Literal["json_each", "unnest"]
 TargetSeek = Literal["lateral", "scalar_join"]
+BodySlice = Literal["blob_cast", "convert_to"]
 
 RELABEL_ROWS: Final = 50_000
 """Entry rows per relabel chunk, the default every profile declares: the
@@ -129,7 +130,7 @@ class DialectProfile:
     count (the generic floor's 1,000 is the tightest vfs has met);
     ``arbitration`` names how concurrent create resolves (native upsert
     vs catch-and-retry — the portable fallback). ``session_settings``
-    run at every checkout of a connection (state that each connection
+    are sent once, when a connection opens (state that each connection
     must carry); ``file_settings`` run once at first
     touch (database-file state). Isolation pins are ``None`` where the
     engine's default is the declared choice.
@@ -194,6 +195,15 @@ class DialectProfile:
     grants: ``json_each`` (SQLite) or ``unnest`` of arrays (Postgres).
     SQLAlchemy takes no position on it. ``None`` keeps the literal OR of
     pieces — the generic floor.
+
+    ``body_slice`` declares how the engine cuts the UTF-8 bytes of the
+    content column for a byte slice: ``blob_cast`` reinterprets the text
+    as bytes (SQLite, resting on ``content_bytes``); ``convert_to``
+    transcodes a character prefix with ``convert_to(..., 'UTF8')``,
+    because Postgres's cast to ``bytea`` parses escapes; it assumes the
+    database's encoding converts to UTF-8, which ``SQL_ASCII`` does not (a
+    window ending inside a character raises there). SQLAlchemy takes no
+    position on it. ``None`` — the generic floor — is sent no slice.
 
     ``range_join`` declares the join keyword between the unpacked
     ranges and the entry table in a range branch — SQLAlchemy models
@@ -360,6 +370,7 @@ class DialectProfile:
     vector_distance: VectorDistance = "none"
     ann_honours_scope: bool = False
     range_source: RangeSource | None = None
+    body_slice: BodySlice | None = None
     range_join: str = "JOIN"
     range_settings: tuple[str, ...] = ()
     range_fence: str | None = None
@@ -426,6 +437,7 @@ SQLITE: Final = DialectProfile(
         ),
     ),
     range_source="json_each",
+    body_slice="blob_cast",
     range_join="CROSS JOIN",
     range_fence="MATERIALIZED",
     # Plan-pinned: after ANALYZE every root clause still seeks the path index with the facts beside the OR.
@@ -468,6 +480,7 @@ POSTGRESQL: Final = DialectProfile(
         install="CREATE EXTENSION IF NOT EXISTS vector",
     ),
     range_source="unnest",
+    body_slice="convert_to",
     range_settings=("SET LOCAL jit = off",),
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.

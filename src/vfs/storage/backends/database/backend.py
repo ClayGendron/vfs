@@ -126,8 +126,8 @@ class DatabaseStorage:
     and only the ``set_posture`` verb changes it.
 
     *engine_arguments* go to SQLAlchemy's ``create_async_engine`` beside the URL: the pool's class and size,
-    ``pool_pre_ping``, ``connect_args``. A ``ValueError`` refuses autocommit, another value for an argument VFS
-    requires, and, on an in-memory URL SQLAlchemy gives one connection, another pool, ``file::memory:`` spellings aside.
+    ``pool_pre_ping``, ``connect_args``. A ``ValueError`` refuses, before any connection, autocommit, ``creator``, a
+    changed value VFS requires, another storage's ``pool``, and on SQLite ``async_creator`` and in memory another pool.
 
     On SQLite a cancelled caller waits while its call ends the statement in flight, or its wait for a connection, and
     is rolled back. A cancelled write changes nothing unless its commit had begun. One writer holds the file at a
