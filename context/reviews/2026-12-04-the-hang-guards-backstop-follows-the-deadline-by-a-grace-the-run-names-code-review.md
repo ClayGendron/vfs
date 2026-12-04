@@ -75,7 +75,8 @@ Method: the vendored skill at `.claude/skills/security-audit/SKILL.md` in guidan
 
 ## Disposition
 
-Awaits the author: one line per finding, L1 and L2.
+- L1: fixed in `62e19492`: `hang_grace` raises `pytest.UsageError` naming the variable for a value that is not a finite number above zero, a word that is no number included; an unset or empty variable is the default. `test_a_grace_that_is_not_a_number_of_seconds_above_zero_is_a_usage_error` holds `0`, `-1`, `inf`, `nan` and `soon`.
+- L2: fixed in `62e19492`: a child's default grace is `QUIET_GRACE_SECONDS`, 60, so four hung tests end in 248 seconds, inside `RUN_BACKSTOP_SECONDS`; the spec's decision 2 gives the arithmetic.
 
 ## Verdict
 
