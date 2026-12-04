@@ -45,6 +45,28 @@ const DEADLINE_STATUS: i32 = 124;
 const BUDGET_STATUS: i32 = 137;
 const CANCELLED_STATUS: i32 = 130;
 
+/// Every budget a line runs under by name, at its default: the machine's, the module's and its fuel.
+pub fn default_budgets() -> Vec<(&'static str, u64)> {
+    let limits = Limits::default();
+    let size = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
+    vec![
+        ("memory_bytes", size(limits.memory_bytes)),
+        ("loop_iterations", limits.loop_iterations),
+        ("function_depth", u64::from(limits.function_depth)),
+        ("nesting", u64::from(limits.nesting)),
+        ("slice", limits.slice),
+        ("output_bytes", limits.output_bytes),
+        ("verb_calls", limits.verb_calls),
+        ("source_bytes", size(limits.parse.source_bytes)),
+        ("tokens", u64::from(limits.parse.tokens)),
+        ("depth", u64::from(limits.parse.depth)),
+        ("pipeline_stages", u64::from(limits.parse.pipeline_stages)),
+        ("fuel_slice", FUEL_SLICE),
+        ("module_memory_bytes", size(MODULE_MEMORY_BYTES)),
+        ("fuel", FUEL),
+    ]
+}
+
 type StepTuple<'py> = (
     Vec<(u8, Bound<'py, PyBytes>)>,
     Vec<(String, &'static str, Bound<'py, PyDict>)>,
@@ -587,6 +609,9 @@ fn limits_from(given: Option<&std::collections::HashMap<String, u64>>) -> Limits
     }
     if let Some(v) = get("output_bytes") {
         limits.output_bytes = v;
+    }
+    if let Some(v) = get("verb_calls") {
+        limits.verb_calls = v;
     }
     if let Some(v) = get("source_bytes") {
         limits.parse.source_bytes = size(v);
