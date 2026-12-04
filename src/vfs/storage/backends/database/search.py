@@ -601,24 +601,19 @@ async def _vector_leg(
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
     """The *depth* nearest chunks by cosine, resolved to admitted entries and MaxP'd.
 
-    One statement shape on every dialect: the chunk table joined to its
-    entry, ``embedding IS NOT NULL`` and the kind and pushdown predicates
-    (the liveness term rides in the pushdown) inside, ordered by the
-    engine's cosine distance then chunk id, limited, so a sort the index
-    does not serve keeps its bound. On a mount whose tier is ``native_ann``
-    the wide rung of a caller with no visibility clause is instead read by
-    the distance alone with the edge's ties kept and ordered outside
-    (:func:`~vfs.storage.backends.database.distance.nearest`), so the index
-    serves it on every version. A narrow allow-list runs it once per id chunk
-    and merges the lists client-side (a per-chunk top-k is not the
-    union's, so every chunk's list is kept whole); a wide scope runs
-    it once, gates the rows it fetched, and deepens once when the
-    gate leaves fewer entries than asked. Scores are similarities
-    (``1 - distance``), best first. Under a partial *view* each
-    statement runs once per visibility clause — the distance is computed
-    only on rows a clause admits — and the lists merge by distance.
-    Each ranked set is judged against the gates in one hop, and the
-    flag says whether every hop judged all its entries before the wall.
+    One statement shape on every dialect: the chunk table joined to its entry, ``embedding IS NOT NULL``
+    and the kind and pushdown predicates (the liveness term rides in the pushdown) inside, ordered by
+    the engine's cosine distance then chunk id, limited, so a sort the index does not serve keeps its
+    bound. On a mount whose tier is ``native_ann`` the wide rung of a caller with no visibility clause
+    is instead read by the distance alone with the edge's ties kept and ordered outside
+    (:func:`~vfs.storage.backends.database.distance.nearest`), so the index serves it on every version.
+    A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is
+    not the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it
+    fetched, and deepens once when the gate leaves fewer entries than asked. Scores are similarities
+    (``1 - distance``), best first. Under a partial *view* each statement runs once per visibility
+    clause — the distance is computed only on rows a clause admits — and the lists merge by distance.
+    Each ranked set is judged against the gates in one hop, and the flag says whether every hop judged
+    all its entries before the wall.
     """
     chunks, entry = tables.chunks, tables.entry
     if vector.prelude is not None:
