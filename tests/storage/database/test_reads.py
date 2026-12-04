@@ -27,7 +27,7 @@ from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
 from vfs.authority import Authority
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry, Observation, content_digest
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
@@ -103,6 +103,7 @@ async def _seed(storage: DatabaseStorage, rows: list[tuple[str, str, str | None]
                     ext=Path(path).ext,
                     version=version,
                     size_bytes=len(content.encode()) if content is not None else 0,
+                    content_hash=content_digest(content) if content is not None else None,
                     lines=content.count("\n") + 1 if content else 0,
                     everyone_level=LEVEL_RANK["read_write"],
                     created_at=now,

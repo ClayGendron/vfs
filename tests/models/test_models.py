@@ -25,6 +25,9 @@ from vfs.models import (
     Match,
     Observation,
     Version,
+    content_digest,
+    measure_bytes,
+    measure_text,
 )
 from vfs.models.version import line_count
 from vfs.paths import Path, skill_path, tool_path
@@ -892,3 +895,15 @@ class TestLineCount:
         assert line_count("a\n") == 2
         assert line_count("a\nb\n") == 3
         assert Entry(path=Path("/a.md"), content="a\nb\n").lines == line_count("a\nb\n")
+
+
+class TestContentDigest:
+    def test_every_measure_agrees_with_the_one_digest(self) -> None:
+        for text in ("ascii", "caf\u00e9 \u2603", ""):
+            assert measure_text(text).content_hash == content_digest(text)
+            assert content_digest(text) == content_digest(text.encode()) == hashlib.sha256(text.encode()).hexdigest()
+        data = b"\x00\xffbinary"
+        assert measure_bytes(data).content_hash == content_digest(data)
+        row = _version(1, "one", None).model_copy(update={"content_hash": content_digest("other")})
+        with pytest.raises(ValueError, match="Hash mismatch"):
+            Version.reconstruct([row], 1)

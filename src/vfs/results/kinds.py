@@ -55,7 +55,12 @@ class ErrorKind(StrEnum):
     (the version and the vid of the row there now, which a caller that
     already holds that state may go on from; any other reads it first);
     ``exists`` from a create-only write may carry the ``version``, the
-    ``vid`` and the ``content_hash`` of the file that is there.
+    ``vid`` and the ``content_hash`` of the file that is there;
+    ``unavailable.integrity`` carries ``reason`` (``mismatch``, ``missing``
+    or ``unhashed``), ``expected_hash`` (the recorded hash), ``actual_hash``
+    (the hash of the body as stored), ``body`` (the field that failed,
+    ``content`` or ``data``), ``version`` and ``vid``, and never a byte of
+    the body.
     A ``conflict`` is retryable only where the caller required no
     vid, since only then is the same call judged afresh. Envelope machinery writes only
     ``vfs.``-prefixed keys into ``data`` (``vfs.overflow``, ``vfs.rollup``,
@@ -97,6 +102,7 @@ class ErrorKind(StrEnum):
     unavailable = "vfs.unavailable"  # EIO / ECONNREFUSED / ENOSPC: a resource failed; retry shortly
     backend_unavailable = "vfs.unavailable.backend"  # ENOTCONN / ESHUTDOWN: the mount's transport is down
     schema_mismatch = "vfs.unavailable.schema"  # EIO: the database was provisioned by an incompatible schema
+    integrity = "vfs.unavailable.integrity"  # EIO: a stored body fails its recorded hash; overwrite it, do not retry
     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
     internal = "vfs.internal"  # JSON-RPC INTERNAL_ERROR: vfs itself broke; report it
@@ -286,6 +292,12 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         RetryClass.never,
         "This mount's database was provisioned by an incompatible schema version; upgrade or re-provision it.",
         "None — source carries the mount",
+    ),
+    ErrorKind.integrity: KindContract(
+        "Integrity check failed",
+        RetryClass.never,
+        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy.",
+        "the entry whose body failed its check",
     ),
     ErrorKind.timeout: KindContract(
         "Timed out",
