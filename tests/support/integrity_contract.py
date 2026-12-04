@@ -25,6 +25,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import integrity as integrity_module
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -213,6 +214,65 @@ class IntegrityContract:
         (error,) = (await storage.read(path=Path("/c.txt"))).errors
         assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
 
+    # -- the hash on a written row ------------------------------------------
+
+    async def test_each_returned_file_carries_the_recorded_hash(self, storage: DatabaseStorage) -> None:
+        entries = [
+            Entry(path=Path("/d"), kind="directory"),
+            Entry(path=Path("/d/a.txt"), content="alpha"),
+            Entry(path=Path("/b.bin"), data=b"\x00\xffbytes"),
+            Entry(path=Path("/e.txt"), content=""),
+            Entry(path=Path("/r.txt"), content="first"),
+            Entry(path=Path("/r.txt"), content="second"),
+        ]
+        created = await storage.write(entries=entries)
+        assert created.success is True
+        bodies = {"/d/a.txt": "alpha", "/b.bin": b"\x00\xffbytes", "/e.txt": "", "/r.txt": "second"}
+        assert [(str(row.path), row.content_hash) for row in created.observations] == [
+            ("/d", None),
+            *((path, _sha(bodies[path])) for path in ("/d/a.txt", "/b.bin", "/e.txt", "/r.txt", "/r.txt")),
+        ]
+        await _assert_recorded(storage, created)
+        calls = [
+            lambda: storage.write(entries=[Entry(path=Path("/d/a.txt"), content="alpha")]),
+            lambda: storage.write(entries=[Entry(path=Path("/e.txt"), content="now full")]),
+            lambda: storage.edit(path=Path("/d/a.txt"), edits=[EditOperation(old="alpha", new="beta")]),
+            lambda: storage.write(entries=[Entry(path=Path("/d/a.txt"), content="!")], append=True),
+        ]
+        answers = []
+        for call in calls:
+            answers.append(result := await call())
+            await _assert_recorded(storage, result)
+        expected = [("unchanged", _sha("alpha")), ("updated", _sha("now full"))]
+        expected += [("updated", _sha("beta")), ("updated", _sha("beta!"))]
+        assert [(row.status, row.content_hash) for result in answers for row in result.observations] == expected
+
+    async def test_a_transfer_reports_the_hash_it_carried(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        for path in ("/src/f.txt", "/x.txt", "/self.txt", "/damaged.txt", "/unhashed.txt"):
+            await _seeded(storage, path, "body " + path, parents=True)
+        await plant_rewrite(storage, "/damaged.txt", PLANTED)
+        await plant_null_hash(storage, "/unhashed.txt")
+        moves = [("/src", "/moved"), ("/x.txt", "/y.txt"), ("/y.txt", "/z.txt"), ("/self.txt", "/self.txt")]
+        moved = await storage.move(operations=[ResolvedPair(Path(a), Path(b)) for a, b in moves])
+        copies = [("/damaged.txt", "/damaged-copy.txt"), ("/unhashed.txt", "/unhashed-copy.txt")]
+        copied = await storage.copy(operations=[ResolvedPair(Path(a), Path(b)) for a, b in [*copies, ("/z.txt", "/w")]])
+        assert (moved.success, copied.success, counts["hashes"]) == (True, True, 0)
+        assert [(str(row.path), row.content_hash) for row in [*moved.observations, *copied.observations]] == [
+            ("/moved", None),
+            ("/y.txt", _sha("body /x.txt")),
+            ("/z.txt", _sha("body /x.txt")),
+            ("/self.txt", _sha("body /self.txt")),
+            ("/damaged-copy.txt", _sha("body /damaged.txt")),
+            ("/unhashed-copy.txt", None),
+            ("/w", _sha("body /x.txt")),
+        ]
+        await _assert_recorded(storage, copied)
+        assert "content_hash" not in moved.observations[0].populated
+        assert "content_hash" in copied.observations[1].populated
+        assert type(copied).from_payload(copied.to_payload()) == copied
+
     async def test_a_write_over_a_damaged_file_heals_it(self, storage: DatabaseStorage) -> None:
         for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
             await _seeded(storage, path, "the recorded body")
@@ -379,6 +439,21 @@ async def _seeded(storage: DatabaseStorage, path: str, text: str, *, parents: bo
     written = await storage.write(entries=[Entry(path=Path(path), content=text)], parents=parents)
     assert written.success is True
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _sha(body: str | bytes) -> str:
+    return hashlib.sha256(body.encode() if isinstance(body, str) else body).hexdigest()
+
+
+async def _assert_recorded(storage: DatabaseStorage, result: Result) -> None:
+    """Each returned file's hash and mask equal a stat of its path; a directory reports none."""
+    for row in result.observations:
+        (stat,) = (await storage.stat(path=row.path)).observations
+        if row.kind == "directory":
+            assert ("content_hash" in row.populated, row.content_hash) == (False, None)
+        else:
+            assert ("content_hash" in row.populated, row.content_hash) == (True, stat.content_hash)
+            assert (row.version, row.vid) == (stat.version, stat.vid)
 
 
 def _body_statements(statements: list[str]) -> int:

@@ -82,6 +82,7 @@ from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
+from vfs.storage.backends.database.serialized import written
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, required_refusal
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.editing import appended, edited_entry
@@ -494,7 +495,8 @@ async def _finish(
             if staged.persistence == "adopt":
                 status = "unchanged"
             rows.append(
-                Observation(
+                written(
+                    staged.content_hash,
                     path=path,
                     kind=staged.kind,
                     size_bytes=staged.size_bytes,
@@ -508,8 +510,8 @@ async def _finish(
             # observation must equal a post-commit stat of its path.
             row = plan.committed[str(path)]
             version = plan.bump_versions.get(str(path), row["version"])
-            vid = vid_at(plan.mint, row["entry_id"], version)
-            rows.append(Observation(path=path, kind=row["kind"], version=version, vid=vid, status=status))
+            observed = {"path": path, "kind": row["kind"], "version": version, "status": status}
+            rows.append(written(row["content_hash"], vid=vid_at(plan.mint, row["entry_id"], version), **observed))
     return Result(ops=(op,), observations=rows)
 
 
