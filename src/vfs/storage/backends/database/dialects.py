@@ -103,6 +103,27 @@ class VectorFunction(NamedTuple):
     install: str | None = None
 
 
+class DurabilityColumn(NamedTuple):
+    """One column of a durability probe's answer: the values, compared as text, that mean ``full`` and ``relaxed``."""
+
+    full: frozenset[str]
+    relaxed: frozenset[str]
+
+
+class DurabilityProbe(NamedTuple):
+    """The one statement that reads an engine's commit settings from a live connection, and how to read its row.
+
+    ``statement`` is the probe, with ``{schema}`` where a setting is kept
+    per database, and it answers one row with one column per entry of
+    ``columns``. The row means ``relaxed`` when any column does, and
+    ``full`` when every column does; a value in neither set, or a row of
+    another length, declares nothing.
+    """
+
+    statement: str
+    columns: tuple[DurabilityColumn, ...]
+
+
 class ShareLock(NamedTuple):
     """How a mint shares the lock on the everyone stamp, which a posture write takes whole.
 
@@ -267,6 +288,15 @@ class DialectProfile:
     pgvector's ``CREATE EXTENSION`` as the install. The generic floor
     declares none.
 
+    ``durability_probe`` declares how first touch reads what a returned
+    commit survives on this engine, which SQLAlchemy takes no position
+    on: SQLite's ``synchronous`` of the mount's own database, formatted
+    with its quoted schema, FULL and EXTRA meaning ``full``; Postgres's
+    ``synchronous_commit`` and ``fsync`` in one statement, ``off`` in
+    either meaning ``relaxed``. ``full_page_writes`` is not read: it is
+    safely off on storage that never tears a page, and vfs cannot tell
+    which storage it runs on. The generic floor declares none.
+
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
     ``LIKE`` on the path index) when one OR of the arms' leaf-name and
@@ -364,6 +394,7 @@ class DialectProfile:
     range_fence: str | None = None
     relabel_rows: int = RELABEL_ROWS
     vector_function: VectorFunction | None = None
+    durability_probe: DurabilityProbe | None = None
     scope_facts_beside_fan: bool = False
     statistics_listing: str | None = None
     rarity_hint: str | None = None
@@ -425,6 +456,10 @@ SQLITE: Final = DialectProfile(
             "(enable_load_extension is missing); use a Python built with extension loading"
         ),
     ),
+    # OFF and NORMAL may lose a returned commit in a power loss; FULL and EXTRA do not.
+    durability_probe=DurabilityProbe(
+        "PRAGMA {schema}.synchronous", (DurabilityColumn(full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"})),)
+    ),
     range_source="json_each",
     body_slice="blob_cast",
     range_join="CROSS JOIN",
@@ -467,6 +502,16 @@ POSTGRESQL: Final = DialectProfile(
             "rds_superuser or cloudsqlsuperuser), or call install_extensions() under one"
         ),
         install="CREATE EXTENSION IF NOT EXISTS vector",
+    ),
+    # synchronous_commit = off returns before the WAL is on disk, and fsync = off never makes it wait for the disk.
+    durability_probe=DurabilityProbe(
+        "SELECT current_setting('synchronous_commit'), current_setting('fsync')",
+        (
+            DurabilityColumn(
+                full=frozenset({"on", "remote_apply", "remote_write", "local"}), relaxed=frozenset({"off"})
+            ),
+            DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
+        ),
     ),
     range_source="unnest",
     body_slice="convert_to",

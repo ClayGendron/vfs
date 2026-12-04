@@ -548,6 +548,19 @@ class SupportsTraits(Protocol):
     discovery: staleness and durability are contracts a caller must be
     able to read, not surprises to probe for.
 
+    ``durability`` says what a commit that returned survives: ``full``, a
+    crash of the engine's host, process, operating system or power;
+    ``relaxed``, such a crash may lose it. A database storage reads it
+    from the engine's own settings on its live connection once, at first
+    touch: SQLite's ``synchronous`` of the mount's database, ``full`` at
+    FULL or EXTRA; Postgres's ``synchronous_commit`` and ``fsync``, ``full``
+    only when the first is not ``off`` and the second is ``on``. It reports
+    the engine's own commit-flush settings, not whether the platform's flush
+    reaches the disk (macOS without ``fullfsync``), nor Postgres's
+    ``full_page_writes``, which is safely off on storage that never tears a
+    page. The key is absent before first touch, in memory and on an engine
+    vfs does not tune, and a setting changed later is not seen.
+
     ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
     (:func:`vfs.vid.is_vid`); two of its rows carry equal vids when, and
