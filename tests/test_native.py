@@ -18,11 +18,13 @@ import re
 import subprocess
 import sys
 import unicodedata
+from pathlib import Path
 
 import pytest
 
 from tests.support.lexical_fidelity import CORPUS, QUERIES
 from tests.support.oracles.grams import distinct_gram_count as oracle_gram_count
+from tests.support.oracles.imports import python_imports as oracle_imports
 from tests.support.oracles.lexical import (
     PureLexicalBuilder,
     pure_score_blocks,
@@ -54,7 +56,8 @@ from vfs.models.lexical import (
     tokenize,
 )
 from vfs.models.postings import MAX_DOC_ID, encode_postings, postings_builder
-from vfs.native import EXPECTED_PROTOCOL, chunk_spans, structure_grammars
+from vfs import native
+from vfs.native import EXPECTED_PROTOCOL, chunk_spans, python_imports, structure_grammars
 
 # The oracle tokenizer follows the interpreter's Unicode tables; the engine's
 # are generated once. Off the generating interpreter they may differ.
@@ -270,10 +273,11 @@ class TestSeamGate:
     def test_the_live_extension_speaks_the_expected_protocol(self) -> None:
         assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL
 
-    def test_the_protocol_version_is_15(self) -> None:
-        """Guards: a new binding surface (the builder's statistics-taking finish) added without bumping the seam."""
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 15
+    def test_the_protocol_version_is_18(self) -> None:
+        """Guards: a new binding surface (the Python import statements) added without bumping the seam."""
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 18
         assert callable(_native.overlay_postings)
+        assert callable(_native.python_imports)
         builder = _native.LexicalBuilder()
         assert callable(builder.finish_under) and callable(builder.vocabulary)
 
@@ -335,6 +339,114 @@ class TestMarkdownNesting:
         else:
             start, end, length = answer
             assert (start, end) == (0, length)
+
+
+# Bodies on which the kernel and the ``ast`` reading must agree row for row.
+_NAMES_200 = ", ".join(f"name_{i}" for i in range(200))
+PARITY_BODIES: dict[str, str] = {
+    "plain": "import a\n",
+    "dotted": "import a.b.c\n",
+    "aliased-clauses": "import a.b as x, c.d\n",
+    "many-aliases": "import a.b.c as d, e as f, g\n",
+    "from-names": "from a.b import c, d as e\n",
+    "from-dot": "from . import x\n",
+    "from-two-dots": "from ..y import z\n",
+    "from-three-dots": "from ... import q\n",
+    "spaced-dots": "from . . import q\n",
+    "no-space-dot": "from.a import b\n",
+    "spaced-relative": "from .   a  import   b\n",
+    "parenthesised-trailing-comma": "from . import (a, b,)\n",
+    "wildcard": "from .a import *\n",
+    "multi-line": "from a import (\n    b,\n    c as d,\n)\n",
+    "comments-inside": "from a import (  # noqa\n    b,  # why\n)\n",
+    "backslash": "from a import b, \\\n    c\n",
+    "spaced-path": "import a . b\n",
+    "tabs-and-spaces": "import  a\t.b   as   c\n",
+    "semicolon": "import a; import b\n",
+    "inline-if": "if x: import a\n",
+    "future": "from __future__ import annotations\n",
+    "future-parenthesised": "from __future__ import (annotations, division)\n",
+    "import-future-module": "import __future__\n",
+    "nested-def-class": "def f():\n    import a\n    class C:\n        from . import b\n",
+    "try-except": "try:\n    import a\nexcept ImportError:\n    a = None\n",
+    "async-with": "async def f():\n    async with x:\n        from . import a\n",
+    "strings-and-doctest": 's = "import a"\n# import b\n"""\nimport c\n>>> from d import e\n"""\nimport real\n',
+    "f-string": "x = f'{1}import a'\n",
+    "raw-and-bytes": "r'''\nimport a\n'''\nb'import b'\nimport c  # import d\n",
+    "crlf": "import a\r\nfrom b import (\r\n  c,\r\n)\r\n",
+    "two-hundred-names": f"from a import ({_NAMES_200})\n",
+    "empty": "",
+    "no-imports": "x = 1\n",
+}
+
+# Each child builds its body from an expression, since one body exceeds an argument's size.
+_PYTHON_DEEP_BODIES: dict[str, tuple[str, list[str]]] = {
+    "blocks-2000": (
+        "'import first\\n' + ''.join(' ' * i + 'if x:\\n' for i in range(2000)) + ' ' * 2000 + 'import deep\\n'",
+        ["first", "deep"],
+    ),
+    "parens-10000": ("'import first\\nx = ' + '(' * 10000 + '1' + ')' * 10000 + '\\nimport last\\n'", ["first", "last"]),
+}
+
+
+def _as_rows(content: str) -> list[tuple[list[str], list[str], int, str]]:
+    return [(row.modules, row.names, row.level, row.context) for row in oracle_imports(content)]
+
+
+class TestPythonImports:
+    """The Python import statement surface, pinned to the ``ast`` oracle."""
+
+    def test_rows_are_typed_and_aligned_with_their_bodies(self) -> None:
+        rows = python_imports([b"import a\n", b"x = 1\n", b"from . import b\nimport c, d\n"])
+        assert rows == [
+            [(["a"], [], 0, "import a")],
+            [],
+            [([""], ["b"], 1, "from . import b"), (["c", "d"], [], 0, "import c, d")],
+        ]
+        modules, names, level, context = rows[2][0]
+        assert type(modules) is list and type(names) is list and type(level) is int and type(context) is str
+
+    def test_an_empty_batch_returns_an_empty_list(self) -> None:
+        assert python_imports([]) == []
+
+    @pytest.mark.parametrize("name", sorted(PARITY_BODIES))
+    def test_the_kernel_matches_the_oracle_on_the_shapes(self, name: str) -> None:
+        body = PARITY_BODIES[name]
+        assert python_imports([body.encode()]) == [_as_rows(body)]
+
+    def test_a_broken_statement_is_skipped_and_nothing_raises(self) -> None:
+        assert python_imports([b"import os\nfrom a import (b, c\nimport sys\n"]) == [[(["os"], [], 0, "import os")]]
+
+    @pytest.mark.slow
+    def test_the_kernel_matches_the_oracle_on_this_repository(self) -> None:
+        package = Path(native.__file__).parent
+        tests = Path(__file__).parent
+        paths = sorted(
+            path for root in (package, tests) for path in root.rglob("*.py") if "fixtures" not in path.parts
+        )
+        texts = [path.read_text(encoding="utf-8") for path in paths]
+        engine = python_imports([text.encode() for text in texts])
+        differences = [str(path) for path, text, rows in zip(paths, texts, engine, strict=True) if rows != _as_rows(text)]
+        assert differences == []
+        assert len(paths) >= 100
+        assert sum(map(len, engine)) >= 1
+
+
+class TestPythonNesting:
+    """A deeply nested Python body parses; it never aborts the process."""
+
+    @pytest.mark.parametrize("body_name", sorted(_PYTHON_DEEP_BODIES))
+    def test_deep_nesting_never_aborts_the_process(self, body_name: str) -> None:
+        # An abort kills the interpreter, so the call runs in a child process.
+        expression, expected = _PYTHON_DEEP_BODIES[body_name]
+        script = (
+            "import json\nfrom vfs import native\n"
+            f"body = ({expression}).encode()\n"
+            "print(json.dumps([row[0][0] for row in native.python_imports([body])[0]]))\n"
+        )
+        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+        assert run.returncode == 0, run.stderr[-400:]
+        assert json.loads(run.stdout) == expected
 
 
 # Lexical parity corpora: the fixture corpus, a shared term that spans
