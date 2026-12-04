@@ -26,6 +26,7 @@ from sqlalchemy.exc import OperationalError
 
 from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
+from tests.support.oracles import derived
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import is_statistics_statement
@@ -33,7 +34,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
@@ -81,13 +82,15 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
     from vfs.paths import Address
 
 WORLDS = 30
+TREE_WORLD_SEED = 2
+"""The draw of the tree worlds: one of each layout, chosen so that a road past a depth bound is drawn."""
 SYSTEM = Authority.system()
 _POSTURES: tuple[Posture, ...] = get_args(Posture)
 _GRANTABLE: tuple[GrantLevel, ...] = tuple(level for level in _POSTURES if level != "none")
@@ -163,6 +166,39 @@ async def test_glob_names_exactly_the_visible_rows_and_their_road() -> None:
         finally:
             await storage.close()
     assert checked > 0
+
+
+@pytest.mark.slow
+async def test_tree_lists_what_ls_repeated_lists_in_every_world() -> None:
+    """``tree /`` equals ``ls`` repeated in random worlds, less the roads that lead only past a depth bound.
+
+    Guards: a row or a field ``tree`` shows that ``ls`` withholds, at nested postures, group
+    memberships and owner floors; and the road rule, which must fire in at least one comparison.
+    """
+    rng = random.Random(TREE_WORLD_SEED)
+    compared = dropped = 0
+    for layout in LAYOUTS:
+        world = random_world(rng, layout)
+        storage = await _replay(world)
+        try:
+            assert (await storage.delete(path=Path(layout.files[1]), authority=SYSTEM)).success is True
+            for subjects in (None, *SUBJECT_SETS):
+                authority = SYSTEM if subjects is None else _authority(subjects)
+                held = _held_in(world, subjects)
+                for max_depth, limit in ((None, None), (None, 1), (1, None), (2, None)):
+                    rows = await _drained_tree(storage, authority, max_depth, limit)
+                    expected = await derived.tree(
+                        storage, Path("/"), max_depth=max_depth, limit=limit, authority=authority
+                    )
+                    kept = derived.without_roads_past_the_bound(expected.observations, held, Path("/"), max_depth)
+                    assert max_depth is not None or kept == expected.observations
+                    assert [row.model_dump() for row in rows] == [row.model_dump() for row in kept], (world, subjects)
+                    compared += 1
+                    dropped += len(expected.observations) - len(kept)
+        finally:
+            await storage.close()
+    assert compared == 48
+    assert dropped > 0
 
 
 # ---------------------------------------------------------------------------
@@ -712,6 +748,26 @@ async def test_nesting_past_the_cap_on_read_is_an_authority_budget_refusal(stora
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _held_in(world: GrantWorld, subjects: tuple[str, ...] | None) -> Callable[[Path], bool]:
+    """Whether *subjects* hold ``list`` or more on a path of *world*; the system actor, ``None``, holds every path."""
+    if subjects is None:
+        return lambda path: True
+    return lambda path: set_rank(world, subjects, str(path)) >= LEVEL_RANK["list"]
+
+
+async def _drained_tree(
+    storage: InMemoryStorage, authority: Authority, max_depth: int | None, limit: int | None
+) -> list[Observation]:
+    """``tree /`` asked whole when *limit* is ``None``, else drained page after page by the oracle's drain."""
+
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Result]:
+        return storage.tree(path=Path("/"), max_depth=max_depth, after=after, limit=limit, authority=authority)
+
+    result = await derived.drain(listing, limit)
+    assert result.success is True, result.errors
+    return result.observations
 
 
 async def _answers(storage: InMemoryStorage, authority: Authority) -> list[object]:

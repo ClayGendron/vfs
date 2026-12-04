@@ -68,6 +68,9 @@ pub fn markdown_refs(parser: &mut RefParser, body: &[u8]) -> Vec<MarkdownRef> {
 }
 
 /// Collapse whitespace runs to one space, trim, and cap the character count.
+///
+/// Whitespace is Unicode `White_Space`, as `char::is_whitespace` reads it, so
+/// the separators U+001C to U+001F are kept as written.
 pub fn fold_line(line: &str) -> String {
     let mut folded = String::with_capacity(line.len().min(MAX_CONTEXT_CHARS));
     let mut kept = 0usize;
@@ -321,6 +324,11 @@ mod tests {
     fn reference_style_links_carry_no_destination_of_their_own() {
         let body = "[full][ref] and [ref] and [collapsed][]\n\n[ref]: target.md\n";
         assert_eq!(dests(body), ["target.md"]);
+    }
+
+    #[test]
+    fn the_fold_keeps_characters_outside_white_space() {
+        assert_eq!(fold_line("a \u{1c}\u{1f} b\u{a0}\u{3000}c"), "a \u{1c}\u{1f} b c");
     }
 
     #[test]
