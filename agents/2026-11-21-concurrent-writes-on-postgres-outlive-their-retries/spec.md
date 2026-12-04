@@ -1,6 +1,6 @@
 # On Postgres, 32 concurrent file writes that share a parent directory are all served with no retry, because a file write runs at READ COMMITTED, where the parent's version bump waits for its rival's commit instead of failing serialization.
 
-A draft, first written on 2026-11-21 from the study `agents/2026-11-21-what-a-log-row-per-call-costs/` and rewritten on 2026-12-04 from measurements on `dev` at `bd9bc4d1`. Amended after its review (`reviews/2026-12-04-spec-review.md`, "Not yet" on M1 and M2): the fix text of M1, M2 and L1 to L4 is applied, and decisions 1 to 3 are built as one landing. The probes and their printed results are under `probes/`.
+A draft, first written on 2026-11-21 from the study `agents/2026-11-21-what-a-log-row-per-call-costs/` and rewritten on 2026-12-04 from measurements on `dev` at `bd9bc4d1`. Amended after its review (`reviews/2026-12-04-spec-review.md`, "Not yet" on M1 and M2): the fix text of M1, M2 and L1 to L4 is applied. Decisions 1 to 3 are built as one landing on this branch; "As built" records what was built and measured. The probes and their printed results are under `probes/`.
 
 ## The outcome wanted
 
@@ -76,6 +76,7 @@ At the reference deployment this is the daytime path, not an edge. A directory t
 One answer a caller can see changes, on Postgres only, and it is the stricter one.
 
 - **A write whose rights are revoked inside its window.** Bob holds `read_write` at `/g`; his write of `/g/new.txt` has passed its gate, and a revoke of bob at `/g` commits before his write commits. Before: the write lands, because `REPEATABLE READ` fixed its commit point at its first statement, ordering it before the revoke; `/g/new.txt` exists, owned by bob. After: the fence, which reads the stamps after the body at `READ COMMITTED`, sees the revoke, the attempt redrives, and its fresh gate refuses the write `not_found` on `/g`, the answer the same call gives once the revoke has committed; no row is written. A posture tightening or a membership removal committed inside the window is answered the same way. Delete, move, copy and sweep already answer so on Postgres. SQLite does not change: the revoke cannot commit inside the window there, because it waits for the write lock the write took at its first statement.
+- **Same-row writers at depth are still refused, as choice 2 rules.** Many callers overwriting or editing one file at once still exhaust the budget of 4 with the same retryable `conflict`; after the build the lost attempt is a guard miss redriven instead of a 40001, and in one measured run at 8 such callers more were refused than before (see "As built").
 - **No other answer changes.** Creates that lost the parent bump to a sibling and were refused `conflict` after four attempts are now served; that is the outcome wanted, not a change of contract. A caller who pinned a vid is still answered `conflict` when a rival moved the row, one attempt later; an unpinned overwrite or edit beaten by a rival still applies over the rival's body, as today's 40001 retry does.
 
 ## Cost
@@ -151,6 +152,57 @@ The three choices above were ruled on as recommended; each can be overruled.
 1. Choice 1, (a): the parent bump stays, and the file-write verbs run at `READ COMMITTED` on Postgres.
 2. Choice 2, (a): the retry budget stays at 4, and same-row writers redrive under it.
 3. Choice 3: whichever of a flag and a sibling runner is the smaller diff carries the isolation; "As built" names which.
+
+## As built
+
+Built on the branch `concurrent-writes-on-postgres-outlive-their-retries`, tests at `408b8036` and source at `7bff98d6`, on 2026-12-04, against PostgreSQL 19.0 with pgvector and SQLite.
+
+What was built:
+
+- `DialectProfile.write_isolation`, `None` by default, `"READ COMMITTED"` on `POSTGRESQL`; its docstring says why SQLAlchemy, which sets one level per connection, takes no position on which verb takes which level. `write_execution_options(profile)` returns `op_execution_options(profile, writer=True)` with the write level laid over it when declared, so SQLite and the generic floor get exactly what their writers got before. `POSTGRESQL.guard_miss` is `"redrive"`, and the `guard_miss` paragraph says why. `dialects.py` grew by 18 lines, to 958, under its 1,000-line ceiling.
+- A sibling runner `_execute_file_write` in `backend.py`, which `write` (without `append`), `edit`, `mkdir`, `mkedge` and `rmedge` call; `_execute_write` keeps the op pin for `add_member`, `remove_member`, the grant verbs and the posture write, and `_execute_maintenance` and `_rows` are untouched.
+- `backend.py` (1,565 lines) and `writes.py` (1,463) are on the module-size allowlist and may not grow, so both end at their entries: the runner docstrings of `_execute_write`, `_execute_maintenance` and `_execute_append` are reflowed to the file's 120-column width with their words kept, and the `writes.py` docstrings were rewritten to the same line count.
+- Docstrings: the commit point in `authorized.py` (a file write's commit point on Postgres is its fence), the module docstring of `writes.py` and its two arbitration-loss docstrings and `_update_materials`'s guard-miss sentence.
+
+Where the build differs from the spec, and why:
+
+1. Choice 3 took the sibling runner: it changes five call sites and adds one method, and leaves `_execute_write`'s signature and its three admin callers untouched, where a flag changes the same five call sites and the runner's signature.
+2. No `tests/support/attempt_counter.py`: the existing helper `attempts` in `tests/support/commit_worlds.py` records one gate per attempt of a gated verb, and every file-write verb's attempt opens with its gate. A seam node's count therefore includes the rival's one attempt, and says so.
+3. `_snapshot_writes` in `test_races.py` is removed rather than pointed at `write_execution_options`: no shipped profile now pins a snapshot for writes, so its arm would be dead, and `test_a_revoke_committed_inside_the_window_is_seen` now asserts the refusal on every engine with no branch.
+4. Tests 1 to 3 are parametrized at 8 and 32 callers, the 32-caller nodes marked `slow`, and named `test_creates_in_one_directory_are_served_with_no_retry`, `test_creates_under_one_new_parent_are_served_with_no_retry` and `test_new_sibling_directories_are_served_with_no_retry`, in `ConcurrentFileWrites`, a mixin of `TestSqliteConcurrentFileWrites` and `TestPostgresConcurrentFileWrites` in `tests/storage/test_conformance.py`.
+5. Test 6 is the existing `test_a_rival_inside_the_window_refuses_a_required_change` with an attempt count of 3 for each of its three rivals (wrote, moved, deleted), not a new node. Two nodes were added beside tests 4 and 5 for the guard-miss change: `test_a_rival_inside_every_window_exhausts_the_budget_and_no_more` (a rival commits inside every attempt: 4 attempts, never 5, a retryable `conflict`) and `test_a_redriven_attempt_never_sent_its_commit` (the commits counted are the rival's and the second attempt's, none from the redriven first).
+6. Test 9 has a SQLite counterpart, `test_only_the_file_write_verbs_take_the_declared_write_isolation` in `test_dialects.py`, which declares two levels SQLite accepts and checks that the five file-write verbs take one and `add_member`, `remove_member`, `grant` and `read` the other. The Postgres node reads the level from each statement's connection options, because asyncpg sets the level when the transaction begins and sends no statement for it.
+7. Decisions 7 (the pool sentence in `PostgresStorage`'s docstring) and 8 (the study's script re-run) are not built: the ruling covered decisions 1 to 3. `postgres.py` is unchanged.
+8. Probe 01 was re-run in place of decision 8's script, on both engines.
+
+Existing tests whose assertions changed:
+
+- `tests/storage/database/test_races.py::TestRightsAtCommit::test_a_revoke_committed_inside_the_window_is_seen[postgres-write]`: the write was asserted to land; it is now asserted refused, with the answer a call after the revoke gives, and nothing written. This is the change "Answers that change" states.
+- `tests/storage/database/test_coherence.py::TestWriteVsTopologyCoherence::test_guard_miss_mode_is_declared_per_dialect`: Postgres's mode was asserted `reprobe`; it is now asserted `redrive`.
+- `tests/storage/database/test_writes.py::TestGuardedAttribution`, three unit tests (`test_returning_arm_attributes_guarded_success_by_membership`, `test_returning_arm_guard_miss_reprobes_a_vanished_row_to_not_found`, `test_a_guard_lost_to_a_row_that_moved_is_a_conflict_whatever_its_body`): they used `POSTGRESQL` as the stand-in for the RETURNING arm with a re-probing classifier, and now use `replace(POSTGRESQL, guard_miss="reprobe")`; the classifier is shared with SQLite's rowcount arm, so the arm stays covered with no Postgres.
+- `test_write_under_a_relocating_parent_never_tears` and `test_a_rival_inside_the_window_refuses_a_required_change` gained an attempt count of 3; their other assertions are unchanged.
+- Docstrings only: `TestPostgresRivalRedrive.test_one_increment_rival_redrives_to_success` and `test_a_posture_tightening_committed_inside_the_window_is_seen`.
+
+Tests seen failing first: tests 1 to 3 on Postgres (7 nodes with test 9) and the revoke node failed on the code before the build; the dialect tests failed on the missing function. With decision 1 built alone, 8 nodes of `TestRequiredVidRivals` failed, tests 4, 5 and 6, the budget and commit nodes and the landed `test_a_rival_inside_the_window_refuses_a_required_edit` among them, and all passed once decision 3 was added.
+
+Results: `tests/storage/database/test_races.py` on Postgres, 115 passed; on SQLite the suite is server-only, 2 passed. On SQLite: `test_writes.py`, `test_coherence.py`, `test_dialects.py`, `test_trash.py`, `tests/base/test_write_at_scale.py` and `tests/storage/test_conformance.py`, all passed. On Postgres: those files under `-m postgres`, the concurrent-writes class, and the conformance write, edit, mkdir and edge contracts, 119 passed. `ruff check`, `ruff format --check`, `ty check` and `tests/lint` at zero. Not run here: the whole suite, the whole Postgres leg, `scripts/ci.sh` and `scripts/docs.sh check`, left to the pull request's workflows.
+
+Probe 01 before (`probes/01_results.txt`, `dev` at `bd9bc4d1`) and after (`probes/01_results_after_build.txt`, `7bff98d6`), Postgres, budget 4, five rounds, refused calls with retries in brackets:
+
+| Case | N=8 before | N=8 after | N=32 before | N=32 after |
+|---|---|---|---|---|
+| new file, one existing directory | 8/40 (86) | 0/40 (0) | 129/160 (447) | 0/160 (0) |
+| new file, own existing directory each | 0/40 (0) | 0/40 (0) | 0/160 (0) | 0/160 (0) |
+| new file under one new parent | 12/40 (89) | 0/40 (0) | 136/160 (450) | 0/160 (0) |
+| new file in a new directory each, one existing parent | 9/40 (87) | 0/40 (0) | 134/160 (450) | 0/160 (0) |
+| overwrite, a different existing file each | 0/40 (0) | 0/40 (0) | 0/160 (0) | 0/160 (0) |
+| overwrite, the same file | 11/40 (88) | 17/40 (90) | 139/160 (450) | 137/160 (446) |
+| edit, a different file each | 0/40 (0) | 0/40 (0) | 0/160 (0) | 0/160 (0) |
+| edit, its own line of the same file | 8/40 (88) | 16/40 (90) | 138/160 (450) | 132/160 (441) |
+
+N=1 refused nothing before or after. After the build every lost attempt is the redrive of a guard miss, `StaleSnapshot: 1 guarded update(s) missed their snapshot`; no 40001, deadlock or unique violation was recorded. SQLite refused and retried none of the same 24 rows after the build, as before. The same-row rows are choice 2's (a): refused at depth under the budget of 4. At N=8 one run refused more than before (17 and 16 of 40 against 11 and 8); retries per call are about the same (90 against 88), so the difference is which attempt each loser lost on, one run of five rounds each, and is NOT CHECKED beyond it. Choice 2's (b) and (c) remain the answers if same-file concurrency is measured at the reference deployment.
+
+Out of scope, written as a draft spec: the parent bump locks rows in the `VALUES` join's order, not path order (`agents/2026-12-04-two-batches-that-bump-the-same-parents-take-their-row-locks-in-path-order/spec.md`).
 
 ## One line
 
