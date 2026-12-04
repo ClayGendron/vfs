@@ -134,7 +134,7 @@ async def setup(storage: Any, case: str, root: str, n: int) -> None:
 
 
 def call(storage: Any, case: str, root: str, i: int) -> Awaitable[Any]:
-    """The one verb call session *i* makes in *case*."""
+    """The one verb call caller *i* makes in *case*."""
     content = body(f"s{i}")
     if case == "new-one-dir":
         return storage.write(entries=[Entry(path=f"{root}/d/n{i:02d}.md", content=content)])

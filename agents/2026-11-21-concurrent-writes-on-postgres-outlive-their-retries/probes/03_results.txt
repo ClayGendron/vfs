@@ -19,3 +19,16 @@ nobump  new-shared-parent  N=8   calls=40   refused=0 retries=35 max_attempts=2
 nobump  new-shared-parent  N=32  calls=160  refused=0 retries=155 max_attempts=2
 nobump  new-own-new-dir    N=8   calls=40   refused=0 retries=0 max_attempts=1
 nobump  new-own-new-dir    N=32  calls=160  refused=0 retries=0 max_attempts=1
+# rc-redrive, 3 rounds, retry budget 4, then budget 40
+rc-redrive overwrite-same     N=8   calls=24   refused=6 retries=53 max_attempts=4
+          refusal vfs.conflict retryable: Conflict: write kept losing to concurrent changes: 1 guarded
+rc-redrive overwrite-same     N=32  calls=96   refused=84 retries=270 max_attempts=4
+          refusal vfs.conflict retryable: Conflict: write kept losing to concurrent changes: 1 guarded
+rc-redrive edit-same          N=8   calls=24   refused=7 retries=53 max_attempts=4
+          refusal vfs.conflict retryable: Conflict: edit kept losing to concurrent changes: 1 guarded
+rc-redrive edit-same          N=32  calls=96   refused=83 retries=270 max_attempts=4
+          refusal vfs.conflict retryable: Conflict: edit kept losing to concurrent changes: 1 guarded
+rc-redrive new-one-dir        N=8   calls=24   refused=0 retries=0 max_attempts=1
+rc-redrive new-one-dir        N=32  calls=96   refused=0 retries=0 max_attempts=1
+rc-redrive overwrite-same     N=32  calls=96   refused=0 retries=497 max_attempts=8
+rc-redrive edit-same          N=32  calls=96   refused=0 retries=503 max_attempts=9

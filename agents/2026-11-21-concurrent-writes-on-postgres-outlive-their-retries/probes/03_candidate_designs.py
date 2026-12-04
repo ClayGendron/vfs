@@ -8,6 +8,9 @@ Usage: ``uv run python probes/03_candidate_designs.py <rc|nobump|today> [N ...] 
 - ``nobump``: REPEATABLE READ kept, and ``WritePlan.derive_bumps`` returns nothing, so no create bumps
   its parent's version. It measures what is left once the hot row is gone; it drops the parent's address
   proof, so it is a measurement, never a design as it stands.
+- ``rc-redrive``: READ COMMITTED as ``rc``, and the profile's ``guard_miss`` set to ``redrive``, so a guarded
+  update a rival beat restarts the attempt from a fresh read instead of answering ``conflict``. ``--retries``
+  sets the budget, to show how many attempts a queue of N same-row writers needs.
 
 Beside probe 01's counts it checks, per burst: every call that answered success left its file; in
 ``new-one-dir`` the directory's version rose by exactly the number of creates served (``today``/``rc``);
@@ -24,6 +27,7 @@ import asyncio
 import importlib
 import sys
 import uuid
+from dataclasses import replace
 from pathlib import Path as FilePath
 from typing import Any
 
@@ -93,10 +97,11 @@ async def burst(storage: Any, schema: str, case: str, n: int, variant: str) -> t
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("variant", choices=("today", "rc", "nobump"))
+    parser.add_argument("variant", choices=("today", "rc", "nobump", "rc-redrive"))
     parser.add_argument("sizes", nargs="*", type=int, default=[8, 32])
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--retries", type=int, default=4)
     args = parser.parse_args()
     if args.variant == "rc":
         backend_module.op_execution_options = _read_committed_writes  # ty: ignore[invalid-assignment]
@@ -110,6 +115,9 @@ async def main() -> None:
     storage = PostgresStorage(
         url=probe01.PG_URL, schema=schema, engine_arguments={"pool_size": pool, "max_overflow": 0}
     )
+    if args.variant == "rc-redrive":
+        storage._host._profile = replace(storage._host._profile, op_isolation="READ COMMITTED", guard_miss="redrive")
+    storage._host._retry_attempts = args.retries
     try:
         for case in args.cases.split(","):
             for n in args.sizes:
