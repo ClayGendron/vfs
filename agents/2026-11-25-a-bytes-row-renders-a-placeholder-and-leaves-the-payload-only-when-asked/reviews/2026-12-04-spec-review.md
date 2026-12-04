@@ -73,8 +73,14 @@ Decisions 1 to 5, 7 to 11, 13, 14, 16, 17 and 19 against the lines they cite; th
 
 ## Disposition
 
-Awaits the answers.
+1. M1: fixed: the spec's line numbers and counts are re-read on `bd9bc4d1`, and decision 18 states the ceiling as the bound with the leaf module taken when the measured change does not fit. READ, confirmed.
+2. M2: fixed: the Builds on line names the vid as built, today item 4 names `vid` in the `columns={"data"}` mask, decision 15's reason is restated, and `test_the_default_payload_carries_no_bytes` asserts the `vid` survives. READ, confirmed.
+3. L1: fixed: the section is "Choices taken in the build", five entries of one sentence each. READ, confirmed.
+4. L2: fixed: decision 6 carries the head-field sentence, and `test_a_data_field_in_a_block_prints_the_placeholder` adds a projection headed by `data`. READ, confirmed.
+5. L3: fixed: Scope and What the docs must say state that the how-to page is not on `dev` and no hand-written page changes. READ, confirmed.
+6. L4: fixed: today item 6 names each face. READ, confirmed.
 
 ## Verdict
 
 Not yet: M1 (stale counts under decision 18) and M2 (the vid named as unbuilt). On `bd9bc4d1`.
+2026-12-04, re-read on the amended spec: Fit to build.
