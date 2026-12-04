@@ -77,7 +77,11 @@ These words are refused, because they have no meaning inside one call:
 
 ## The Programs
 
-These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `cat`, `cp`, `cut`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `rm`, `sed`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq` and `wc`.
+These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+
+A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1. `seq` takes integers only. `env` with no argument prints what `printenv` prints and runs no command. `which` names `/usr/bin/NAME` for each program the shell runs.
+
+`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet.
 
 ### `grep -r` and `find`
 
