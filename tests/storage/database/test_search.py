@@ -151,9 +151,9 @@ class _SetSpy:
         self.unfinished = unfinished
         monkeypatch.setattr(glob_module, "glob_set", self)
 
-    def __call__(self, programs: Any, groups: Any, *, budget: float | None) -> Any:
+    def __call__(self, programs: Any, groups: Any, *, budget: float | None, fold: bool = False) -> Any:
         self.builds += 1
-        built = self._real(programs, groups, budget=budget)
+        built = self._real(programs, groups, budget=budget, fold=fold)
         return None if built is None else _JudgedSet(built, self)
 
 

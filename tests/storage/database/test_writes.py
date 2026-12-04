@@ -39,6 +39,7 @@ from tests.support.database_helpers import _ReturningSession, _staged_material, 
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, sqlite_steps
 from tests.support.vids import TEST_MINT, vid_in, vids_in
+from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.models import MEASURED_BODY, BodyMetrics, Entry, Observation, measure_bytes
 from vfs.models.rows import build_vfs_tables, vid_at
@@ -1564,13 +1565,13 @@ async def test_a_vouched_line_count_is_replaced_by_the_stored_bodys(tmp_path) ->
 
 async def test_large_bodies_are_measured_in_one_offloaded_hop(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     hops: list[int] = []
-    real = writes_module.call_offloaded
+    real = offload_module.call_offloaded
 
     async def counted(executor: Any, work: Any) -> Any:
         hops.append(1)
         return await real(executor, work)
 
-    monkeypatch.setattr(writes_module, "call_offloaded", counted)
+    monkeypatch.setattr(offload_module, "call_offloaded", counted)
     storage = DatabaseStorage(url=_url(tmp_path))
     try:
         batches = {
@@ -1603,13 +1604,13 @@ async def test_a_body_changed_during_the_hop_is_never_stored_under_another_hash(
     forged = Entry(path=Path("/eve/forged.bin"), data=b"forged " * 20)
     forged.content_hash = "b" * 64
     forged.size_bytes = 1
-    real = writes_module.call_offloaded
+    real = offload_module.call_offloaded
 
     async def swapping(executor: Any, work: Any) -> Any:
         target.data = b"swapped body"
         return await real(executor, work)
 
-    monkeypatch.setattr(writes_module, "call_offloaded", swapping)
+    monkeypatch.setattr(offload_module, "call_offloaded", swapping)
     storage = DatabaseStorage(url=_url(tmp_path))
     try:
         assert (await storage.write(entries=[target, forged], parents=True)).success is True
@@ -2286,14 +2287,14 @@ class TestAppend:
 
     async def test_a_grown_body_is_measured_in_one_hop_at_the_threshold(self, tmp_path, monkeypatch) -> None:
         hops: list[int] = []
-        real = writes_module.call_offloaded
+        real = offload_module.call_offloaded
 
         async def counted(executor: Any, work: Any) -> Any:
             hops.append(1)
             return await real(executor, work)
 
-        monkeypatch.setattr(writes_module, "call_offloaded", counted)
-        monkeypatch.setattr(writes_module, "MEASURE_OFFLOAD_BYTES", 1_000)
+        monkeypatch.setattr(offload_module, "call_offloaded", counted)
+        monkeypatch.setattr(offload_module, "MEASURE_OFFLOAD_BYTES", 1_000)
         storage = DatabaseStorage(url=_url(tmp_path))
         seeded = [Entry(path=Path("/big.txt"), content="a" * 499), Entry(path=Path("/small.txt"), content="a")]
         assert (await storage.write(entries=seeded)).success is True

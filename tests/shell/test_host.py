@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.authority import Authority, Principal
@@ -23,6 +24,7 @@ from vfs.results import ErrorKind, Result
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
+from vfs.storage.backends.database import seams
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -544,6 +546,22 @@ async def test_a_refused_search_reads_as_its_message_and_is_kept_as_a_warning() 
     assert result.stdout.endswith("2\n")
     assert result.stderr.startswith("search: /no")
     assert [e.severity for e in result.errors] == [Severity.warning]
+
+
+async def test_a_line_whose_write_is_in_doubt_keeps_the_fact() -> None:
+    """Guards a line that drops the in-doubt fact, the one thing that tells an agent not to resend it unread."""
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.grant("/", "ada", "read_write", authority=SYSTEM))
+
+    async def lost() -> None:
+        raise DBAPIError("COMMIT", None, Exception("lost"), connection_invalidated=True)
+
+    with seams.installed("mutate:after-commit", lost):
+        result = await fs.cli("echo x > /f.md; echo $?", authority=ADA)
+    assert result.stdout == "1\n"
+    assert "/f.md: Invalid argument" in result.stderr
+    assert [(e.kind, e.severity, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, Severity.warning, False)]
+    assert (await fs.cli("cat /f.md", authority=ADA)).stdout == "x\n"
 
 
 # ---------------------------------------------------------------------------

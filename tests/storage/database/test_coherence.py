@@ -167,6 +167,7 @@ class TestWriteVsTopologyCoherence:
         [error] = exhausted.errors
         assert error.kind == ErrorKind.conflict
         assert error.retryable is True
+        assert error.data is None  # an in-band stale snapshot has no engine code behind it
         await storage.close()
 
     async def test_edit_conflicts_when_an_ancestor_relocated_mid_window(self, tmp_path) -> None:
