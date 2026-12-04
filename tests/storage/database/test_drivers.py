@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-import sys
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +21,12 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool, Pool, StaticPool
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
-from vfs.storage.backends.database.drivers import ClosingConnection, ClosingCursor, merge_engine_arguments
+from vfs.storage.backends.database.drivers import (
+    _DRIVER_DEFAULT,
+    ClosingConnection,
+    ClosingCursor,
+    merge_engine_arguments,
+)
 
 if TYPE_CHECKING:
     import pathlib
@@ -173,10 +177,10 @@ class TestTheEngineArguments:
         with pytest.raises(ValueError, match=r"engine_arguments\['connect_args'\]\['autocommit'\]"):
             merge_engine_arguments(SQLITE, {"connect_args": {"autocommit": value}})
 
-    @pytest.mark.skipif(sys.version_info < (3, 12), reason="the driver takes autocommit from Python 3.12")
     def test_the_drivers_own_autocommit_default_passes_through(self) -> None:
         """Guards a refusal of the value the driver takes when the key is absent, which changes nothing."""
-        default = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL")  # noqa: B009
+        default = _DRIVER_DEFAULT
+        assert default == getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", default)
         merged = merge_engine_arguments(SQLITE, {"connect_args": {"autocommit": default}})
         assert merged["connect_args"]["autocommit"] == default
 
