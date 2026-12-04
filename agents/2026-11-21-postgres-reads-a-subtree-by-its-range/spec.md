@@ -65,6 +65,7 @@ Read. vfs is tested on 15 to 19 and states it, and a server of 14 or older is se
 
 - A glob's literal prefix (`reads.py:834-835`) and an arm's name prefix (`reads.py:873-874`) keep their bound `LIKE`, and so SQLite keeps `PRAGMA case_sensitive_like`; the prefilter's exposure to a generic plan is [a spec of its own](../2026-12-04-a-globs-literal-prefix-is-read-by-its-range/spec.md).
 - A cardinality gate for narrow scopes on the ANN tier waits on a measured threshold.
+- `_hole_beneath` (`rights.py`), the grant verbs' read of the everyone rows beneath a path, writes its range by hand on every profile, the generic floor included, where `descendants` would spell the escaped `LIKE`. It is already a range and never a bound pattern, so no cached plan scans at it. Folding it into the helper is one line and one more parameter, and wants a test that reaches the read on the floor's profile first.
 
 ## Tests
 

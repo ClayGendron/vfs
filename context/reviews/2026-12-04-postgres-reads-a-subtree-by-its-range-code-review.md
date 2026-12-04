@@ -70,7 +70,11 @@ Method: the installed skill at `.claude/skills/security-audit/SKILL.md`, guidanc
 
 ## Disposition
 
-Awaits the author: one line per finding, L1 to L5.
+- L1: fixed in `9ea21e77`: `tests/support/plan_store.py` gains `reads_a_root`, which searches `ROOT_CLAUSE` once `META_EXCLUSION` is set aside, as `carries_rights` does, and both pickers (`scope_statements` there and `_scope_statements` in `test_reads.py`) call it; `tests/test_plan_store.py::test_a_meta_exclusion_alone_is_not_a_scope_roots_clause` was seen red against the unstripped pattern, and the plan-store pins in `tests/storage/test_conformance.py` pass on SQLite and Postgres 19 with the narrower pick.
+- L2: not changed here: `_hole_beneath` is not in this diff, it already reads a range and never a bound pattern, so the outcome this landing wants holds at it, and its two engines answer as before. What stands is a hand-written range on the generic floor, where the helper would spell the escaped `LIKE`; the spec's "Left as it is" now records the site and the one-line change that folds it into `descendants`, which wants a test that reaches the read on the floor's profile first.
+- L3: not changed: the gate's first term is `profile.vector_distance == "ann"`, a fact only the pgvector profile declares, so the constant is compared with pgvector's version wherever the line can be reached. A minimum version per profile is the right owner once a second engine declares an approximate tier; until then it would be a field with one value.
+- L4: fixed in `9ea21e77`: the plan test now asserts that no bound subtree pattern is sent on the tuned profile and that six or more are on the floor's, beside the count of ranges. The posture read forced back to `LIKE` now turns `TestPostgresPlan` red on Postgres 19 (three bound patterns where none is allowed); restored from the backup copy and checked with `cmp`.
+- L5: not changed: `oldest_server` is declared by the PostgreSQL profile alone, so the sentence is true at every server a caller can meet it on; the SQLite test raises the floor by hand only to reach the branch without a server. The text is the one the spec states, and a text per profile would cost a second profile field for one engine.
 
 ## Verdict
 
