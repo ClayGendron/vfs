@@ -36,7 +36,8 @@ from sqlalchemy import delete, select, update
 
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
-from vfs.storage.backends.database.dialects import bulk_insert, chunked
+from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import locked_lookup, membership
 
 if TYPE_CHECKING:
