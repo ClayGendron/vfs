@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 
     from vfs.paths import ObjectKind, Path
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.staging import StagedEntry
     from vfs.vid import VidMint
 
 # The pre-batch committed snapshot: classification and observation state.
@@ -307,6 +308,19 @@ def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint, 
     }
     fields |= {"version": row["version"], "vid": vid_at(mint, row["entry_id"], row["version"])}
     return written(row["content_hash"], **fields) if hashed else Observation(**fields)
+
+
+def observe_staged(path: Path, status: str, staged: StagedEntry, mint: VidMint) -> Observation:
+    """The observation of a write's staged row: its final material, at the version the batch gave it."""
+    vid = vid_at(mint, staged.entry_id, staged.version)
+    fields = {"kind": staged.kind, "size_bytes": staged.size_bytes, "version": staged.version, "vid": vid}
+    return written(staged.content_hash, path=path, status=status, **fields)
+
+
+def observe_settled(path: Path, status: str, row: RowMapping, version: int, mint: VidMint) -> Observation:
+    """The observation of a write's settled row: the committed row at *version*, a later bump included."""
+    vid = vid_at(mint, row["entry_id"], version)
+    return written(row["content_hash"], path=path, kind=row["kind"], version=version, vid=vid, status=status)
 
 
 def written(content_hash: str | None, **fields: Any) -> Observation:

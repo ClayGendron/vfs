@@ -250,7 +250,7 @@ async def transfer_rows(
                 now=now,
                 own=own,
             )
-            # The copy's guard proved this snapshot's version and hash against the bodies it carried.
+            # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
             version, carried = 1, next(row for row in subtree if row["path"] == str(src))
         pending.append(_pending(dest, "created", carried, version, landed))
     if errors:

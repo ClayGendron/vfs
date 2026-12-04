@@ -250,11 +250,13 @@ class IntegrityContract:
     async def test_a_transfer_reports_the_hash_it_carried(
         self, storage: DatabaseStorage, counts: dict[str, int]
     ) -> None:
-        for path in ("/src/f.txt", "/x.txt", "/self.txt", "/damaged.txt", "/unhashed.txt"):
+        for path in ("/src/f.txt", "/x.txt", "/self.txt", "/damaged.txt", "/unhashed.txt", "/p.txt", "/q.txt"):
             await _seeded(storage, path, "body " + path, parents=True)
         await plant_rewrite(storage, "/damaged.txt", PLANTED)
         await plant_null_hash(storage, "/unhashed.txt")
         moves = [("/src", "/moved"), ("/x.txt", "/y.txt"), ("/y.txt", "/z.txt"), ("/self.txt", "/self.txt")]
+        # A destination moved away and taken again reports its new occupant's row, never the captured one.
+        moves += [("/p.txt", "/pp.txt"), ("/pp.txt", "/pq.txt"), ("/q.txt", "/pp.txt")]
         moved = await storage.move(operations=[ResolvedPair(Path(a), Path(b)) for a, b in moves])
         copies = [("/damaged.txt", "/damaged-copy.txt"), ("/unhashed.txt", "/unhashed-copy.txt")]
         copied = await storage.copy(operations=[ResolvedPair(Path(a), Path(b)) for a, b in [*copies, ("/z.txt", "/w")]])
@@ -264,6 +266,9 @@ class IntegrityContract:
             ("/y.txt", _sha("body /x.txt")),
             ("/z.txt", _sha("body /x.txt")),
             ("/self.txt", _sha("body /self.txt")),
+            ("/pp.txt", _sha("body /q.txt")),
+            ("/pq.txt", _sha("body /p.txt")),
+            ("/pp.txt", _sha("body /q.txt")),
             ("/damaged-copy.txt", _sha("body /damaged.txt")),
             ("/unhashed-copy.txt", None),
             ("/w", _sha("body /x.txt")),
