@@ -76,9 +76,20 @@ Decisions 1 to 6, 8 to 20, 22 to 25 against the tree; the cost table against the
 
 ## Disposition
 
-Awaits the author's answer to each finding.
+M1: fixed: decision 7 now judges `missing` by the `NOT NULL` body column reading `NULL` and selects no body key.
+
+M2: fixed: decision 21 now keeps the point reads in `reads.py` with a `check` hook, puts the check in `integrity.py`, raises `reads.py`'s baseline by its growth, and names the open branch.
+
+M3: fixed: a section "Landings" splits the spec into the check (landing 1) and the salvage read (landing 2).
+
+L1: fixed: the status line, the vid line and the line numbers are trued at `bd9bc4d1`.
+
+L2: fixed: decision 18 states the landing 1 promise and the clause landing 2 adds.
+
+L3: fixed: the docs item says 179-3 has not landed and nothing is added.
 
 ## Verdict
 
 Not yet: M1, M2, M3.
 
+2026-12-04, re-read on the amendment commit: Fit to build.
