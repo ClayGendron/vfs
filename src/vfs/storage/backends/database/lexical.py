@@ -45,7 +45,8 @@ from vfs.models.lexical import (
 )
 from vfs.native import extension
 from vfs.offload import call_offloaded
-from vfs.storage.backends.database.dialects import bulk_insert, chunked
+from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 
