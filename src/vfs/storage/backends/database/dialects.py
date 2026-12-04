@@ -169,7 +169,8 @@ class DialectProfile:
     takes no position on (asyncpg pipelines one execute per row but
     streams a COPY; sqlite3 has no round trips to lose), so the value is
     read from the bulk-insert benchmark and the engine legs; the generic
-    floor never assumes an unknown driver's executemany is a batch.
+    floor never assumes an unknown driver's executemany is a batch. It is
+    the preferred mode: ``"copy"`` is taken only on asyncpg, any other driver taking ``"core"``.
 
     ``vector_distance`` declares the engine's server-side cosine:
     ``exact`` (a distance function, no usable ANN index — SQLite through
