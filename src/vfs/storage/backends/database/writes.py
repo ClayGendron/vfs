@@ -83,6 +83,7 @@ from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
+from vfs.storage.backends.database.serialized import observe_settled, observe_staged
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, required_refusal
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.editing import appended, edited_entry
@@ -494,23 +495,13 @@ async def _finish(
             # An adopted row's create resolved to a standing equivalent.
             if staged.persistence == "adopt":
                 status = "unchanged"
-            rows.append(
-                Observation(
-                    path=path,
-                    kind=staged.kind,
-                    size_bytes=staged.size_bytes,
-                    version=staged.version,
-                    vid=vid_at(plan.mint, staged.entry_id, staged.version),
-                    status=status,
-                )
-            )
+            rows.append(observe_staged(path, status, staged, plan.mint))
         else:
             # A later entry may have bumped this unchanged row; the
             # observation must equal a post-commit stat of its path.
             row = plan.committed[str(path)]
             version = plan.bump_versions.get(str(path), row["version"])
-            vid = vid_at(plan.mint, row["entry_id"], version)
-            rows.append(Observation(path=path, kind=row["kind"], version=version, vid=vid, status=status))
+            rows.append(observe_settled(path, status, row, version, plan.mint))
     return Result(ops=(op,), observations=rows)
 
 
