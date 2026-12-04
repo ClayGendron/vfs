@@ -40,7 +40,6 @@ The shipped module is the release WebAssembly build, which the Python suite unde
 
 - Which corpus case overflows, and which bound it rides on.
 - Whether the release WebAssembly module can overflow its own stack before a counted bound refuses.
-- Whether `cargo test -p vfs-core` has the same shape; its debug run passes.
 
 ## Choices to confirm
 
