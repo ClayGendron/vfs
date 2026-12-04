@@ -102,7 +102,6 @@ if TYPE_CHECKING:
     from vfs.pattern_matching import Body, GlobChannel
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.integrity import BodyCheck
-    from vfs.storage.backends.database.keyset import Fetch
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
