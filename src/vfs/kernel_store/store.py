@@ -74,10 +74,10 @@ from vfs.kernel_store.sweep import sweep_pass
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, build_kernel_tables
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_to_its_end
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
-    bulk_insert,
     chunked,
     is_insufficient_privilege,
     is_permanent_defect,
