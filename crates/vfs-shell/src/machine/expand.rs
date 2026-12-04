@@ -1059,7 +1059,7 @@ where
                 let compiled = compile_pattern(ctx, sh, pattern).await?;
                 let options = MatchOptions::default();
                 Ok(map_got(sh, got, quoted, |text| {
-                    remove_match(text, &compiled, prefix, *longest, options)
+                    remove_match(text, &compiled, prefix, *longest, options, &mut 0)
                 }))
             }
             ParamOp::Substring { offset, length } => {
@@ -1099,7 +1099,7 @@ where
                     if empty_pattern && matches!(which, ReplaceKind::First | ReplaceKind::All) {
                         return text.to_owned();
                     }
-                    replace(text, &compiled, *which, &replacement, ampersand)
+                    replace(text, &compiled, *which, &replacement, ampersand, &mut 0)
                 }))
             }
             ParamOp::Case {
@@ -1396,10 +1396,11 @@ fn remove_match(
     prefix: bool,
     longest: bool,
     options: MatchOptions,
+    steps: &mut u64,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
-    match pattern.cut(&chars, prefix, longest, options.nocase, &mut 0) {
+    match pattern.cut(&chars, prefix, longest, options.nocase, steps) {
         Some(cut) if prefix => chars.get(cut..).unwrap_or_default().iter().collect(),
         Some(cut) => chars
             .get(..len.saturating_sub(cut))
@@ -1416,6 +1417,7 @@ fn replace(
     which: ReplaceKind,
     replacement: &[PatChar],
     ampersand: bool,
+    steps: &mut u64,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -1442,9 +1444,8 @@ fn replace(
         }
         out
     };
-    let mut steps = 0;
     match which {
-        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, false, &mut steps) {
+        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, false, steps) {
             Some(cut) => {
                 let mut out = render(chars.get(..cut).unwrap_or_default());
                 out.extend(chars.get(cut..).unwrap_or_default());
@@ -1452,7 +1453,7 @@ fn replace(
             }
             None => text.to_owned(),
         },
-        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, false, &mut steps) {
+        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, false, steps) {
             Some(cut) => {
                 let from = len.saturating_sub(cut);
                 let mut out: String = chars.get(..from).unwrap_or_default().iter().collect();
@@ -1470,7 +1471,7 @@ fn replace(
             let mut out = String::new();
             let mut start = 0;
             while start <= len {
-                let Some((from, end)) = pattern.find(&chars, start, false, &mut steps) else {
+                let Some((from, end)) = pattern.find(&chars, start, false, steps) else {
                     break;
                 };
                 out.extend(chars.get(start..from).unwrap_or_default());
@@ -2049,4 +2050,92 @@ async fn exists(sh: &mut Shell, path: &str) -> Result<bool, Flow> {
     )
     .await?;
     Ok(matches!(reply, Reply::Stat { .. }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+
+    fn compiled(source: &str) -> Pattern {
+        let chars: Vec<PatChar> = source.chars().map(|c| (c, false)).collect();
+        Pattern::compile(&chars, false)
+    }
+
+    /// The steps an operator spends on `text(n)` and on `text(2n)`.
+    fn doubled(text: impl Fn(usize) -> String, run: impl Fn(&str, &mut u64)) -> (u64, u64) {
+        let mut counts = [0u64; 2];
+        for (slot, n) in counts.iter_mut().zip([400, 800]) {
+            run(&text(n), slot);
+        }
+        (counts[0], counts[1])
+    }
+
+    fn assert_linear(name: &str, (small, large): (u64, u64)) {
+        assert!(small > 0, "{name}: no steps counted");
+        assert!(
+            large <= 2 * small + 1_000,
+            "{name}: {small} steps, then {large} on twice the text"
+        );
+    }
+
+    fn a_run(n: usize) -> String {
+        "a".repeat(n)
+    }
+
+    #[test]
+    fn every_affix_cut_costs_steps_linear_in_the_text() {
+        let pattern = compiled("a*b*a");
+        for (name, prefix, longest) in [
+            ("${x#}", true, false),
+            ("${x##}", true, true),
+            ("${x%}", false, false),
+            ("${x%%}", false, true),
+        ] {
+            let counts = doubled(a_run, |text, steps| {
+                let out = remove_match(
+                    text,
+                    &pattern,
+                    prefix,
+                    longest,
+                    MatchOptions::default(),
+                    steps,
+                );
+                assert_eq!(out, text);
+            });
+            assert_linear(name, counts);
+        }
+    }
+
+    #[test]
+    fn every_replace_form_costs_steps_linear_in_the_text() {
+        let dash = [('-', false)];
+        let forms = [
+            ("${x/a*b/-}", "a*b", ReplaceKind::First),
+            ("${x//a*b/-}", "a*b", ReplaceKind::All),
+            ("${x/#a*b/-}", "a*b", ReplaceKind::Prefix),
+            ("${x/%a*b/-}", "a*b", ReplaceKind::Suffix),
+        ];
+        for (name, source, which) in forms {
+            let pattern = compiled(source);
+            let counts = doubled(a_run, |text, steps| {
+                assert_eq!(replace(text, &pattern, which, &dash, false, steps), text);
+            });
+            assert_linear(name, counts);
+        }
+    }
+
+    #[test]
+    fn replacing_many_matches_costs_steps_linear_in_the_text() {
+        let dash = [('-', false)];
+        let pattern = compiled("b");
+        let counts = doubled(
+            |n| "ab".repeat(n),
+            |text, steps| {
+                let out = replace(text, &pattern, ReplaceKind::All, &dash, false, steps);
+                assert_eq!(out, text.replace('b', "-"));
+            },
+        );
+        assert_linear("${x//b/-}", counts);
+    }
 }
