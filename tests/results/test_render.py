@@ -13,6 +13,7 @@ from vfs.models import Match, Observation
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import render
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
@@ -29,6 +30,18 @@ def obs(path: str, **kwargs: Any) -> Observation:
 # ---------------------------------------------------------------------------
 # Errors and notes
 # ---------------------------------------------------------------------------
+
+
+def _fanned(source: str | None, **kwargs: Any) -> ResultError:
+    """One mount's copy of a failure every mount reports alike."""
+    return ResultError(
+        kind=ErrorKind.unavailable, message="down", source=None if source is None else Path(source), **kwargs
+    )
+
+
+def _error_section(errors: list[ResultError]) -> str:
+    """The errors section a failed result with no rows renders for *errors*."""
+    return Result(ops=("grep",), errors=errors).to_str()
 
 
 class TestErrorRendering:
@@ -85,6 +98,81 @@ class TestErrorRendering:
         word, section = Result(ops=("grep",), errors=[hostile]).to_str().split("\n\n")
         assert word == "(no matches)" and "\n" not in section
         assert section.startswith("WARNING: down ERROR /etc/secrets:")
+
+    def test_identical_fan_out_errors_print_once_naming_every_mount(self) -> None:
+        errors = [_fanned(source) for source in ("/", "/course", "/mine")]
+        result = Result(ops=("grep",), observations=[obs("/a.md")], errors=errors)
+        section = result.to_str().split("\n\n")[1]
+        assert section.count("\n") == 0 and section.startswith("ERROR mounts /, /course, /mine: down — ")
+        assert len(result.errors) == 3
+
+    def test_errors_differing_in_one_key_field_stay_apart(self) -> None:
+        base = {"kind": ErrorKind.unavailable, "message": "down", "source": Path("/a")}
+        for change in (
+            {"kind": ErrorKind.timeout},
+            {"severity": Severity.warning},
+            {"retryable": True},
+            {"path": Path("/x.md")},
+            {"message": "up"},
+        ):
+            errors = [ResultError(**base), ResultError(**{**base, "source": Path("/b"), **change})]
+            assert _error_section(errors).count("\n") == 1, change
+
+    def test_entries_merge_only_when_their_data_is_equal(self) -> None:
+        same = [_fanned(source, data={"leg": "vector"}) for source in ("/", "/course", "/mine")]
+        assert _error_section(same).startswith("ERROR mounts /, /course, /mine: down")
+        apart = [_fanned("/a", data={"leg": "vector"}), _fanned("/b", data={"leg": "lexical"})]
+        assert _error_section(apart).count("\n") == 1
+        empty = [_fanned("/a", data={}), _fanned("/b")]
+        assert _error_section(empty).startswith("ERROR mounts /a, /b: down")
+        exists = [
+            ResultError(kind=ErrorKind.exists, message="taken", path=Path("/a"), data={"vfs.target": target})
+            for target in ("/b", "/b", "/c")
+        ]
+        lines = _error_section(exists).split("\n")
+        assert len(lines) == 2 and "(target /b)" in lines[0] and "(target /c)" in lines[1]
+        rollup = {"vfs.rollup": {"count": 2, "sources": []}}
+        rolled = [_fanned(None, data=rollup), _fanned(None, data=rollup)]
+        assert [line.endswith("[+2 more rolled up]") for line in _error_section(rolled).split("\n")] == [True, True]
+
+    async def test_a_fan_out_search_with_no_provider_names_its_three_mounts_once(self) -> None:
+        fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=SQLITE_MEMORY))
+        for mount in ("/course", "/mine"):
+            await fs.add_mount(DatabaseStorage(url=SQLITE_MEMORY), mount)
+        await fs.write(path="/mine/notes.md", content="needle here\n")
+        result = await fs.search("needle")
+        await fs.close()
+        assert [(e.severity, str(e.source)) for e in result.errors] == [
+            (Severity.info, "/"),
+            (Severity.info, "/course"),
+            (Severity.info, "/mine"),
+        ]
+        info = [line for line in result.to_str().split("\n") if line.startswith("INFO")]
+        assert len(info) == 1
+        assert info[0].startswith("INFO mounts /, /course, /mine: Unavailable: no embedding provider is configured")
+
+    def test_ten_thousand_equal_records_draw_one_line(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[ResultError] = []
+        drawn = render._error_line
+
+        def counted(error: ResultError, sources: list[str]) -> str:
+            calls.append(error)
+            return drawn(error, sources)
+
+        monkeypatch.setattr(render, "_error_line", counted)
+        equal = [_fanned(("/a", "/b", "/c")[i % 3]) for i in range(10_000)]
+        assert _error_section(equal).count("\n") == 0 and len(calls) == 1
+        calls.clear()
+        own = [ResultError(kind=ErrorKind.unavailable, message="down", path=Path(f"/f{i}")) for i in range(10_000)]
+        assert _error_section(own).count("\n") == 9_999 and len(calls) == 10_000
+
+    def test_a_group_keeps_its_first_members_place_in_both_error_blocks(self) -> None:
+        other = ResultError(kind=ErrorKind.timeout, message="slow", severity=Severity.warning)
+        errors = [other, _fanned("/a"), ResultError(kind=ErrorKind.timeout, message="late"), _fanned("/b")]
+        lines = _error_section(errors).split("\n")
+        assert [line.split(":")[0] for line in lines] == ["ERROR mounts /a, /b", "ERROR", "WARNING"]
+        write = Result(ops=("write",), errors=[_fanned(s) for s in ("/a", "/b", "/c")]).to_str()
+        assert write == "write errors:\n  " + _error_section([_fanned(s) for s in ("/a", "/b", "/c")])
 
     def test_errors_append_after_body_on_partial_success(self) -> None:
         result = Result(

@@ -7,8 +7,9 @@ for read, Markdown tables for everything tabular, one-liners for actions,
 and a dedicated write formatter. A bytes body is never printed: one
 placeholder line, ``[binary <path> <mime> <size>B v<version>]``, names it
 wherever its body or its ``data`` would print. Errors render one
-agent-facing line each — severity, locus, cause, contract hint, retry
-directive — grouped errors, then warnings, then info. Rendering is pure —
+agent-facing line for each distinct fact — severity, locus, cause, contract
+hint, retry directive — so a failure several mounts report alike prints once
+naming every mount; errors first, then warnings, then info. Rendering is pure —
 it reads what is on the envelope and never performs I/O.
 
 Text is rendered once, at the final human/agent boundary (CLI output or a
@@ -143,17 +144,36 @@ _SEVERITY_ORDER: dict[str, int] = {Severity.warning: 1, Severity.info: 2}
 
 
 def _render_errors(errors: list[ResultError]) -> str:
-    """One line per entry, grouped errors → warnings → info."""
-    if not errors:
-        return ""
+    """One line per group of equal entries, grouped errors → warnings → info."""
+    return "\n".join(_error_line(head, sources) for head, sources in _error_groups(errors))
+
+
+def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str]]]:
+    """The entries the text prints once each: a first member and every distinct source, in order.
+
+    Entries equal in kind, severity, retryable, path, message and ``data``
+    are one fact reported by several mounts; an empty ``data`` equals an
+    absent one. A rollup entry is never merged, since two merged counts
+    would read as one. Groups follow the severity tiers, each in arrival
+    order; one pass over *errors*, one key per entry.
+    """
     ordered = sorted(errors, key=lambda e: _SEVERITY_ORDER.get(e.severity, 0))
-    return "\n".join(_error_line(e) for e in ordered)
+    groups: dict[object, tuple[ResultError, list[str]]] = {}
+    for index, error in enumerate(ordered):
+        data = error.data or {}
+        fact = (str(error.kind), str(error.severity), error.retryable, error.path, error.message, repr(data or None))
+        key = index if "vfs.rollup" in data else fact
+        _head, sources = groups.setdefault(key, (error, []))
+        if error.source is not None and str(error.source) not in sources:
+            sources.append(str(error.source))
+    return list(groups.values())
 
 
-def _error_line(error: ResultError) -> str:
+def _error_line(error: ResultError, sources: list[str]) -> str:
     """``SEVERITY locus: message (target <second entry>) — hint (retry: class)`` on one line.
 
-    The locus is the implicated ``path``, else ``mount <source>``; the
+    The locus is the implicated ``path``, else ``mount <source>`` for one
+    of *sources* and ``mounts <a>, <b>`` for several; the
     second entry, when the fact names one, is ``data["vfs.target"]``.
     Both are read here, after every rebase, so the line shows the
     reader's coordinates and never the producer's. Hint and retry
@@ -167,8 +187,10 @@ def _error_line(error: ResultError) -> str:
     severity = str(error.severity).upper()
     if error.path is not None:
         locus = f" {error.path}"
-    elif error.source is not None:
-        locus = f" mount {error.source}"
+    elif len(sources) > 1:
+        locus = f" mounts {', '.join(sources)}"
+    elif sources:
+        locus = f" mount {sources[0]}"
     else:
         locus = ""
     line = f"{severity}{locus}: {error.message}"
@@ -742,8 +764,7 @@ def _render_write(result: Result) -> str:
 def _render_write_errors(errors: list[ResultError]) -> str:
     if not errors:
         return ""
-    ordered = sorted(errors, key=lambda e: _SEVERITY_ORDER.get(e.severity, 0))
-    lines = ["write errors:", *(f"  {_error_line(err)}" for err in ordered)]
+    lines = ["write errors:", *(f"  {_error_line(head, sources)}" for head, sources in _error_groups(errors))]
     return "\n".join(lines)
 
 
