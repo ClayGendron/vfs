@@ -1430,36 +1430,25 @@ class DatabaseStorage:
     async def _execute_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """A public verb's batch = one writer transaction, committed iff the plan succeeded.
 
-        The connection carries ``vfs_writer`` so SQLite opens the
-        transaction ``BEGIN IMMEDIATE`` — the write lock is held from the
-        plan's first read. This is the public verbs' runner, so the
-        Result takes the host's held advisories at its one return; a
-        maintenance commit, whose Result discards its errors, goes
-        through :meth:`_execute_maintenance` and never does.
+        The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
+        held from the plan's first read. This is the public verbs' runner, so the Result takes the host's held
+        advisories at its one return; a maintenance commit, whose Result discards its errors, goes through
+        :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
         """
         outcome = await self._mutate(op, fenced(fn, self._host), op_execution_options(self._host.profile, writer=True))
         return self._host.take_advisories(outcome)
 
     async def _execute_file_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
-        """A file-write verb's batch: :meth:`_execute_write` at the declared write level, not the op pin.
-
-        Each statement reads the latest commit where that level says so,
-        so a create waits for a sibling's bump of their parent and then
-        re-checks its guard; grants, membership and posture keep the op
-        pin through :meth:`_execute_write`.
-        """
+        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
         outcome = await self._mutate(op, fenced(fn, self._host), write_execution_options(self._host.profile))
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """An internal commit = one writer transaction whose Result is the caller's to fold or discard.
 
-        The unfenced rebuild phases, in ``maintenance.py``, the lease's
-        claim, beat and release, and the posture verb's relabel chunks
-        commit here. Their Results never carry a held advisory: the phase
-        folds or drops its errors, and a fact about the store's health
-        must reach a caller, so it waits for the public verb that returns
-        next.
+        The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
+        relabel chunks commit here. Their Results never carry a held advisory: the phase folds or drops its errors, and
+        a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
         """
         return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True))
 
@@ -1513,9 +1502,8 @@ class DatabaseStorage:
     async def _execute_append(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
 
-        An append locks its row and then reads its body. That read must
-        see what a rival committed while the lock was waited for, which
-        the op snapshot, taken before the wait, would hide.
+        An append locks its row and then reads its body. That read must see what a rival committed while the lock was
+        waited for, which the op snapshot, taken before the wait, would hide.
         """
         return await self._execute_topology(op, fn)
 
