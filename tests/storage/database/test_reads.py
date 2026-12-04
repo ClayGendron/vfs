@@ -40,6 +40,7 @@ from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.dialects import SQLITE, StaleSnapshot, arm_budget, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.pathterms import compile_channel
+from vfs.storage.backends.database.point_reads import render_notes
 from vfs.storage.backends.database.reads import (
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
@@ -50,7 +51,6 @@ from vfs.storage.backends.database.reads import (
     channel_facts,
     effective_columns,
     ext_membership,
-    render_notes,
     scope_facts,
     side_scope,
 )
