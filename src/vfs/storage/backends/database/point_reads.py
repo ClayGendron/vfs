@@ -37,7 +37,16 @@ from vfs.storage.backends.database.reads import (
     screen,
 )
 from vfs.storage.backends.database.rights import denied
-from vfs.storage.slicing import RANGE_FIELDS, one_body_violation, slice_rows, snap_text, text_window
+from vfs.storage.backends.database.slices import SQL_INT_MAX
+from vfs.storage.slicing import (
+    RANGE_FIELDS,
+    cut_row,
+    one_body_violation,
+    range_violation,
+    slice_rows,
+    snap_text,
+    text_window,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -77,8 +86,8 @@ async def read_rows(
     as ``invalid``. On a profile with no ``body_slice`` the span cuts the
     ordinary read, checked as a whole read is.
     """
-    if span is not None and (problem := one_body_violation(columns)) is not None:
-        return Result(ops=("read",), errors=[classified(ErrorKind.invalid, detail=f"read range: {problem}")])
+    if span is not None and (problem := _range_problem(span, columns)) is not None:
+        return Result(ops=("read",), errors=[classified(ErrorKind.invalid, detail=problem)])
     if span is not None and profile.body_slice is None:
         whole = await read_rows(
             session, tables, profile, membership_budget, targets, columns, view, mint=mint, check=check
@@ -101,6 +110,9 @@ async def read_rows(
     if "content" in fetched:
         rows, notes = render_notes(rows)
         errors = [*errors, *notes]
+    if span is not None:
+        # An empty rendering is supplied after the cut; it is a delivered body, so it carries its bounds.
+        rows = [cut_row(row, span) if row.content == "" and "range_start" not in row.populated else row for row in rows]
     return Result(ops=("read",), observations=rows, errors=errors)
 
 
@@ -183,7 +195,11 @@ async def _point_rows(
             continue
         passed.append((target, mapping))
     if span is not None:
-        return [*rows, *_cut_rows(passed, fetched, span, view, mint, errors)], errors
+        # A body row that is gone answers as a whole read's check does, from the key the cut already selected.
+        absent = [(target, mapping) for target, mapping in passed if _source_missing(mapping, fetched)]
+        refused, notes, _ = await check.screen(absent, mint) if check and absent else (frozenset(), [], {})
+        kept = [(target, mapping) for target, mapping in passed if target not in refused]
+        return [*rows, *_cut_rows(kept, fetched, span, view, mint, errors)], [*errors, *notes]
     refused, notes, served = (frozenset(), [], {}) if check is None else await check.screen(passed, mint)
     rows.extend(observe_for(view, served.get(t, m), fetched, mint) for t, m in passed if t not in refused)
     return rows, [*errors, *notes]
@@ -252,7 +268,7 @@ def _cut_rows(
             body = mapping["data"] or b""
             start = span.offset
         else:
-            snapped = snap_text(mapping["content"] or b"", text_window(*span).offset, *span)
+            snapped = snap_text(mapping["content"] or b"", text_window(*span, SQL_INT_MAX).offset, *span)
             body, start = snapped.body, snapped.start
             values["content"] = None
             try:
@@ -271,3 +287,18 @@ def _cut_rows(
         mask = fetched | RANGE_FIELDS if delivered else fetched
         rows.append(observe_for(view, cast("RowMapping", values), mask, mint))
     return rows
+
+
+def _range_problem(span: ByteRange, columns: frozenset[str] | None) -> str | None:
+    """Why a direct ranged read is refused, in the words the kernel's gate uses; ``None`` when it may run."""
+    if (problem := range_violation(span, SQL_INT_MAX)) is not None:
+        return f"read range {problem}"
+    if (problem := one_body_violation(columns)) is not None:
+        return f"read range: {problem}"
+    return None
+
+
+def _source_missing(mapping: RowMapping, fetched: frozenset[str]) -> bool:
+    """Whether the projected body is the row's source and its body row is gone: a text's text, a bytes file's data."""
+    source = "bytes" if "data" in fetched else "text"
+    return mapping[BODY_PRESENT] is None and mapping["source"] == source

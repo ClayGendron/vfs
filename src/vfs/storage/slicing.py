@@ -67,7 +67,7 @@ def one_body_violation(columns: Iterable[object] | None) -> str | None:
     return "a ranged read projects exactly one of content and data"
 
 
-def text_window(offset: int, length: int, ceiling: int = 2**31 - 1) -> ByteRange:
+def text_window(offset: int, length: int, ceiling: int) -> ByteRange:
     """The bytes a text read fetches: the request widened by three bytes on each side, held inside *ceiling*."""
     if length == 0:
         return ByteRange(offset, 0)

@@ -38,7 +38,7 @@ def _oracle(offset: int, length: int) -> tuple[str, int, int]:
 def test_every_small_window_snaps_to_whole_characters() -> None:
     for offset in SPAN:
         for length in SPAN:
-            window = text_window(offset, length)
+            window = text_window(offset, length, INT_CEILING)
             buf = RAW[window.offset : window.offset + window.length]
             snapped = snap_text(buf, window.offset, offset, length)
             text = snapped.body.decode()
@@ -46,10 +46,10 @@ def test_every_small_window_snaps_to_whole_characters() -> None:
 
 
 def test_a_text_window_widens_by_three_bytes_each_side_and_stays_inside_the_ceiling() -> None:
-    assert text_window(10, 5) == ByteRange(7, 11)
-    assert text_window(1, 5) == ByteRange(0, 9)
-    assert text_window(10, 0) == ByteRange(10, 0)
-    top = text_window(INT_CEILING, INT_CEILING)
+    assert text_window(10, 5, INT_CEILING) == ByteRange(7, 11)
+    assert text_window(1, 5, INT_CEILING) == ByteRange(0, 9)
+    assert text_window(10, 0, INT_CEILING) == ByteRange(10, 0)
+    top = text_window(INT_CEILING, INT_CEILING, INT_CEILING)
     assert top.offset + top.length == INT_CEILING
 
 

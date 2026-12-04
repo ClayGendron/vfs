@@ -78,7 +78,7 @@ from vfs.storage.backends.database.keyset import filled, first_unjudged, keyed
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
-from vfs.storage.backends.database.slices import content_slice, data_slice
+from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
 from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
@@ -1066,9 +1066,9 @@ def _cut_projection(
     entry, bodies = tables.entry, fetched & BODY_FIELDS
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     columns = [entry.c.entry_id, *columns] if with_entry_id else columns
-    columns.extend(entry.c[field] for field in ("source",) if field not in fetched)
+    columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
     if "content" in bodies:
-        window = text_window(*span)
+        window = text_window(*span, SQL_INT_MAX)
         text = content_slice(tables.content.c.content, offset=window.offset, length=window.length, form=form)
         columns += [text.label("content"), tables.content.c.entry_id.label(BODY_PRESENT)]
     else:

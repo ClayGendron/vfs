@@ -20,9 +20,7 @@ Decisions 7, 8 and 9 of the ranged-read spec, as drafted, with their tests: `tes
 
 ## Facts the build must also take up
 
-- A native ranged read serves a present entry whose body row is gone as a row with a fetched-null body, where a whole read reports `missing`; 178-3 decision 1 owns that change.
-- A bytes file whose rendering status is `empty` gets `""` from `render_notes` after the cut, with no range fields; the ranged-read spec's decision 4 asks for a zero-length slice there.
-- A 10,000-path ranged batch was not run; the membership count was pinned with 7 paths in one statement. A slow test at 10,000 paths and a reduced declared budget belongs here.
+- A 10,000-path ranged batch was not run. A reduced budget of 10 over 27 keys is pinned in `test_a_reduced_budget_chunks_a_ranged_batch_as_a_whole_read`; a slow test at 10,000 paths belongs here.
 
 ## One line
 

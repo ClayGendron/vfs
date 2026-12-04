@@ -99,9 +99,22 @@ from vfs.ops import (
     TwoPathOperation,
 )
 from vfs.params import param_violation
-from vfs.paths import ROOT, TRASH_ROOT, Path, check_reserved_path, is_trash_path, resolve_path
+from vfs.paths import (
+    ROOT,
+    TRASH_ROOT,
+    Path,
+    check_reserved_path,
+    is_trash_path,
+    resolve_path,
+)
 from vfs.pattern_matching import PatternError, compile_gates, expand_channel
-from vfs.permissions import Permission, PermissionLayer, PermissionMap, check_writable_composed, coerce_permissions
+from vfs.permissions import (
+    Permission,
+    PermissionLayer,
+    PermissionMap,
+    check_writable_composed,
+    coerce_permissions,
+)
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import ErrorKind, Result, ResultError, classified, validation_message
