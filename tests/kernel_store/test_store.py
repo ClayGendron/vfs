@@ -34,6 +34,8 @@ from tests.support.kernel_store import (
     BOTH_ENGINES,
     EVERY_PLACE,
     IN_MEMORY,
+    ON_POSTGRES,
+    ON_POSTGRES_PSYCOPG,
     PROBE_KEY,
     PROBE_TABLE,
     SQLITE_PLACES,
@@ -282,7 +284,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
     storage = (
         SQLiteStorage(path=str(sqlite_file_of(place)))
         if place.schema is None
-        else PostgresStorage(url=os.environ["VFS_TEST_POSTGRES_URL"], schema=place.schema)
+        else PostgresStorage(url=place.url, schema=place.schema)
     )
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(path="/a.txt", content="kept")).success
@@ -302,25 +304,21 @@ async def test_a_store_of_another_format_is_refused_and_named(
     await fs.close()
 
 
-@pytest.mark.postgres
-async def test_the_store_pins_read_committed() -> None:
+@pytest.mark.parametrize("place", [ON_POSTGRES, ON_POSTGRES_PSYCOPG], indirect=True)
+async def test_the_store_pins_read_committed(place: RecordPlace) -> None:
     """Guards a store transaction that runs at the role's or the server's level: a counter is then refused 40001."""
-    async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
-        place = storage.record_place
-        assert place is not None
-        settings = {"connect_args": {"server_settings": {"default_transaction_isolation": "repeatable read"}}}
-        repeatable = RecordPlace(url=place.url, label=place.label, engine_arguments=settings, schema=place.schema)
-        first, second = KernelStore(repeatable), KernelStore(repeatable)
-        refused: list[object] = []
-        for store in (first, second):
-            event.listen(store.engine.sync_engine, "handle_error", lambda context: refused.append(context))
-        table = await probe_table(first)
-        await first.commit(inserting(table, probe_rows(1), first))
-        try:
-            taken = await asyncio.gather(*(_take_numbers(store, table, 50) for store in (first, second)))
-        finally:
-            await first.close()
-            await second.close()
+    first, second = KernelStore(place), KernelStore(place)
+    refused: list[object] = []
+    for store in (first, second):
+        event.listen(store.engine.sync_engine, "connect", _default_to_repeatable_read)
+        event.listen(store.engine.sync_engine, "handle_error", lambda context: refused.append(context))
+    table = await probe_table(first)
+    await first.commit(inserting(table, probe_rows(1), first))
+    try:
+        taken = await asyncio.gather(*(_take_numbers(store, table, 50) for store in (first, second)))
+    finally:
+        await first.close()
+        await second.close()
     assert (sorted(taken[0] + taken[1]), len(refused)) == (list(range(1, 101)), 0)
 
 
@@ -567,6 +565,7 @@ async def test_insert_rows_stays_under_the_parameter_budget(
     """Guards an insert that pages by the engine's own cap, or by none, in place of the live budget."""
     store = narrowed(stores())
     table = await probe_table(store)
+    on_copy = store.engine.dialect.driver == "asyncpg"
     copied: list[int] = []
     copy = asyncpg.Connection.copy_records_to_table
 
@@ -577,8 +576,14 @@ async def test_insert_rows_stays_under_the_parameter_budget(
     monkeypatch.setattr(asyncpg.Connection, "copy_records_to_table", counted)
     sent = statements_of(store)
     await store.commit(inserting(table, probe_rows(10_000), store))
-    pages = copied if place.schema is not None else [item.rows for item in sent if item.sql.startswith("INSERT")]
-    assert (len(pages), max(pages), sum(pages)) == (50, 200, 10_000)
+    inserts = [item for item in sent if item.sql.startswith("INSERT")]
+    pages = [item.rows for item in inserts]
+    if place.schema is None:
+        assert (len(pages), max(pages), sum(pages)) == (50, 200, 10_000)
+    elif on_copy:
+        assert (len(copied), max(copied), sum(copied), len(inserts)) == (50, 200, 10_000, 0)
+    else:
+        assert (copied, [(item.many, item.rows) for item in inserts]) == ([], [(True, 10_000)])
     assert await count_rows(store, table) == 10_000
 
 
@@ -621,8 +626,8 @@ async def test_upsert_rows_sends_keys_in_order(stores: Callable[..., KernelStore
 
     @event.listens_for(store.engine.sync_engine, "before_cursor_execute")
     def record(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
-        if statement.startswith("INSERT"):
-            sent.append(tuple(parameters))
+        if statement.startswith("INSERT"):  # psycopg's paramstyle is named, asyncpg's and sqlite3's positional
+            sent.append(tuple(parameters.values() if isinstance(parameters, dict) else parameters))
 
     async def write(transaction: Transaction) -> int:
         return await store.upsert_rows(transaction, table, rows, key=PROBE_KEY, update=())
@@ -663,6 +668,24 @@ async def test_upsert_rows_says_how_many_rows_it_wrote(stores: Callable[..., Ker
     first = await store.commit(insert_new(probe_rows(8)))
     second = await store.commit(insert_new(probe_rows(9)[5:]))
     assert (first, second, await count_rows(store, table)) == (8, 1, 9)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_upsert_rows_counts_six_and_ten_thousand_rows_on_every_driver(stores: Callable[..., KernelStore]) -> None:
+    """Guards a count the driver loses when the cursor closes: psycopg then answers -1 a statement."""
+    store = stores()
+    table = await probe_table(store)
+
+    def insert_new(rows: list[dict[str, object]]) -> Callable[[Transaction], Any]:
+        async def write(transaction: Transaction) -> int:
+            return await store.upsert_rows(transaction, table, rows, key=PROBE_KEY, update=())
+
+        return write
+
+    six = await store.commit(insert_new(probe_rows(6, owner="six")))
+    ten_thousand = await store.commit(insert_new(probe_rows(10_000)))
+    assert (six, ten_thousand) == (6, 10_000)
 
 
 @pytest.mark.parametrize("place", [IN_MEMORY], indirect=True)
@@ -930,6 +953,14 @@ async def _take_numbers(store: KernelStore, table: Table, count: int) -> list[in
         return await store.next_number(transaction, table.c.counter, table.c.name == "n00000")
 
     return [await store.commit(take) for _ in range(count)]
+
+
+def _default_to_repeatable_read(dbapi_connection: Any, _record: Any) -> None:
+    """Make a new connection's default level ``REPEATABLE READ``, on whichever driver it is."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("SET default_transaction_isolation TO 'repeatable read'")
+    cursor.close()
+    dbapi_connection.commit()
 
 
 async def _scalar(transaction: Transaction, statement: Any) -> Any:

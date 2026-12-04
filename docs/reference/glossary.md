@@ -18,7 +18,7 @@ Terms used across the identity and permission surface, in alphabetical order. A 
 
 **Default authority.** The `default_authority` argument to `AsyncVirtualFileSystem` and to `VirtualFileSystem`. Used for any call that passes no authority. An explicit authority on a call always wins over it.
 
-**Door.** One of the four class methods that construct an authority: `of`, `on_behalf_of`, `system`, `anonymous`. The bare constructor is not a door.
+**Door.** One of the four class methods that construct an authority: `of`, `on_behalf_of`, `system`, `anonymous`. The bare constructor is not a door and raises `TypeError`.
 
 **Everyone level.** The permission level held by every principal on a path, set by posture rows. Resolved by deepest prefix.
 
