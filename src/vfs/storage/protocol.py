@@ -89,6 +89,7 @@ TraitKey = Literal[
     "arbitration",
     "listing_cursor",
     "vid",
+    "read_check",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -102,6 +103,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "arbitration": frozenset({"upsert", "catch_retry"}),
     "listing_cursor": frozenset({"keyset"}),
     "vid": frozenset({"entry_version"}),
+    "read_check": frozenset({"content_hash"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -144,6 +146,10 @@ class SupportsRead(Protocol):
     and sets ``next_after`` to the last of them while more follow. Any
     other storage is asked for its whole listing and the kernel cuts the
     page, so a storage that cannot page never sees the two arguments.
+
+    A backend that declares the ``read_check`` trait never serves from
+    ``read`` a whole body that fails its recorded hash: it reports the
+    failure as ``vfs.unavailable.integrity`` at the path the caller named.
     """
 
     async def read(
@@ -543,6 +549,11 @@ class SupportsTraits(Protocol):
     a change that requires a vid there with ``unsupported`` before the
     backend is called. A backend that wants to declare it may mint with
     :class:`vfs.vid.VidMint` over any identity that is its own.
+
+    ``read_check``, declared as ``content_hash``, promises that a read
+    that serves a whole body with a recorded hash checks it, and refuses
+    one that fails as ``integrity`` once a second read agrees. A backend
+    that does not declare it serves its bodies unchecked.
     """
 
     def traits(self) -> Mapping[str, str]: ...
