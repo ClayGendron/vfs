@@ -115,6 +115,8 @@ storage = PostgresStorage(
 )
 ```
 
+The URL names the driver too: `postgresql+asyncpg://` for asyncpg, or `postgresql+psycopg://` for psycopg 3.
+
 VFS is tested on every Postgres version the PostgreSQL project supports, 15 to 19 today, with pgvector 0.8. pgvector must be installed in the database by a role that may create extensions. VFS proves the extension when it first connects and never creates it. A role that may create extensions can install it from code with `fs.install_extensions("/")`.
 
 ## Where to Go Next

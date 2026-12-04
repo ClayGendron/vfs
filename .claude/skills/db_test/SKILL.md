@@ -81,6 +81,14 @@ VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
   uv run pytest -m postgres --tb=short
 ```
 
+The second driver leg runs the contract and the kernel store's tests
+on psycopg 3, against the same `postgres` service:
+
+```sh
+VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:54320/vfs" \
+  uv run pytest -m postgres_psycopg --tb=short
+```
+
 A healthy leg matches the sqlite leg's pass count, with the same
 capability skips. The leg is reentrant: vfs's table names are fixed,
 so each test gets a schema of its own (`vfs_t_<hex>`,
@@ -102,6 +110,8 @@ time:
 ```sh
 ( VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
     uv run pytest -m postgres -q > leg_postgres.log 2>&1 ) &
+( VFS_TEST_POSTGRES_PSYCOPG_URL="postgresql+psycopg://vfs:vfs@localhost:54320/vfs" \
+    uv run pytest -m postgres_psycopg -q > leg_psycopg.log 2>&1 ) &
 ( scripts/ci.sh > leg_ci.log 2>&1 ) &
 wait; tail -n 1 leg_*.log
 ```
