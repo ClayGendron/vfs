@@ -1,6 +1,6 @@
 # The vector leg reads its index on every supported Postgres version
 
-A draft, written on 2026-12-04 from two probes run that day on Postgres 15.20, 16.16 and 19.0 with pgvector 0.8.7, on the branch `the-vector-leg-reads-its-index-on-every-supported-postgres-version`, cut from `ace867a5` (pull request 74), which was 9 commits ahead of `dev` and 0 behind it. It is decision 3 of [the draft on stable answers across `ANALYZE`](../2026-12-04-search-on-postgres-answers-the-same-before-and-after-the-store-is-analyzed/spec.md), taken out as a spec of its own; that draft's decision 2, exact against approximate by store size, is not part of this work. [Its review](reviews/2026-12-04-spec-review.md), made in the same work and not by a fresh reader, stands at fit to build. Nothing is built.
+A draft, written on 2026-12-04 from two probes run that day on Postgres 15.20, 16.16 and 19.0 with pgvector 0.8.7, on the branch `the-vector-leg-reads-its-index-on-every-supported-postgres-version`, cut from `ace867a5` (pull request 74), which was 9 commits ahead of `dev` and 0 behind it. It is decision 3 of [the draft on stable answers across `ANALYZE`](../2026-12-04-search-on-postgres-answers-the-same-before-and-after-the-store-is-analyzed/spec.md), taken out as a spec of its own; that draft's decision 2, exact against approximate by store size, is not part of this work. [Its review](reviews/2026-12-04-spec-review.md), made in the same work and not by a fresh reader, stands at fit to build. It is built on the same branch; see As built.
 
 ## The outcome wanted
 
@@ -86,6 +86,28 @@ Per statement: the outer statement binds the window a second time, one bind more
 ## Scope
 
 In: `src/vfs/storage/backends/database/distance.py` (`nearest` and the module docstring), `src/vfs/storage/backends/database/search.py` (`_vector_leg` builds unordered statements and calls `nearest`; its docstring), the tests named above, and the sentence about Postgres 16 and the product's statement in [the draft on stable answers](../2026-12-04-search-on-postgres-answers-the-same-before-and-after-the-store-is-analyzed/spec.md). Out: exact against approximate by store size, that draft's decision 2; the partial caller's plan, [its own draft](../2026-12-04-a-partial-callers-search-reads-the-vector-index/spec.md); `hnsw.ef_search` and the index's build parameters; SQLite.
+
+## As built
+
+- `src/vfs/storage/backends/database/distance.py`: `nearest(statement, distance, chunk_id, window, *, approximate)`, as decision 6 states, and the module docstring. `src/vfs/storage/backends/database/search.py`: `_vector_leg` builds its statements unordered and runs each through `nearest` with `approximate=profile.vector_distance == "ann"`; its docstring. The module is 993 lines.
+- Test 1 was committed first (`1b64078a`) and was seen failing on Postgres 15 and 16, the plan a Sort over the chunks, and passing on 19, run; after the change (`dc36b9af`) it passes on all three, run. Tests 2 and 3 failed at import before `nearest` existed and pass after, run.
+- `TestPostgresRankingPin`, both tests, and `TestPostgresHnswRecall` pass on 15, 16 and 19 after the change, run; the recall count is 374 of 400 on each, against the floor of 340. The 17 other Postgres conformance tests whose names hold search, vector or ranking pass on each of the three, run. `EXACT_VECTOR_SCAN` is kept, as test 4 says.
+- On SQLite, `tests/storage/database/test_vector_leg.py` and `tests/storage/database/test_search.py` pass, 108 tests, with `search.py` at 100% and `nearest` covered; `tests/ranking` passes, 21 passed and 6 skipped, run.
+
+Measured after the change by probe 1, [output recorded](probe-01-after.txt), 20,000 files, run:
+
+| Shape and caller | Postgres 15 | Postgres 16 | Postgres 19 |
+|---|---|---|---|
+| plain, system | HNSW index, inner cut, incremental sort on the chunk id; 101 chunk rows read; 4,017 buffers | the same; 103 rows; 3,792 buffers | the same; 101 rows; 3,838 buffers |
+| wide, system | as plain | as plain | as plain |
+| narrow, system | entries by id, chunks by entry id, sort, inner cut, sort; 200 rows; 1,169 buffers | the same with an incremental sort outside; 200 rows; 1,317 buffers | the same as 16; 200 rows; 746 buffers |
+| plain, bob | the rights bitmap, sort, inner cut, sort; 10,000 rows; 38,895 buffers | the same; 10,000 rows; 44,002 buffers | the same; 10,000 rows; 36,822 buffers |
+| narrow, bob | as narrow, system | as narrow, system | as narrow, system |
+| wide, bob | as plain, bob | as plain, bob | as plain, bob |
+
+Against the table before the change: on 15 and 16 the plain and wide statements read 101 and 103 chunk rows through the index where they sorted 20,000; on 19 they read 101 where they read 102, the same plan with one more Limit node. The narrow and the partial caller's statements read the same rows as before on every version and stay off the index, as decision 3 expects; the partial caller's plan is [its own draft](../2026-12-04-a-partial-callers-search-reads-the-vector-index/spec.md).
+
+What changes for a caller. On 15 and 16 a plain or wide-scope search is now served by the HNSW index, as on 17 to 19: approximate, with the index's recall (374 of 400 golden chunks, run), a tie at the window's edge decided as in decision 7, and a cost that follows the window and not the store. Before, it was exact by accident and sorted every chunk. On 17 to 19 rows and order are unchanged (probe 2, 100 of 100 statements on 19) and the rows read are the same. Narrow scopes and partial callers answer as before on every version.
 
 ## Choices taken in the build
 
