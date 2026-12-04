@@ -1874,6 +1874,23 @@ def _kinds_and_paths(result: Result) -> list[tuple[str, str | None]]:
     return [(error.kind, error.path) for error in result.errors]
 
 
+async def _rows_and_edges(
+    storage: DatabaseStorage,
+) -> tuple[dict[str, tuple[bool, int, str | None]], set[tuple[str, str]]]:
+    """Every row's liveness, version and body hash, and every edge's endpoints: what a refused call must leave."""
+    entry, edges = storage._host.tables.entry, storage._host.tables.edges
+    async with storage._host.session_factory() as session:
+        found = await session.execute(select(entry.c.path, entry.c.deleted_at, entry.c.version, entry.c.content_hash))
+        rows = {row.path: (row.deleted_at is None, row.version, row.content_hash) for row in found}
+        linked = await session.execute(select(edges.c.source_id, edges.c.target_id))
+        return rows, {(str(row.source_id), str(row.target_id)) for row in linked}
+
+
+# The file-write verbs of the grant world; a rival committed at their seams must never wait without a deadline.
+_FILE_WRITE_VERBS = ["write", "edit", "mkdir", "mkedge", "rmedge"]
+_RIVAL_DEADLINE = 60
+
+
 # The seam each topology verb's rival commits at: after the collection, before the act.
 _TOPOLOGY_SEAMS = {
     "delete": "delete:post-collect",
@@ -2135,7 +2152,7 @@ class TestRightsAtCommit:
                 assert await _liveness(storage) == before
             await _audit(storage)
 
-    @pytest.mark.parametrize("verb", ["write", "delete", "move", "copy", "sweep"])
+    @pytest.mark.parametrize("verb", ["write", "edit", "mkdir", "mkedge", "rmedge", "delete", "move", "copy", "sweep"])
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_revoke_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
         """A revoke of bob committed inside his call's window is seen: the call answers from the later rights.
@@ -2146,16 +2163,44 @@ class TestRightsAtCommit:
         """
         async with server_storage(env_var, posture="none") as storage:
             await grant_world(storage)
-            before = await _liveness(storage)
+            before = await _rows_and_edges(storage)
             seam_name, call = _grant_world_calls(storage)[verb]
             handler, rivals = _self_clearing(seam_name, lambda: storage.revoke(path=Path("/g"), principal="bob"))
             with seams.installed(seam_name, handler):
-                result = await call()
+                async with asyncio.timeout(_RIVAL_DEADLINE):
+                    result = await call()
             assert rivals and rivals[0].success is True
             again = await call()
             assert result.success is False
             assert _kinds_and_paths(result) == _kinds_and_paths(again)
-            assert await _liveness(storage) == before
+            assert await _rows_and_edges(storage) == before
+            await _audit(storage)
+
+    @pytest.mark.parametrize("verb", _FILE_WRITE_VERBS)
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_membership_removal_committed_inside_the_window_is_seen(self, env_var: str, verb: str) -> None:
+        """bob removed from the group that gives him ``/g``, inside his call's window, is seen: the call is refused.
+
+        bob's own grant is revoked first, so his rights come from
+        ``group:team`` alone; nothing the call would write lands, edges included.
+        """
+        async with server_storage(env_var, posture="none") as storage:
+            await grant_world(storage)
+            assert (await storage.revoke(path=Path("/g"), principal="bob")).success is True
+            assert (await storage.grant(path=Path("/g"), principal="group:team", level="read_write")).success is True
+            assert (await storage.add_member(group="group:team", member="bob")).success is True
+            before = await _rows_and_edges(storage)
+            seam_name, call = _grant_world_calls(storage)[verb]
+            removal = partial(storage.remove_member, group="group:team", member="bob")
+            handler, rivals = _self_clearing(seam_name, removal)
+            with seams.installed(seam_name, handler):
+                async with asyncio.timeout(_RIVAL_DEADLINE):
+                    result = await call()
+            assert rivals and rivals[0].success is True
+            again = await call()
+            assert result.success is False
+            assert _kinds_and_paths(result) == _kinds_and_paths(again)
+            assert await _rows_and_edges(storage) == before
             await _audit(storage)
 
     @pytest.mark.parametrize("verb", ["write", "delete", "move"])
@@ -2476,6 +2521,8 @@ class TestRightsAtCommit:
 def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
     """bob's call of each verb in the grant world and the seam its rival commits at."""
     written = [Entry(path=Path("/g/new.txt"), content="n")]
+    added = Edge(source=Path("/g/d/f.txt"), target=Path("/g/d/sub/g.txt"), edge_type="ref2")
+    removed = Edge(source=Path("/g/d/sub/g.txt"), target=Path("/g/d/f.txt"), edge_type="ref")
 
     def transfer(op: str, dest: str) -> Any:
         pair = [ResolvedPair(src=Path("/g/d"), dest=Path(dest))]
@@ -2483,6 +2530,13 @@ def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
 
     return {
         "write": ("write:before-apply", partial(storage.write, entries=written, authority=BOB)),
+        "edit": (
+            "write:before-apply",
+            partial(storage.edit, path=Path("/g/d/f.txt"), edits=[EditOperation("alpha", "ALPHA")], authority=BOB),
+        ),
+        "mkdir": ("write:before-apply", partial(storage.mkdir, path=Path("/g/nd"), authority=BOB)),
+        "mkedge": ("mkedge:before-insert", partial(storage.mkedge, edges=[added], authority=BOB)),
+        "rmedge": ("rmedge:before-resolve", partial(storage.rmedge, edges=[removed], authority=BOB)),
         "delete": ("delete:post-collect", lambda: storage.delete(path=Path("/g/d"), authority=BOB)),
         "move": ("transfer:post-collect", transfer("move", "/g/e")),
         "copy": ("transfer:post-collect", transfer("copy", "/g/c")),

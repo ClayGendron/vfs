@@ -2175,11 +2175,11 @@ class TestRequiredVid:
             {"entry_id": lost.entry_id, "path": "/lost.txt", "version": 2, "content_hash": "the staged body"}
         ]
         double = _ReturningSession([], probed=probed)
-        with pytest.raises(StaleSnapshot):
+        with pytest.raises(StaleSnapshot, match="a rival wrote the body staged"):
             await _update_materials(
                 cast("AsyncSession", double),
                 tables.entry,
-                POSTGRESQL,
+                _REPROBING_RETURNING,
                 32_000,
                 900,
                 [lost],

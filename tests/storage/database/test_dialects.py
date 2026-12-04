@@ -269,6 +269,7 @@ class TestDialectPolicy:
         edge = [Edge(source=Path("/f.txt"), target=Path("/g.txt"), edge_type="imports")]
         calls = {
             "write": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="y")]),
+            "append": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="w")], append=True),
             "edit": lambda: storage.edit(path=Path("/g.txt"), edits=[EditOperation("y", "z")]),
             "mkdir": lambda: storage.mkdir(path=Path("/d")),
             "mkedge": lambda: storage.mkedge(edges=edge),
@@ -286,6 +287,7 @@ class TestDialectPolicy:
         assert levels == {
             **dict.fromkeys(("write", "edit", "mkdir", "mkedge", "rmedge"), ("READ UNCOMMITTED",)),
             **dict.fromkeys(("add_member", "remove_member", "grant", "read"), ("SERIALIZABLE",)),
+            "append": (),
         }
         await storage.close()
 

@@ -77,7 +77,11 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- M1: applied. `_grant_world_calls` in `tests/storage/database/test_races.py` gains the `edit`, `mkdir`, `mkedge` and `rmedge` calls as written; `test_a_revoke_committed_inside_the_window_is_seen` runs over those four beside its five; `test_a_membership_removal_committed_inside_the_window_is_seen` runs over the five file-write verbs, built as review-01's membership removal; both compare every row's liveness, version and body hash and every edge before and after, and run the call under a 60 s `asyncio.timeout`, so a rival that queued behind the call's own locks fails the node instead of waiting. The 14 nodes pass on PostgreSQL 19; with `hold_rights` removed from `fenced` all 14 fail, the 9 new among them.
+- L1: applied as written. `append` is in `test_only_the_file_write_verbs_take_the_declared_write_isolation` with the level `()`; the mutant that routes `_execute_append` through `_execute_file_write` now fails it, and it passes with the file restored.
+- L2: applied. `agents/2026-12-04-postgres-storage-states-its-pool-and-what-a-burst-beyond-it-gets/spec.md` is a draft holding decisions 7 and 8 verbatim, and the spec's "As built" item 7 cites it.
+- L3: not specified here. The race is specified and fixed on its own branch, `a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it`, in `agents/2026-12-04-a-cascade-leaves-no-row-a-concurrent-write-created-beneath-it/`; review-02 stays beside this spec's probes.
+- A coverage miss CI found: `writes.py`'s re-probe branch for a rival that wrote the staged body (`_classify_guard_misses`, the same-body `StaleSnapshot`) was no longer run, because `test_a_guard_lost_to_a_rival_that_wrote_the_same_body_runs_again` in `tests/storage/database/test_writes.py` still passed `POSTGRESQL`, whose `guard_miss` is now `redrive`, and passed through the redrive branch instead. It now passes `_REPROBING_RETURNING` and matches "a rival wrote the body staged"; the line is covered by that file's tests again, and the redrive branch stays covered by `test_coherence.py`. No other test passes bare `POSTGRESQL` to a path that depends on `guard_miss` with an assertion both branches satisfy.
 
 ## Verdict
 
