@@ -133,6 +133,20 @@ Each is the option the spec recommends, or the simplest one that refuses rather 
 5. **The `..` half is pinned across every verb family and both gates, and changes nothing in `src/`.** The review found the rule already true on every face probed; the widest pin at the cost of tests only.
 6. **A `glob` pattern that holds `..` is left as it is, and written as a draft of its own.** It matches nothing, for the system caller too, so it refuses rather than permits; making it a classified answer is a change of `glob`'s contract, outside this spec ([the draft](../2026-12-04-a-glob-pattern-that-holds-a-dot-dot-segment-is-refused-as-invalid/spec.md)).
 
+## As built
+
+Built on `dev` at `bd9bc4d1`, as decided, with the choices above.
+
+- `src/vfs/mounts.py`: `Kernel`, an empty slotted class above `require_storage`, and the kernel branch as `require_storage`'s first test with the message of decision 6; the module docstring and `require_storage`'s summary name the kernel.
+- `src/vfs/base.py`: `Kernel` imported from `vfs.mounts`, `class AsyncVirtualFileSystem(Kernel)`, and the two docstring clauses of decision 10; the module grew by one line, to 3,223, and its size entry in `tests/lint/allowlist.py` is that exact count.
+- `src/vfs/sync.py`: a run-time `from vfs.mounts import Kernel` and `class VirtualFileSystem(Kernel)`.
+- `README.md`: the Known limits bullet of decision 10, with no link.
+- Tests: the admission tests in `tests/base/test_mounts.py` and `tests/test_sync.py`, the README test in `tests/lint/test_code_shape.py`, and the `..` pins in `tests/base/test_gates.py`, all as the Tests section names them; the session test opens its session with `async with`.
+- Seen red before the code: twelve admission tests failed, `tests/test_sync.py` failed to import `Kernel`, and the session test passed, as expected.
+- Mutations applied from backup copies and restored: the kernel branch deleted (17 of 21 kernel tests red), moved after the structural branch (6 red), the message built from a fixed name (1 red), the empty slots removed (1 red), `VirtualFileSystem` no longer inheriting `Kernel` (7 red); `resolved.pop()` deleted from `normalize_path` turned 39 of the 40 `..` tests red, and the survivor is the shell line's test, because the shell resolves `..` against its working directory before it calls a verb.
+- Run on this tree: `ruff check`, `ruff format --check` and `ty check` over `src/` and `tests/` at zero; `tests/base/test_mounts.py`, `tests/base/test_gates.py`, `tests/test_sync.py` and `tests/lint` (466 passed); the docs fences in `docs` and `README.md` (44 passed).
+- Left to the pull request's workflows: the whole suite at 100% coverage, the other Python legs, the Postgres leg (no storage code changes), and `scripts/docs.sh check`, which builds the two reference pages that now print the base `Kernel`.
+
 ## One line
 
 A mount is a storage: `require_storage` refuses either face of the kernel, or a subclass, by a marker class both faces inherit, before anything is asked or made, and two router tests pin that a `..` write is judged by the mount its canonical path lies in.
