@@ -12,22 +12,26 @@ from __future__ import annotations
 
 import math
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, delete, event, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import AllowListSpy, _url, begin_as_writer, writer_engine
 from tests.support.partial_callers import BOB, SYSTEM, RecordingSession, partial_store
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
 from vfs.models import CONTENT_KINDS, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
-from vfs.pattern_matching import ScopeChannel, compile_filter
+from vfs.pattern_matching import ScopeChannel, compile_filter, compile_verifier
 from vfs.pattern_matching import glob as glob_module
 from vfs.results import ErrorKind, Result, Severity
 from vfs.storage import ResolvedPair
@@ -44,7 +48,7 @@ from vfs.storage.backends.database.rights import Clause
 from vfs.storage.backends.database.seams import installed
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1871,3 +1875,243 @@ class TestChannelStatementGrowth:
             assert result.success is True, result.errors
             assert _paths(result) == ["/src/keep.py"]
         await storage.close()
+
+
+# Both engines: SQLite, and each server leg whose URL is set.
+BOTH_ENGINES = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+
+# Cased letters whose pairs the matcher equates and a casefold kept apart.
+CASE_FILES = {
+    "/u/rams_upper.txt": "\ua7cbabc marker\n",
+    "/u/rams_lower.txt": "\u0264abc marker\n",
+    "/u/lambda_upper.txt": "\ua7dcqrs marker\n",
+    "/u/garay_upper.txt": "\U00010d50\U00010d51\U00010d52 marker\n",
+    "/u/plain.txt": "nothing here\n",
+}
+CASE_PATTERNS = (
+    ("\u0264abc", "smart"),
+    ("\u019bqrs", "smart"),
+    ("\U00010d70\U00010d71\U00010d72", "insensitive"),
+    ("\ua7cbabc", "insensitive"),
+)
+
+# Patterns Python's parser reads otherwise than the matcher's, each with the one file it matches.
+SYNTAX_FILES = {
+    "/u/inode.c": "x = inode->i_count;\n",
+    "/u/kmalloc.c": "p = kmalloc(1);\n",
+    "/u/xby.txt": "xby\n",
+    "/u/plain.txt": "nothing here\n",
+}
+SYNTAX_PATTERNS = ("[[:alpha:]]_count", r"\<i_count", r"\<kmalloc", r"i_count\>", r"\b{start}i_count", "x[a[bc]]y")
+
+# Five files every index-side grep for kmalloc returns.
+KMALLOC_FILES = {f"/u/f{i}.c": f"p{i} = kmalloc({i});\n" for i in range(5)}
+CALLERS = (SYSTEM, BOB, Authority.anonymous())
+
+
+@asynccontextmanager
+async def _engine_store(env_var: str | None, tmp_path: Any, files: dict[str, str]) -> AsyncIterator[DatabaseStorage]:
+    """A rebuilt store of *files* on SQLite, or on the server leg *env_var* names."""
+    if env_var is None:
+        storage = await _fresh(tmp_path, files)
+        try:
+            assert (await storage.rebuild()).success is True
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var) as served:
+        for path, content in files.items():
+            written = await served.write(entries=[Entry(path=Path(path), content=content)], parents=True)
+            assert written.success is True
+        assert (await served.rebuild()).success is True
+        yield served
+
+
+@asynccontextmanager
+async def _issued(storage: DatabaseStorage) -> AsyncIterator[list[tuple[str, Any, Any]]]:
+    """Every statement the store issues inside the block, with its parameters and execution context.
+
+    The spy hears the whole engine, so a statistics pass an earlier write or rebuild asked for is awaited first.
+    """
+    await storage._host.settle_statistics()
+    recorded: list[tuple[str, Any, Any]] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        recorded.append((statement, parameters, context))
+
+    engine = storage._host.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield recorded
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+async def _tamper(storage: DatabaseStorage, **values: Any) -> None:
+    """Rewrite the pointer's row of the generations table with *values*, or delete it when none are given."""
+    tables = storage._host.tables
+    epochs, state = tables.gram_epochs, tables.index_state
+    async with writer_engine(storage._host.engine).begin() as conn:
+        pointer = (await conn.execute(select(state.c.current_gram_epoch))).scalar_one()
+        if values:
+            await conn.execute(update(epochs).where(epochs.c.epoch == pointer).values(**values))
+        else:
+            await conn.execute(delete(epochs).where(epochs.c.epoch == pointer))
+
+
+async def _stale_delta(storage: DatabaseStorage, options_hash: str) -> None:
+    """Let a refresh publish one delta on the current base, then stamp that delta with *options_hash*."""
+    written = await storage.write(entries=[Entry(path=Path("/u/later.txt"), content="nothing here\n")], parents=True)
+    assert written.success is True and (await storage.refresh()).success is True
+    tables = storage._host.tables
+    epochs, state = tables.gram_epochs, tables.index_state
+    async with writer_engine(storage._host.engine).begin() as conn:
+        pointer = (await conn.execute(select(state.c.current_gram_epoch))).scalar_one()
+        delta = and_(epochs.c.base_epoch == pointer, epochs.c.published_at.isnot(None))
+        stamped = await conn.execute(update(epochs).where(delta).values(options_hash=options_hash))
+        assert stamped.rowcount == 1
+
+
+def _other(digits: str) -> str:
+    """As many hexadecimal digits as *digits*, none of them the same."""
+    return "".join("1" if digit == "0" else "0" for digit in digits)
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_a_letter_pair_the_matcher_equates_is_found_through_the_index(env_var: str | None, tmp_path: Any) -> None:
+    """Each case pattern returns from the index the files its matcher returns in hand.
+
+    Guards a gram fold that keeps apart a letter pair the matcher's case orbits equate.
+    """
+    lost: list[tuple[str, list[str]]] = []
+    async with _engine_store(env_var, tmp_path, CASE_FILES) as storage:
+        for pattern, case_mode in CASE_PATTERNS:
+            matcher = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode=case_mode)
+            counts, _ = matcher.count_lines(list(CASE_FILES.values()), cap=1, invert=False, budget=None)
+            in_hand = [path for path, count in zip(CASE_FILES, counts, strict=True) if count]
+            result = await storage.grep(pattern=pattern, case_mode=case_mode, output_mode="files")
+            assert result.errors == [] and in_hand, (pattern, result.errors)
+            lost += [(pattern, sorted(set(in_hand) - set(_paths(result))))]
+    assert lost == [
+        ("\u0264abc", []),
+        ("\u019bqrs", []),
+        ("\U00010d70\U00010d71\U00010d72", []),
+        ("\ua7cbabc", []),
+    ]
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_a_pattern_the_two_parsers_read_apart_is_found_through_the_index(
+    env_var: str | None, tmp_path: Any
+) -> None:
+    """Each syntax pattern returns from the index the file its matcher returns in hand.
+
+    Guards a gram plan read off a second parse of the pattern, which can require grams the matcher's reading does not.
+    """
+    lost: list[tuple[str, list[str]]] = []
+    async with _engine_store(env_var, tmp_path, SYNTAX_FILES) as storage:
+        for pattern in SYNTAX_PATTERNS:
+            matcher = compile_verifier(pattern, fixed_strings=False, word_regexp=False, case_mode="sensitive")
+            counts, _ = matcher.count_lines(list(SYNTAX_FILES.values()), cap=1, invert=False, budget=None)
+            in_hand = [path for path, count in zip(SYNTAX_FILES, counts, strict=True) if count]
+            result = await storage.grep(pattern=pattern, case_mode="sensitive", output_mode="files")
+            assert result.errors == [] and len(in_hand) == 1, (pattern, result.errors, in_hand)
+            lost += [(pattern, sorted(set(in_hand) - set(_paths(result))))]
+    assert lost == [(pattern, []) for pattern in SYNTAX_PATTERNS]
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_a_grep_refuses_an_index_built_under_other_gram_options(env_var: str | None, tmp_path: Any) -> None:
+    """A changed gram half, format version, a missing pointer row or a stale delta refuses an index-side grep.
+
+    Each refusal lasts until a rebuild. Guards a grep that reads an index built under other gram options, whose
+    fold can rule out a matching file, and a flag read off the pointer's own row alone, which a stale delta passes.
+    """
+    async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
+        stored = indexing_module.index_options_hash()
+        half = indexing_module.OPTIONS_HALF
+        stale_gram_half = _other(stored[:half]) + stored[half:]
+        refusing = (
+            partial(_tamper, storage, options_hash=stale_gram_half),
+            partial(_tamper, storage, format_version=indexing_module.INDEX_FORMAT_VERSION + 1),
+            partial(_tamper, storage),
+            partial(_stale_delta, storage, stale_gram_half),
+        )
+        for stale in refusing:
+            await stale()
+            for caller in CALLERS:
+                async with _issued(storage) as statements:
+                    refused = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
+                [error] = refused.errors
+                assert (refused.observations, error.kind, error.retryable) == ([], ErrorKind.unavailable, False)
+                assert error.message.endswith("(a format or gram-option change); run rebuild"), error.message
+                assert [s for s, _, _ in statements if "vfs_grams_posting_list" in s] == []
+                inverted = await storage.grep(pattern="kmalloc", invert_match=True, authority=caller)
+                gramless = await storage.grep(pattern="p", allow_scan=True, output_mode="files", authority=caller)
+                assert (inverted.errors, gramless.errors, len(gramless.observations)) == ([], [], 5)
+            assert (await storage.rebuild()).success is True
+            for caller in CALLERS:
+                served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
+                assert (len(served.observations), served.errors) == (5, []), stale
+        await _tamper(storage, options_hash=stored[:half] + _other(stored[half:]))
+        for caller in CALLERS:
+            served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
+            assert (len(served.observations), served.errors) == (5, [])
+        [error] = (await storage.refresh()).errors
+        assert error.message.endswith("(a format, gram-option or chunk-generation change); run rebuild")
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_a_publish_between_the_reads_is_not_refused(
+    env_var: str | None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild that publishes between the pointer read and the refusal's re-read redrives the grep, not refuses it.
+
+    Guards a refusal read off one snapshot and a counter read off another, on an engine that pins neither.
+    """
+    async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
+        monkeypatch.setattr(storage._host, "_retry_base_delay", 0.0)
+        stored = indexing_module.index_options_hash()
+        half = indexing_module.OPTIONS_HALF
+        await _tamper(storage, options_hash=_other(stored[:half]) + stored[half:])
+        real_live, real_counter = grep_module.live_generations, grep_module.current_generation
+        reads: list[int] = []
+        raced: list[int] = []
+
+        async def counted(*args: Any) -> Any:
+            reads.append(len(reads))
+            return await real_live(*args)
+
+        async def racing(session: Any, tables: Any) -> int:
+            if raced:
+                return await real_counter(session, tables)
+            raced.append(1)
+            assert (await storage.rebuild()).success is True
+            async with storage._host.engine.connect() as own:
+                return await real_counter(cast("AsyncSession", own), tables)
+
+        monkeypatch.setattr(grep_module, "live_generations", counted)
+        monkeypatch.setattr(grep_module, "current_generation", racing)
+        result = await storage.grep(pattern="kmalloc", output_mode="files")
+        assert (len(result.observations), result.errors, len(reads)) == (5, [], 2)
+
+
+@pytest.mark.parametrize("env_var", BOTH_ENGINES)
+async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tmp_path: Any) -> None:
+    """The gram half is checked inside the one statement that reads the generations, as a flag and no hash.
+
+    Guards a fingerprint check paid as a statement of its own, or a stored hash shipped back for every row.
+    """
+    async with _engine_store(env_var, tmp_path, KMALLOC_FILES) as storage:
+        fs = AsyncVirtualFileSystem(storage=storage)
+        assert (await fs.grep("kmalloc", paths=("/u",), output_mode="files")).errors == []  # the rights cache warms
+        async with _issued(storage) as statements:
+            result = await fs.grep("kmalloc", paths=("/u",), output_mode="files")
+        assert (len(result.observations), result.errors) == (5, [])
+        generations = [(sql, params, ctx) for sql, params, ctx in statements if "vfs_gram_epochs" in sql]
+        [(_sql, params, context)] = generations
+        binds = params.values() if isinstance(params, dict) else params
+        assert len(context.compiled.statement.selected_columns) == 2
+        assert [b for b in binds if isinstance(b, str) and len(b) == 64] == []
+        assert len(statements) == 16

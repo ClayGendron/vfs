@@ -1541,7 +1541,7 @@ class AsyncVirtualFileSystem:
 
         A storage with an index refuses a pattern that its index cannot serve. If ``allow_scan`` is
         true, it reads every file for that pattern. A storage that always reads every file ignores
-        ``allow_scan``.
+        ``allow_scan``. An index an upgrade has made stale answers ``unavailable`` until ``rebuild`` has run.
 
         If ``observations`` is given, the call filters those rows and uses no index, so ``allow_scan``
         does nothing. The content of a row that lacks it is fetched from the mount that holds the row,
