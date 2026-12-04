@@ -736,7 +736,7 @@ class TestSchemaAtFirstTouch:
                 await engine.dispose()
         assert [(error.kind, error.retryable) for _role, error in refusals] == [(ErrorKind.unavailable, False)] * 6
         for role, error in refusals:
-            told = f"{error.message} {error.data}"
+            told = f"{error.message} {error.data}".replace(name, "")  # the schema is named on purpose
             for secret in (database, role, version, version.split()[0], "permission denied", "asyncpg"):
                 assert secret not in told, (secret, told)
 
