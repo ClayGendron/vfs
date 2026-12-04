@@ -76,7 +76,10 @@ Method: the vendored skill at `.claude/skills/security-audit/SKILL.md` in guidan
 
 ## Disposition
 
-Awaits the author: one line per finding, L1 to L4.
+- L1: fixed in `7574c7ae`. The spec's Tests list names the wall test as item 10a and says what it pins, and decision 10 gives the function's type as the code has it.
+- L2: not fixed here, and written as a draft. The shell's read programs drop every warning, the wall and truncation records included, and that is older than this change: `agents/2026-12-04-a-shell-read-program-prints-the-warnings-its-verb-returned/spec.md` holds the reproduction and the decisions it leaves.
+- L3: fixed in `7574c7ae`, test first. A count of one reads "1 binary in scope is still pending", and `test_only_pending_rows_are_counted` holds it; it failed before the change. The retry hint the text rendering adds beside "run refresh" stays, as the pass and `read` print it the same way.
+- L4: not fixed here. The status word is typed out in five places, two of them in `reads.py` and `writes.py`, which several open branches edit; one constant for all five is a change of its own once those have merged, and naming it in `render.py` alone would leave four copies.
 
 ## Verdict
 
