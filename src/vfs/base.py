@@ -3200,12 +3200,12 @@ class AsyncVirtualFileSystem(Kernel):
     def _invalid_path(self, resolved: ResolvedPath, raw: str, op: Op) -> Result:
         """Return the ``invalid`` refusal for a path that did not pass the path check.
 
-        Every such refusal is made here. It is called only when ``resolved.path`` is ``None``, and it
-        uses the words of the path check when there are any. ``raw`` is the path as the caller wrote it.
+        Every such refusal is made here, with the path check's words. ``raw`` is the path as the caller
+        wrote it, and the refusal names it at ``path`` whenever it resolves at all, so a batch can tell which
+        entry was refused.
         """
-        return self._error(
-            ErrorKind.invalid, op=op, detail=resolved.error or "the path did not resolve", data={"raw": str(raw)}
-        )
+        detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
+        return self._error(ErrorKind.invalid, op=op, path=resolve_path(raw).path, detail=detail, data=data)
 
     def _closed_error(self, op: Op) -> Result:
         """Return the ``backend_unavailable`` refusal for a verb called after ``close()``."""

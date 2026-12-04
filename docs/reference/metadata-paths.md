@@ -8,4 +8,4 @@ SOURCE TO MIGRATE FROM: docs/index.md "Metadata Namespace"
 
 # Metadata path format
 
-The `/.vfs/<endpoint>/__meta__/...` namespace.
+The `/.vfs` directory: vfs keeps it for what it serves itself, the trash view at `/.vfs/trash` today, and nothing is written beneath it.
