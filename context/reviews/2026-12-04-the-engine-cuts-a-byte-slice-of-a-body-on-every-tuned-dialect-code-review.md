@@ -59,7 +59,7 @@ The module owns SQL expressions only, and the profile owns the spelling choice, 
 
 ### Adversarial
 
-Attacks run: every byte boundary of bodies with combining marks and 2-, 3- and 4-byte characters; NUL inside SQLite text; invalid UTF-8 as SQLite TEXT; offsets and lengths at and beyond 2**31 - 1 and 2**63, and negative to -2**63; a LATIN1 and a SQL_ASCII Postgres database; the floor's `None` form (EXECUTED, `p1.py`, `p2.py`, inline compile). Found: M1 and M2. The draft spec [a SQLite file whose text is not UTF-8 is refused at first touch](../../agents/2026-12-04-a-sqlite-file-whose-text-is-not-utf-8-is-refused-at-first-touch/spec.md) adds nothing beyond a first-touch refusal of a UTF-16 SQLite file except naming the `blob_cast` slice among what it protects; it could carry M1's `SQL_ASCII` refusal as its Postgres half. Not reached: a SQLite file created UTF-16, which the draft covers.
+Attacks run: every byte boundary of bodies with combining marks and 2-, 3- and 4-byte characters; NUL inside SQLite text; invalid UTF-8 as SQLite TEXT; offsets and lengths at and beyond 2**31 - 1 and 2**63, and negative to -2**63; a LATIN1 and a SQL_ASCII Postgres database; the floor's `None` form (EXECUTED, `p1.py`, `p2.py`, inline compile). Found: M1 and M2. The draft spec [a SQLite file whose text is not UTF-8 is refused at first touch](../../agents/2026-12-04-a-postgres-database-in-sql-ascii-is-refused-at-first-touch/spec.md) adds nothing beyond a first-touch refusal of a UTF-16 SQLite file except naming the `blob_cast` slice among what it protects; it could carry M1's `SQL_ASCII` refusal as its Postgres half. Not reached: a SQLite file created UTF-16, which the draft covers.
 
 ## Security
 
@@ -75,7 +75,10 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+- H1: fixed: `(2**40, 5, (1, 0, 0))` and `(2**63, 5, (1, 0, 0))` are rows of `test_every_bound_number_fits_a_postgres_integer`, and `(2**40, 5)` and `(2**63, SQL_INT_MAX)` are pairs of `test_an_empty_slice_is_empty_bytes_and_no_body_is_null`; the mutant `start = offset` now fails three tests on SQLite (both new bind rows and the SQLite empty-slice test), applied after a backup and restored by `cp`, checked by `cmp`.
+- M1: fixed by the smaller close: the `body_slice` paragraph of `DialectProfile`, `content_slice`'s docstring, the module docstring and the spec's decision 3 state that the `convert_to` form assumes an encoding that converts to UTF-8 and that a window ending inside a character raises under `SQL_ASCII`, with this review's executed error; the spec's Not checked line names the two encodings as decision 3's evidence; no first-touch check is added here. The draft [a Postgres database in SQL_ASCII is refused at first touch](../../agents/2026-12-04-a-postgres-database-in-sql-ascii-is-refused-at-first-touch/spec.md) replaces the SQLite draft, notes that the branch `a-read-refuses-a-body-that-fails-its-recorded-hash` already refuses a UTF-16 SQLite file through `text_encoding_probe`, and leaves refusing or declaring unsupported to the owner; the Adversarial lens's link to the SQLite draft now points at the renamed directory.
+- M2: fixed: both builders branch on each known form with `match` and end in `typing.assert_never(form)`; `test_a_builder_refuses_a_form_it_does_not_know[content|data]` passes `form=None` through `cast` and asserts `AssertionError`, seen failing before the change.
+- L1: fixed: the module docstring says a statement over a full membership chunk has 32 binds beside its keys, so it holds at most ten `content` slices on Postgres.
 
 ## Verdict
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import event, func, insert, literal, select, union_all
@@ -28,7 +28,7 @@ from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, membershi
 from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
 
     from sqlalchemy import ColumnElement, Table
     from sqlalchemy.engine import Dialect
@@ -105,6 +105,8 @@ def test_the_ceiling_is_the_params_ceiling() -> None:
         (SQL_INT_MAX, SQL_INT_MAX, (1, 0, 0)),
         (SQL_INT_MAX - 1, 5, (SQL_INT_MAX, 1, SQL_INT_MAX)),
         (0, 2**40, (1, SQL_INT_MAX, SQL_INT_MAX)),
+        (2**40, 5, (1, 0, 0)),
+        (2**63, 5, (1, 0, 0)),
     ],
 )
 def test_every_bound_number_fits_a_postgres_integer(offset: int, length: int, bound: tuple[int, ...]) -> None:
@@ -113,6 +115,14 @@ def test_every_bound_number_fits_a_postgres_integer(offset: int, length: int, bo
         dialect=postgresql.dialect()
     )
     assert tuple(compiled.params.values()) == (bound[2], bound[0], bound[1])
+
+
+@pytest.mark.parametrize("build", [content_slice, data_slice], ids=["content", "data"])
+def test_a_builder_refuses_a_form_it_does_not_know(build: Callable[..., ColumnElement[bytes]]) -> None:
+    """Guards: the floor's ``None`` built into SQL that fails only when the engine runs it."""
+    unknown = cast("BodySlice", None)
+    with pytest.raises(AssertionError):
+        build(TABLES.content.c.content, offset=0, length=4, form=unknown)
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +151,17 @@ async def test_every_slice_of_a_mixed_body_is_its_exact_bytes(env_var: str | Non
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_an_empty_slice_is_empty_bytes_and_no_body_is_null(env_var: str | None, tmp_path) -> None:
-    pairs = [(78, 5), (500, 5), (3, 0), (-4, 5), (5, -4), (SQL_INT_MAX, SQL_INT_MAX), (SQL_INT_MAX - 1, 5)]
+    pairs = [
+        (78, 5),
+        (500, 5),
+        (3, 0),
+        (-4, 5),
+        (5, -4),
+        (SQL_INT_MAX, SQL_INT_MAX),
+        (SQL_INT_MAX - 1, 5),
+        (2**40, 5),
+        (2**63, SQL_INT_MAX),
+    ]
     async with _provisioned(env_var, tmp_path) as storage:
         key = await _seed(storage, content=BODY, data=RAW)
         absent = str(ULID())

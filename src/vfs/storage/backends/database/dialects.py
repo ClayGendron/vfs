@@ -193,8 +193,10 @@ class DialectProfile:
     content column for a byte slice: ``blob_cast`` reinterprets the text
     as bytes (SQLite, resting on ``content_bytes``); ``convert_to``
     transcodes a character prefix with ``convert_to(..., 'UTF8')``,
-    because Postgres's cast to ``bytea`` parses escapes. SQLAlchemy takes
-    no position on it. ``None`` — the generic floor — is sent no slice.
+    because Postgres's cast to ``bytea`` parses escapes; it assumes the
+    database's encoding converts to UTF-8, which ``SQL_ASCII`` does not (a
+    window ending inside a character raises there). SQLAlchemy takes no
+    position on it. ``None`` — the generic floor — is sent no slice.
 
     ``range_join`` declares the join keyword between the unpacked
     ranges and the entry table in a range branch — SQLAlchemy models

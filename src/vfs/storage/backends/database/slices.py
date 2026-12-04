@@ -15,7 +15,13 @@ generic floor is never sent a slice::
 
 Every number is an anonymous ``Integer`` bind, so two slices of different
 ranges compile to one statement text: a ``data`` slice adds 2 binds, a
-``content`` slice 2 on SQLite and 3 on Postgres.
+``content`` slice 2 on SQLite and 3 on Postgres. A statement over a full
+membership chunk has 32 binds to spend beside its keys, so it holds at most
+ten ``content`` slices on Postgres.
+
+The ``convert_to`` form assumes the database's encoding converts to UTF-8.
+``SQL_ASCII`` does not: there ``substr`` counts bytes, so a window that
+ends inside a multi-byte character makes ``convert_to`` raise.
 
 What each engine reads inside, as measured. SQLite loads the whole value
 in process and returns only the slice. Postgres reads only the TOAST
@@ -33,7 +39,7 @@ read only its chunks, at the price of uncompressed text.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple, assert_never
 
 from sqlalchemy import Integer, LargeBinary, bindparam, cast, func, literal_column
 
@@ -64,14 +70,19 @@ def data_slice(data: ColumnElement[bytes], *, offset: int, length: int, form: Bo
 
     Both forms spell it alike, since ``substr`` counts bytes on a BLOB and
     on a ``bytea``; *form* is required so a caller narrows the profile
-    before it can build any slice. The arithmetic is total: a negative
-    *offset* or *length* reads as 0, and nothing raises. An absent body
+    before it can build any slice, and a form it does not know raises
+    ``AssertionError`` at construction. The arithmetic is total: a negative
+    *offset* or *length* reads as 0, and no number raises. An absent body
     (a ``NULL`` from an outer join) answers ``NULL``, and so does a present
     empty body on SQLite, where Postgres answers empty bytes: a caller
     that must tell the two apart reads the body table's key.
     """
-    window = _window(offset, length)
-    return func.substr(data, _bound(window.start), _bound(window.count), type_=LargeBinary)
+    match form:
+        case "blob_cast" | "convert_to":
+            window = _window(offset, length)
+            return func.substr(data, _bound(window.start), _bound(window.count), type_=LargeBinary)
+        case _:
+            assert_never(form)
 
 
 def content_slice(content: ColumnElement[str], *, offset: int, length: int, form: BodySlice) -> ColumnElement[bytes]:
@@ -81,16 +92,21 @@ def content_slice(content: ColumnElement[str], *, offset: int, length: int, form
     them. ``convert_to`` takes a character prefix as long as the slice's
     end in bytes (a character is at least one byte, so it holds the
     slice), transcodes it to UTF-8 and cuts the bytes; it parses no
-    escapes, where a cast to ``bytea`` would. The bytes are not decoded:
-    a slice may end inside a character. Absent and empty bodies answer as
-    :func:`data_slice` says.
+    escapes, where a cast to ``bytea`` would. It assumes the database's
+    encoding converts to UTF-8: under ``SQL_ASCII`` the prefix counts bytes
+    and a window ending inside a character raises. The bytes are not
+    decoded: a slice may end inside a character. Absent and empty bodies
+    and an unknown form answer as :func:`data_slice` says.
     """
     window = _window(offset, length)
-    if form == "blob_cast":
-        encoded = cast(content, LargeBinary)
-    else:
-        prefix = func.substr(content, literal_column("1"), _bound(window.end))
-        encoded = func.convert_to(prefix, literal_column("'UTF8'"), type_=LargeBinary)
+    match form:
+        case "blob_cast":
+            encoded = cast(content, LargeBinary)
+        case "convert_to":
+            prefix = func.substr(content, literal_column("1"), _bound(window.end))
+            encoded = func.convert_to(prefix, literal_column("'UTF8'"), type_=LargeBinary)
+        case _:
+            assert_never(form)
     return func.substr(encoded, _bound(window.start), _bound(window.count), type_=LargeBinary)
 
 
