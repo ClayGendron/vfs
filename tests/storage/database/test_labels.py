@@ -68,11 +68,14 @@ SYSTEM = Authority.system()
 ENTRY = build_vfs_tables().entry
 OPENS = (("/a/", "/a0"), ("/b/", "/b0"))
 
+# Every relabel sets the level and leaves a row already at it unwritten.
+COMMON = ("UPDATE vfs_entries SET everyone_level", "vfs_entries.everyone_level != ")
+
 # Each profile, the dialect that renders it, and what its relabel must spell.
 SPELLINGS: list[tuple[DialectProfile, Dialect, tuple[str, ...]]] = [
-    (SQLITE, sqlite.dialect(), ("UPDATE vfs_entries SET everyone_level", "FROM json_each(", "json_extract(")),
-    (POSTGRESQL, postgresql.dialect(), ("UPDATE vfs_entries SET everyone_level", "FROM unnest(", 'COLLATE "C"')),
-    (GENERIC, sqlite.dialect(), ("UPDATE vfs_entries SET everyone_level", " OR ", "vfs_entries.path < ")),
+    (SQLITE, sqlite.dialect(), (*COMMON, "FROM json_each(", "json_extract(")),
+    (POSTGRESQL, postgresql.dialect(), (*COMMON, "FROM unnest(", 'COLLATE "C"')),
+    (GENERIC, sqlite.dialect(), (*COMMON, " OR ", "vfs_entries.path < ")),
 ]
 
 

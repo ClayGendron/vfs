@@ -82,7 +82,8 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written. Every `SPELLINGS` tuple now requires `vfs_entries.everyone_level != `, so the generic floor's term is pinned beside the two engines'.
+- L2: fixed as written. The maintainers' mounts page says a posture change to the level already held reads every row beneath it and writes none whose level is already right.
 
 ## Verdict
 
