@@ -462,7 +462,7 @@ async def test_a_body_given_way_is_not_read_again_from_another_file_at_its_versi
 async def test_two_opens_of_one_version_share_one_body_past_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_module, "READING_BYTES", 150_000)
     fs = AsyncVirtualFileSystem()
-    ok(await fs.write(path="/a.txt", content="a\n" * 100_000, authority=SYSTEM))
+    ok(await fs.write(path="/a.txt", content=("a" * 999 + "\n") * 200, authority=SYSTEM))
     reads = _counted_reads(monkeypatch, fs)
     line = "while read -r x <&3 && read -r y <&4; do :; done 3</a.txt 4</a.txt; echo done"
     result = await fs.cli(line, authority=ADA)
