@@ -31,6 +31,7 @@ from tests.support.database_helpers import begin_as_writer
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.paths import Path
+from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Result, Severity
 from vfs.storage import (
     ResolvedPair,
@@ -318,6 +319,57 @@ class GrantsContract:
     # ------------------------------------------------------------------
     # Posture — what everyone holds
     # ------------------------------------------------------------------
+
+    @needs("grant", "glob")
+    async def test_a_case_insensitive_glob_never_names_a_hidden_row(self, storage: GrantsBackend) -> None:
+        await _world(storage)
+        hidden = await storage.write(
+            entries=[Entry(path=Path("/Private/Note.md"), content="n")], parents=True, authority=SYSTEM
+        )
+        assert hidden.success is True
+        denied = await storage.glob(patterns=("note.md",), case_mode="insensitive", authority=BOB)
+        assert denied.success is True and not any("Private" in str(o.path) for o in denied.observations)
+        assert (await storage.grant(path=Path("/Private"), principal="bob", level="read", authority=SYSTEM)).success
+        granted = await storage.glob(patterns=("note.md",), case_mode="insensitive", authority=BOB)
+        assert [str(o.path) for o in granted.observations] == ["/Private/Note.md"]
+
+    @needs("grant", "glob")
+    async def test_anonymous_is_judged_at_the_caseless_directory_of_a_folded_pattern(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _world(storage)
+        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
+        assert (await storage.glob(patterns=("/pub/**",), authority=ANON)).success is True
+        folded = await storage.glob(patterns=("/pub/**",), case_mode="insensitive", authority=ANON)
+        assert _kind(folded) == ErrorKind.unauthenticated
+
+    @needs("grant", "glob")
+    async def test_anonymous_folded_scope_reads_its_exact_root_and_not_another_case(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _world(storage)
+        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
+        upper = await storage.write(
+            entries=[Entry(path=Path("/PUB/x.md"), content="x")], parents=True, authority=SYSTEM
+        )
+        assert upper.success is True
+        scope = ScopeChannel(roots=(Path("/pub"),), arms=("**",))
+        folded = await storage.glob(patterns=(), scope=scope, case_mode="insensitive", authority=ANON)
+        paths = [str(o.path) for o in folded.observations]
+        assert folded.success is True and paths
+        assert all(path.startswith("/pub/") for path in paths), paths
+
+    @needs("grant", "glob")
+    async def test_anonymous_is_judged_at_the_caseless_directory_of_a_folded_scope_arm(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _world(storage)
+        assert (await storage.set_posture(path=Path("/pub/deep"), posture="read", authority=SYSTEM)).success is True
+        scope = ScopeChannel(roots=(Path("/pub"),), arms=("deep/**",))
+        sensitive = await storage.glob(patterns=(), scope=scope, case_mode="sensitive", authority=ANON)
+        assert sensitive.success is True
+        folded = await storage.glob(patterns=(), scope=scope, case_mode="insensitive", authority=ANON)
+        assert _kind(folded) == ErrorKind.unauthenticated
 
     @needs("grant", "read")
     async def test_anonymous_is_unauthenticated_on_a_private_mount(self, storage: GrantsBackend) -> None:

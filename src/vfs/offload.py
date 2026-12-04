@@ -2,14 +2,16 @@
 
 A stage that runs real CPU inside its coroutine holds the event loop
 against every other caller on the host: grep's verify stage, rebuild's
-chunk and posting stages, a large write's measurement, edit's matching,
+chunk and posting stages, a large write's measurement and a large
+read's check against its recorded hashes, edit's matching,
 glob judging in storage and in the router, and the router's chained
 grep and planning walk. Each hands its work to :func:`call_offloaded`
 on the one pool :func:`offload_pool` makes for the whole process.
 :class:`VerifyOffload` runs a compiled matcher's batches on a worker,
 :func:`judge_rows` judges one stage's rows against a call's glob gates
-in one hop, and :func:`wall_truncation` mints the record a stage writes
-when its wall stops it.
+in one hop, :func:`offloaded_per_call` is the per-call rule a write's
+measurement and a read's check share, and :func:`wall_truncation` mints
+the record a stage writes when its wall stops it.
 
 Four laws govern a hop:
 
@@ -85,6 +87,8 @@ if TYPE_CHECKING:
     from vfs.results import ResultError
 
 T = TypeVar("T")
+B = TypeVar("B")
+R = TypeVar("R")
 
 # Offload pool width: available parallelism, no knob. One native call
 # already saturates the cores, so wider only oversubscribes.
@@ -162,6 +166,21 @@ async def call_offloaded(executor: Executor, work: Callable[[], T]) -> T:
     except RuntimeError:
         return work()
     return await asyncio.wrap_future(future)
+
+
+async def offloaded_per_call(
+    executor: Executor, bodies: Sequence[B], work: Callable[[B], R], *, size: Callable[[B], int]
+) -> list[R]:
+    """*work* over each of *bodies*, in input order: inline while they total under ``MEASURE_OFFLOAD_BYTES``.
+
+    At or past the threshold the whole call takes one hop, so one call
+    holds one pool thread and the loop never hashes more than one
+    threshold's worth; no bodies is no hop. *size* reads a body's length,
+    ``len`` for a plain body.
+    """
+    if sum(size(body) for body in bodies) < MEASURE_OFFLOAD_BYTES:
+        return [work(body) for body in bodies]
+    return await call_offloaded(executor, lambda: [work(body) for body in bodies])
 
 
 async def measured_entry(path: Path, content: str | None, data: bytes | None) -> Entry:

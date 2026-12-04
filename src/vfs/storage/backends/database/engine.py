@@ -11,7 +11,9 @@ Construction binds nothing to a loop, so first touch may be on another.
 A dialect other than SQLite and Postgres is served the generic floor,
 and the host logs one ``WARNING`` on this module's logger saying so.
 First touch is idempotent and lazy, on the caller's loop:
-database-file settings, the profile's vector probe (the cosine distance
+database-file settings, the profile's text encoding probe (a database
+that does not store text as UTF-8 is refused as
+``vfs.unavailable.schema``), the profile's vector probe (the cosine distance
 function is a precondition vfs proves and never installs — sqlite-vec,
 pgvector), then — under the topology serialization point (``BEGIN
 IMMEDIATE`` on SQLite via the core's transaction control; a per-mount
@@ -20,8 +22,10 @@ unique-violation arbitration is the correctness backstop) —
 ``create_all`` and the schema-version row. An existing row is verified:
 benign match serves and adopts the durable mount identity; a mismatch
 refuses loudly as ``vfs.unavailable.schema``, never PRAGMA/catalog
-sniffing. A database in one connection that opens a second re-arms
-first touch, since the second is a new and empty database.
+sniffing. Once the mount serves, the profile's durability probe reads
+the engine's commit setting, except on a database in memory. A database
+in one connection that opens a second re-arms first touch, since the
+second is a new and empty database.
 
 The host also owns SQLite's planner statistics, because without them the
 planner assumes a million rows and ten per index key, and seeks the
@@ -69,6 +73,8 @@ from vfs.storage.backends.database.dialects import (
     is_retryable,
     topology_execution_options,
 )
+from vfs.storage.backends.database.durability import probe_durability
+from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
@@ -82,6 +88,7 @@ if TYPE_CHECKING:
 
     from vfs.embedding import EmbeddingProvider
     from vfs.models.rows import VFSTables
+    from vfs.storage.backends.database.durability import Durability
     from vfs.storage.grants import Posture
 
 _log: Final = logging.getLogger(__name__)
@@ -91,6 +98,9 @@ _UNSUPPORTED_DIALECT: Final = (
     "vfs does not support the %r SQL dialect: it is served the generic floor, without search,"
     " and is fit for testing only. vfs supports SQLite and Postgres."
 )
+
+UTF8: Final = "UTF-8"
+"""The one text encoding vfs stores and hashes, as SQLite's ``PRAGMA encoding`` spells it."""
 
 STATISTICS_NAME = "vfs_statistics"
 """The statistics step's one name: the detection savepoint, the pass's begin tag, the record key."""
@@ -175,7 +185,7 @@ class EngineHost(EngineCore):
             retry_attempts=retry_attempts,
             retry_base_delay=retry_base_delay,
         )
-        if self._profile.name not in PROFILES:
+        if not self.tuned:
             _log.warning(_UNSUPPORTED_DIALECT, self._profile.name)
         # Before first touch the schema-qualified table name is the handle,
         # so mounts in two schemas never share the provisioning lock.
@@ -189,6 +199,8 @@ class EngineHost(EngineCore):
         # Whether the database lives in memory, read once at first touch; a
         # connection to one is never replaced, whatever pool holds it.
         self.in_memory: bool | None = None
+        # What a returned commit survives, read at first touch; ``None`` declares nothing.
+        self.durability: Durability | None = None
         # The one analysis task, kept after it ends so a test can see one ran;
         # ``_again`` asks a running task for one more pass once it finishes.
         self._analysis: asyncio.Task[None] | None = None
@@ -202,6 +214,11 @@ class EngineHost(EngineCore):
         self._replaces = self._profile.statistics_listing is not None
         if self._replaces:
             event.listen(self.engine.sync_engine, "checkout", self._replace_stale)
+
+    @property
+    def tuned(self) -> bool:
+        """Whether a tuned profile serves this engine: SQLite or Postgres, never the generic floor."""
+        return self.profile.name in PROFILES
 
     @property
     def embedding_stale(self) -> bool:
@@ -247,8 +264,7 @@ class EngineHost(EngineCore):
             try:
                 return await self.with_retry(self._first_touch)
             except StaleSnapshot as exc:
-                detail = f"first touch kept losing to concurrent changes: {exc.context}"
-                return classified(ErrorKind.conflict, retryable=True, detail=detail)
+                return self.classify_failure(exc, context="first touch")
             except (SQLAlchemyError, OSError) as exc:
                 # SQLAlchemyError, not just DBAPIError: pool exhaustion
                 # (TimeoutError) is an operating condition, never a raise.
@@ -283,7 +299,7 @@ class EngineHost(EngineCore):
             origin = driver_origin(exc)
             if is_insufficient_privilege(origin):
                 detail = f"this role may not install the extension ({origin}); {function.missing}"
-                return classified(ErrorKind.permission_denied, detail=detail)
+                return classified(ErrorKind.permission_denied, detail=detail, data=engine_error_data(self.profile, exc))
             return self.classify_failure(exc, context="Install extensions")
 
     # -------------------------------------------------------------------
@@ -329,7 +345,8 @@ class EngineHost(EngineCore):
                 f"the planner-statistics detection inside a write failed at {_failed_statement(exc, statement)!r}: "
                 f"{driver_origin(exc)}; the write is committed and the next write detects again"
             )
-            advisory = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+            data = engine_error_data(self.profile, exc)
+            advisory = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
             self._advisories.append(advisory)
             return advisory
         return frozenset(due)
@@ -444,7 +461,13 @@ class EngineHost(EngineCore):
 
     async def _first_touch(self) -> ResultError | None:
         profile = self._profile
+        # Read again below once the mount serves; a refused touch declares nothing.
+        self.durability = None
         await self.apply_file_settings()
+        if profile.text_encoding_probe is not None:
+            refusal = await self._probe_text_encoding(profile.text_encoding_probe)
+            if refusal is not None:
+                return refusal
         if profile.statistics_listing is not None:
             self.in_memory = await self._read_in_memory()
             if self._replaces and (self.in_memory or not self.statistics_enabled):
@@ -456,6 +479,8 @@ class EngineHost(EngineCore):
                 return refusal
         refusal = await self._verify_or_provision()
         if refusal is None:
+            if not self.in_memory:
+                self.durability = await probe_durability(self.session_factory, profile, self._statistics_schema())
             self._ready = True
         return refusal
 
@@ -499,6 +524,26 @@ class EngineHost(EngineCore):
             return classified(ErrorKind.unavailable, detail=function.missing)
         self.vector_version = _version_tuple(str(raw))
         return None
+
+    async def _probe_text_encoding(self, probe: str) -> ResultError | None:
+        """Prove the database stores text as UTF-8; refuse it, naming the encoding found, when it does not.
+
+        A read fetches a text body as its stored bytes and hashes them,
+        and a write records the hash of the body's UTF-8 bytes. SQLite
+        fixes a file's encoding when the file is made, so in a file made
+        as UTF-16 no healthy body would meet its hash. One statement a
+        storage, at first touch.
+        """
+        async with self.session_factory() as session:
+            conn = await session.connection(execution_options={"vfs_no_begin": True})
+            found = str((await conn.exec_driver_sql(probe)).scalar_one())
+        if found == UTF8:
+            return None
+        detail = (
+            f"the database stores text as {found}; vfs stores text as UTF-8 and checks each body it reads "
+            "against the hash of those bytes, so it cannot serve this database; provision the mount in a new one"
+        )
+        return classified(ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": UTF8})
 
     async def _verify_or_provision(self) -> ResultError | None:
         meta = self.tables.meta
@@ -781,7 +826,10 @@ class EngineHost(EngineCore):
                 f"{driver_origin(exc)}; that write is committed, this call is unaffected, and the next crossing "
                 "write retries the pass"
             )
-            self._advisories.append(classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail))
+            data = engine_error_data(self.profile, exc)
+            self._advisories.append(
+                classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, data=data)
+            )
 
     def _adopt(self, row: Any) -> ResultError | None:
         """Verify the meta row and adopt its identities; a refusal names the mismatch.

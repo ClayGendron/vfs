@@ -68,6 +68,15 @@ class BodyMetrics(NamedTuple):
     lines: int
 
 
+def content_digest(body: str | bytes) -> str:
+    """The one spelling of a body's hash: the sha256 hex of its bytes, a text body taken as UTF-8.
+
+    Every measure, a version's reconstruction and the read's check call it,
+    so one body never hashes two ways.
+    """
+    return hashlib.sha256(body.encode() if isinstance(body, str) else body).hexdigest()
+
+
 def measure_text(content: str) -> BodyMetrics:
     """The one body-measurement law for text: sha256 and size of the UTF-8 form, lines by :func:`line_count`.
 
@@ -76,12 +85,12 @@ def measure_text(content: str) -> BodyMetrics:
     under one of them hash equal under all of them.
     """
     encoded = content.encode()
-    return BodyMetrics(hashlib.sha256(encoded).hexdigest(), len(encoded), line_count(content))
+    return BodyMetrics(content_digest(encoded), len(encoded), line_count(content))
 
 
 def measure_bytes(data: bytes, rendering: str | None = None) -> BodyMetrics:
     """The same law for a bytes body: its own digest and size; its line count is its *rendering*'s."""
-    return BodyMetrics(hashlib.sha256(data).hexdigest(), len(data), line_count(rendering or ""))
+    return BodyMetrics(content_digest(data), len(data), line_count(rendering or ""))
 
 
 class Version(BaseModel):
@@ -220,7 +229,7 @@ class Version(BaseModel):
         chain = [(row.is_snapshot, row.stored_payload()) for row in ordered[snapshot_index:]]
         reconstructed = reconstruct_version(chain)
         expected_hash = target_row.content_hash
-        actual_hash = hashlib.sha256(reconstructed.encode()).hexdigest()
+        actual_hash = content_digest(reconstructed)
         if actual_hash != expected_hash:
             msg = f"Hash mismatch for v{target_version}"
             raise ValueError(msg)
