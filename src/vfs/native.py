@@ -154,13 +154,19 @@ def python_imports(bodies: list[bytes]) -> list[list[tuple[list[str], list[str],
     it names only dots, its imported names and its count of leading dots.
     Paths and names are identifiers joined by dots as written, an alias
     dropped; the context is the statement folded to one bounded line.
+    Identifiers are not NFKC-normalised, so ``import ﬁle`` returns ``ﬁle``
+    where Python imports ``file``; the host normalises if it must. The
+    grammar accepts a few forms Python refuses, such as a dotted name after
+    ``from … import``, so a name may hold a dot.
     Text in a string, docstring or comment is never returned. A statement
     with a syntax error is skipped and the body's clean statements are
     kept; no body raises. The batch is parsed in parallel off the GIL.
 
     Cost: one parse and one linear walk per body. The syntax tree costs
-    about thirty bytes per byte of body while held, and a changed body is
-    parsed here and again by the chunker; one shared parse is the direction
-    that removes the second.
+    about thirty bytes per byte of ordinary source while held, and up to
+    about three hundred for a body of unclosed brackets, as for the
+    chunker's parse of the same body. A changed body is parsed here and
+    again by the chunker; one shared parse is the direction that removes
+    the second.
     """
     return _ext.python_imports(bodies)

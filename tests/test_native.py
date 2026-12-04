@@ -374,6 +374,7 @@ PARITY_BODIES: dict[str, str] = {
     "raw-and-bytes": "r'''\nimport a\n'''\nb'import b'\nimport c  # import d\n",
     "crlf": "import a\r\nfrom b import (\r\n  c,\r\n)\r\n",
     "two-hundred-names": f"from a import ({_NAMES_200})\n",
+    "file-separator-in-a-comment": "from a import (b,  # \x1c\n  c)\n",
     "empty": "",
     "no-imports": "x = 1\n",
 }
@@ -432,6 +433,30 @@ class TestPythonImports:
         assert differences == []
         assert len(paths) >= 100
         assert sum(map(len, engine)) >= 1
+
+
+class TestPythonIdentifiers:
+    """Identifiers come back as written; ``ast`` NFKC-normalises them, as Python's parser does."""
+
+    def test_identifiers_are_returned_unnormalised_where_ast_normalises(self) -> None:
+        body = "import \ufb01le\nfrom \ufb01le import \u212bx\n"
+        [rows] = python_imports([body.encode()])
+        assert [row[0] for row in rows] == [["\ufb01le"], ["\ufb01le"]]
+        assert rows != _as_rows(body)
+        assert _nfkc_rows(rows) == _as_rows(body)
+
+
+def _nfkc_rows(rows: list[tuple[list[str], list[str], int, str]]) -> list[tuple[list[str], list[str], int, str]]:
+    """The kernel's rows with paths and names NFKC-normalised, as Python's parser reads identifiers."""
+    return [
+        (
+            [".".join(unicodedata.normalize("NFKC", part) for part in path.split(".")) for path in modules],
+            [".".join(unicodedata.normalize("NFKC", part) for part in name.split(".")) for name in names],
+            level,
+            context,
+        )
+        for modules, names, level, context in rows
+    ]
 
 
 class TestPythonNesting:

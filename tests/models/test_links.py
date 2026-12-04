@@ -147,6 +147,7 @@ class TestKernelParity:
             "[`code/in/text.md`](target.md) and [plain](other.md)\n",
             "See [balanced](https://x.y/a_(b)) and [x](y.md)\n",
             "`.hidden.json` and `.md` and ` spaced.md ` and `` tick ``\n",
+            "a [x](y.md) \x1c b\n",
         ],
     )
     def test_the_kernel_matches_the_oracle_on_the_shapes(self, body: str) -> None:

@@ -8,18 +8,24 @@
 //! carries one path (empty when it names only dots) and its names; a future
 //! import is a `from` import of `__future__`. An alias is dropped, and a
 //! path is its identifiers joined by dots, never the raw text.
+//! Identifiers are not NFKC-normalised, so `import ﬁle` returns `ﬁle` where
+//! Python imports `file`; the host normalises if it must.
 //! Strings, docstrings and comments hold no statement node, so text that
 //! looks like an import inside them is never returned. A statement whose
 //! subtree holds an error or a missing node is skipped, because joining
 //! identifiers across an error would name a module nobody wrote; the
-//! body's clean statements are still returned. No body raises or panics.
+//! body's clean statements are still returned. The grammar accepts a few
+//! forms Python refuses, such as a dotted name after `from … import`, so a
+//! name may hold a dot. No body raises or panics.
 //!
 //! The walk is linear in the body: the tree is walked once with a cursor,
 //! a statement's children are read in one cursor pass by field name, never
 //! by index, and only import statements are decoded. A changed Python body
 //! is parsed here and again by the chunker, and the tree costs about thirty
-//! bytes per byte of body while held; one parse shared by the chunker and
-//! the extractors is the direction that removes the second.
+//! bytes per byte of ordinary source while held, and up to about three
+//! hundred for a body of unclosed brackets, as for the chunker's parse of
+//! the same body; one parse shared by the chunker and the extractors is the
+//! direction that removes the second.
 
 use rayon::prelude::*;
 use tree_sitter::{Parser, TreeCursor};
@@ -364,6 +370,11 @@ mod tests {
         assert_eq!(firsts(b"import a."), Vec::<String>::new());
         assert_eq!(firsts(b"from . import"), Vec::<String>::new());
         assert_eq!(firsts(b"import a\nfrom b import (c,"), ["a"]);
+    }
+
+    #[test]
+    fn identifiers_are_returned_as_written_without_nfkc() {
+        assert_eq!(shape(&rows("import \u{fb01}le\n")[0]), (vec!["\u{fb01}le"], vec![], 0));
     }
 
     #[test]
