@@ -48,7 +48,7 @@ The budget's opt-in default leaves `str(result)` unchanged; the renderer issues 
 
 ## Disposition
 
-M1, M2, M3 and M4 are closed by the amendment of 2026-12-04, as written above. L1, L2, L3 and L4 are applied as written.
+M1, M2, M3 and M4 are closed by the amendment of 2026-12-04, as written above. L1, L2, L3 and L4 are applied as written. Found in the build of landing A and recorded under the spec's As built: decision 15 would have put `(no rows)` on every shell line through `LineResult.to_str`'s call of `Result(ops=("cli",)).to_str()`, against decision 17; the line now draws its facts through `render_errors`, and `tests/shell/test_host.py::test_a_line_result_prints_its_output_then_its_facts` pins it.
 
 ## Verdict
 

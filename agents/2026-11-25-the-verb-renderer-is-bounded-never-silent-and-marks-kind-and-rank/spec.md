@@ -216,6 +216,37 @@ Out, and where each belongs:
 - The siblings were read as they stood on 2026-11-25 and each is written, not reviewed and not built: units 160-1, 167-2, 167-5, 169-3, 171-1, 178-2 and 179-5. Every quotation of one here is of a draft. The marker's wording was compared with unit 171-1, which takes it as written ("Use 167-3's marker grammar, narrowing hint and character counts", its decision 5), and with unit 169-3, which keeps it and replaces only the hint (its decision 10). How the edits of units 167-2, 178-2 and 171-1 merge with this one in the shared functions was not exercised.
 - The proposed behaviour was exercised on prototypes, not on an implementation. The grouping of decision 19 was run as a scratch function over `dev`'s `_error_line`, on the real result of a three-mount `search` on SQLite and on records built in memory. The roll of decision 24 was run as `model_copy` with `dev`'s `_rolled_errors` and renderer. The cut, the blocks, the marker, the empty words, the slash and the rank column were not prototyped in this check; the facts under What the code does today were run on `dev` at `27f3d24d`, on SQLite and in memory. Nothing here issues a statement, so no Postgres run was owed.
 
+## As built
+
+Landing A was built on 2026-12-04 on branch `the-verb-renderer-is-bounded-never-silent-and-marks-kind-and-rank`, cut from unit 167-2's branch (pull request 75). It holds decisions 14 to 17 and 19 to 22. Landing B (decisions 1 to 13, 18, 24 and 25) is not built.
+
+- `src/vfs/results/render.py`: `_EMPTY_WORDS`, `_NO_ROWS` and `_SELF_WORDED_FUNCTIONS` give the body of a successful result with no rows; the action and grant verbs keep their own words. `_marked_path` and `_MARKED_FUNCTIONS` mark a directory row of `ls`, `glob` and `tree` through `_render_rows(..., mark_directories=)` and `_render_tree`. `_error_groups` folds equal errors for `_render_errors` and `_render_write_errors`, and `_error_line(error, sources)` names `mount <a>` or `mounts <a>, <b>`. `_render_search` and `_render_rows(..., ranked=)` draw `#N`. The module holds 875 lines (`wc -l`).
+- `src/vfs/results/projection.py`: `RENDER_ONLY_FIELDS = frozenset({"rank"})`, admitted by `validate_projection`; the default `search` projection is `("path", "rank", "matches")`; the comment above the defaults no longer names a CLI `--output`.
+- Found in the build, beyond the spec: `LineResult.to_str` rendered its facts through `Result(ops=("cli",), ...).to_str()`, which decision 15 would turn into `(no rows)` on every line, against decision 17. It now validates `projection` and draws its facts through a new public `render_errors(errors)` in `render.py`, the errors section alone; landing B's `render_output` replaces that call. A `traverse` result holding edge rows alone rendered `''`; its early return is gone and it renders its closing count, `edges: 1 among 0 nodes`, so no successful result with rows renders the empty string either.
+- Landing B's room: `render.py` at 875 lines cannot take about 200 more, so landing B moves the errors section (`_SEVERITY_ORDER`, `_error_groups`, `_error_line`, `_render_errors`, `render_errors`) to `src/vfs/results/error_lines.py` first, and moves the error record out of `envelope.py` (996 lines) as decision 25 says.
+
+Rendered strings that changed, before and after:
+
+| Case | Before | After |
+|---|---|---|
+| empty successful `ls`, `tree` | `` (empty) | `(no entries)` |
+| empty successful `glob`, `grep`, `search` | `` | `(no matches)` |
+| empty successful `read`, `stat`, `run`, `traverse`, unknown op, two-op merge | `` | `(no rows)` |
+| `grep` with only a warning | `WARNING: …` | `(no matches)`, a blank line, `WARNING: …` |
+| `traverse` of edge rows alone | `` | `edges: 1 among 0 nodes` |
+| `ls /mine` over a directory and a file | `/mine/empty` and `/mine/notes.md` | `/mine/empty/` and `/mine/notes.md` |
+| `tree` node of a directory row | `│   └── sub` | `│   └── sub/` |
+| three equal errors from `/`, `/course`, `/mine` | three lines, `INFO mount /: …`, `INFO mount /course: …`, `INFO mount /mine: …` | one line, `INFO mounts /, /course, /mine: …` |
+| the same three under `write errors:` | three indented lines | one indented line naming three mounts |
+| default `search` header | `/z.md  score=0.9000` | `/z.md  #1` |
+| `search` under `("default", "score")` | `/z.md  score=0.9000` | `/z.md  #1  score=0.9000` |
+| `documentation/tutorials/control-who-can-access-files.md` | `/finance`, `/handbook` | `/finance/`, `/handbook/` |
+| `documentation/how-to/load-a-folder-of-files.md`, Step 6 | `/vfs/.claude` … `/vfs/tests` | each of the ten directories with a trailing `/` |
+
+A shell line's text is unchanged. Tests: `tests/results/test_render.py` (`TestEmptyMarkers`, `TestDirectorySlash`, six new `TestErrorRendering` nodes, three new `TestSearchRendering` nodes, `test_an_empty_result_says_no_matches`, `test_an_empty_graph_says_no_rows`, `test_a_walk_of_edges_alone_still_says_what_it_holds`, and the amended pins `test_default_projection_prints_rank_order_with_locators_and_quoted_previews` and `test_error_lines_collapse_peer_newlines`); `tests/results/test_projection.py` (three new nodes, two amended); `tests/test_ops.py::test_search_and_run_have_default_projections`; `tests/shell/test_host.py::test_a_line_result_prints_its_output_then_its_facts`, which now also refuses a bare-string projection.
+
+Run on 2026-12-04, all passed: `tests/results`, `tests/test_ops.py` and `tests/shell/test_host.py` (1,782); `tests/shell`, `tests/base`, `tests/rendering`, `tests/models`, `tests/storage/database/test_trash.py`, `tests/storage/database/test_render.py`, `tests/test_sync.py` and `tests/test_rerank.py` (2,805, of which one failed and was fixed as described above, its file `tests/shell/test_host.py` then rerun alone, 351 passed); `tests/storage/test_conformance.py -k "search_renders or ls or glob or tree"` on SQLite and memory (244); `pytest docs README.md -n 0` (44); `tests/lint` (46); `ruff check`, `ruff format --check` over `src/` and `tests/`, and `ty check` on the touched files; a coverage run of the three touched modules over those tests left only the grant rows of `render.py` uncovered, which `tests/base/test_grant_routing.py` covers. Not run: the whole suite, `scripts/ci.sh`, `scripts/docs.sh check` and the Postgres leg; the renderer issues no statement.
+
 ## Choices taken in the build
 
 Each is the recommended side of the draft's choice; the other side is named so a reader can overturn it.
