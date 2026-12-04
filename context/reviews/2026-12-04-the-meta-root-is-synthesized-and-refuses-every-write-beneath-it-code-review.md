@@ -75,7 +75,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author: one line per finding, M1, L1 and L2.
+- M1: fixed as written. `check_reserved_path` refuses a `restore` at a trash path whose stored path lies at or beneath `/.vfs`, with the reason "Cannot mutate beneath the reserved tree '/.vfs'"; a `destroy` at the same trash path passes, and the spec's decision 8 says so with its reason. `tests/base/test_gates.py::test_a_trash_path_whose_row_lies_beneath_the_meta_root_is_not_restored`, at the root and at `/m`, by the system actor and a named caller: one `vfs.invalid` at the path sent, 0 statements, and the storage's `stat` of the stored path still answers `vfs.not_found`. `tests/test_paths.py::TestCheckMutablePath::test_restore_names_no_deleted_row_beneath_the_meta_root` holds the grammar rows through `check_reserved_path`, `check_mutable_path` and `check_target_path`, with `/.vfs/trash/.vfsx/a` and `/.vfs/trash/d/.vfs/x` still passing. Each was seen failing before the change. Run by hand: a `restore` batch of a lawful trash path beside the refused one answers the one `vfs.invalid` and restores nothing.
+- L1: fixed with the fix text, placed after the retention-pass sentence of `documentation/reference/access-levels.md`.
+- L2: fixed with the fix text, in the spec's decision 9.
 
 ## Verdict
 

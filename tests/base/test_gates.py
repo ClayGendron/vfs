@@ -313,6 +313,27 @@ async def test_every_batch_form_is_refused_beneath_the_meta_root(target: str) ->
     assert statements == [] and child.calls == []
 
 
+@pytest.mark.parametrize("prefix", ["", "/m"])
+async def test_a_trash_path_whose_row_lies_beneath_the_meta_root_is_not_restored(prefix: str) -> None:
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage() if prefix else store)
+    if prefix:
+        assert (await fs.mkdir(prefix)).success is True
+        await fs.add_mount(store, prefix)
+    stored, system = Path("/.vfs/bin/x"), Authority.system()
+    seeded = await store.write(entries=[Entry(path=stored, content="legacy")], parents=True, authority=system)
+    assert seeded.success is True
+    assert (await store.delete(path=stored, authority=system)).success is True
+    sent = f"{prefix}/.vfs/trash/.vfs/bin/x"
+    statements = recorded(store)
+    for authority in (system, BOB):
+        result = await fs.restore(sent, authority=authority)
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(sent))]
+        assert BENEATH in result.errors[0].message
+    assert statements == []
+    assert [e.kind for e in (await store.stat(path=stored, authority=system)).errors] == [ErrorKind.not_found]
+
+
 async def test_a_grammar_refusal_names_the_path_it_refused() -> None:
     fs = RecorderFS()
     for sent, reason in (

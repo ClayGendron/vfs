@@ -893,10 +893,14 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     serves, and no verb writes there. Every path beneath the trash
     view's head, a view over deleted rows and never a place a write
     lands, is refused unless *verb* is one of :data:`TRASH_TARGET_VERBS`,
-    which name a deleted row by its trash path. The head itself passes
-    only while *head_ok* holds — ``destroy`` addresses it, nothing else
-    may. The rules hold in every mount's own coordinates, so the router
-    runs them on the mount-local path as well as the global one.
+    which name a deleted row by its trash path. A ``restore`` writes a
+    live row at the path its trash path names, so one that names a row
+    at or beneath ``/.vfs`` is refused as a write there is; a
+    ``destroy`` of the same row writes nothing live and passes. The
+    head itself passes only while *head_ok* holds — ``destroy``
+    addresses it, nothing else may. The rules hold in every mount's own
+    coordinates, so the router runs them on the mount-local path as
+    well as the global one.
     """
     if path == METADATA_ROOT:
         return False, "Cannot mutate reserved metadata root '/.vfs'"
@@ -904,7 +908,9 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
         return False, f"Cannot mutate the trash view's head '{TRASH_ROOT}'"
     if path.startswith(TRASH_ROOT + "/") and verb not in TRASH_TARGET_VERBS:
         return False, f"Cannot mutate the trash view beneath '{TRASH_ROOT}'"
-    if path.startswith(METADATA_ROOT + "/") and not is_trash_path(path):
+    stored = strip_trash_head(path)
+    restores_beneath = verb == "restore" and stored is not None and _under_meta_root(stored)
+    if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
         return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
     return True, ""
 

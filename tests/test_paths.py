@@ -322,6 +322,17 @@ class TestCheckMutablePath:
         assert resolve_path(beneath, mutation=True, verb="destroy").path == beneath
         assert resolve_path(str(beneath), mutation=True) == ResolvedPath(None, refusal[1])
 
+    def test_restore_names_no_deleted_row_beneath_the_meta_root(self):
+        # A restore writes a live row at the stored path, so the path it names is judged there too.
+        refusal = (False, "Cannot mutate beneath the reserved tree '/.vfs'")
+        for path in ("/.vfs/trash/.vfs", "/.vfs/trash/.vfs/bin/x", "/.vfs/trash/.vfs/trash/x"):
+            for check in (check_reserved_path, check_mutable_path):
+                assert check(Path(path), verb="restore") == refusal, (path, check)
+            assert check_target_path(Path(path), verb="restore") == refusal, path
+            assert check_target_path(Path(path), verb="destroy") == (True, ""), path
+        for path in ("/.vfs/trash/.vfsx/a", "/.vfs/trash/d/.vfs/x"):
+            assert check_mutable_path(Path(path), verb="restore") == (True, ""), path
+
     def test_destroy_names_the_trash_and_nothing_else(self):
         # In a mount's own coordinates destroy takes the head or a trash path, and no live address.
         message = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
