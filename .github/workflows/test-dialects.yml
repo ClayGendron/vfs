@@ -39,19 +39,19 @@ jobs:
         include:
           - version: "15"
             service: postgres15
-            port: "54315"
+            port: "15415"
           - version: "16"
             service: postgres16
-            port: "54316"
+            port: "15416"
           - version: "17"
             service: postgres17
-            port: "54317"
+            port: "15417"
           - version: "18"
             service: postgres18
-            port: "54318"
+            port: "15418"
           - version: "19"
             service: postgres
-            port: "54320"
+            port: "15419"
     env:
       VFS_TEST_POSTGRES_URL: "postgresql+asyncpg://vfs:vfs@localhost:${{ matrix.port }}/vfs"
     steps:

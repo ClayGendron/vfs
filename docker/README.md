@@ -13,17 +13,20 @@ version that reaches its end of life leaves this file and the workflow,
 and the new major joins.
 
 **A laptop runs one version, the newest: Postgres 19.** It is the
-`postgres` service, on host port 54320, and starts by default. **CI runs
+`postgres` service, on host port 15419, and starts by default. **CI runs
 every version**, one matrix row each in
 `.github/workflows/test-dialects.yml`, from this same file:
 
+Each host port is 15400 plus the major version, below 32768, where Linux starts
+handing out ports to outgoing connections; `tests/lint` holds that rule.
+
 | Service | Version | Host port | Who runs it |
 |---|---|---|---|
-| `postgres` | 19 | 54320 | a laptop, and CI |
-| `postgres18` | 18 | 54318 | CI |
-| `postgres17` | 17 | 54317 | CI |
-| `postgres16` | 16 | 54316 | CI |
-| `postgres15` | 15 | 54315 | CI |
+| `postgres` | 19 | 15419 | a laptop, and CI |
+| `postgres18` | 18 | 15418 | CI |
+| `postgres17` | 17 | 15417 | CI |
+| `postgres16` | 16 | 15416 | CI |
+| `postgres15` | 15 | 15415 | CI |
 
 The older versions sit behind the `every-version` profile; naming one
 service starts it alone, so a failure CI reports on one version can be
@@ -48,7 +51,7 @@ residue — data is ephemeral, and `compose down` clears everything.
 ```sh
 docker compose -f docker/compose.test.yml up -d --wait
 uv sync --extra postgres --extra documents --group dev
-VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" \
+VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15419/vfs" \
   uv run pytest -m postgres
 ```
 
@@ -57,7 +60,7 @@ and point the URL at its port:
 
 ```sh
 docker compose -f docker/compose.test.yml up -d --wait postgres16
-VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54316/vfs" \
+VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15416/vfs" \
   uv run pytest -m postgres
 ```
 
