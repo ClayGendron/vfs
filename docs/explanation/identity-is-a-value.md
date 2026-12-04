@@ -46,17 +46,15 @@ You never call the `Authority` constructor. You call one of four class methods: 
 
 The doors exist so that the rules run in one place. Every authority passes through the same construction hook, and that hook checks six rules: the system principal is never a subject, the set is non-empty unless the actor is system, the system actor acts for nobody, the set is bounded, the system provenance belongs to the system actor alone, and the anonymous principal has exactly one shape. A violation raises a `ValueError` rather than returning a structured error, because a violation can only come from a bug in the code that builds authorities, never from a request.
 
-A test in the repository scans every source file for a bare `Authority(` call outside the module that defines it. That is how the project knows nobody added a fifth door quietly.
+The constructor refuses every call but the doors'. It demands a token private to the module that defines it, and only the doors pass that token. A test in the repository still scans every source file for a bare `Authority(` call outside that module, so a fifth door added quietly fails before its line ever runs.
 
 ## Where the trust boundary is
 
-Python has no private constructor. Code running in your process can call `Authority(...)` directly and forge a provenance. The doors cannot stop it.
+A bare call of `Authority(...)` raises `TypeError` naming the doors, and so does `dataclasses.replace` on an authority. A class that subclasses `Authority` is refused when it is defined, unless it is written against that refusal: a first base whose subclass hook does not chain, or a class given `Authority` as a base after it is defined. Four more ways still build an authority no door built: importing the module's private token and passing it, creating the object with `object.__new__` and setting each field, pickle bytes written by hand, and giving an object of a class with the same slots `Authority` as its `__class__`. Each takes deliberate work that a reviewer can see. The token guards against a mistake, such as a convenience call of the constructor. It does not guard against code in your process that sets out to forge a provenance.
 
 That is fine, because the class is not the security boundary. The process is. Code in your process already holds the database credentials. It can already call `Authority.system()` and bypass every grant. It can already open the database and edit rows. Forging a provenance gains it nothing it does not have, and the only damage is a false line in an audit trail that the same code owns.
 
 The boundary that matters is the network. There, no tool ever accepts an authority as data. The server verifies a token, builds the authority itself, and holds it server-side. A remote client never has a constructor to call. The same rule applies between mounts: a remote mount receives verified names, never a forwarded token or a forwarded authority, and maps those names into its own principal table.
-
-A stricter door, a module-private token the constructor demands, is planned for the day the edge factory exists and `edge` provenance means something. Until then it would guard an empty room.
 
 ## What identity is not
 

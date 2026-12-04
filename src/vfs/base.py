@@ -69,6 +69,7 @@ from vfs.models import (
 )
 from vfs.mounts import (
     EdgeLocation,
+    Kernel,
     Location,
     Mount,
     MountJudgement,
@@ -230,7 +231,7 @@ class _Dispatches(NamedTuple):
     settle: Callable[[list[Result], list[tuple[Path, Result]]], Coroutine[Any, Any, list[Result]]] | None = None
 
 
-class AsyncVirtualFileSystem:
+class AsyncVirtualFileSystem(Kernel):
     """The :term:`kernel` of VFS, with calls you ``await``.
 
     ``VirtualFileSystem`` is the same kernel with plain calls.
@@ -247,7 +248,7 @@ class AsyncVirtualFileSystem:
     ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here
     (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
 
-    A ``storage`` that cannot be read, or a reranker with no ``rerank`` method, raises ``TypeError``. A
+    A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
     ``ValueError``.
 
@@ -382,7 +383,7 @@ class AsyncVirtualFileSystem:
         somewhere else, and when another call is mounting the same storage object. One storage object has
         one path. It also raises ``ValueError`` when a mount above was added or removed while rights were checked,
         because they were judged for a place that has changed. Retry in that case. It raises
-        ``TypeError`` when ``storage`` cannot be read, before anything is made. If the call fails after
+        ``TypeError`` when ``storage`` cannot be read or is a kernel, before anything is made. If the call fails after
         the directory was made, the directory stays. A plain empty directory is a valid mount point for
         later. If the call fails after the posture was set, the posture stays.
         """
@@ -1531,7 +1532,7 @@ class AsyncVirtualFileSystem:
 
         A storage with an index refuses a pattern that its index cannot serve. If ``allow_scan`` is
         true, it reads every file for that pattern. A storage that always reads every file ignores
-        ``allow_scan``.
+        ``allow_scan``. An index an upgrade has made stale answers ``unavailable`` until ``rebuild`` has run.
 
         If ``observations`` is given, the call filters those rows and uses no index, so ``allow_scan``
         does nothing. The content of a row that lacks it is fetched from the mount that holds the row,

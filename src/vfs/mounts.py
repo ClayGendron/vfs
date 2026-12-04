@@ -3,7 +3,8 @@
 A mount is one storage backend attached at one path. The file system keeps one :class:`Mount` for
 each path that a storage is attached at, the root included. ``mounts()`` hands the same objects
 back. Before the kernel's table changes, a mount change passes the checks here. They judge the path,
-the mask, the posture, the caller's rights, the gate, the mount point and the table.
+the mask, the posture, the caller's rights, the gate, the mount point and the table, and the
+:class:`Kernel` marker by which the storage check refuses either face of the kernel.
 :class:`Location` and :class:`EdgeLocation` say where a path lives. What the listing verbs show at a
 mount point is in ``vfs.listing``, which builds on this module.
 
@@ -137,8 +138,20 @@ class Mount:
 # ---------------------------------------------------------------------------
 
 
+class Kernel:
+    """The class both faces of the :term:`kernel` inherit, so that a mount can refuse either by name.
+
+    It holds no behaviour and no state, and its empty ``__slots__`` give a slotted face no ``__dict__``.
+    """
+
+    __slots__ = ()
+
+
 def require_storage(storage: object) -> None:
-    """Raise ``TypeError`` unless ``storage`` can be mounted, which needs callable read verbs and a name."""
+    """Raise ``TypeError`` unless ``storage`` can be mounted: never a kernel, always callable read verbs and a name."""
+    if isinstance(storage, Kernel):
+        msg = f"{type(storage).__name__} is a kernel, not a storage; mount its storages instead (see vfs.storage)"
+        raise TypeError(msg)
     if not isinstance(storage, StorageBackend):
         msg = f"storage must implement the read family (see vfs.storage), got {type(storage).__name__}"
         raise TypeError(msg)
