@@ -899,6 +899,22 @@ class TestTrashView:
         assert (await storage.search(query="needle")).observations == []
         await storage.close()
 
+    async def test_a_trash_view_search_reports_no_pending_count(self, tmp_path) -> None:
+        """Guards: the trash guard removed, so a tombstoned binary no pass renders is counted as retryable."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tree(storage)
+        assert (await storage.rebuild()).success is True
+        binary = Entry(path=Path("/d/blob.bin"), data=b"\x00\x01 opaque payload")
+        assert (await storage.write(entries=[binary])).success is True
+        live = await storage.search(query="needle", globs=("/d/**",))
+        pending = [e.data for e in live.errors if (e.data or {}).get("reason") == "pending_rendering"]
+        assert pending == [{"reason": "pending_rendering", "unrendered": 1, "exact": True}], live.errors
+        assert (await storage.delete(path=Path("/d/blob.bin"))).success is True
+        searched = await storage.search(query="needle", globs=("/.vfs/trash/**",))
+        assert searched.success is True
+        assert [e for e in searched.errors if (e.data or {}).get("reason") == "pending_rendering"] == []
+        await storage.close()
+
     async def test_point_reads_through_the_head_address_the_tombstoned_row(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)

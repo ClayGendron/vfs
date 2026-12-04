@@ -947,8 +947,10 @@ async def test_a_line_result_prints_its_output_then_its_facts() -> None:
     result = await AsyncVirtualFileSystem().cli("echo out; echo err >&2; cat /nope", authority=ADA)
     text = str(result)
     assert text.startswith("out\nerr\ncat: /nope: No such file or directory\n")
-    assert "WARNING" in text.split("\n\n")[-1]
+    assert "WARNING" in text.split("\n\n")[-1] and "(no rows)" not in text
     assert str(await AsyncVirtualFileSystem().cli("echo hi", authority=ADA)) == "hi\n"
+    with pytest.raises(TypeError):
+        result.to_str(projection="path")  # ty: ignore[invalid-argument-type]
 
 
 # ---------------------------------------------------------------------------
