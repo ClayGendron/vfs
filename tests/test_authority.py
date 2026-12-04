@@ -10,6 +10,7 @@ import logging
 import pickle
 import sys
 from types import FunctionType
+from unittest import mock
 
 import pytest
 
@@ -179,6 +180,7 @@ def test_a_bare_authority_raises_a_type_error_naming_every_door() -> None:
         lambda: Authority(frozenset({ALICE}), ALICE, "edge"),
         lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", door=None),
         lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", door=object()),
+        lambda: Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", door=mock.ANY),
     )
     for bare in bare_calls:
         with pytest.raises(TypeError) as refusal:

@@ -67,9 +67,9 @@ The constructor is not for callers. Its keyword-only parameter `door` takes a to
 |---|---|
 | `Authority(...)` | `TypeError` naming every door |
 | `dataclasses.replace(authority, ...)`, and from Python 3.13 `copy.replace(authority, ...)` | `TypeError` naming every door |
-| a class statement that names `Authority` as a base | `TypeError` naming every door, when the class is defined |
+| a class statement that names `Authority` as a base | `TypeError` naming every door, when the class is defined, unless a base listed before `Authority` has an `__init_subclass__` that does not call `super()` |
 
-The token is checked before the rules below. `copy.copy`, `copy.deepcopy` and `pickle` return an equal authority.
+The token guards against a mistake, not against code that sets out to forge an authority; [Where the trust boundary is](../explanation/identity-is-a-value.md#where-the-trust-boundary-is) names the ways that remain. The token is checked before the rules below. `copy.copy`, `copy.deepcopy` and `pickle` return an equal authority.
 
 ```python
 from vfs import Authority, Principal

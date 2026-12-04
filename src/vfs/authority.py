@@ -15,10 +15,11 @@ gives everyone.
     Authority.system()                                 # the marked exception
     Authority.anonymous()                              # nobody in particular, by name
 
-Four construction doors exist, the classmethods above, and nothing else
-builds one. The constructor demands the module's own token, which only
+Four construction doors exist, the classmethods above, and no ordinary
+call builds one otherwise. The constructor demands the module's own token, which only
 the doors pass: called without it, or through ``dataclasses.replace``, it
-raises ``TypeError`` naming the doors. The class takes no subclass.
+raises ``TypeError`` naming the doors. A class statement that subclasses
+it raises ``TypeError``.
 ``copy`` and ``pickle`` keep working, since a restore calls no
 constructor. The six invariants below are checked at construction: a
 violation is a ``ValueError`` because it can only come from vfs's own
@@ -134,8 +135,8 @@ class Authority:
     The constructor is not for callers: an authority is built through
     :meth:`of`, :meth:`on_behalf_of`, :meth:`system` or :meth:`anonymous`,
     and a call without the module's own token raises ``TypeError`` naming
-    them. ``door`` is that token and no caller's argument. The class takes
-    no subclass.
+    them. ``door`` is that token and no caller's argument. A class
+    statement that subclasses it raises ``TypeError``.
     """
 
     subjects: frozenset[Principal]
@@ -147,7 +148,7 @@ class Authority:
     door: InitVar[object] = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
-        """Refuse every subclass with ``TypeError`` naming the doors, so no override builds one without the token."""
+        """Refuse a subclass when it is defined, with ``TypeError``, so no override of the check builds one."""
         msg = f"Authority takes no subclass; an Authority is built through a door: {', '.join(_DOORS)}"
         raise TypeError(msg)
 

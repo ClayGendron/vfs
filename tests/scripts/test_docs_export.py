@@ -142,7 +142,7 @@ def test_the_authority_page_says_the_constructor_is_closed(real_export: dict[str
     assert "door" not in members
     assert "subclass" in (members["__init_subclass__"]["doc"] or "")
     assert "TypeError" in authority["doc"]
-    assert all(name in authority["doc"] for name in ("of", "on_behalf_of", "system", "anonymous"))
+    assert all(f"`{name}`" in authority["doc"] for name in ("of", "on_behalf_of", "system", "anonymous"))
 
 
 def test_the_export_has_the_documented_shape(tmp_path: Path) -> None:
