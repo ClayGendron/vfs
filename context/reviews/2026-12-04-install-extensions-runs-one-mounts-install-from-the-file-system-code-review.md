@@ -87,7 +87,11 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author: one line per finding, H1, H2, L1, L2 and L3.
+- H1: fixed in `7cc4279a`: `tests/test_sync.py::test_a_management_call_from_the_loop_thread_raises` and `::test_a_management_call_after_close_raises` run over every management method that hops to the loop, with `LOOP_THREAD_DETAIL` and `CLOSED_MANAGEMENT_DETAIL` matched exactly, and `::test_every_management_method_that_hops_is_called_below` holds the table to `MANAGEMENT_METHODS` less `close`; under the `_submit` mutant the closed case fails and the loop-thread case hangs to its 60-second timeout, and the exact match turned no other management method red.
+- H2: fixed in `b7a0f857`: the double at `tests/storage/test_protocol.py:320` returns `Result()`, and `ty check src/ tests/` is at zero.
+- L1: fixed in `7cc4279a`: the two test comments and the spec's decision 3 say that a caller who holds nothing can tell a mount from no mount, as with `update_mount`, and that nothing is crossed because `mounts()` lists every mount with no authority.
+- L2: fixed in `7cc4279a`: the router asks `require_judgement_stands` after the rights await, so a mount removed or replaced in that window raises `ValueError` asking for a retry and installs nothing; `tests/base/test_mount_authority.py::test_a_mount_changed_while_rights_were_judged_refuses_the_install`, removed and replaced, failed with "DID NOT RAISE" before the line was added; the spec's decision 4 is rewritten, and `base.py` stays at its entry of 3,221 by a shorter docstring.
+- L3: fixed in `7cc4279a`: the router's docstring says the mount's `permissions` and `deny_ops` do not stop the install, which changes the storage's database and no file; the spec carries it as decision 13 with that reason.
 
 ## Verdict
 
