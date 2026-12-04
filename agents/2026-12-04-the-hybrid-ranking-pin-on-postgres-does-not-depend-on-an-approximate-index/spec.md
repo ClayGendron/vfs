@@ -31,7 +31,7 @@ In: `tests/ranking/pins.py`, the pin's fixture, and a recall test. Out: the prod
 
 ## Not checked
 
-- The failure was seen twice on one commit and not reproduced locally.
+- The failure was seen twice on one commit and not reproduced locally: the test run alone twelve times on the deletes branch against Postgres 19 passed twelve times. Postgres 17 and 18 were not run locally.
 - Whether the planner's choice between the index and an exact scan depends on the background statistics pass having finished, which would make the answer a matter of timing; the pin's docstring says it must hold whether or not the store is analyzed.
 - Whether `relaxed_order` or the graph's random levels is the larger cause.
 - Whether SQLite's vector leg, which is exact, has ever differed.
