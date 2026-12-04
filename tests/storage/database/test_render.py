@@ -849,6 +849,7 @@ class TestUnrenderedRecords:
         rows.append({"render_status": None})
         [record] = unrendered_records(rows, exact=True)
         assert record.data == {"reason": "pending_rendering", "unrendered": 1, "exact": True}
+        assert ": 1 binary in scope is still pending" in record.message, record.message
         settled = [row for row in rows if row["render_status"] != "pending"]
         assert unrendered_records(settled, exact=True) == []
 

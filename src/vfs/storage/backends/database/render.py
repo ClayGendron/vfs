@@ -418,7 +418,8 @@ def unrendered_records(rows: Sequence[Mapping[Any, Any]], *, exact: bool) -> lis
     if not unrendered:
         return []
     floor = "" if exact else "at least "
-    detail = f"{floor}{unrendered} binaries in scope are still pending a rendering and were not searched; run refresh"
+    waiting = "binary in scope is" if unrendered == 1 else "binaries in scope are"
+    detail = f"{floor}{unrendered} {waiting} still pending a rendering and not searched; run refresh"
     data = {"reason": "pending_rendering", "unrendered": unrendered, "exact": exact}
     return [classified(ErrorKind.unavailable, severity=Severity.warning, retryable=True, detail=detail, data=data)]
 
