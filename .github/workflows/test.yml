@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - "src/**"
       - "tests/**"
@@ -20,6 +20,12 @@ on:
       - "Cargo.lock"
       - "pyproject.toml"
       - ".github/workflows/**"
+
+# A push to dev runs the pull-request checks; a newer push to dev cancels the older run,
+# and every other run takes a group of its own, its run id, so it is never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('{0}-dev', github.workflow) || format('{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: true
 
 jobs:
   shell:
