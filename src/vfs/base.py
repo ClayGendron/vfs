@@ -885,7 +885,7 @@ class AsyncVirtualFileSystem:
         directory named in ``observations`` that holds or leads to a mount is listed after the others
         that the same mount holds, once for each time it is named.
 
-        ``limit`` lists one page of at most that many rows, in path order, and ``after`` starts
+        ``limit`` lists one :term:`page` of at most that many rows, in path order, and ``after`` starts
         it strictly after a path, the ``next_after`` of the page before. That key must name a child of
         the directory. A page sets ``next_after`` while rows may follow, and a page can be short and
         still have one. Each page is a read of its own, checked against the caller's rights afresh.

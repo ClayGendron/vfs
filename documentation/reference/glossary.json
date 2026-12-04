@@ -30,6 +30,11 @@
     "types": ["Mount"]
   },
   {
+    "term": "Page",
+    "summary": "One part of a listing from ls, tree or glob: at most limit rows after a key, and the key of the next part.",
+    "types": []
+  },
+  {
     "term": "Policy",
     "summary": "A rule the application writes as a function, which sees each step before it runs and allows it, denies it, or asks a person.",
     "types": []
