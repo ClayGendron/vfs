@@ -1399,29 +1399,15 @@ fn remove_match(
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
-    let lengths: Vec<usize> = if longest {
-        (0..=len).rev().collect()
-    } else {
-        (0..=len).collect()
-    };
-    for cut in lengths {
-        let (piece, rest) = if prefix {
-            (
-                chars.get(..cut).unwrap_or_default(),
-                chars.get(cut..).unwrap_or_default(),
-            )
-        } else {
-            let from = len.saturating_sub(cut);
-            (
-                chars.get(from..).unwrap_or_default(),
-                chars.get(..from).unwrap_or_default(),
-            )
-        };
-        if pattern.matches_chars(piece, options) {
-            return rest.iter().collect();
-        }
+    match pattern.cut(&chars, prefix, longest, options.nocase, &mut 0) {
+        Some(cut) if prefix => chars.get(cut..).unwrap_or_default().iter().collect(),
+        Some(cut) => chars
+            .get(..len.saturating_sub(cut))
+            .unwrap_or_default()
+            .iter()
+            .collect(),
+        None => text.to_owned(),
     }
-    text.to_owned()
 }
 
 fn replace(
@@ -1456,29 +1442,25 @@ fn replace(
         }
         out
     };
+    let mut steps = 0;
     match which {
-        ReplaceKind::Prefix => {
-            for cut in (0..=len).rev() {
-                let piece = chars.get(..cut).unwrap_or_default();
-                if pattern.matches_chars(piece, options) {
-                    let mut out = render(piece);
-                    out.extend(chars.get(cut..).unwrap_or_default());
-                    return out;
-                }
+        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, false, &mut steps) {
+            Some(cut) => {
+                let mut out = render(chars.get(..cut).unwrap_or_default());
+                out.extend(chars.get(cut..).unwrap_or_default());
+                out
             }
-            text.to_owned()
-        }
-        ReplaceKind::Suffix => {
-            for from in 0..=len {
-                let piece = chars.get(from..).unwrap_or_default();
-                if pattern.matches_chars(piece, options) {
-                    let mut out: String = chars.get(..from).unwrap_or_default().iter().collect();
-                    out.push_str(&render(piece));
-                    return out;
-                }
+            None => text.to_owned(),
+        },
+        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, false, &mut steps) {
+            Some(cut) => {
+                let from = len.saturating_sub(cut);
+                let mut out: String = chars.get(..from).unwrap_or_default().iter().collect();
+                out.push_str(&render(chars.get(from..).unwrap_or_default()));
+                out
             }
-            text.to_owned()
-        }
+            None => text.to_owned(),
+        },
         ReplaceKind::First | ReplaceKind::All => {
             // An empty value a pattern matches is replaced once, as bash does; elsewhere an empty
             // match replaces nothing.
@@ -1487,44 +1469,24 @@ fn replace(
             }
             let mut out = String::new();
             let mut start = 0;
-            let mut replaced = false;
             while start <= len {
-                if replaced && which == ReplaceKind::First {
+                let Some((from, end)) = pattern.find(&chars, start, false, &mut steps) else {
                     break;
-                }
-                let mut found = None;
-                for end in (start..=len).rev() {
-                    let piece = chars.get(start..end).unwrap_or_default();
-                    if pattern.matches_chars(piece, options) {
-                        found = Some(end);
+                };
+                out.extend(chars.get(start..from).unwrap_or_default());
+                if end > from {
+                    out.push_str(&render(chars.get(from..end).unwrap_or_default()));
+                    start = end;
+                    if which == ReplaceKind::First {
                         break;
                     }
-                }
-                match found {
-                    Some(end) if end > start => {
-                        out.push_str(&render(chars.get(start..end).unwrap_or_default()));
-                        start = end;
-                        replaced = true;
-                    }
-                    Some(end) => {
-                        // An empty match replaces nothing and moves on.
-                        let _ = end;
-                        if let Some(ch) = chars.get(start) {
-                            out.push(*ch);
-                        }
-                        start = start.saturating_add(1);
-                    }
-                    None => {
-                        if let Some(ch) = chars.get(start) {
-                            out.push(*ch);
-                        }
-                        start = start.saturating_add(1);
-                    }
+                } else {
+                    // An empty match replaces nothing and moves on.
+                    out.extend(chars.get(from));
+                    start = from.saturating_add(1);
                 }
             }
-            if start < len {
-                out.extend(chars.get(start..).unwrap_or_default());
-            }
+            out.extend(chars.get(start..).unwrap_or_default());
             out
         }
     }

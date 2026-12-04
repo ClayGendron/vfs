@@ -1,8 +1,10 @@
 //! Shell patterns: `*`, `?`, bracket expressions and, with `extglob`, the
 //! five pattern lists. A pattern is compiled from characters that each
 //! carry whether they were quoted, since a quoted `*` is only a star.
-//! Matching memoizes each (pattern node, text position) pair, so a pattern
-//! costs at most its size times the text's.
+//! A pattern of `*`, `?` and brackets alone runs as a set of pattern
+//! positions stepped once per text character, so one match, one affix cut or
+//! one leftmost-longest search costs at most the pattern's size times the
+//! text's. A pattern holding an extglob list runs the memoized walk instead.
 
 use std::collections::BTreeMap;
 
@@ -128,24 +130,331 @@ impl Pattern {
 
     pub fn matches(&self, text: &str, options: MatchOptions) -> bool {
         let chars: Vec<char> = text.chars().collect();
-        let mut matcher = Matcher {
-            text: &chars,
-            options,
-            frames: 0,
-            memo: BTreeMap::new(),
-        };
-        matcher.seq(&self.nodes, 0, 0, chars.len(), 0)
+        self.matches_chars(&chars, options)
     }
 
-    /// Whether the pattern matches the characters `text[start..end]`.
+    /// Whether the pattern matches all of `text`.
     pub fn matches_chars(&self, text: &[char], options: MatchOptions) -> bool {
+        self.matches_counted(text, options, &mut 0)
+    }
+
+    /// Whether the pattern matches all of `text`, adding the steps spent to `steps`.
+    pub fn matches_counted(&self, text: &[char], options: MatchOptions, steps: &mut u64) -> bool {
+        if !self.plain() {
+            return self.walk(text, options, steps);
+        }
+        Linear::new(&self.nodes, text, options).accepts_at_end(steps)
+    }
+
+    /// Whether the pattern matches all of `text` by the memoized walk, the
+    /// reference the position-set run is held to.
+    pub fn matches_by_walk(&self, text: &[char], options: MatchOptions) -> bool {
+        self.walk(text, options, &mut 0)
+    }
+
+    /// How many characters `${x#pat}` (`prefix`) or `${x%pat}` cuts from `text`:
+    /// the shortest match, or the longest with `longest`; `None` when none matches.
+    pub fn cut(
+        &self,
+        text: &[char],
+        prefix: bool,
+        longest: bool,
+        nocase: bool,
+        steps: &mut u64,
+    ) -> Option<usize> {
+        let options = MatchOptions {
+            nocase,
+            ..MatchOptions::default()
+        };
+        if !self.plain() {
+            return self.cut_by_walk(text, prefix, longest, options, steps);
+        }
+        let mut found = None;
+        let reversed: Vec<Node>;
+        let linear = if prefix {
+            Linear::new(&self.nodes, text, options)
+        } else {
+            reversed = self.nodes.iter().rev().cloned().collect();
+            Linear::new(&reversed, text, options)
+        };
+        let len = text.len();
+        let each = |at: usize| {
+            found = Some(if prefix { at } else { len.saturating_sub(at) });
+            if longest { Scan::Go } else { Scan::Stop }
+        };
+        if prefix {
+            linear.forward(0, steps, each);
+        } else {
+            linear.backward(steps, each);
+        }
+        found
+    }
+
+    /// The leftmost match that starts at or after `from`, and the longest
+    /// from that start, as a character range of `text`.
+    pub fn find(
+        &self,
+        text: &[char],
+        from: usize,
+        nocase: bool,
+        steps: &mut u64,
+    ) -> Option<(usize, usize)> {
+        let options = MatchOptions {
+            nocase,
+            ..MatchOptions::default()
+        };
+        if !self.plain() {
+            return self.find_by_walk(text, from, options, steps);
+        }
+        Linear::new(&self.nodes, text, options).leftmost_longest(from, steps)
+    }
+
+    /// Whether the pattern holds no extglob list.
+    fn plain(&self) -> bool {
+        !self.nodes.iter().any(|node| matches!(node, Node::List(..)))
+    }
+
+    fn walk(&self, text: &[char], options: MatchOptions, steps: &mut u64) -> bool {
         let mut matcher = Matcher {
             text,
             options,
             frames: 0,
+            steps: 0,
             memo: BTreeMap::new(),
         };
-        matcher.seq(&self.nodes, 0, 0, text.len(), 0)
+        let found = matcher.seq(&self.nodes, 0, 0, text.len(), 0);
+        *steps = steps.saturating_add(matcher.steps);
+        found
+    }
+
+    fn cut_by_walk(
+        &self,
+        text: &[char],
+        prefix: bool,
+        longest: bool,
+        options: MatchOptions,
+        steps: &mut u64,
+    ) -> Option<usize> {
+        let len = text.len();
+        let mut lengths: Vec<usize> = (0..=len).collect();
+        if longest {
+            lengths.reverse();
+        }
+        lengths.into_iter().find(|cut| {
+            let piece = if prefix {
+                text.get(..*cut)
+            } else {
+                text.get(len.saturating_sub(*cut)..)
+            };
+            self.walk(piece.unwrap_or_default(), options, steps)
+        })
+    }
+
+    fn find_by_walk(
+        &self,
+        text: &[char],
+        from: usize,
+        options: MatchOptions,
+        steps: &mut u64,
+    ) -> Option<(usize, usize)> {
+        let len = text.len();
+        (from..=len).find_map(|start| {
+            (start..=len).rev().find_map(|end| {
+                let piece = text.get(start..end).unwrap_or_default();
+                self.walk(piece, options, steps).then_some((start, end))
+            })
+        })
+    }
+}
+
+/// Whether a scan goes on past an accepting position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Go,
+    Stop,
+}
+
+/// A run of a plain pattern as a set of positions in its nodes: position `i`
+/// waits to match node `i`, and the last position has matched them all.
+struct Linear<'a> {
+    nodes: &'a [Node],
+    judge: Matcher<'a>,
+}
+
+impl<'a> Linear<'a> {
+    fn new(nodes: &'a [Node], text: &'a [char], options: MatchOptions) -> Linear<'a> {
+        Linear {
+            nodes,
+            judge: Matcher {
+                text,
+                options,
+                frames: 0,
+                steps: 0,
+                memo: BTreeMap::new(),
+            },
+        }
+    }
+
+    fn text(&self) -> &'a [char] {
+        self.judge.text
+    }
+
+    /// Whether the pattern matches the whole text: a forward run to its end.
+    fn accepts_at_end(&self, steps: &mut u64) -> bool {
+        let len = self.text().len();
+        let mut last = None;
+        self.forward(0, steps, |at| {
+            last = Some(at);
+            Scan::Go
+        });
+        last == Some(len)
+    }
+
+    /// Run from `start` to the end of the text, calling `accept` at each
+    /// position where the pattern has matched `text[start..position]`.
+    fn forward(&self, start: usize, steps: &mut u64, mut accept: impl FnMut(usize) -> Scan) {
+        let mut live = vec![false; self.nodes.len().saturating_add(1)];
+        set(&mut live, 0);
+        self.close(&mut live);
+        let mut pos = start;
+        loop {
+            if live.last() == Some(&true) && accept(pos) == Scan::Stop {
+                return;
+            }
+            let Some(&ch) = self.text().get(pos) else {
+                return;
+            };
+            live = self.advance(&live, ch, pos, steps);
+            if !live.contains(&true) {
+                return;
+            }
+            pos = pos.saturating_add(1);
+        }
+    }
+
+    /// Run the reversed pattern from the end of the text toward its start,
+    /// calling `accept` at each `position` where `text[position..]` matches.
+    fn backward(&self, steps: &mut u64, mut accept: impl FnMut(usize) -> Scan) {
+        let mut live = vec![false; self.nodes.len().saturating_add(1)];
+        set(&mut live, 0);
+        self.close(&mut live);
+        let mut pos = self.text().len();
+        loop {
+            if live.last() == Some(&true) && accept(pos) == Scan::Stop {
+                return;
+            }
+            let Some(before) = pos.checked_sub(1) else {
+                return;
+            };
+            let Some(&ch) = self.text().get(before) else {
+                return;
+            };
+            live = self.advance(&live, ch, before, steps);
+            if !live.contains(&true) {
+                return;
+            }
+            pos = before;
+        }
+    }
+
+    /// The leftmost-longest match at or after `from`. Each live position keeps
+    /// the earliest start that reached it, since a later one has the same future.
+    fn leftmost_longest(&self, from: usize, steps: &mut u64) -> Option<(usize, usize)> {
+        let size = self.nodes.len().saturating_add(1);
+        let mut live: Vec<Option<usize>> = vec![None; size];
+        let mut best: Option<(usize, usize)> = None;
+        let mut pos = from;
+        loop {
+            if best.is_none()
+                && let Some(first) = live.first_mut()
+            {
+                *first = Some(first.map_or(pos, |start| start.min(pos)));
+                self.close_starts(&mut live);
+            }
+            if let Some(Some(start)) = live.last().copied()
+                && best.is_none_or(|(known, _)| start <= known)
+            {
+                best = Some((start, pos));
+            }
+            if let Some((known, _)) = best {
+                for slot in &mut live {
+                    if slot.is_some_and(|start| start > known) {
+                        *slot = None;
+                    }
+                }
+            }
+            let Some(&ch) = self.text().get(pos) else {
+                return best;
+            };
+            if best.is_some() && live.iter().all(Option::is_none) {
+                return best;
+            }
+            let mut next: Vec<Option<usize>> = vec![None; size];
+            for (index, slot) in live.iter().enumerate() {
+                let Some(start) = *slot else { continue };
+                *steps = steps.saturating_add(1);
+                if let Some(target) = self.target(index, ch, pos)
+                    && let Some(cell) = next.get_mut(target)
+                {
+                    *cell = Some(cell.map_or(start, |known| known.min(start)));
+                }
+            }
+            self.close_starts(&mut next);
+            live = next;
+            pos = pos.saturating_add(1);
+        }
+    }
+
+    /// The positions live after `ch` at text position `pos` is read.
+    fn advance(&self, live: &[bool], ch: char, pos: usize, steps: &mut u64) -> Vec<bool> {
+        let mut next = vec![false; live.len()];
+        for (index, on) in live.iter().enumerate() {
+            if !on {
+                continue;
+            }
+            *steps = steps.saturating_add(1);
+            if let Some(target) = self.target(index, ch, pos) {
+                set(&mut next, target);
+            }
+        }
+        self.close(&mut next);
+        next
+    }
+
+    /// Where position `index` goes on reading `ch` at `pos`, if it survives.
+    fn target(&self, index: usize, ch: char, pos: usize) -> Option<usize> {
+        let next = index.saturating_add(1);
+        let judge = &self.judge;
+        match self.nodes.get(index)? {
+            Node::Char(want) => judge.same(ch, *want).then_some(next),
+            Node::Any => judge.wild_ok(ch, pos).then_some(next),
+            Node::Class(class) => judge.class_ok(class, ch, pos).then_some(next),
+            Node::Star => judge.wild_ok(ch, pos).then_some(index),
+            Node::List(..) => None,
+        }
+    }
+
+    /// A star may match nothing, so a live star makes the position after it live.
+    fn close(&self, live: &mut [bool]) {
+        for (index, node) in self.nodes.iter().enumerate() {
+            if *node == Node::Star && live.get(index) == Some(&true) {
+                set(live, index.saturating_add(1));
+            }
+        }
+    }
+
+    fn close_starts(&self, live: &mut [Option<usize>]) {
+        for (index, node) in self.nodes.iter().enumerate() {
+            if *node != Node::Star {
+                continue;
+            }
+            let Some(Some(start)) = live.get(index).copied() else {
+                continue;
+            };
+            if let Some(cell) = live.get_mut(index.saturating_add(1)) {
+                *cell = Some(cell.map_or(start, |known| known.min(start)));
+            }
+        }
     }
 }
 
@@ -308,6 +617,8 @@ struct Matcher<'a> {
     text: &'a [char],
     options: MatchOptions,
     frames: u32,
+    /// Nodes tried, one per node at one text position.
+    steps: u64,
     /// Whether node `n` of sequence `seq` matches from `pos` to `end`.
     memo: BTreeMap<(usize, usize, usize, usize), bool>,
 }
@@ -327,6 +638,7 @@ impl Matcher<'_> {
         end: usize,
         depth: u32,
     ) -> bool {
+        self.steps = self.steps.saturating_add(1);
         if depth > 64 || self.frames > MATCH_DEPTH {
             return false;
         }
@@ -334,6 +646,7 @@ impl Matcher<'_> {
         let mut index = index;
         let mut pos = pos;
         while let Some(node) = nodes.get(index) {
+            self.steps = self.steps.saturating_add(1);
             let ok = match node {
                 Node::Char(ch) => {
                     pos < end && self.text.get(pos).is_some_and(|c| self.same(*c, *ch))
@@ -413,6 +726,7 @@ impl Matcher<'_> {
                 let mut found = false;
                 let mut probe = pos;
                 loop {
+                    self.steps = self.steps.saturating_add(1);
                     if self.at(nodes, id, next, probe, end, depth) {
                         found = true;
                         break;
@@ -511,6 +825,13 @@ impl Matcher<'_> {
         }
     }
 
+    /// Whether a bracket expression takes `ch` at `pos`.
+    fn class_ok(&self, class: &Class, ch: char, pos: usize) -> bool {
+        self.class_matches(class, ch)
+            && !(self.options.path && ch == '/')
+            && !(self.options.path && self.leading(pos) && ch == '.' && !self.options.dotglob)
+    }
+
     fn leading(&self, pos: usize) -> bool {
         pos == 0
             || (self.options.path
@@ -572,5 +893,15 @@ pub fn named_class(name: &str, ch: char) -> bool {
         "xdigit" => ch.is_ascii_hexdigit(),
         "word" => ch.is_alphanumeric() || ch == '_',
         _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn set(live: &mut [bool], index: usize) {
+    if let Some(cell) = live.get_mut(index) {
+        *cell = true;
     }
 }
