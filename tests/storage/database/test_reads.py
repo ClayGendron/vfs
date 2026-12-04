@@ -78,7 +78,7 @@ async def _seed(storage: DatabaseStorage, rows: list[tuple[str, str, str | None]
     assert (await storage.first_touch()).success is True
     tables = storage._host.tables
     now = datetime.now(UTC)
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         conn = await begin_as_writer(session)
         root_key = (await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/"))).scalar_one()
         ids: dict[str, str] = {"/": root_key}
@@ -476,7 +476,7 @@ class TestExtPushdown:
         assert (await storage.move(operations=[ResolvedPair(src=Path("/a/d.png"), dest=Path("/a/e"))])).success
         assert (await storage.delete(path=Path("/v1.py/c.md"))).success is True
         tables = storage._host.tables
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             rows = (await session.execute(select(tables.entry.c.path, tables.entry.c.ext))).all()
         assert len(rows) == 6
         for path, ext in rows:
@@ -543,7 +543,7 @@ class TestPatternFan:
         result = await storage.glob(patterns=("/d000/**/*.py", "/d001/**/*.txt"), ext=("py", "txt"))
         assert len(result.observations) == 10
         [(fan, params)] = [(s, p) for s, p in recorded if "LIKE" in s and s.startswith("SELECT")]
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             plan = (await session.execute(text("EXPLAIN QUERY PLAN " + _literal(fan, params)))).all()
         details = [row[-1] for row in plan]
         assert any("MULTI-INDEX OR" in detail for detail in details), details
@@ -1153,7 +1153,7 @@ class TestScopeChannel:
         statements = _recorded(storage)
         for analyzed in (True, False):
             if not analyzed:
-                async with storage._host.sessions() as session:
+                async with storage._host.session_factory() as session:
                     conn = await begin_as_writer(session)
                     await conn.exec_driver_sql("DELETE FROM sqlite_stat1")
                     await session.commit()
@@ -1162,7 +1162,7 @@ class TestScopeChannel:
             assert len(result.observations) == 60
             [(statement, parameters)] = _scope_statements(statements)
             assert ") AND (" in statement
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 plan = (await session.execute(text("EXPLAIN QUERY PLAN " + _literal(statement, parameters)))).all()
             details = [row[-1] for row in plan]
             assert any("MULTI-INDEX OR" in detail for detail in details), details

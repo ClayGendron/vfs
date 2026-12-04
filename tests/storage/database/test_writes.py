@@ -184,7 +184,7 @@ class TestWriteMechanics:
         # The snapshot is the whole call: no guarded update, no mint, no body read, no body replaced.
         assert len(own) == 1 and own[0].startswith("SELECT"), own
         versions = storage._host.tables.versions
-        async with storage._host.sessions() as peek:
+        async with storage._host.session_factory() as peek:
             assert (await peek.execute(select(versions.c.entry_id))).all() == []
         await storage.close()
 
@@ -196,16 +196,16 @@ class TestWriteMechanics:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])).success is True
         entry = storage._host.tables.entry
         marks = select(entry.c.chunked, entry.c.encoded, entry.c.indexable).where(entry.c.path == "/a.txt")
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             await session.execute(update(entry).where(entry.c.path == "/a.txt").values(chunked=True, encoded=True))
             await session.commit()
             indexed = (await session.execute(marks)).one()
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])).success is True
-        async with storage._host.sessions() as peek:
+        async with storage._host.session_factory() as peek:
             assert (await peek.execute(marks)).one() == indexed
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="two")])).success is True
-        async with storage._host.sessions() as peek:
+        async with storage._host.session_factory() as peek:
             assert (await peek.execute(marks)).one() != indexed
         await storage.close()
 
@@ -254,7 +254,7 @@ class TestWriteMechanics:
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
         # The version row is the body the snapshot saw, measured by the one law.
         versions = storage._host.tables.versions
-        async with storage._host.sessions() as peek:
+        async with storage._host.session_factory() as peek:
             kept = (
                 await peek.execute(select(versions.c.version_number, versions.c.content, versions.c.content_hash))
             ).all()
@@ -575,7 +575,7 @@ class TestArbitration:
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
             statements.append(statement)
 
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             root_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
             rival_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/f005.txt"))).scalar_one()
@@ -611,7 +611,7 @@ class TestArbitration:
             entries=[Entry(path=Path("/f001.txt"), content="rival"), Entry(path=Path("/f009.txt"), content="rival")]
         )
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             root_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
             now = datetime.now(UTC)
@@ -641,7 +641,7 @@ class TestArbitration:
         await storage.write(entries=[Entry(path=Path("/f.txt"), content="rival")])
         await storage.mkdir(path=Path("/dir"))
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             root_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
             rival_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/f.txt"))).scalar_one()
@@ -730,7 +730,7 @@ class TestArbitration:
         await storage.write(entries=[Entry(path=Path("/f.txt"), content="rival")])
         await storage.mkdir(path=Path("/dir"))
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             dir_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/dir"))).scalar_one()
             # The unique path index collides while (parent_id, name) is
@@ -764,7 +764,7 @@ class TestArbitration:
         target = Path("/f.txt")
 
         # Snapshot and plan while the site is vacant: a routine create.
-        async with host.sessions() as reader:
+        async with host.session_factory() as reader:
             committed = await _fetch_committed(reader, host.tables, host.profile, host.membership_budget, {target})
         mine = Entry(path=target, content="mine")
         plan = WritePlan(committed, authority=None, budget=profile.key_byte_budget, mint=TEST_MINT)
@@ -785,10 +785,10 @@ class TestArbitration:
         # A rival lands between the snapshot and execution.
         assert (await storage.write(entries=[Entry(path=target, content="rival")])).success is True
         entry = host.tables.entry
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             rival_key = (await peek.execute(select(entry.c.entry_id).where(entry.c.path == str(target)))).scalar_one()
 
-        async with host.sessions() as writer:
+        async with host.session_factory() as writer:
             await begin_as_writer(writer)
             result = await _finish(
                 writer,
@@ -806,7 +806,7 @@ class TestArbitration:
         # version advanced SQL-side, and the observation equals a stat.
         assert result.success is True
         assert [(o.status, o.version) for o in result.observations] == [("created", 2)]
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             rows = (
                 await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
             ).all()
@@ -814,7 +814,7 @@ class TestArbitration:
         assert (await storage.read(path=target)).observations[0].content == "mine"
         # The clobber replaced the rival's body, so it kept that body as the one version.
         versions = host.tables.versions
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             kept = (
                 await peek.execute(
                     select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
@@ -833,7 +833,7 @@ class TestArbitration:
         target = Path("/f.txt")
 
         # Snapshot and plan while the site is vacant: a routine create.
-        async with host.sessions() as reader:
+        async with host.session_factory() as reader:
             committed = await _fetch_committed(reader, host.tables, host.profile, host.membership_budget, {target})
         mine = Entry(path=target, content="mine")
         plan = WritePlan(committed, authority=None, budget=host.profile.key_byte_budget, mint=host.mint)
@@ -854,10 +854,10 @@ class TestArbitration:
         # A rival lands between the snapshot and execution.
         assert (await storage.write(entries=[Entry(path=target, content="rival")])).success is True
         entry = host.tables.entry
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             rival_key = (await peek.execute(select(entry.c.entry_id).where(entry.c.path == str(target)))).scalar_one()
 
-        async with host.sessions() as writer:
+        async with host.session_factory() as writer:
             await begin_as_writer(writer)
             result = await _finish(
                 writer,
@@ -877,7 +877,7 @@ class TestArbitration:
         assert [(o.status, o.version) for o in result.observations] == [("created", 2)]
         staged = plan.staged[target]
         assert staged.persistence == "insert" and staged.entry_id == rival_key
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             rows = (
                 await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
             ).all()
@@ -885,7 +885,7 @@ class TestArbitration:
         assert (await storage.read(path=target)).observations[0].content == "mine"
         # The clobber replaced the rival's body, so it kept that body as the one version.
         versions = host.tables.versions
-        async with host.sessions() as peek:
+        async with host.session_factory() as peek:
             kept = (
                 await peek.execute(
                     select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
@@ -902,7 +902,7 @@ class TestArbitration:
         await storage.mkdir(path=Path("/dir"))
         entry = storage._host.tables.entry
         profile = storage._host.profile
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             root_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
             rival = (
@@ -972,7 +972,7 @@ class TestArbitration:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/f.txt"), content="a")])
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             row = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/f.txt"))).one()
             stale = StagedEntry(
@@ -1006,7 +1006,7 @@ class TestArbitration:
         assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="theirs")])).success
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             row_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/f.txt"))).scalar_one()
             # A rival relocation rewrote the row's address mid-window: the
@@ -1039,7 +1039,7 @@ class TestArbitration:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             # An absorb row whose adopted rival vanished before its
             # version learning: the address proof fails and redrives.
@@ -1073,7 +1073,7 @@ class TestArbitration:
         target = Path("/f.txt")
 
         # Snapshot and plan while the site is vacant: a routine create.
-        async with host.sessions() as reader:
+        async with host.session_factory() as reader:
             committed = await _fetch_committed(reader, host.tables, host.profile, host.membership_budget, {target})
         mine = Entry(path=target, content="mine")
         plan = WritePlan(committed, authority=None, budget=profile.key_byte_budget, mint=TEST_MINT)
@@ -1095,7 +1095,7 @@ class TestArbitration:
         # overwrite the losing create cannot clobber — the batch fails.
         assert (await storage.write(entries=[Entry(path=target, content="rival")])).success is True
 
-        async with host.sessions() as writer:
+        async with host.session_factory() as writer:
             await begin_as_writer(writer)
             result = await _finish(
                 writer,
@@ -1119,7 +1119,7 @@ class TestArbitration:
         target = Path("/f.txt")
 
         # Snapshot at version 1 and stage a guarded update over it.
-        async with host.sessions() as reader:
+        async with host.session_factory() as reader:
             committed = await _fetch_committed(reader, host.tables, host.profile, host.membership_budget, {target})
         mine = Entry(path=target, content="mine")
         plan = WritePlan(committed, authority=None, budget=host.profile.key_byte_budget, mint=host.mint)
@@ -1142,7 +1142,7 @@ class TestArbitration:
         assert (await storage.write(entries=[Entry(path=target, content="v2")])).success is True
         assert (await storage.write(entries=[Entry(path=target, content="v3")])).success is True
 
-        async with host.sessions() as writer:
+        async with host.session_factory() as writer:
             await begin_as_writer(writer)
             result = await _finish(
                 writer,
@@ -1285,7 +1285,7 @@ class TestGuardedAttribution:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="a"), Entry(path=Path("/b.txt"), content="b")])
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             found = await session.execute(select(entry.c.entry_id, entry.c.path, entry.c.version))
             rows = {m["path"]: m for m in found.mappings()}
@@ -1335,7 +1335,7 @@ class TestGuardedAttribution:
         entry = host.tables.entry
         # No sane aggregate: the ladder must land on per-row rowcounts.
         monkeypatch.setattr(host.engine.sync_engine.dialect, "supports_sane_multi_rowcount", False)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             found = await session.execute(select(entry.c.entry_id, entry.c.path, entry.c.version))
             rows = {m["path"]: m for m in found.mappings()}
@@ -1381,7 +1381,7 @@ class TestGuardedAttribution:
         monkeypatch.setattr(dialect, "supports_sane_multi_rowcount", False)
         monkeypatch.setattr(dialect, "supports_sane_rowcount", False)
         staged = _staged_material("/f.txt", str(ULID()))
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             errors = await _update_materials(
                 session,
@@ -1422,7 +1422,7 @@ class TestBytesBodies:
         inserts = [s for s in statements if s.startswith("INSERT INTO vfs_")]
         assert any("vfs_blobs" in s for s in inserts) and not any("vfs_content" in s for s in inserts)
         tables = storage._host.tables
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             blob = (await session.execute(select(tables.blobs.c.data))).scalar_one()
             texts = (await session.execute(select(tables.content.c.entry_id))).all()
             row = (await session.execute(select(tables.entry).where(tables.entry.c.path == "/r.pdf"))).one()
@@ -1441,7 +1441,7 @@ class TestBytesBodies:
         tables = storage._host.tables
 
         async def bodies() -> tuple[list[str], list[bytes]]:
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 texts = (await session.execute(select(tables.content.c.content))).scalars().all()
                 blobs = (await session.execute(select(tables.blobs.c.data))).scalars().all()
             return list(texts), list(blobs)
@@ -1464,7 +1464,7 @@ class TestBytesBodies:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=b"%PDF-1")])).success is True
         tables = storage._host.tables
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             key = (
                 await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/r.pdf"))
@@ -1478,7 +1478,7 @@ class TestBytesBodies:
             await session.commit()
         assert (await storage.read(path=Path("/r.pdf"))).observations[0].content == "x"
         assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=b"%PDF-2")])).success is True
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             row = (await session.execute(select(tables.entry).where(tables.entry.c.path == "/r.pdf"))).one()
             texts = (await session.execute(select(tables.content.c.entry_id))).all()
         assert (row.render_status, row.render_source_hash, row.render_generation, row.lines) == (
@@ -1526,7 +1526,7 @@ class TestBytesBodies:
         # own cap, named by the engine, never a vfs ceiling.
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             raw = await (await session.connection()).get_raw_connection()
             driver = cast("Any", raw.driver_connection)
             driver._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
@@ -1548,7 +1548,7 @@ async def test_a_vouched_line_count_is_replaced_by_the_stored_bodys(tmp_path) ->
         )
         assert (await storage.write(entries=[vouched])).success is True
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             lines = (await session.execute(select(entry.c.lines).where(entry.c.path == "/two.txt"))).scalar_one()
         assert lines == 2
     finally:
@@ -1746,7 +1746,7 @@ class TestLandingJudgment:
         await drop_world(storage)
         tables = storage._host.tables
         assert (await storage.write(entries=[Entry(path=Path("/drop/w.txt"), content="w")], authority=BOB)).success
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             await land(session, tables, "/drop/l.txt", "alice", "add")
             await session.commit()
@@ -1754,7 +1754,7 @@ class TestLandingJudgment:
         for path in ("/drop/w.txt", "/drop/l.txt"):
             row = await row_at(storage, path)
             assert row is not None
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 edges = tables.edges.select().where(tables.edges.c.target_id == row["entry_id"])
                 segments = tables.segments.select().where(tables.segments.c.entry_id == row["entry_id"])
                 counts.append((len((await session.execute(edges)).all()), len((await session.execute(segments)).all())))
@@ -2133,7 +2133,7 @@ class TestRequiredVid:
                 if_vids={Path("/a.txt"): seen} if keyed else None,
             )
         # Only a caller that required no vid may send the same call again.
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             entry_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a.txt"))).scalar_one()
         now = {"version": 5, "vid": vid_at(storage._host.mint, entry_id, 5)}
         assert [(e.kind, e.data, e.retryable) for e in lost.errors] == [(ErrorKind.conflict, now, not keyed)]

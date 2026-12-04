@@ -215,7 +215,7 @@ def _invalidations(engine: AsyncEngine) -> list[Any]:
 async def _stat_rows(storage: DatabaseStorage, table: str | None = None) -> list[tuple[str, str | None, str]]:
     """The ``sqlite_stat1`` rows the store holds, for *table* or all; none when the table is absent."""
     query = "SELECT tbl, idx, stat FROM sqlite_stat1" + ("" if table is None else f" WHERE tbl = '{table}'")
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         conn = await session.connection(execution_options={"vfs_no_begin": True})
         try:
             rows = (await conn.exec_driver_sql(query + " ORDER BY tbl, idx")).all()
@@ -234,7 +234,7 @@ async def _trash_root_stat(storage: DatabaseStorage) -> str:
 
 
 async def _index_list(storage: DatabaseStorage, table: str) -> Sequence[Any]:
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         conn = await session.connection(execution_options={"vfs_no_begin": True})
         return (await conn.exec_driver_sql(f'PRAGMA "main".index_list("{table}")')).all()
 
@@ -246,7 +246,7 @@ async def _own_tables_listed(storage: DatabaseStorage) -> list[str]:
     the step, so they are left out here too.
     """
     own = {f'ANALYZE "main"."{table.name}"': table.name for table in storage._host.tables.metadata.tables.values()}
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         conn = await begin_as_writer(session)
         listed = [str(row[0]) for row in (await conn.exec_driver_sql(LISTING)).all()]
         indexed = [
@@ -267,7 +267,7 @@ def _literal(statement: str, parameters: Sequence[Any]) -> str:
 
 async def _plan(storage: DatabaseStorage, statement: str, parameters: Sequence[Any]) -> list[str]:
     """``EXPLAIN QUERY PLAN`` details of *statement* on the connection the store checks out now."""
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         conn = await session.connection(execution_options={"vfs_no_begin": True})
         rows = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + _literal(statement, parameters))).all()
     return [str(row[-1]) for row in rows]
@@ -541,7 +541,7 @@ class TestPlannerStatistics:
         assert (await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])).success is True
         assert _count(traced, SCHEMA_RELOAD) == 1
         await storage._host.settle_statistics()
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             await conn.exec_driver_sql("DELETE FROM sqlite_stat1")
             await session.commit()
@@ -577,7 +577,7 @@ class TestPlannerStatistics:
         [mask] = [int(token, 16) for token in SQLITE.statistics_listing.split() if token.startswith("0x")]
         assert mask & 0x10 == 0
         storage = DatabaseStorage(url=_copied(large_store, tmp_path))
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             assert (await conn.exec_driver_sql("PRAGMA analysis_limit")).scalar_one() == 0
         stat = await _trash_root_stat(storage)
@@ -933,7 +933,7 @@ class TestPlannerStatistics:
         for table in storage._host.tables.metadata.tables.values():
             if not await _index_list(storage, table.name):
                 continue
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 conn = await session.connection(execution_options={"vfs_no_begin": True})
                 count = (await conn.exec_driver_sql(f'SELECT count(*) FROM "{table.name}"')).scalar_one()
             if count >= 1 and not await _stat_rows(storage, table.name):
@@ -979,7 +979,7 @@ class TestPlannerStatistics:
         assert (await storage.write(entries=[late], authority=SYSTEM)).success is True
         await storage._host.settle_statistics()
         host = storage._host
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             resolved = await resolve_authority(
                 session, host.tables, host.profile, host.membership_budget, reader, RightsCache()
             )

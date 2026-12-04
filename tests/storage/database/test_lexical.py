@@ -348,7 +348,7 @@ class TestReclaim:
         await _seed_lexical_rows(storage, 7)
         # Begun as a verb's writer is: a plain transaction that then writes is refused if the rebuild's statistics
         # pass commits in between.
-        async with storage._host.sessions() as session, session.begin():
+        async with storage._host.session_factory() as session, session.begin():
             await begin_as_writer(session)
             assert (await indexing.reclaim_built_epoch(session, storage._host.tables, 7)).success is True
         for table in _lexical_tables(storage):
@@ -374,7 +374,7 @@ class TestTermStatistics:
     async def test_probes_the_summary_rows_and_the_corpus_row(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
         tables = storage._host.tables
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             probe = ["rows", "rows", "absent_term", "index"]
             stats = await lexical_stats(session, tables, storage._host.profile, (1,), probe, 100)
         assert isinstance(stats, TermStatistics)
@@ -388,7 +388,7 @@ class TestTermStatistics:
 
     async def test_an_unbuilt_epoch_answers_zero_documents(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             stats = await lexical_stats(session, storage._host.tables, storage._host.profile, (42,), ["rows"], 100)
         assert stats == TermStatistics({}, 0, 0.0, BM25_K1, BM25_B, {})
         await storage.close()
@@ -404,7 +404,7 @@ class TestTermStatistics:
                 probes.append(statement)
 
         terms = [f"t{i}" for i in range(7)] + ["rows"]
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             stats = await lexical_stats(session, storage._host.tables, storage._host.profile, (1,), terms, 3)
         assert len(probes) == 4  # eight distinct terms beside one epoch at a budget of three: two a statement
         assert set(stats.terms) == {"rows"}
@@ -526,7 +526,7 @@ class TestDeltaStatistics:
         tables, host = storage._host.tables, storage._host
         postings, df = tables.lex_postings, tables.lex_df
         terms = ["quokka", "rows", "index"]
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             live = await indexing.live_set(session, tables, 1)
             stats = await lexical_stats(session, tables, host.profile, live, terms, 100)
             present = [term for term in terms if term in stats.terms]

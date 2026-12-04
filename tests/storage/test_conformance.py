@@ -218,10 +218,10 @@ class TestPostgresBulkInsertTransaction:
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             await storage.mkdir(path=Path("/warm"))
             postings = storage._host.tables.lex_postings
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 await bulk_insert(session, postings, self._rows(3))
                 await session.rollback()
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 count = await session.scalar(select(func.count()).select_from(postings))
             assert count == 0
 
@@ -229,13 +229,13 @@ class TestPostgresBulkInsertTransaction:
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             await storage.mkdir(path=Path("/warm"))
             postings = storage._host.tables.lex_postings
-            async with storage._host.sessions() as session, session.begin():
+            async with storage._host.session_factory() as session, session.begin():
                 await bulk_insert(session, postings, self._rows(2))
                 with pytest.raises(IntegrityError):
                     async with session.begin_nested():
                         await bulk_insert(session, postings, self._rows(1))
                 await bulk_insert(session, postings, self._rows(3)[2:])
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 count = await session.scalar(select(func.count()).select_from(postings))
             assert count == 3
 
@@ -305,7 +305,7 @@ async def _purge_sweeps_a_mid_purge_rival(env_var: str) -> None:
         assert (await storage.stat(path=Path("/d/fresh.txt"))).success is False
         assert (await storage.stat(path=Path("/d"))).success is False
         entry = storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             subtree = (entry.c.path == "/d") | entry.c.path.like("/d/%")
             leftovers = (await session.execute(select(entry.c.path).where(subtree))).scalars().all()
         assert leftovers == []
@@ -373,7 +373,7 @@ class TestPostgresTopologyRivals:
 async def _segment_postings_mirror(storage: DatabaseStorage) -> None:
     """Postings == recomputed segments of every stored path, every kind."""
     tables = storage._host.tables
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         entries = (await session.execute(select(tables.entry.c.entry_id, tables.entry.c.path))).all()
         postings = (await session.execute(select(tables.segments.c.segment, tables.segments.c.entry_id))).all()
     truth = {(segment, entry_id) for entry_id, path in entries for segment in path_segments(path)}
@@ -467,7 +467,7 @@ async def _a_directory_is_never_awaiting_the_index(storage: DatabaseStorage) -> 
     entry = storage._host.tables.entry
 
     async def encoded(path: str) -> bool:
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             return (await session.execute(select(entry.c.encoded).where(entry.c.path == path))).scalar_one()
 
     assert (await storage.mkdir(path=Path("/d"))).success is True
@@ -558,7 +558,7 @@ async def _content_bytes_audit(env_var: str, cast_sql: str | None) -> None:
         if cast_sql is not None:
             # The audit SQL names the content table inside the test's schema.
             statement = cast_sql.format(content=storage._host.tables.content.fullname)
-            async with storage._host.sessions() as session:
+            async with storage._host.session_factory() as session:
                 fetched = (await session.execute(text(statement))).scalar_one()
             assert bytes(fetched) == body.encode()
 
@@ -581,7 +581,7 @@ async def _blob_column(env_var: str, probe: str) -> tuple[object, ...]:
         assert (await storage.first_touch()).success is True
         schema = storage._host.tables.blobs.schema
         assert schema is not None
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             row = (await session.execute(text(probe), {"schema": schema})).one()
     return tuple(row)
 

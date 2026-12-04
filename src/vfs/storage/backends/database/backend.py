@@ -1419,7 +1419,7 @@ class DatabaseStorage:
         """
 
         async def attempt() -> T:
-            async with self._host.sessions() as session:
+            async with self._host.session_factory() as session:
                 if options := op_execution_options(self._host.profile, writer=False):
                     await session.connection(execution_options=options)
                 return await fn(session)
@@ -1543,7 +1543,7 @@ class DatabaseStorage:
         async def attempt() -> Result:
             nonlocal due
             due = frozenset()
-            async with self._host.sessions() as session:
+            async with self._host.session_factory() as session:
                 await session.connection(execution_options=options)
                 result = await fn(session)
                 if result.success:

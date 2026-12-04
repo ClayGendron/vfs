@@ -85,7 +85,7 @@ class TestWriteVsTopologyCoherence:
         await storage.mkdir(path=Path("/d"))
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -116,7 +116,7 @@ class TestWriteVsTopologyCoherence:
         await storage.mkdir(path=Path("/d"))
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -174,7 +174,7 @@ class TestWriteVsTopologyCoherence:
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -210,7 +210,7 @@ class TestWriteVsTopologyCoherence:
         entry = host.tables.entry
         now = datetime.now(UTC)
         ghost_id = str(ULID())
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             conn = await begin_as_writer(session)
             d_id = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
             await conn.execute(
@@ -234,7 +234,7 @@ class TestWriteVsTopologyCoherence:
         [error] = result.errors
         assert error.kind == ErrorKind.conflict
         assert error.retryable is True
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             conn = await session.connection()
             row = (await conn.execute(select(entry.c.version, entry.c.path).where(entry.c.entry_id == ghost_id))).one()
         assert (row.version, row.path) == (5, "/elsewhere/late.txt")
@@ -248,7 +248,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         tables = host.tables
         entry = tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -286,7 +286,7 @@ class TestWriteVsTopologyCoherence:
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -316,7 +316,7 @@ class TestWriteVsTopologyCoherence:
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -345,7 +345,7 @@ class TestWriteVsTopologyCoherence:
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -376,7 +376,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         tables = host.tables
         entry = tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             f_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/d/f.txt"))).scalar_one()
 
@@ -416,7 +416,7 @@ class TestWriteVsTopologyCoherence:
         tables = host.tables
         old_id, young_id, old_blob, young_blob = (str(ULID()) for _ in range(4))
         aged, fresh = datetime.now(UTC) - timedelta(hours=25), datetime.now(UTC) - timedelta(hours=1)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             conn = await begin_as_writer(session)
             await conn.execute(insert(tables.content).values(entry_id=old_id, created_at=aged, content="old orphan"))
             await conn.execute(insert(tables.content).values(entry_id=young_id, created_at=fresh, content="young"))
@@ -429,7 +429,7 @@ class TestWriteVsTopologyCoherence:
         assert [w.data["entry_id"] for w in warnings if w.data] == [old_id, old_blob]
         assert {w.kind for w in warnings} == {ErrorKind.internal}
         assert "vfs_content row" in warnings[0].message and "vfs_blobs row" in warnings[1].message
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             conn = await session.connection()
             texts = {row.entry_id for row in await conn.execute(select(tables.content.c.entry_id))}
             blobs = {row.entry_id for row in await conn.execute(select(tables.blobs.c.entry_id))}
@@ -465,7 +465,7 @@ class TestWriteVsTopologyCoherence:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             found = await session.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == "/a.txt"))
             row = found.one()
@@ -499,7 +499,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -541,7 +541,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -587,7 +587,7 @@ class TestWriteVsTopologyCoherence:
         )
         host = storage._host
         entry = host.tables.entry
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -618,7 +618,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -663,7 +663,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             conn = await begin_as_writer(session)
             d_id = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/d"))).scalar_one()
             await conn.execute(
@@ -702,7 +702,7 @@ class TestWriteVsTopologyCoherence:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()
         host = storage._host
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await session.connection()
             staged = _staged_material("/x.txt", str(ULID()))
             with pytest.raises(StaleSnapshot):
@@ -851,7 +851,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -909,7 +909,7 @@ class TestWriteVsTopologyCoherence:
         now = datetime.now(UTC)
         # Fits as a live path; overflows once the longer destination prefix lands on /d.
         long_tail = "/d/sub/" + "x" * (MAX_PATH_LENGTH - len("/d/sub/") - 10)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
 
             async def rival() -> None:
@@ -953,7 +953,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             rival_id = str(ULID())
 
@@ -1012,7 +1012,7 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             await begin_as_writer(session)
             root_before = (await session.execute(select(entry.c.version).where(entry.c.path == "/"))).scalar_one()
 

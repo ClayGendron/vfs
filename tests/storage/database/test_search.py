@@ -199,7 +199,7 @@ def _overlay_legs(statements: Sequence[str]) -> tuple[int, int, int]:
 async def _entry_ids(storage: DatabaseStorage, paths: Sequence[str]) -> set[Any]:
     entry = storage._host.tables.entry
     stmt = select(entry.c.entry_id).where(entry.c.path.in_(list(paths)))
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         return set((await session.execute(stmt)).scalars().all())
 
 
@@ -231,7 +231,7 @@ async def _twenty_folders(tmp_path: Any, readable: Sequence[str], hidden: Sequen
 async def _read_clauses(storage: DatabaseStorage, authority: Authority, parameter_budget: int) -> list[Clause]:
     """*authority*'s compiled read clauses on the store's entries table at *parameter_budget*."""
     host = storage._host
-    async with host.sessions() as session:
+    async with host.session_factory() as session:
         resolved = await resolve_authority(
             session, host.tables, host.profile, host.membership_budget, authority, RightsCache()
         )
@@ -1246,7 +1246,7 @@ async def _chunk_owner(storage: DatabaseStorage, chunk_id: int | None) -> str:
     """The path of the entry that owns chunk *chunk_id*."""
     entry, chunks = storage._host.tables.entry, storage._host.tables.chunks
     owner = select(entry.c.path).join(chunks, chunks.c.entry_id == entry.c.entry_id).where(chunks.c.id == chunk_id)
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         return (await session.execute(owner)).scalar_one()
 
 
@@ -1479,7 +1479,7 @@ class TestVanishedChunks:
         )
         named = Visibility(naming, "read", host.tables, SQLITE, 900, 2_099)
         read, context = search_module._resplit_bodies, (host.tables, host.profile, host.membership_budget)
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             held = await read(session, *context, asked, view)
             at_the_rung = await read(session, *context, asked, named)
             every = await read(session, *context, asked, None)
@@ -1494,7 +1494,7 @@ class TestVanishedChunks:
         storage = await _partial_store()
         host = storage._host
         asked = sorted(await _entry_ids(storage, list(PARTIAL)))
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             with _recorded(storage) as paged:
                 bodies = await search_module._resplit_bodies(session, host.tables, host.profile, 2, asked, None)
         assert sorted(bodies.values()) == sorted(PARTIAL.values())
@@ -1573,7 +1573,7 @@ class TestVanishedChunks:
         host = storage._host
         asked = sorted(await _entry_ids(storage, ["/notes.txt", "/docs/tokens.md", "/src/lexer.py"]))
         [kept] = await _entry_ids(storage, ["/src/lexer.py"])
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             read = search_module._resplit_bodies
             bodies = await read(session, host.tables, host.profile, host.membership_budget, asked, None)
         assert bodies == {kept: CORPUS["/src/lexer.py"]}
@@ -1644,7 +1644,7 @@ async def _live_docs(storage: DatabaseStorage) -> list[Any]:
     """Every ``vfs_lex_docs`` row of the live set, with its entry's path."""
     tables = storage._host.tables
     docs, entry = tables.lex_docs, tables.entry
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         pointer = (await session.execute(select(tables.index_state.c.current_gram_epoch))).scalar_one()
         live = await indexing_module.live_set(session, tables, pointer)
         stmt = select(docs.c.epoch, docs.c.chunk_id, docs.c.dl, entry.c.path).join(
@@ -1655,7 +1655,7 @@ async def _live_docs(storage: DatabaseStorage) -> list[Any]:
 
 async def _live_blocks(storage: DatabaseStorage) -> list[Any]:
     tables = storage._host.tables
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         pointer = (await session.execute(select(tables.index_state.c.current_gram_epoch))).scalar_one()
         live = await indexing_module.live_set(session, tables, pointer)
         rows = (await session.execute(select(tables.lex_postings))).all()
@@ -1850,7 +1850,7 @@ class TestLiveSet:
         for n in range(39):
             await _refreshed(storage, {f"/s/d{n:02}.txt": f"kestrel delta {n} words\n"})
         tables = storage._host.tables
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             pointer = await indexing_module.current_epoch(session, tables)
             assert len(await indexing_module.live_set(session, tables, pointer)) == 40
         monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 16))

@@ -574,7 +574,7 @@ async def test_every_gated_verb_refuses_a_closure_past_the_nesting_bound(storage
     await _seed(storage, {"/d/f.md": "x"}, root="read_write")
     host = storage._host
     chain = ["ann", *(f"group:g{n}" for n in range(12))]
-    async with host.sessions() as session, session.begin():
+    async with host.session_factory() as session, session.begin():
         await begin_as_writer(session)
         await session.execute(
             host.tables.memberships.insert(),

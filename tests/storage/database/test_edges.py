@@ -61,7 +61,7 @@ async def _mirror_sets(storage: DatabaseStorage) -> tuple[set[tuple[str, str]], 
     """
     tables = storage._host.tables
     entry, edges = tables.entry, tables.edges
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         entries = (await session.execute(select(entry.c.entry_id, entry.c.parent_id))).all()
         fs_rows = (await session.execute(select(edges).where(edges.c.edge_type == "fs"))).mappings().all()
     truth = {(row.parent_id, row.entry_id) for row in entries if row.parent_id is not None}
@@ -80,7 +80,7 @@ async def _seed_edge(storage: DatabaseStorage, source: str, target: str, *, edge
     """Plant one authored edge at the row layer, bypassing ``mkedge``; a writer, so it waits on the lock as a verb."""
     tables = storage._host.tables
     entry = tables.entry
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         await begin_as_writer(session)
         rows = (
             await session.execute(select(entry.c.path, entry.c.entry_id).where(entry.c.path.in_([source, target])))
@@ -97,7 +97,7 @@ async def _seed_edge(storage: DatabaseStorage, source: str, target: str, *, edge
 async def _entry_ids(storage: DatabaseStorage) -> dict[str, str]:
     """Every stored ``path → entry id`` — fetched before trash rewrites paths."""
     entry = storage._host.tables.entry
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         rows = (await session.execute(select(entry.c.path, entry.c.entry_id))).all()
     return {row.path: row.entry_id for row in rows}
 
@@ -105,7 +105,7 @@ async def _entry_ids(storage: DatabaseStorage) -> dict[str, str]:
 async def _weights(storage: DatabaseStorage) -> dict[tuple[str, str, str], float | None]:
     """Every non-fs edge's stored weight, by triple."""
     edges = storage._host.tables.edges
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         rows = (await session.execute(select(edges).where(edges.c.edge_type != "fs"))).mappings().all()
     return {(r["source_id"], r["target_id"], r["edge_type"]): r["weight"] for r in rows}
 
@@ -113,7 +113,7 @@ async def _weights(storage: DatabaseStorage) -> dict[tuple[str, str, str], float
 async def _authored(storage: DatabaseStorage) -> set[tuple[str, str, str]]:
     """Every non-fs edge as ``(source_id, target_id, edge_type)``."""
     edges = storage._host.tables.edges
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         rows = (await session.execute(select(edges).where(edges.c.edge_type != "fs"))).mappings().all()
     return {(r["source_id"], r["target_id"], r["edge_type"]) for r in rows}
 
@@ -165,11 +165,11 @@ class TestTopologyMirror:
     async def test_move_repoints_the_root_only(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
         edges = storage._host.tables.edges
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             before = {r["id"]: r for r in (await session.execute(select(edges))).mappings()}
         assert (await storage.move(operations=[ResolvedPair(src=Path("/a/x"), dest=Path("/moved"))])).success is True
         await _assert_mirror(storage)
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             after = {r["id"]: r for r in (await session.execute(select(edges))).mappings()}
         # The same rows survive — one changed source, no mint, no delete.
         assert set(after) == set(before)
@@ -279,7 +279,7 @@ class TestMkedgeArbitration:
         assert (await storage.write(entries=entries, parents=True)).success is True
         tables = storage._host.tables
         edge = Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=1.0)
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             entry = tables.entry
             rows = (
@@ -371,7 +371,7 @@ class TestHubBoundedStatements:
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
             statements.append(statement)
 
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             result = await mkedge_rows(
                 session, tables, storage._host.profile, 64, 6, edges=edges, provenance="user", authority=None
@@ -490,7 +490,7 @@ class TestEdgeRebuild:
         assert (await storage.write(entries=[Entry(path=Path("/a/b/f.txt"), content="x")], parents=True)).success
         tables = storage._host.tables
         entry, edges = tables.entry, tables.edges
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             victim = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/b/f.txt"))).scalar_one()
             root = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
@@ -525,7 +525,7 @@ class TestEdgeRebuild:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
         tables = storage._host.tables
         entry, edges = tables.entry, tables.edges
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             victim = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/a/f.txt"))).scalar_one()
             await session.execute(delete(edges).where(edges.c.target_id == victim, edges.c.edge_type == "fs"))

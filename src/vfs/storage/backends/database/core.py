@@ -137,7 +137,7 @@ class EngineCore:
         if isinstance(bind.pool, StaticPool):
             sessions = SerializedSessions(sessions)
             rearm_on_fresh_connection(bind, self._rearm)
-        self.sessions = sessions
+        self.session_factory = sessions
         if self._profile.name == "sqlite":
             _install_sqlite_transaction_control(bind, self._profile, vector=vector)
         self._retry_attempts = retry_attempts
@@ -237,7 +237,7 @@ class EngineCore:
         """
         if not self._profile.file_settings:
             return
-        async with self.sessions() as session:
+        async with self.session_factory() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             for statement in self._profile.file_settings:
                 await conn.exec_driver_sql(statement)

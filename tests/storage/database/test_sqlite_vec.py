@@ -59,7 +59,7 @@ class TestSqliteVec:
     async def test_the_extension_is_loaded_on_every_connection(self, tmp_path: Any) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.first_touch()).success is True
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             version = (await session.execute(text(SQLITE_VEC_PROBE))).scalar_one()
             assert version.startswith("v")
             packed = (await session.execute(text("SELECT vec_f32('[1.0, 0.0]')"))).scalar_one()
@@ -72,7 +72,7 @@ class TestSqliteVec:
     async def test_the_in_memory_store_loads_it_too(self) -> None:
         storage = InMemoryStorage()
         assert (await storage.first_touch()).success is True
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             assert (await session.execute(text(SQLITE_VEC_PROBE))).scalar_one().startswith("v")
         await storage.close()
 

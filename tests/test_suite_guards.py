@@ -140,7 +140,7 @@ WRITE = text("UPDATE vfs_meta SET grant_revision = grant_revision")
 async def test_a_plain_session_that_reads_then_writes(tmp_path):
     storage = DatabaseStorage(url=_fresh_url(tmp_path))
     assert (await storage.first_touch()).success
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         await session.execute(READ)
         await session.execute(WRITE)
         await session.commit()
@@ -149,7 +149,7 @@ async def test_a_plain_session_that_reads_then_writes(tmp_path):
 async def test_a_writer_session_that_reads_then_writes(tmp_path):
     storage = DatabaseStorage(url=_fresh_url(tmp_path))
     assert (await storage.first_touch()).success
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         await begin_as_writer(session)
         await session.execute(READ)
         await session.execute(WRITE)
@@ -159,7 +159,7 @@ async def test_a_writer_session_that_reads_then_writes(tmp_path):
 async def test_a_plain_session_whose_first_statement_writes(tmp_path):
     storage = DatabaseStorage(url=_fresh_url(tmp_path))
     assert (await storage.first_touch()).success
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         await session.execute(WRITE)
         await session.execute(READ)
         await session.execute(WRITE)

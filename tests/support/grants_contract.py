@@ -769,7 +769,7 @@ class GrantsContract:
         labels = await _labels(storage)
         assert labels["/eng/spec.md"] == LEVEL_RANK["none"] and labels["/pub/readme.md"] == LEVEL_RANK["read_write"]
         assert _kind(await storage.read(path=Path("/eng/spec.md"), authority=DAVE)) == ErrorKind.not_found
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).all()
         assert pending == []
 
@@ -1349,7 +1349,7 @@ async def _labels(storage: GrantsBackend) -> dict[str, int]:
     if host is None:
         pytest.skip("backend stores no everyone level")
     entry = host.tables.entry
-    async with host.sessions() as session:
+    async with host.session_factory() as session:
         rows = (await session.execute(select(entry.c.path, entry.c.everyone_level))).all()
     return {row.path: row.everyone_level for row in rows}
 
@@ -1407,7 +1407,7 @@ async def _hold_posture(host: Any, path: str, level: GrantLevel) -> None:
     the subtree's labels stay stale until :func:`_drain_relabels` runs.
     """
     grants = host.tables.grants
-    async with host.sessions() as session, session.begin():
+    async with host.session_factory() as session, session.begin():
         await begin_as_writer(session)
         revision = await bump_revision(session, host.tables)
         key = and_(grants.c.principal_id == EVERYONE_NAME, grants.c.path_prefix == path)
@@ -1430,7 +1430,7 @@ async def _drain_relabels(host: Any) -> None:
     """Run every pending relabel to its end, one chunk per transaction."""
     relabeller = Relabeller(host.tables, host.profile, host.membership_budget)
     while True:
-        async with host.sessions() as session, session.begin():
+        async with host.session_factory() as session, session.begin():
             await begin_as_writer(session)
             if await relabeller.step(session) is None:
                 return

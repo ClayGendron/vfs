@@ -77,14 +77,14 @@ async def _edges(storage: DatabaseStorage) -> dict[tuple[str, str, str], tuple[i
         .join(target, target.c.entry_id == edges.c.target_id)
         .where(edges.c.edge_type != "fs")
     )
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         rows = (await session.execute(stmt)).all()
     return {(row[0], row[1], row[2]): (row.id, row.weight, row.provenance, row.context) for row in rows}
 
 
 async def _stamps(storage: DatabaseStorage, path: str) -> tuple[str | None, str | None]:
     entry = storage._host.tables.entry
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         row = (
             await session.execute(select(entry.c.link_source_hash, entry.c.link_generation).where(entry.c.path == path))
         ).one()
@@ -286,7 +286,7 @@ class TestSignals:
         await _seed(storage)
         assert (await storage.rebuild()).success is True
         signals, entry = storage._host.tables.signals, storage._host.tables.entry
-        async with storage._host.sessions() as session:
+        async with storage._host.session_factory() as session:
             rows = (
                 await session.execute(
                     select(entry.c.path, signals.c.value).join(entry, entry.c.entry_id == signals.c.entry_id)

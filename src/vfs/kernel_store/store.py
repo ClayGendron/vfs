@@ -584,7 +584,7 @@ class KernelStore:
 
             async def body() -> T:
                 await seam("kernel-store:before-try")
-                async with core.sessions() as transaction:
+                async with core.session_factory() as transaction:
                     await transaction.connection(execution_options=options)
                     answer = await fn(transaction)
                     if writer:
@@ -700,7 +700,7 @@ class KernelStore:
         self._enter()
 
         async def look() -> bool:
-            async with self._engine_core().sessions() as transaction:
+            async with self._engine_core().session_factory() as transaction:
                 connection = await transaction.connection()
                 return await connection.run_sync(self._has_meta_table)
 
@@ -740,7 +740,7 @@ class KernelStore:
         core = self._engine_core()
         meta = self.tables.meta
         await core.apply_file_settings()
-        async with core.sessions() as transaction:
+        async with core.session_factory() as transaction:
             options = self._options(writer=True, at_close=at_close)
             connection = await transaction.connection(execution_options=options)
             await self._serialization_point(connection)

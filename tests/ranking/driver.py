@@ -136,7 +136,7 @@ async def chunk_ranking(loaded: Loaded, query: str, k: int) -> list[tuple[int, f
     postings = tables.lex_postings
     columns = posting_columns(postings)
     terms = list(dict.fromkeys(tokenize(query)))
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         stats = await lexical_stats(session, tables, storage._host.profile, (epoch,), terms, budget)
         present = [term for term in terms if term in stats.terms]
         if not present:

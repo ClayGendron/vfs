@@ -520,7 +520,7 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.sessions()
+        session = host.session_factory()
         assert ran != [asyncio.current_task()]
         assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (AttemptSession, 1)
         await host.close()
@@ -538,7 +538,7 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.sessions()
+        session = host.session_factory()
         assert ran == [asyncio.current_task()]
         assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (Session, 0)
         await host.close()
@@ -612,7 +612,7 @@ async def _stamps(storage: DatabaseStorage) -> list[tuple[str, int]]:
     """Every row of the stamps table once *storage* has made its first touch."""
     assert (await storage.first_touch()).success is True
     revisions = storage._host.tables.principal_revisions
-    async with storage._host.sessions() as session:
+    async with storage._host.session_factory() as session:
         found = await session.execute(select(revisions.c.principal_id, revisions.c.revision))
         return [(row.principal_id, row.revision) for row in found]
 

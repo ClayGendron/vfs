@@ -34,7 +34,7 @@ SETTINGS_PER_CONNECTION = len(SQLITE.session_settings) + 1
 # The members any database needs, as the core declares them.
 CORE_MEMBERS = (
     "engine",
-    "sessions",
+    "session_factory",
     "profile",
     "parameter_budget",
     "membership_budget",
@@ -154,7 +154,7 @@ class TestTransactionControl:
             waits.append((statement, cursor.fetchone()[0]))
             cursor.close()
 
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             await session.connection(execution_options={"vfs_writer": True, BUSY_TIMEOUT_CAP: lowest})
             await session.commit()
         await core.close()
@@ -203,10 +203,10 @@ class TestSessionSettings:
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         core = EngineCore(url=_file_url(tmp_path))
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             await session.execute(text("SELECT 1"))
         sent = _driver_statements(monkeypatch)
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             await session.execute(text("SELECT 1"))
         assert sent == ["BEGIN", "SELECT 1"]
         await core.close()
@@ -216,15 +216,15 @@ class TestSessionSettings:
     ) -> None:
         """Guards a connection that keeps a flush's lowered wait for every later call it serves."""
         core = EngineCore(url=_file_url(tmp_path), vector=False)
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             await session.connection(execution_options={"vfs_writer": True, BUSY_TIMEOUT_CAP: 1_500})
             await session.commit()
         sent = _driver_statements(monkeypatch)
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             wait = (await session.execute(text("PRAGMA busy_timeout"))).scalar_one()
         assert (wait, sent[0]) == (5_000, "PRAGMA busy_timeout = 5000")
         sent.clear()
-        async with core.sessions() as session:
+        async with core.session_factory() as session:
             await session.execute(text("SELECT 1"))
         assert sent == ["BEGIN", "SELECT 1"]
         await core.close()
@@ -253,7 +253,7 @@ class TestTheHost:
         host = EngineHost(url=_file_url(tmp_path))
         assert isinstance(host, EngineCore)
         assert [name for name in CORE_MEMBERS if not hasattr(host, name)] == []
-        shared = [name for name in CORE_MEMBERS if name not in {"engine", "sessions", "close"}]
+        shared = [name for name in CORE_MEMBERS if name not in {"engine", "session_factory", "close"}]
         assert [name for name in shared if getattr(EngineHost, name) is not getattr(EngineCore, name)] == []
         await host.close()
 
@@ -266,7 +266,7 @@ class TestTheHost:
     async def test_a_session_keeps_its_rows_after_a_commit(self, tmp_path: pathlib.Path) -> None:
         """Pins the configuration: no storage session loads an ORM instance, so nothing else observes it."""
         host = EngineHost(url=_file_url(tmp_path))
-        async with host.sessions() as session:
+        async with host.session_factory() as session:
             assert session.sync_session.expire_on_commit is False
         await host.close()
 
