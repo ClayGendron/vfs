@@ -31,10 +31,14 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
-import jwt
-from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+try:
+    import jwt
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+except ImportError as exc:
+    msg = "vfs.mcp needs the 'pyjwt[crypto]' package: install vfs-py[mcp]"
+    raise ImportError(msg) from exc
 
 from vfs.authority import MAX_TOKEN_BYTES
 from vfs.result_errors import ErrorKind, ResultError, classified

@@ -8,9 +8,11 @@ storage's dispatches, so a refusal is seen to stop each later step.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import logging
 import socket
+import sys
 from typing import TYPE_CHECKING, Any
 
 import jwt
@@ -189,7 +191,7 @@ REFUSED_TOKENS: dict[str, Callable[[], str]] = {
     "audience-number": lambda: sign(lawful_claims(aud=5)),
     "audience-array-without": lambda: sign(lawful_claims(aud=["https://client.test"])),
     "audience-array-of-numbers": lambda: sign(lawful_claims(aud=[5])),
-    "deep-json": lambda: _raw(deep="[" * 100_000 + "]" * 100_000),
+    "deep-json": lambda: sign_raw("[" * 1_100 + "]" * 1_100),
     "array-payload": lambda: sign_raw("[1, 2]"),
 }
 
@@ -205,6 +207,30 @@ async def test_verification_failures_are_indistinguishable(
     assert isinstance(refused, ResultError) and (refused.path, refused.source, refused.data) == (None, None, None)
     if bearer:
         assert bearer not in caplog.text and bearer not in repr(refused)
+
+
+@pytest.mark.parametrize("failure", [RecursionError, OverflowError, TypeError, ValueError, jwt.PyJWTError])
+async def test_every_decoder_failure_is_the_one_refusal(
+    failure: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*args: object, **kwargs: object) -> None:
+        raise failure("decoder")
+
+    monkeypatch.setattr(jwt, "decode", failing)
+    assert await verifier().verify_token(sign(lawful_claims())) == UNAUTHENTICATED
+
+
+async def test_dates_are_checked_with_no_leeway(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+    decode = jwt.decode
+
+    def spied(token: str, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("leeway"))
+        return decode(token, *args, **kwargs)
+
+    monkeypatch.setattr(jwt, "decode", spied)
+    assert not isinstance(await verifier().verify_token(sign(lawful_claims())), ResultError)
+    assert seen == [0]
 
 
 async def test_a_lawful_token_yields_its_claims_alone(caplog: pytest.LogCaptureFixture) -> None:
@@ -330,3 +356,21 @@ def test_invalid_configuration_fails_at_construction(change: dict[str, Any]) -> 
 
 def test_the_shipped_verifier_meets_the_protocol() -> None:
     assert isinstance(verifier(), TokenVerifier)
+
+
+# ---------------------------------------------------------------------------
+# The serving extra
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["jwt", "cryptography.exceptions"])
+def test_a_missing_extra_is_named_on_import(missing: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's source runs as a copy no other test can import, so ``vfs.mcp.auth`` itself stays whole."""
+    monkeypatch.setitem(sys.modules, missing, None)
+    spec = importlib.util.spec_from_file_location("vfs_mcp_auth_without_extra", vfs.mcp.auth.__file__)
+    assert spec is not None and spec.loader is not None
+    with pytest.raises(ImportError, match=r"install vfs-py\[mcp\]$") as raised:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    assert isinstance(raised.value.__cause__, ImportError)
+    assert "vfs_mcp_auth_without_extra" not in sys.modules
+    assert sys.modules["vfs.mcp.auth"] is vfs.mcp.auth

@@ -14,7 +14,6 @@ normative dispatch rule for the hierarchical vocabulary.
 from __future__ import annotations
 
 from vfs.result_errors import (
-    _KIND_ALIASES,
     DELETED_AT_KEY,
     KIND_CONTRACTS,
     TRASH_ROOT_KEY,
@@ -31,7 +30,6 @@ __all__ = [
     "KIND_CONTRACTS",
     "TRASHED_KEY",
     "TRASH_ROOT_KEY",
-    "_KIND_ALIASES",
     "ErrorKind",
     "KindContract",
     "RetryClass",
