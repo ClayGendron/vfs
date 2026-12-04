@@ -11,6 +11,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
+import yaml
 
 from tests.lint.allowlist import MODULE_LINE_BASELINE, UPWARD_IMPORT_ALLOWANCE
 from tests.lint.shapes import REPO
@@ -28,6 +29,12 @@ SKILLS = REPO / ".claude" / "skills"
 SECURITY_SKILL = SKILLS / "security-audit"
 SKILLS_LOCK = REPO / "skills-lock.json"
 LINT_WORKFLOW = REPO / ".github" / "workflows" / "lint.yml"
+DIALECT_WORKFLOW = REPO / ".github" / "workflows" / "test-dialects.yml"
+TEST_COMPOSE = REPO / "docker" / "compose.test.yml"
+# Linux hands out outgoing ports from 32768 up, so a test server published there can find its port taken.
+EPHEMERAL_PORT_FLOOR = 32768
+# A test server listens on this base plus its Postgres major version: 15415 for 15, 15419 for 19.
+TEST_PORT_BASE = 15400
 
 DOCUMENT_CITATION = re.compile(r"\b(spec|ADR|story) [0-9]{3}\b")
 # vfs's own SHA-256 over the installed skill folder: sorted relative paths and bytes.
@@ -658,6 +665,26 @@ def test_the_gram_plan_has_one_parser() -> None:
         or (isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "re")
     ]
     assert imported == []
+
+
+def test_the_test_databases_listen_below_the_ephemeral_range_on_one_rule() -> None:
+    """Each compose service publishes 15400 plus its major version, and each CI matrix row names that same port."""
+    services = yaml.safe_load(TEST_COMPOSE.read_text())["services"]
+    published: dict[str, int] = {}
+    for name, service in services.items():
+        (mapping,) = service["ports"]
+        host, _container = str(mapping).split(":")
+        image = re.fullmatch(r"pgvector/pgvector:pg(\d+)", service["image"])
+        assert image, f"{name} runs {service['image']}, whose tag names no major version"
+        major = int(image.group(1))
+        published[name] = int(host)
+        assert published[name] < EPHEMERAL_PORT_FLOOR, f"{name} publishes {host}, inside the ephemeral range"
+        assert published[name] == TEST_PORT_BASE + major, f"{name} (Postgres {major}) publishes {host}"
+    rows = yaml.safe_load(DIALECT_WORKFLOW.read_text())["jobs"]["conformance"]["strategy"]["matrix"]["include"]
+    assert {row["service"] for row in rows} == set(published), "the workflow's matrix and the compose file differ"
+    for row in rows:
+        port = published[row["service"]]
+        assert int(row["port"]) == port, f"the matrix names {row['port']} for {row['service']}, which is on {port}"
 
 
 # ---------------------------------------------------------------------------
