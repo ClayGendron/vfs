@@ -47,6 +47,7 @@ from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
+    write_execution_options,
 )
 from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
@@ -784,7 +785,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await (self._execute_append("write", run) if append else self._execute_write("write", run))
+        return await (self._execute_append("write", run) if append else self._execute_file_write("write", run))
 
     async def edit(
         self,
@@ -818,7 +819,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_write("edit", run)
+        return await self._execute_file_write("edit", run)
 
     async def delete(
         self,
@@ -985,7 +986,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_write("mkdir", run)
+        return await self._execute_file_write("mkdir", run)
 
     async def move(
         self,
@@ -1032,7 +1033,7 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_write("mkedge", run)
+        return await self._execute_file_write("mkedge", run)
 
     async def rmedge(
         self,
@@ -1061,7 +1062,7 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_write("rmedge", run)
+        return await self._execute_file_write("rmedge", run)
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
@@ -1426,25 +1427,25 @@ class DatabaseStorage:
     async def _execute_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """A public verb's batch = one writer transaction, committed iff the plan succeeded.
 
-        The connection carries ``vfs_writer`` so SQLite opens the
-        transaction ``BEGIN IMMEDIATE`` — the write lock is held from the
-        plan's first read. This is the public verbs' runner, so the
-        Result takes the host's held advisories at its one return; a
-        maintenance commit, whose Result discards its errors, goes
-        through :meth:`_execute_maintenance` and never does.
+        The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
+        held from the plan's first read. This is the public verbs' runner, so the Result takes the host's held
+        advisories at its one return; a maintenance commit, whose Result discards its errors, goes through
+        :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
         """
         outcome = await self._mutate(op, fenced(fn, self._host), op_execution_options(self._host.profile, writer=True))
+        return self._host.take_advisories(outcome)
+
+    async def _execute_file_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
+        outcome = await self._mutate(op, fenced(fn, self._host), write_execution_options(self._host.profile))
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """An internal commit = one writer transaction whose Result is the caller's to fold or discard.
 
-        The unfenced rebuild phases, in ``maintenance.py``, the lease's
-        claim, beat and release, and the posture verb's relabel chunks
-        commit here. Their Results never carry a held advisory: the phase
-        folds or drops its errors, and a fact about the store's health
-        must reach a caller, so it waits for the public verb that returns
-        next.
+        The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
+        relabel chunks commit here. Their Results never carry a held advisory: the phase folds or drops its errors, and
+        a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
         """
         return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True))
 
@@ -1498,9 +1499,8 @@ class DatabaseStorage:
     async def _execute_append(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
         """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
 
-        An append locks its row and then reads its body. That read must
-        see what a rival committed while the lock was waited for, which
-        the op snapshot, taken before the wait, would hide.
+        An append locks its row and then reads its body. That read must see what a rival committed while the lock was
+        waited for, which the op snapshot, taken before the wait, would hide.
         """
         return await self._execute_topology(op, fn)
 
