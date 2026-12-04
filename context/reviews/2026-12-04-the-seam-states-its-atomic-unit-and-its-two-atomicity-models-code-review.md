@@ -67,7 +67,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author: one line for each of M1, L1 and L2.
+- M1: fixed in `c619f354`: `tests/storage/database/test_atomicity.py` gains `test_a_write_past_one_insert_chunk_is_still_one_transaction` and `..._on_postgres`, one `write` one file past what one insert of `vfs_entries` carries under the storage's own `parameter_budget` at the column width read off a one-file write's insert, asserting more than one entry insert and one `begin` and one `commit`; with a commit before every chunk after the first in `_upsert_layer` both went red with `(2, 2) == (1, 1)` while the other 35 nodes passed, and with `writes.py` restored by `cp` and checked by `cmp` both pass; not marked `slow`, since the batch is under a thousand files on both engines; the spec's decision 7 and Tests name it.
+- L1: fixed in `c619f354`: the `atomic_unit` paragraph of `SupportsTraits` ends "An absent key is not declared, and a caller then assumes no more than ``row``.", and decision 1 of the spec says the same.
+- L2: fixed in `c619f354`: the module docstring reads "A resumable call commits in more than one transaction, each phase whole, behind a durable mark, and the next call finishes what one left."; the `Atomicity` and `METHOD_ATOMICITY` docstrings say the same, the latter naming `rebuild`'s epoch build and publish and `refresh`'s delta build as one transaction each, and the spec's outcome, Terms, decisions 4 and 9 and One line no longer say "bounded transactions".
 
 ## Verdict
 
