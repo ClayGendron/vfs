@@ -317,7 +317,8 @@ def test_supports_close_is_optional_and_detected() -> None:
 
 def test_supports_install_extensions_is_optional_and_detected() -> None:
     class Installing(ReadOnly):
-        async def install_extensions(self) -> Result: ...
+        async def install_extensions(self) -> Result:
+            return Result()
 
     assert isinstance(Installing(), SupportsInstallExtensions)
     assert not isinstance(ReadOnly(), SupportsInstallExtensions)
