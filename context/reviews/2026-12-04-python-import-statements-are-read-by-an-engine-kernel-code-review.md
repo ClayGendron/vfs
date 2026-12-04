@@ -86,7 +86,12 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author: one line per finding, M1, M2, L1, L2 and L3.
+- M1, fixed in `b165b3dd`: the ruling takes Unicode `White_Space`, the set Rust's `char::is_whitespace` reads, as the whitespace of a folded line, so the kernel is unchanged and the oracle twin is corrected. `tests/support/oracles/links.py` now folds an explicit class of the 25 `White_Space` characters in place of `\s`, and splits lines at a newline alone in place of `str.splitlines`, which also broke at U+001C to U+001E; its docstring says why. The parity bodies `file-separator-in-a-comment` in `tests/test_native.py` and `a [x](y.md) \x1c b` in `tests/models/test_links.py` were seen failing before the oracle change and pass after it. `links::tests::the_fold_keeps_characters_outside_white_space` pins that the engine's fold keeps U+001C and U+001F, and the `fold_line` doc comment names the set. No behaviour under `src/` or `crates/` changed.
+- M2, fixed in `b165b3dd`: decision 4 stands. The module doc comment of `imports.rs` and the seam's docstring carry the sentence the finding gives. `imports::tests::identifiers_are_returned_as_written_without_nfkc` pins that `import ﬁle` returns `ﬁle`. `TestPythonIdentifiers` in `tests/test_native.py` asserts that the kernel's rows differ from `ast`'s on `import ﬁle` and `from ﬁle import Åx`, and equal them once passed through the named helper `_nfkc_rows`. The spec's decision 4 says that the resolver of unit 147-2 owns normalisation, because the kernel would otherwise need a normalisation table it does not ship.
+- L1, fixed in `b165b3dd`: `use crate::imports::python_imports_batch;` sits above `use crate::lexical::…` in `python.rs`.
+- L2, fixed in `b165b3dd`: `imports.rs` and `native.py` state about thirty bytes per byte of ordinary source and up to about three hundred for a body of unclosed brackets, as for the chunker's parse of the same body, with no limit declared; the spec's Cost section records the measured 270 bytes a byte.
+- L3, fixed in `b165b3dd`: the module doc comment of `imports.rs` and the seam's docstring say that the grammar accepts a few forms Python refuses, such as a dotted name after `from … import`, so a name may hold a dot.
+- Decision 9 of the spec no longer calls access by index quadratic: it records this review's measurement (138 ms against 121 ms at 40,000 parts, 60 ms against 33 ms at 20,000, no quadratic growth) and keeps the cursor pass because it is linear by construction, in `b165b3dd`.
 
 ## Verdict
 
