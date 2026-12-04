@@ -94,7 +94,7 @@ from vfs.pattern_matching.grep import split_lines
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.results.preview import select_preview
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
-from vfs.storage.backends.database.distance import cosine_distance
+from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
     ChunkId,
@@ -596,8 +596,10 @@ async def _vector_leg(
     One statement shape on every dialect: the chunk table joined to its
     entry, ``embedding IS NOT NULL`` and the kind and pushdown predicates
     (the liveness term rides in the pushdown) inside, ordered by the
-    engine's cosine distance then
-    chunk id, limited. A narrow allow-list runs it once per id chunk
+    engine's cosine distance then chunk id, limited — on an engine whose
+    index is approximate, read by the distance alone with the edge's
+    ties kept and ordered outside (:func:`~vfs.storage.backends.database.distance.nearest`),
+    so the index serves it. A narrow allow-list runs it once per id chunk
     and merges the lists client-side (a per-chunk top-k is not the
     union's, so every chunk's list is kept whole); a wide scope runs
     it once, gates the rows it fetched, and deepens once when the
@@ -627,8 +629,8 @@ async def _vector_leg(
             kinds.predicate,
             *scope.pushdown.terms,
         )
-        .order_by(distance, chunks.c.id)
     )
+    window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=profile.vector_distance == "ann")
     clauses: list[Clause] | None = None if view is None else view.clauses()
     statements = [base] if clauses is None else [base.where(clause.predicate) for clause in clauses]
     spend = max((clause.binds for clause in clauses or ()), default=0)
@@ -644,7 +646,7 @@ async def _vector_leg(
         per_chunk = max(1, membership_budget - scope.pushdown.binds - kinds.binds - spend)
         for ids in chunked(list(allow), per_chunk):
             for statement in statements:
-                stmt = statement.where(membership(entry.c.id, ids, profile)).limit(depth)
+                stmt = window_of(statement.where(membership(entry.c.id, ids, profile)), window=depth)
                 ranked.extend((await session.execute(stmt)).mappings().all())
         ranked = _nearest(ranked, depth)
         verdicts, finished = await scope.judge(executor, ranked, deadline)
@@ -652,7 +654,8 @@ async def _vector_leg(
         window = depth
         for _probe in range(2):
             lists = [
-                list((await session.execute(statement.limit(window))).mappings().all()) for statement in statements
+                list((await session.execute(window_of(statement, window=window))).mappings().all())
+                for statement in statements
             ]
             ranked = _nearest([mapping for found in lists for mapping in found], window)
             verdicts, completed = await scope.judge(executor, ranked, deadline)
