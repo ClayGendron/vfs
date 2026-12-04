@@ -514,10 +514,10 @@ class TestPlannerStatistics:
         await y.close()
 
     async def test_a_shared_in_memory_store_is_never_replaced(self, tmp_path) -> None:
-        """Guards: keying the exemption on the pool class, which lets a queue pool discard an in-memory database."""
+        """Guards: an exemption keyed on anything but the database, which would discard an in-memory one."""
         storage = DatabaseStorage(url="sqlite+aiosqlite:///file::memory:?cache=shared&uri=true")
         engine = storage._host.engine
-        assert type(engine.sync_engine.pool).__name__ == "AsyncAdaptedQueuePool"
+        assert type(engine.sync_engine.pool).__name__ == "StaticPool"
         assert (await storage.first_touch()).success is True
         assert storage._host.in_memory is True
         assert event.contains(engine.sync_engine, "checkout", storage._host._replace_stale) is False

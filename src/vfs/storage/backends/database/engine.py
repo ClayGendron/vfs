@@ -583,9 +583,9 @@ class EngineHost(EngineCore):
     async def _read_in_memory(self) -> bool:
         """Whether the mount's schema is held in memory: ``database_list`` gives it an empty file name.
 
-        Keyed on the database, never the pool class: a queue pool holds
-        ``file::memory:?cache=shared`` too, and replacing the last
-        connection to any in-memory database drops it.
+        Keyed on the database, never the pool class: an application's
+        ``attach`` listener can put a schema in memory beside a file, and
+        replacing the last connection to any in-memory database drops it.
         """
         schema = self.tables.entry.schema or "main"
         async with self.session_factory() as session:
