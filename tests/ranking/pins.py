@@ -40,7 +40,9 @@ EXACT_VECTOR_SCAN: Final = {"connect_args": {"server_settings": {"enable_indexsc
 """Postgres engine arguments that answer the vector leg by an exact scan.
 
 pgvector's HNSW index orders rows only through an index scan, so with
-index scans off every statement reads its rows exactly. The planner takes
+index scans off the vector leg reads its rows exactly. The setting is the
+whole connection's: every other statement on the pin's storage also runs
+without plain index scans, which changes plans and no answer. The planner takes
 the index once the store's statistics are gathered, by hand or by
 autovacuum at any moment of a run, and an approximate index cannot hold an
 exact ordered pin; the index's recall is pinned by a test of its own.

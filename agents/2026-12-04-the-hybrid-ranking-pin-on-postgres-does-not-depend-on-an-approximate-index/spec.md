@@ -49,7 +49,7 @@ The graph's random build changes the index's recall but did not change the faili
 
 ## As built
 
-- `tests/ranking/pins.py`: `EXACT_VECTOR_SCAN`, the engine arguments `{"connect_args": {"server_settings": {"enable_indexscan": "off"}}}`, with a docstring that gives the reason.
+- `tests/ranking/pins.py`: `EXACT_VECTOR_SCAN`, the engine arguments `{"connect_args": {"server_settings": {"enable_indexscan": "off"}}}`, with a docstring that gives the reason. The setting covers every statement on the pin's storage, not the vector leg alone: on an analyzed store the non-vector statements also run without plain index scans, which was run and changes plans and no answer. A listener that sets it for the vector statement alone was run in the code review and gives the same pins; it was not taken, because it recognises the statement by its text.
 - `tests/storage/test_conformance.py`: `_ranking_pin` builds its Postgres storage with `EXACT_VECTOR_SCAN` and takes `analyzed`. `TestPostgresRankingPin` gains `test_ordered_top10_matches_the_pin_with_statistics`, which analyzes the store before the pin is read. It was committed first and failed on the storage as it was built before, at `tests/ranking/pins.py:87`, with q16, q27 and q39 differing.
 - `tests/storage/test_conformance.py`: `TestPostgresHnswRecall` loads the golden corpus and, for each golden query, reads the ten nearest chunks twice: through the HNSW index under the product's `relaxed_order` prelude, with the index path forced and proved by the plan; and by an exact scan. It asserts that the two share at least `HNSW_RECALL_FLOOR` = 340 of the 400 chunks. That is 85%, below the lowest of the five measured builds, 374.
 - No change under `src/`.

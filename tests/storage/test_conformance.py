@@ -526,7 +526,7 @@ class TestPostgresRankingPin:
         await _ranking_pin("VFS_TEST_POSTGRES_URL")
 
     async def test_ordered_top10_matches_the_pin_with_statistics(self) -> None:
-        """Guards: the pin read through the HNSW index the planner picks once the store is analyzed."""
+        """Guards: the pin holds once the store is analyzed, the state autovacuum reaches on its own timer."""
         await _ranking_pin("VFS_TEST_POSTGRES_URL", analyzed=True)
 
 
@@ -540,7 +540,8 @@ async def _hnsw_recall(env_var: str) -> int:
     """How many of each golden query's exact ten nearest chunks the HNSW index returns, summed.
 
     The index path is forced and proved by the plan; the exact path is a
-    scan with index scans off. Both read the product's own query vector.
+    scan with index scans off, proved by its plan too. Both read the
+    product's own query vector.
     """
     async with _server_storage(env_var) as storage:
         loaded = await load_corpus(storage, vfs_native())
@@ -560,6 +561,8 @@ async def _hnsw_recall(env_var: str) -> int:
                 indexed = set((await conn.execute(text(nearest), bound)).scalars())
             async with storage._host.engine.begin() as conn:
                 await conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
+                plan = " ".join(row[0] for row in (await conn.execute(text("EXPLAIN " + nearest), bound)).all())
+                assert HNSW_INDEX not in plan, plan
                 exact = set((await conn.execute(text(nearest), bound)).scalars())
             assert len(exact) == 10
             shared += len(indexed & exact)

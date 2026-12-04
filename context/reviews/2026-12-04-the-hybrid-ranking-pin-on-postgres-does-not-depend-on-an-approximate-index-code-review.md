@@ -68,7 +68,9 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-- Awaits the author.
+- L1: fixed as written. The analyzed test's docstring says what it guards now.
+- L2: fixed as written. The recall test reads the exact side's plan and asserts the HNSW index is not in it.
+- L3: the alternative is taken. The whole-connection setting stays, and its docstring and the spec now say that every statement on the pin's storage runs without plain index scans, which changes plans and no answer. The narrower listener was not taken because it picks the vector statement out by its text.
 
 ## Verdict
 
