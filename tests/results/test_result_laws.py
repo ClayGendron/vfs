@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
+from vfs.exceptions import VFSError, exception_for_kind
 from vfs.models import Observation
 from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import (
@@ -148,6 +149,12 @@ class TestKindContracts:
         assert kind_family("vfs.unavailable.backend.tls") is ErrorKind.backend_unavailable
         assert err(kind="vfs.unavailable.dns").retry_class is RetryClass.transient
 
+    def test_integrity_degrades_to_unavailable_and_is_never_retried(self) -> None:
+        assert kind_family("vfs.unavailable.integrity") is ErrorKind.integrity
+        assert kind_family("vfs.unavailable.parity") is ErrorKind.unavailable
+        assert KIND_CONTRACTS[ErrorKind.integrity].retry_class is RetryClass.never
+        assert exception_for_kind(ErrorKind.integrity) is VFSError
+
     def test_unknown_namespace_degrades_to_none_no_assumption(self) -> None:
         assert kind_family("x.acme.flaky") is None
         assert err(kind="x.acme.flaky").retry_class is None
@@ -157,6 +164,23 @@ class TestKindContracts:
         assert e.kind is ErrorKind.backend_unavailable
         assert str(e.kind) == "vfs.unavailable.backend"
         assert kind_family("vfs.backend_unavailable") is ErrorKind.backend_unavailable
+
+    def test_in_doubt_is_a_child_of_unavailable_whose_retry_class_is_refresh(self) -> None:
+        """Guards the kind's place: a caller that knows only the family still reads ``vfs.unavailable``."""
+        assert ErrorKind.in_doubt == "vfs.unavailable.in_doubt"
+        contract = KIND_CONTRACTS[ErrorKind.in_doubt]
+        assert (contract.phrase, contract.retry_class) == ("Outcome unknown", RetryClass.refresh)
+        assert kind_family("vfs.unavailable.in_doubt.x") is ErrorKind.in_doubt
+        assert exception_for_kind(ErrorKind.in_doubt) is VFSError
+
+    def test_the_in_doubt_hint_tells_every_caller_to_read_first_and_names_no_argument(self) -> None:
+        """Guards a hint that tells a caller to resend with its key, which no keyless caller may do safely."""
+        hint = KIND_CONTRACTS[ErrorKind.in_doubt].hint
+        assert hint == (
+            "The commit did not answer, so the change may or may not have landed. "
+            "Read the affected entries (stat, read) to see which before sending the call again."
+        )
+        assert "request_key" not in hint
 
 
 # ---------------------------------------------------------------------------

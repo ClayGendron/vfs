@@ -9,6 +9,7 @@ import hashlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from tests.support.base_doubles import (
     BindableEchoStorage,
@@ -31,14 +32,16 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
 from vfs.models import MEASURE_OFFLOAD_BYTES, Edge, Entry, Observation
-from vfs.ops import ALL_OPS, Op, TwoPathOperation
+from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ErrorKind, Result, ResultError, RetryClass, Severity
 from vfs.storage import ResolvedPair
+from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
+from vfs.sync import VirtualFileSystem
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -1542,6 +1545,45 @@ async def test_backend_unavailable_keeps_the_binding_bound() -> None:
     assert len(dead.calls) == 2  # both calls actually reached the backend
 
 
+async def test_an_in_doubt_commit_names_its_mount_and_renders_the_refresh_directive() -> None:
+    """Guards the rebase of an in-doubt answer: the mount is its locus, and the line says to read before a retry."""
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(InMemoryStorage(), "/m")
+    with seams.installed("mutate:after-commit", _lost_reply):
+        result = await root.write(path="/m/f.txt", content="x")
+    [error] = result.errors
+    assert (error.kind, error.source, error.path) == (ErrorKind.in_doubt, Path("/m"), None)
+    [line] = [line.strip() for line in str(result).splitlines() if line.strip().startswith("ERROR")]
+    assert line.startswith("ERROR mount /m: Outcome unknown")
+    assert line.endswith("(retry: refresh)")
+    await root.close()
+
+
+async def test_a_two_mount_write_in_doubt_on_one_mount_keeps_the_other_mounts_row() -> None:
+    """Guards a doubt on one mount spread to the other: each mount commits its own slice."""
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(InMemoryStorage(), "/a")
+    await root.add_mount(InMemoryStorage(), "/b")
+    replies: list[str] = []
+
+    async def first_reply_lost() -> None:
+        replies.append("reply")
+        if len(replies) == 1:
+            await _lost_reply()
+
+    both = [Entry(path=Path("/a/f.txt"), content="x"), Entry(path=Path("/b/g.txt"), content="y")]
+    with seams.installed("mutate:after-commit", first_reply_lost):
+        result = await root.write(both)
+    assert result.success is False
+    [row] = result.observations
+    [error] = result.errors
+    assert error.kind is ErrorKind.in_doubt
+    assert {Path("/" + str(row.path).split("/")[1]), error.source} == {Path("/a"), Path("/b")}
+    assert len(replies) == 2
+    assert [(await root.stat(path=path)).success for path in ("/a/f.txt", "/b/g.txt")] == [True, True]
+    await root.close()
+
+
 # ----------------------------------------------------------------------
 # router edge and error branches
 # ----------------------------------------------------------------------
@@ -2107,3 +2149,31 @@ async def test_edit_passes_a_native_edits_list_through() -> None:
     result = await root.edit(path="/m/f.txt", edits=edits)
     assert result.success is True
     assert child.calls == [("edit", {"path": "/f.txt", "edits": edits})]
+
+
+def _served(result: Result) -> list[tuple[str | None, int | None, int | None]]:
+    return [(row.content, row.range_start, row.range_length) for row in result.observations]
+
+
+def test_all_read_faces_serve_the_same_range() -> None:
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        assert fs.write(path="/a.txt", content="a😀z").success
+        assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+        with fs.open_session(Authority.system()) as session:
+            assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+
+
+async def test_both_async_read_faces_serve_the_same_range() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.write(path="/a.txt", content="a😀z")).success
+        assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
+        async with fs.open_session(Authority.system()) as session:
+            assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
+    finally:
+        await fs.close()
+
+
+async def _lost_reply() -> None:
+    """A commit's reply lost: the connection SQLAlchemy reported gone, raised at ``mutate:after-commit``."""
+    raise DBAPIError("COMMIT", None, Exception("lost"), connection_invalidated=True)

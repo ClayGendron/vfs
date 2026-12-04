@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from vfs.authority import Authority
-from vfs.chain import glob_rows_in_hand, grep_rows_in_hand, judge_in_hand
+from vfs.chain import admit_rows_in_hand, glob_rows_in_hand, grep_rows_in_hand, judge_in_hand
 from vfs.deadline import Deadline
 from vfs.models import Observation
 from vfs.paths import Path
@@ -160,3 +160,59 @@ async def test_judging_in_hand_keeps_order_and_duplicates() -> None:
     assert (len(kept), completed) == (2, True)
     assert kept[0] is first
     assert kept[1] is third
+
+
+async def test_chained_glob_folds_case_and_reads_no_storage() -> None:
+    """Guards: a folded call left case-exact over rows in hand, or a fold that reaches storage."""
+    rows = [_row(path, kind="file") for path in ("/docs/readme.md", "/Docs/README.MD", "/.VFS/x", "/todo.md")]
+    kept = {}
+    for case_mode in ("insensitive", "sensitive"):
+        for arms in (("readme.md",), ("/.vfs/**",)):
+            source = _Source()
+            result = await glob_rows_in_hand(
+                source,
+                rows,
+                arms=arms,
+                ext=(),
+                ext_not=(),
+                globs_not=(),
+                kind=None,
+                deadline=Deadline.never(),
+                authority=AUTHORITY,
+                fold=case_mode == "insensitive",
+            )
+            assert source.calls == []
+            kept[case_mode, arms] = [str(row.path) for row in result.observations]
+    assert kept["insensitive", ("readme.md",)] == ["/docs/readme.md", "/Docs/README.MD"]
+    assert kept["sensitive", ("readme.md",)] == ["/docs/readme.md"]
+    assert kept["insensitive", ("/.vfs/**",)] == ["/.VFS/x"]
+    assert kept["sensitive", ("/.vfs/**",)] == []
+
+
+async def test_chained_grep_and_search_filters_stay_case_exact() -> None:
+    """Guards: grep's or search's globs folding over rows in hand, as glob's do under a fold."""
+    rows = [_row(path, kind="file", content="x") for path in ("/docs/readme.md", "/Docs/README.MD")]
+    source = _Source()
+    grepped = await grep_rows_in_hand(
+        source,
+        rows,
+        pattern="X",
+        ext=(),
+        ext_not=(),
+        globs=("readme.md",),
+        globs_not=(),
+        case_mode="insensitive",
+        fixed_strings=False,
+        word_regexp=False,
+        invert_match=False,
+        before_context=0,
+        after_context=0,
+        output_mode="lines",
+        max_count=None,
+        columns=None,
+        authority=AUTHORITY,
+    )
+    assert source.calls == []
+    assert [str(row.path) for row in grepped.observations] == ["/docs/readme.md"]
+    admitted, errors = await admit_rows_in_hand(rows, globs=("readme.md",), globs_not=(), ext=(), ext_not=())
+    assert ([str(row.path) for row in admitted], errors) == (["/docs/readme.md"], [])

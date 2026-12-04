@@ -25,7 +25,7 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, Table, event, insert, select, text, update
 from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.lint.shapes import REPO
@@ -699,6 +699,30 @@ async def test_a_commit_behind_a_held_writer_gives_up_after_four_tries(tmp_path:
     assert begins(sent) == ["BEGIN IMMEDIATE"] * 4
     assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, True)
     assert "kernel store kept losing to concurrent changes" in refused.value.error.message
+
+
+async def test_a_lost_connection_in_a_store_try_is_backend_unavailable(tmp_path: pathlib.Path) -> None:
+    """Guards a classifier that reads only the dialect's verdict, which misses a loss SQLAlchemy reported."""
+    path = tmp_path / "knowledge.db"
+    store = KernelStore(RecordPlace(url=f"sqlite+aiosqlite:///{path}", label=str(path)))
+    handled: list[str] = []
+    called: list[str] = []
+
+    async def counted(_transaction: Transaction) -> None:
+        called.append("fn")
+
+    async def lost() -> None:
+        handled.append("lost")
+        raise DBAPIError("SELECT 1", None, Exception("lost"), connection_invalidated=True)
+
+    try:
+        await store.ensure_ready()
+        with seams.installed("kernel-store:before-try", lost), pytest.raises(KernelStoreUnavailable) as refused:
+            await store.commit(counted)
+    finally:
+        await store.close()
+    assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.backend_unavailable, True)
+    assert (len(handled), len(called)) == (1, 0)
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)

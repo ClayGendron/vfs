@@ -585,3 +585,17 @@ class CannedFS(RecorderFS):
 
     def __init__(self, answers: dict[str, Result] | None = None, **kwargs: Any) -> None:
         super().__init__(storage=CannedStorage(answers), **kwargs)
+
+
+class InstallingStorage(BindableStorage):
+    """Backend with an extension install that counts its calls and answers ``answer``."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.installs = 0
+        self.answer = Result(ops=("install_extensions",))
+
+    async def install_extensions(self) -> Result:
+        self.installs += 1
+        self.calls.append(("install_extensions", {}))
+        return self.answer
