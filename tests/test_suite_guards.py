@@ -26,7 +26,15 @@ from typing import Final, cast
 
 import pytest
 
-from tests.conftest import ENGINE_URLS, HANG_DIR_VAR, HELPER_PACKAGES, UNBOUNDED_ARGUMENTS, _engine_leg_without_url
+from tests.conftest import (
+    ENGINE_URLS,
+    HANG_DIR_VAR,
+    HANG_GRACE_VAR,
+    HELPER_PACKAGES,
+    UNBOUNDED_ARGUMENTS,
+    _engine_leg_without_url,
+    hang_grace,
+)
 from vfs import base as base_module
 from vfs import chain as chain_module
 from vfs import fanout as fanout_module
@@ -193,9 +201,13 @@ filterwarnings =
     error::pytest.PytestUnhandledThreadExceptionWarning
 """
 HANG_DEADLINE_SECONDS: Final = 2
-"""The deadline of a child test that hangs on purpose; its backstop fires at half that again, three seconds."""
+"""The deadline of a child test that hangs on purpose."""
 QUIET_DEADLINE_SECONDS: Final = 120
 """The deadline of a child test that hangs on nothing: a liveness bound past any machine's load."""
+QUIET_GRACE_SECONDS: Final = 60
+"""From deadline to backstop where the backstop must not fire: four such hung tests still end inside the run's own."""
+SWALLOW_GRACE_SECONDS: Final = 2
+"""From deadline to backstop in the child whose backstop must fire; with the deadline, four seconds."""
 RUN_BACKSTOP_SECONDS: Final = 300
 """Ends the child run should the guard under test fail to: a liveness bound, never a measure."""
 
@@ -232,15 +244,35 @@ def test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file(tmp_path: Path
 
 @pytest.mark.slow
 def test_a_test_that_swallows_its_deadline_is_ended_with_its_worker(tmp_path: Path) -> None:
-    ended = _run_child(tmp_path, SWALLOWING, "-n", "1")
+    ended = _run_child(tmp_path, SWALLOWING, "-n", "1", grace=SWALLOW_GRACE_SECONDS)
     assert ended.returncode == 1, ended.stdout
     assert "crashed while running 'test_hanging.py::test_a_test_that_swallows_its_deadline'" in ended.stdout, (
         ended.stdout
     )
     assert "1 failed, 1 passed" in ended.stdout, ended.stdout
     dumped = "".join(log.read_text(encoding="utf-8") for log in sorted((tmp_path / "hangs").iterdir()))
-    assert "Timeout (0:00:03)!" in dumped, dumped
+    assert "Timeout (0:00:04)!" in dumped, dumped
     assert " in test_a_test_that_swallows_its_deadline" in dumped, dumped
+
+
+def test_the_backstop_follows_the_deadline_by_half_of_it_unless_the_run_names_a_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(HANG_GRACE_VAR, raising=False)
+    assert hang_grace(600) == 300
+    monkeypatch.setenv(HANG_GRACE_VAR, "7")
+    assert hang_grace(600) == 7
+    monkeypatch.setenv(HANG_GRACE_VAR, "")
+    assert hang_grace(600) == 300
+
+
+@pytest.mark.parametrize("named", ["0", "-1", "inf", "nan", "soon"])
+def test_a_grace_that_is_not_a_number_of_seconds_above_zero_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    monkeypatch.setenv(HANG_GRACE_VAR, named)
+    with pytest.raises(pytest.UsageError, match=HANG_GRACE_VAR):
+        hang_grace(600)
 
 
 @pytest.mark.slow
@@ -371,19 +403,25 @@ def _asserts(name: str) -> bool:
 
 
 def _run_child(
-    tmp_path: Path, source: str, *arguments: str, deadline: int = HANG_DEADLINE_SECONDS
+    tmp_path: Path,
+    source: str,
+    *arguments: str,
+    deadline: int = HANG_DEADLINE_SECONDS,
+    grace: int = QUIET_GRACE_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     """Run *source* as a test file in a child pytest under this suite's hooks, each test under *deadline*.
 
     A child that tests a hang takes the short deadline; one that hangs on nothing takes the run's own bound,
-    so no machine is slow enough to fire it.
+    so no machine is slow enough to fire it. The backstop follows the deadline by *grace*: a bound of the
+    same kind, so a slow machine's failed test is never taken for a swallowed one, and short only where it
+    must fire.
     """
     (tmp_path / "test_hanging.py").write_text(source, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text(CHILD_INI.format(deadline=deadline), encoding="utf-8")
     command = [sys.executable, "-m", "pytest", "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path)]
     command += ["-p", "tests.conftest", "-p", "no:cacheprovider", "-q", *arguments, str(tmp_path / "test_hanging.py")]
     environment = dict(os.environ)
-    environment.update({"PYTHONPATH": str(REPO), HANG_DIR_VAR: str(tmp_path / "hangs")})
+    environment.update({"PYTHONPATH": str(REPO), HANG_DIR_VAR: str(tmp_path / "hangs"), HANG_GRACE_VAR: str(grace)})
     environment.pop("PYTEST_XDIST_WORKER", None)
     return subprocess.run(
         command, capture_output=True, text=True, env=environment, timeout=RUN_BACKSTOP_SECONDS, check=False

@@ -63,6 +63,8 @@ pytest.register_assert_rewrite(*HELPER_PACKAGES)
 HANG_DIR_VAR: Final = "VFS_TEST_HANG_DIR"
 """Where each worker's file of hung tests goes; ``test-hangs/`` under the root when unset."""
 HANG_DIR_DEFAULT: Final = "test-hangs"
+HANG_GRACE_VAR: Final = "VFS_TEST_HANG_GRACE"
+"""Seconds from a test's deadline to the backstop that ends its worker; half the deadline when unset."""
 
 UNBOUNDED_ARGUMENTS: Final = frozenset(
     {"grep_wall_seconds", "search_wall_seconds", "glob_wall_seconds", "embed_timeout_seconds", "close_timeout"}
@@ -285,14 +287,36 @@ def _engine_leg_without_url(item: pytest.Item) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def hang_grace(deadline: float) -> float:
+    """Seconds from a test's *deadline* to its backstop: what the run names, else half the deadline.
+
+    A named grace is a finite number above zero. Anything else is a usage error, because at zero
+    or below the backstop would end the worker before the deadline could fail the test alone.
+    """
+    named = os.environ.get(HANG_GRACE_VAR)
+    if not named:
+        return deadline / 2
+    try:
+        grace = float(named)
+    except ValueError:
+        grace = math.nan
+    if not (math.isfinite(grace) and grace > 0):
+        msg = f"{HANG_GRACE_VAR} must be a number of seconds above zero, not {named!r}"
+        raise pytest.UsageError(msg)
+    return grace
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
     """Arm *item*'s deadline in place of pytest-timeout's own signal timer.
 
     At the deadline every thread's stack goes to this worker's file under
     the test's name, and the test fails, so the worker runs on. Should the
-    test swallow that failure or never return to Python, the backstop at
-    half the deadline again writes the stacks from C and ends the worker.
+    test swallow that failure or never return to Python, the backstop
+    writes the stacks from C and ends the worker. It follows the deadline
+    by half the deadline, or by the seconds the run names in
+    ``VFS_TEST_HANG_GRACE``: a failed test and its teardown must finish
+    inside that span, so it is a liveness bound and never a tight one.
     The ``thread`` method, and a run off the main thread, keep pytest-timeout's.
     """
     if settings.method != "signal" or threading.current_thread() is not threading.main_thread():
@@ -313,7 +337,7 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
 
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, settings.timeout)
-    faulthandler.dump_traceback_later(settings.timeout * 1.5, exit=True, file=log.file)
+    faulthandler.dump_traceback_later(settings.timeout + hang_grace(settings.timeout), exit=True, file=log.file)
     item.stash[_ARMED] = cancel
     return True
 
