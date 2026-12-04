@@ -5,6 +5,7 @@
 
 mod files;
 mod grep;
+mod pure;
 pub mod sed;
 mod text;
 
@@ -18,8 +19,9 @@ use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "cat", "cp", "cut", "find", "grep", "head", "ls", "mkdir", "mv", "rm", "sed", "sort", "tail",
-    "tee", "touch", "tr", "uniq", "wc",
+    "basename", "cat", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls", "mkdir", "mv",
+    "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr", "uniq", "wc",
+    "which",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -54,6 +56,13 @@ pub async fn run(
         "rm" => files::rm(&mut prog, &args).await?,
         "mkdir" => files::mkdir(&mut prog, &args).await?,
         "touch" => files::touch(&mut prog, &args).await?,
+        "basename" => pure::basename(&mut prog, &args).await?,
+        "dirname" => pure::dirname(&mut prog, &args).await?,
+        "seq" => pure::seq(&mut prog, &args).await?,
+        "nl" => pure::nl(&mut prog, &args).await?,
+        "printenv" => pure::printenv(&mut prog, &args).await?,
+        "env" => pure::env(&mut prog, &args).await?,
+        "which" => pure::which(&mut prog, &args).await?,
         _ => return Ok(None),
     };
     Ok(Some(status))
