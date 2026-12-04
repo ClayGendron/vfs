@@ -80,7 +80,13 @@ Soundness of the SQL pre-filter against the kernel: a seeded generator wrote 400
 
 ## Disposition
 
-Each finding is answered here, one line each, and the answer is then confirmed.
+- H1: fixed: `tests/support/grants_contract.py` adds `test_anonymous_is_judged_at_the_caseless_directory_of_a_folded_scope_arm` (posture `read` at `/pub/deep`, arm `deep/**` under `/pub`: sensitive succeeds, folded is `vfs.unauthenticated`) and `test_anonymous_folded_scope_reads_its_exact_root_and_not_another_case` (posture `read` at `/pub`, a file at `/PUB/x.md`, arm `**` under `/pub`: rows beneath `/pub/` only); both pass on memory, SQLite and Postgres 19, and M5 (no `fold=fold` to `scoped_gate`) turns the first red on SQLite.
+- H2: fixed: `tests/storage/database/test_reads.py::TestFoldedFan::test_smart_case_reads_the_patterns_and_the_arms_never_the_roots` over `/Repo/b.md` and `/Repo/c.MD` answers `*.MD` with `/Repo/c.MD` and `*.md` with both; M6 (the arms dropped from the smart read) turns it red.
+- H3: fixed: `tests/test_chain.py::test_chained_grep_and_search_filters_stay_case_exact` holds `/docs/readme.md` and `/Docs/README.MD`; `grep_rows_in_hand` under `case_mode="insensitive"` and `admit_rows_in_hand`, each with `globs=("readme.md",)`, keep `/docs/readme.md` alone; M10 (both in-hand `compile_gates` fold) turns it red.
+- L1: fixed: the spec's "Choices taken in the build" gains item 5, naming `tests/base/test_glob_namespace.py::test_case_insensitive_glob_reaches_a_mount_of_another_case_and_keeps_roots_exact` as the pin of the folded planning walk in place of the unit test in `tests/test_fanout.py`.
+- L2: fixed: `FOLDED_TREE` stores `/k/Kelvin.md` under a comment that `Path` stores a Kelvin sign as `K`, and `FOLDED_PATTERNS` gains `song.md` and `/S/song.md`; the row passes on memory, SQLite and Postgres 19, and M3 (`k` and `s` kept literal) turns it red on SQLite.
+- L3: fixed: the comment above `_WIDE_ORBIT_LETTERS` in `likes.py` says the long s can be stored, the Kelvin sign never is, and `k` stays wide only to keep the filter a sound superset.
+- Outside this change: filed as `agents/2026-12-04-a-close-during-the-planning-hop-raises-keyerror-under-two-workers/spec.md`.
 
 ## Verdict
 

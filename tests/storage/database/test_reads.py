@@ -1500,6 +1500,19 @@ class TestFoldedFan:
         finally:
             await storage.close()
 
+    async def test_smart_case_reads_the_patterns_and_the_arms_never_the_roots(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/Repo/b.md", "file", "x"), ("/Repo/c.MD", "file", "x")])
+            answers = {}
+            for arm in ("*.MD", "*.md"):
+                scope = ScopeChannel(roots=(Path("/Repo"),), arms=(arm,))
+                result = await storage.glob(patterns=(), scope=scope, case_mode="smart")
+                answers[arm] = sorted(str(o.path) for o in result.observations)
+            assert answers == {"*.MD": ["/Repo/c.MD"], "*.md": ["/Repo/b.md", "/Repo/c.MD"]}
+        finally:
+            await storage.close()
+
     async def test_a_folded_arm_reads_its_caseless_directory(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         try:

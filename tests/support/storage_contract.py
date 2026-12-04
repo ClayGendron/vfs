@@ -1189,7 +1189,8 @@ class StorageContract:
         "/DOCS/a/Readme.md",
         "/caf\u00e9/\u00c9t\u00e9.txt",
         "/CAF\u00c9/\u00e9t\u00e9.txt",
-        "/k/\u212aelvin.md",
+        # Path stores a Kelvin sign as K (NFC), so no stored path holds one.
+        "/k/Kelvin.md",
         "/K/kelvin.md",
         "/s/\u017fong.md",
         "/\u03c3/\u03a3.md",
@@ -1207,6 +1208,8 @@ class StorageContract:
         "/caf\u00e9/*",
         "kelvin.md",
         "/S/*",
+        "song.md",
+        "/S/song.md",
         "/\u03a3/\u03c3.md",
         "\u00df.md",
         "/2024/pub/**",

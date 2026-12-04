@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 # back to a literal-prefix prefilter with the compiled glob as the filter.
 _GLOB_TRANSLATED: Final[frozenset[str]] = frozenset("*?")
 
-# ASCII letters whose orbit under simple case folding leaves ASCII: the Kelvin sign and the long s.
+# ASCII letters whose fold orbit leaves ASCII. The long s can be stored; the Kelvin sign
+# never is (paths are NFC), so k stays wide only to keep the filter a sound superset.
 _WIDE_ORBIT_LETTERS: Final[frozenset[str]] = frozenset("kKsS")
 
 
