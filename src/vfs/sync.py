@@ -25,6 +25,7 @@ a ``RuntimeWarning`` pointed at the caller's line, and is served.
 from __future__ import annotations
 
 import asyncio
+import functools
 import sys
 import threading
 import warnings
@@ -699,13 +700,16 @@ class VirtualFileSystem(Kernel):
         await asyncio.gather(*others, return_exceptions=True)
         await self._fs.close()
 
-    async def _tracked(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
-        """On the loop: hold this call's task in ``_calls`` while it runs, however it ends."""
+    async def _tracked(self, start: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+        """On the loop: build the call's coroutine and hold its task in ``_calls`` while it runs, however it ends.
+
+        The coroutine is built here, inside the task, so a task cancelled before its first step built none.
+        """
         task = asyncio.current_task()
         assert task is not None
         self._calls.add(task)
         try:
-            return await coroutine
+            return await start()
         finally:
             self._calls.discard(task)
 
@@ -731,7 +735,7 @@ class VirtualFileSystem(Kernel):
         if threading.get_ident() == self._thread.ident:
             return Result(ops=(op,), errors=[classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL)])
         self._warn_if_blocking_a_foreign_loop(op)
-        return self._submit(call(*args, **kwargs))
+        return self._submit(functools.partial(call, *args, **kwargs))
 
     def _line(self, call: Callable[..., Coroutine[Any, Any, LineResult]], *args: Any, **kwargs: Any) -> LineResult:
         """The shell's hop: refuse as a classified line, as a verb refuses, else run it on the loop and wait."""
@@ -740,7 +744,7 @@ class VirtualFileSystem(Kernel):
         if threading.get_ident() == self._thread.ident:
             return refused_line(classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL))
         self._warn_if_blocking_a_foreign_loop("cli")
-        return self._submit(call(*args, **kwargs))
+        return self._submit(functools.partial(call, *args, **kwargs))
 
     def _await(self, name: str, call: Callable[..., Coroutine[Any, Any, Any]], *args: Any, **kwargs: Any) -> Any:
         """The management hop: refuse by raising, else run the coroutine on the loop and wait."""
@@ -748,7 +752,7 @@ class VirtualFileSystem(Kernel):
             raise RuntimeError(CLOSED_MANAGEMENT_DETAIL)
         self._refuse_loop_thread()
         self._warn_if_blocking_a_foreign_loop(name)
-        return self._submit(call(*args, **kwargs))
+        return self._submit(functools.partial(call, *args, **kwargs))
 
     def _refuse_loop_thread(self) -> None:
         if threading.get_ident() == self._thread.ident:
@@ -765,9 +769,9 @@ class VirtualFileSystem(Kernel):
         self._warned = True
         warnings.warn(FOREIGN_LOOP_WARNING.format(op=op), RuntimeWarning, stacklevel=_caller_stacklevel())
 
-    def _submit(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
-        """Run one coroutine on the loop and block; an escaping exception cancels what is in flight."""
-        future = asyncio.run_coroutine_threadsafe(self._tracked(coroutine), self._loop)
+    def _submit(self, start: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+        """Run the coroutine *start* builds on the loop and block; an escaping exception cancels what is in flight."""
+        future = asyncio.run_coroutine_threadsafe(self._tracked(start), self._loop)
         try:
             return _wait(future)
         except BaseException:
