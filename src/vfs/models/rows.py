@@ -925,9 +925,7 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
     File bytes are mostly pre-compressed, so compressing them again buys
     nothing, and EXTERNAL storage makes a ``substring`` a ranged fetch.
     """
-    external = DDL(f"ALTER TABLE {blobs.fullname} ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(
-        dialect="postgresql"
-    )
+    external = DDL("ALTER TABLE %(fullname)s ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(dialect="postgresql")
     event.listen(blobs, "after_create", external)
 
 
@@ -944,7 +942,7 @@ def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbedd
     if config.dimension > PGVECTOR_INDEX_MAX_DIMENSION:
         return
     index = DDL(
-        f"CREATE INDEX IF NOT EXISTS ix_vfs_chunks_embedding ON {chunks.fullname} "
+        "CREATE INDEX IF NOT EXISTS ix_vfs_chunks_embedding ON %(fullname)s "
         f"USING {config.index_method} (embedding {config.operator_class})"
     ).execute_if(dialect="postgresql")
     event.listen(chunks, "after_create", index)

@@ -355,10 +355,13 @@ async def test_a_role_that_may_not_write_keeps_its_rows_and_names_the_grant(capl
         owner = KernelStore(place)
         table = await probe_table(owner)
         role = f"vfs_role_{uuid4().hex[:12]}"
+        leg = make_url(os.environ["VFS_TEST_POSTGRES_URL"])
         await _run_as_owner(
-            f"CREATE ROLE {role} LOGIN PASSWORD 'pw'", f"GRANT USAGE ON SCHEMA {place.schema} TO {role}"
+            f"CREATE ROLE {role} LOGIN PASSWORD 'pw'",
+            f"GRANT CONNECT ON DATABASE {leg.database} TO {role}",
+            f"GRANT USAGE ON SCHEMA {place.schema} TO {role}",
         )
-        url = make_url(os.environ["VFS_TEST_POSTGRES_URL"]).set(username=role, password="pw")
+        url = leg.set(username=role, password="pw")
         store = KernelStore(RecordPlace(url=url, label=place.label, schema=place.schema))
         kind = probe_kind(table)
         store.register_behind(kind)

@@ -19,7 +19,13 @@ pgvector), then — under the topology serialization point (``BEGIN
 IMMEDIATE`` on SQLite via the core's transaction control; a per-mount
 advisory lock on Postgres; a plain transaction elsewhere, where the
 unique-violation arbitration is the correctness backstop) —
-``create_all`` and the schema-version row. An existing row is verified:
+``create_all`` and the schema-version row. On Postgres a mount whose
+``schema`` is absent has it made first (``schemas.py``): a pass that
+finds no meta table leaves its transaction, the schema is made and
+committed in one of its own, and a second pass makes the tables, so a
+rival making the same schema waits one commit. A role that lacks a
+privilege first touch needs is refused ``unavailable``, never
+retryable, naming the schema. An existing row is verified:
 benign match serves and adopts the durable mount identity; a mismatch
 refuses loudly as ``vfs.unavailable.schema``, never PRAGMA/catalog
 sniffing. A database in one connection that opens a second re-arms
@@ -69,9 +75,18 @@ from vfs.storage.backends.database.dialects import (
     driver_origin,
     is_insufficient_privilege,
     is_retryable,
+    is_unwrapped_privilege_refusal,
     topology_execution_options,
 )
 from vfs.storage.backends.database.rights import posture_row
+from vfs.storage.backends.database.schemas import (
+    SchemaStep,
+    ensure_schema,
+    first_touch_refusal,
+    named_schema,
+    schema_step_due,
+    table_refusal,
+)
 from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
 
@@ -257,7 +272,13 @@ class EngineHost(EngineCore):
             except (SQLAlchemyError, OSError) as exc:
                 # SQLAlchemyError, not just DBAPIError: pool exhaustion
                 # (TimeoutError) is an operating condition, never a raise.
-                return self.classify_failure(exc, context="First touch")
+                refusal = first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
+                return refusal if refusal is not None else self.classify_failure(exc, context="First touch")
+            except Exception as exc:
+                # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
+                if not is_unwrapped_privilege_refusal(exc):
+                    raise
+                return first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
 
     async def install_extensions(self) -> ResultError | None:
         """Install what the dialect requires and this role may, then prove it; ``None`` when the mount can serve.
@@ -530,6 +551,25 @@ class EngineHost(EngineCore):
         return classified(ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": UTF8})
 
     async def _verify_or_provision(self) -> ResultError | None:
+        """Verify the mount or provision it, with the schema step between two passes where it is due.
+
+        A first pass that finds the meta table absent and the step due
+        leaves its transaction, releasing the serialization point and its
+        connection, so the step holds one connection and commits the schema
+        before the pass that makes the tables begins. The mark that the step
+        ran is this call's alone: a refused call leaves nothing behind.
+        """
+        outcome = await self._provisioning_pass(schema_step_ran=False)
+        if outcome is not SchemaStep.DUE:
+            return outcome
+        refusal = await ensure_schema(self.session_factory, self.profile, self._dialect, self.tables.entry.schema)
+        if refusal is not None:
+            return refusal
+        outcome = await self._provisioning_pass(schema_step_ran=True)
+        assert outcome is not SchemaStep.DUE, "a pass after the step never leaves"
+        return outcome
+
+    async def _provisioning_pass(self, *, schema_step_ran: bool) -> ResultError | SchemaStep | None:
         meta = self.tables.meta
         version_and_identity = select(
             meta.c.schema_format_version, meta.c.mount_identity, meta.c.embedding_model, meta.c.embedding_dimension
@@ -540,10 +580,17 @@ class EngineHost(EngineCore):
             conn = await session.connection(execution_options=topology_execution_options(self.profile))
             await self._serialization_point(conn)
             # An existing mount is verified, never repaired: its meta row is
-            # the contract. A fresh one is provisioned, DDL joining the
-            # serialized transaction where the engine keeps DDL transactional.
+            # the contract. A fresh one's tables join the serialized transaction.
             if not await conn.run_sync(self._has_meta_table):
-                await conn.run_sync(self.tables.metadata.create_all, checkfirst=True)
+                if not schema_step_ran and schema_step_due(self.profile, conn.dialect, self.tables.entry.schema):
+                    # Leaving rolls the pass back: the schema commits on its own before the tables.
+                    return SchemaStep.DUE
+                try:
+                    await conn.run_sync(self.tables.metadata.create_all, checkfirst=True)
+                except DBAPIError as exc:
+                    if not is_insufficient_privilege(exc):
+                        raise
+                    return table_refusal(named_schema(self.tables.entry.schema, self._dialect))
             row = (await conn.execute(version_and_identity)).one_or_none()
             if row is None:
                 try:

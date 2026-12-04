@@ -16,14 +16,16 @@ import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import Select, event, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from vfs.paths import Path, trash_path_of
-from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import DatabaseStorage, schemas
 from vfs.storage.backends.database.staging import StagedEntry
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 
     import pytest
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+    from sqlalchemy.pool import QueuePool
 
     from vfs.authority import Authority
     from vfs.results import Result
@@ -209,6 +212,91 @@ class _SqliteError(Exception):
     def __init__(self, code: int) -> None:
         super().__init__("locked")
         self.sqlite_errorcode = code
+
+
+class UnwrappedDriverError(Exception):
+    """A driver's own exception carrying a SQLSTATE, as one raised at connect reaches vfs: never wrapped."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"error {code}")
+        self.sqlstate = code
+
+
+def asyncpg_error(code: str, statement: str = "SELECT 1") -> DBAPIError:
+    """A driver error for SQLSTATE *code* in the class the asyncpg adapter raises for it, wrapped by SQLAlchemy.
+
+    Class 42 is a ``ProgrammingError``, class 23 an ``IntegrityError``,
+    and any other code the adapter's plain ``Error`` under ``DBAPIError``.
+    """
+    origin: Exception
+    wrapper: type[DBAPIError]
+    if code.startswith("42"):
+        origin, wrapper = AsyncAdapt_asyncpg_dbapi.ProgrammingError(f"error {code}"), ProgrammingError
+    elif code.startswith("23"):
+        origin, wrapper = AsyncAdapt_asyncpg_dbapi.IntegrityError(f"error {code}"), IntegrityError
+    else:
+        origin, wrapper = AsyncAdapt_asyncpg_dbapi.Error(f"error {code}"), DBAPIError
+    origin.pgcode = origin.sqlstate = code  # ty: ignore[unresolved-attribute]
+    return wrapper(statement, None, origin)
+
+
+# ---------------------------------------------------------------------------
+# The schema step of first touch, traced
+# ---------------------------------------------------------------------------
+
+COMMIT = "<COMMIT>"
+ROLLBACK = "<ROLLBACK>"
+STEP = "<SCHEMA STEP>"
+"""The marks a trace holds beside the statements: a commit, a rollback, and a call of the schema step."""
+
+
+def trace_of(engine: AsyncEngine) -> list[str]:
+    """Every statement *engine* sends from now on, upper-cased, with a mark where each commit and rollback falls."""
+    trace: list[str] = []
+    sync = engine.sync_engine
+
+    @event.listens_for(sync, "before_cursor_execute")
+    def statement(_conn: Any, _cursor: Any, sql: str, *_rest: Any) -> None:
+        trace.append(sql.lstrip().upper())
+
+    @event.listens_for(sync, "commit")
+    def commit(_conn: Any) -> None:
+        trace.append(COMMIT)
+
+    @event.listens_for(sync, "rollback")
+    def rollback(_conn: Any) -> None:
+        trace.append(ROLLBACK)
+
+    return trace
+
+
+def spy_on_the_schema_step(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, engine: AsyncEngine, trace: list[str]
+) -> list[tuple[int, list[str]]]:
+    """Each call of *module*'s ``ensure_schema``, as the connections *engine*'s pool had out and *trace* so far.
+
+    The spy marks the call in *trace* and runs the real step.
+    """
+    calls: list[tuple[int, list[str]]] = []
+
+    async def spy(*args: Any) -> Any:
+        calls.append((cast("QueuePool", engine.sync_engine.pool).checkedout(), list(trace)))
+        trace.append(STEP)
+        return await schemas.ensure_schema(*args)
+
+    monkeypatch.setattr(module, "ensure_schema", spy)
+    return calls
+
+
+def ended_after(trace: list[str], opening: str) -> bool:
+    """Whether a rollback is in *trace* after the first statement that begins with *opening*."""
+    start = next(index for index, sql in enumerate(trace) if sql.startswith(opening))
+    return ROLLBACK in trace[start:]
+
+
+def starting(trace: list[str], prefix: str) -> list[str]:
+    """The statements of *trace* that begin with *prefix*."""
+    return [sql for sql in trace if sql.startswith(prefix)]
 
 
 # ---------------------------------------------------------------------------

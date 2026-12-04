@@ -80,13 +80,22 @@ from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     chunked,
     is_insufficient_privilege,
+    is_missing_schema,
     is_permanent_defect,
+    is_unwrapped_privilege_refusal,
     is_value_too_large,
     rows_per_statement,
     upsert_constructor,
 )
 from vfs.storage.backends.database.drivers import url_of_place
 from vfs.storage.backends.database.engine import advisory_key
+from vfs.storage.backends.database.schemas import (
+    SchemaStep,
+    ensure_schema,
+    first_touch_refusal,
+    named_schema,
+    schema_step_due,
+)
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import RecordPlace, SupportsRecordPlace
 
@@ -731,7 +740,14 @@ class KernelStore:
                 else:
                     found = await core.with_retry(lambda: self._try(self._verify_or_make))
             except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+                if is_missing_schema(exc):
+                    raise self._first_touch_refusal(exc) from exc
                 raise self._unavailable(exc) from exc
+            except Exception as exc:
+                # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
+                if not is_unwrapped_privilege_refusal(exc):
+                    raise
+                raise self._first_touch_refusal(exc) from exc
             if found != KERNEL_FORMAT_VERSION:
                 refusal = self._format_refusal(found)
                 if not self._warned_of_format:
@@ -741,15 +757,38 @@ class KernelStore:
             self._ready = True
 
     async def _verify_or_make(self, at_close: Deadline | None = None) -> int:
-        """One first touch: the file settings, then the tables and the meta row at the serialization point."""
+        """One first touch: the file settings, then the tables and the meta row at the serialization point.
+
+        Where the schema step is due, a first pass that finds the meta table
+        absent leaves its transaction, and the step makes the place's schema
+        in one of its own before a second pass makes the tables, as a mount's
+        first touch does. The mark that it ran is this call's alone, and its
+        refusal is raised as the store's one exception.
+        """
+        core = self._engine_core()
+        await core.apply_file_settings()
+        found = await self._making_pass(at_close, schema_step_ran=False)
+        if found is SchemaStep.DUE:
+            refusal = await ensure_schema(
+                core.session_factory, core.profile, core.engine.dialect, self.tables.meta.schema
+            )
+            if refusal is not None:
+                raise KernelStoreUnavailable(refusal)
+            found = await self._making_pass(at_close, schema_step_ran=True)
+        assert found is not SchemaStep.DUE, "a pass after the step never leaves"
+        return found
+
+    async def _making_pass(self, at_close: Deadline | None, *, schema_step_ran: bool) -> int | SchemaStep:
         core = self._engine_core()
         meta = self.tables.meta
-        await core.apply_file_settings()
         async with core.session_factory() as transaction:
             options = self._options(writer=True, at_close=at_close)
             connection = await transaction.connection(execution_options=options)
             await self._serialization_point(connection)
             if not await connection.run_sync(self._has_meta_table):
+                if not schema_step_ran and schema_step_due(core.profile, connection.dialect, meta.schema):
+                    # Leaving rolls the pass back: the schema commits on its own before the tables.
+                    return SchemaStep.DUE
                 await connection.run_sync(self.tables.metadata.create_all, checkfirst=True)
             found = (await connection.execute(select(meta.c.format_version))).scalar_one_or_none()
             if found is None:
@@ -788,6 +827,12 @@ class KernelStore:
     def _where(self) -> str:
         schema = self._place.schema
         return "the default schema" if schema is None else f"schema {schema}"
+
+    def _first_touch_refusal(self, exc: BaseException) -> KernelStoreUnavailable:
+        """A missing schema or a refused connect at first touch, refused as a mount's first touch refuses it."""
+        refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, self._engine_core().engine.dialect))
+        assert refusal is not None, "only a missing schema or a refused privilege reaches here"
+        return KernelStoreUnavailable(refusal)
 
     def _unavailable(self, exc: StaleSnapshot | SQLAlchemyError | OSError) -> KernelStoreUnavailable:
         """A store failure that escaped the core's retry, as the one exception the store raises."""

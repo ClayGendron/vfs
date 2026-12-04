@@ -359,6 +359,11 @@ class DialectProfile:
     SQLAlchemy takes no position on: Postgres was measured to keep it only
     with the lateral join, which SQLite cannot spell, and on Postgres the
     scalar form at 32,000 targets reads the table by a sequential scan.
+
+    ``creates_schema`` declares that first touch makes a mount's absent
+    ``schema`` with ``CREATE SCHEMA``, a position SQLAlchemy does not
+    take: it declares ``supports_schemas`` on SQLite too, where a schema
+    is a database the application attaches. Postgres alone declares it.
     """
 
     name: str
@@ -400,6 +405,7 @@ class DialectProfile:
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
     target_seek: TargetSeek = "scalar_join"
+    creates_schema: bool = False
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -508,6 +514,7 @@ POSTGRESQL: Final = DialectProfile(
     stored_length="octet_length",
     # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
     target_seek="lateral",
+    creates_schema=True,
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs
@@ -870,6 +877,29 @@ def is_insufficient_privilege(exc: BaseException) -> bool:
     return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INSUFFICIENT_PRIVILEGE
 
 
+def is_unwrapped_privilege_refusal(exc: BaseException) -> bool:
+    """Whether *exc* is a driver's own exception, never wrapped by SQLAlchemy, carrying SQLSTATE 42501.
+
+    SQLAlchemy's asyncpg adapter wraps no failure of the driver's connect,
+    so a role refused ``CONNECT`` on the database reaches vfs as the
+    driver's exception. The code is read off its own ``sqlstate`` or
+    ``pgcode`` attribute, which a SQLAlchemy wrapper does not carry, and
+    never off its class, so no driver is imported.
+    """
+    state = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return state == _SQLSTATE_INSUFFICIENT_PRIVILEGE
+
+
+def is_missing_schema(exc: BaseException) -> bool:
+    """Whether *exc* reports that the schema a statement names, or the one its search path should give, is absent.
+
+    SQLSTATE 3F000, invalid schema name: no wait makes the schema, so it
+    is never a transient condition. Takes the wrapper or the driver
+    exception alike.
+    """
+    return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INVALID_SCHEMA
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -894,6 +924,7 @@ def _indexed_by(element: Table, compiler: SQLCompiler, **kw: Any) -> str:
 _SQLSTATE_DEFECT_CLASSES: Final = frozenset({"42", "07"})
 _SQLSTATE_LIMIT_CLASS: Final = "54"
 _SQLSTATE_INSUFFICIENT_PRIVILEGE: Final = "42501"
+_SQLSTATE_INVALID_SCHEMA: Final = "3F000"
 
 
 # SQLSTATE codes are exactly five characters (ISO/IEC 9075).
