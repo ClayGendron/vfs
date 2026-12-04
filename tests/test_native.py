@@ -270,9 +270,9 @@ class TestSeamGate:
     def test_the_live_extension_speaks_the_expected_protocol(self) -> None:
         assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL
 
-    def test_the_protocol_version_is_17(self) -> None:
+    def test_the_protocol_version_is_19(self) -> None:
         """Guards: a new binding surface (the builder's finish, the shell's budgets) added without bumping the seam."""
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 17
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 19
         assert dict(_native.SHELL_BUDGETS)["verb_calls"] == 10_000
         assert callable(_native.overlay_postings)
         builder = _native.LexicalBuilder()
