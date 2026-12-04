@@ -34,7 +34,7 @@ The reason: the list operators need their own linear design, which landing 2 hol
 
 ### 5. Steps are counted in the matcher, not in seconds.
 
-The run counts one step per live pattern position per text character read; the walk counts one per node tried. `matches_counted`, `cut` and `find` add their steps to a counter the caller passes. The reason: a law on counted steps holds on every runner.
+The run keeps its live positions in a list beside a slot per position, so a character costs the live positions and not the pattern's size; it counts one step per slot it sets up, per live position visited, per position made live and per position cleared, which is every slot the run touches. The walk counts one per node tried. `matches_counted`, `cut` and `find` add their steps to a counter the caller passes. The reason: a law on counted steps holds on every runner.
 
 ## Choices taken in the build
 
@@ -51,6 +51,8 @@ In `crates/vfs-shell/tests/linear_match.rs`:
 - `a_pattern_of_many_stars_costs_steps_linear_in_the_text`: `*a*a*a*a*a*a*a*a*b` over 2,000 and 4,000 `a`; the second count is at most twice the first plus 1,000.
 - `replacing_every_match_costs_steps_linear_in_the_text`: the search for `a*b` over 400 and 800 `a`, the same law.
 - `cutting_an_affix_costs_steps_linear_in_the_text`: `a*b*a` cut as a shortest and longest prefix and suffix over 400 and 800 `a`, the same law.
+- `a_long_literal_before_a_star_costs_steps_by_the_text_not_the_pattern`: a quoted literal of 2,000 and 4,000 `a` then `*` over 20,000 `a` costs at most eight steps per text and pattern character.
+- `machine::expand::tests::every_affix_cut_costs_steps_linear_in_the_text`, `every_replace_form_costs_steps_linear_in_the_text` and `replacing_many_matches_costs_steps_linear_in_the_text`, in `crates/vfs-shell/src/machine/expand.rs`: `remove_match` and `replace` take the step counter, and each form of `${x#}`, `${x##}`, `${x%}`, `${x%%}`, `${x/}`, `${x//}`, `${x/#}` and `${x/%}` holds the doubling law on `a*b*a`, `a*b` and `b` over 400 and 800 characters.
 - `a_thousand_stars_answer_without_a_frame_limit`: `*a` 3,000 times matches 3,000 `a`.
 - `every_small_pattern_answers_as_the_walk_does`: every pattern of up to four pieces from `a`, `b`, `*`, `?`, `[ab]`, `[!a]` over every text of up to five characters from `a`, `b`, `c`: the whole match (with and without `nocase`), the four cuts and the search from every start agree with the walk.
 - `a_path_pattern_answers_as_the_walk_does`: patterns of `a`, `.`, `/`, `*`, `?`, `[.a]` in path mode, with and without `dotglob`.
@@ -61,9 +63,10 @@ Steps counted, the walk before and the run after (counted by the same tests at `
 
 | Case | n | Before | After | 2n | Before | After |
 |---|---|---|---|---|---|---|
-| `*a*a*a*a*a*a*a*a*b`, whole match | 2,000 | 61,815,229 | 35,928 | 4,000 | 247,630,229 | 71,928 |
-| `a*b`, every (start, end) walk, then one search from 0 | 400 | 32,481,802 | 1,198 | 800 | 257,923,602 | 2,398 |
-| `a*b*a`, longest prefix cut | 400 | 241,802 | 799 | 800 | 963,602 | 1,599 |
+| `*a*a*a*a*a*a*a*a*b`, whole match | 2,000 | 61,815,229 | 123,804 | 4,000 | 247,630,229 | 247,804 |
+| `a*b`, every (start, end) walk, then one search from 0 | 400 | 32,481,802 | 4,004 | 800 | 257,923,602 | 8,004 |
+| `a*b*a`, longest prefix cut | 400 | 241,802 | 2,411 | 800 | 963,602 | 4,811 |
+| a quoted literal of m `a` then `*`, over 20,000 `a`, counting every slot | m = 2,000 | 40,040,000 (the dense run before the live list) | 118,006 | m = 4,000 | not run | 116,006 |
 
 The walk grows four times (quadratic) for the whole match and the cut and eight times (cubic) for the replace search when the text doubles; the run grows twice. The extglob line `*(*(a))` and the regular expression `^a*$` are landing 2's cases; `^a*$` counts 2n+5 walk steps (2,005 at 1,000), linear, and fails for stack depth, not steps.
 

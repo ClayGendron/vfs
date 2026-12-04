@@ -77,7 +77,11 @@ Executed attacks, all from the scratch crate. Correctness: 160,000 random run-ag
 
 Filled in by the author, then confirmed by the reviewer.
 
-1. Awaits the author's answer to each finding.
+1. H1: fixed in `782612b2`: `remove_match` and `replace` take the step counter their cuts and searches add to, and `machine::expand::tests::every_affix_cut_costs_steps_linear_in_the_text`, `every_replace_form_costs_steps_linear_in_the_text` and `replacing_many_matches_costs_steps_linear_in_the_text` hold the doubling law for `${x#}`, `${x##}`, `${x%}`, `${x%%}`, `${x/}`, `${x//}`, `${x/#}` and `${x/%}`; with mutants 5 and 6 applied (backed up and restored by `cp`, `cmp` clean) they went red, `${x#}` at 160,000 then 640,000 steps and `${x/a*b/-}` at 239,800 then 959,600.
+2. M1: fixed in `a0bd5dc0`: the run keeps its live positions in a list beside a slot per position (`Live` in `pattern.rs`), reuses two of them per run, and counts every slot it sets up, visits, makes live or clears; `a_long_literal_before_a_star_costs_steps_by_the_text_not_the_pattern` went red on the dense run counted the same way (40,040,000 steps against a bound of 88,000 for a literal of 2,000) and passes on the live list at 118,006 steps for a literal of 2,000 and 116,006 for 4,000 over 20,000 characters; `every_small_pattern_answers_as_the_walk_does` and `a_path_pattern_answers_as_the_walk_does` pass unchanged.
+3. L1: kept out of this landing, as the change does not move it; written as a fact with its reproduction in [the landing 2 draft](../../agents/2026-12-04-extglob-and-regex-match-in-linear-time/spec.md), "A divergence found beside it".
+4. L2: fixed in the same commit as M1: `Judge { text, options }` holds `same`, `wild_ok`, `class_ok`, `class_matches` and `leading`, and the walk and the run each hold one.
+5. L3: fixed in the same commit as M1: `cut_by_walk` and `find_by_walk` are public beside `matches_by_walk`, and `linear_match.rs` calls them instead of its own copies.
 
 ## Verdict
 
