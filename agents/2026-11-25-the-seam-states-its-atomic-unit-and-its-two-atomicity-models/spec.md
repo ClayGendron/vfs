@@ -166,7 +166,7 @@ Out, each with its home:
 - The composition of decision 10 was run on text, not on a tree: a scratch script took the fault model from decision 9's block, applied unit 177-2's replacement, unit 175-1's three sentences and decision 17's sentence in all six orders, and compared each result with the block under decision 10. It also held each literal to the rule of decision 18, against `ErrorKind` on dev with `in_doubt` and `integrity` added by hand and `TRAIT_KEYS` with `read_check` added by hand. The docstring rules of fact 10 were checked by eye, not by `scripts/docs.sh check`.
 - That a retention pass of unit 180-4 enters the runner more than once on a one-root world is read from its decisions 3 and 5 and its test `test_a_pass_opens_one_transaction_per_slice`; no slice exists to count.
 - The deletes branch's spec was read at its decisions 11 and 12 and its cost section, not whole; whether its build changes the scenarios of `restore` beyond the rename was not checked.
-- No test of this spec was run, and the suite was not run.
+- Built on 2026-12-04 on this branch. The count of decision 7 was run on in-memory SQLite and on Postgres 19 with pgvector 0.8.7 (EXECUTED): each of the fourteen `whole_batch` methods began one transaction and committed it once on both engines; `set_posture` began and committed 3 on both; `rebuild` began 20 and committed 8 on SQLite, 13 and 7 on Postgres; `refresh` began 13 and committed 6 on SQLite, 7 and 5 on Postgres. No method's behaviour departs from the table. `scripts/docs.sh check` was not run; the docs export tests under `tests/scripts` were, and pass. The full suite and `scripts/ci.sh` were not run.
 
 ## Choices to confirm
 

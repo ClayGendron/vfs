@@ -3306,6 +3306,12 @@ class StorageContract:
             assert key in TRAIT_KEYS, f"undeclared trait key {key!r}"
             assert value in TRAIT_VALUES[key], f"trait {key!r} value {value!r} outside the vocabulary"
 
+    @needs("write")
+    async def test_a_mutating_backend_declares_the_call_as_its_atomic_unit(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, SupportsTraits):
+            pytest.fail("a backend that writes must declare its atomic unit")
+        assert storage.traits().get("atomic_unit") == "call"
+
     @needs("grep")
     async def test_grep_tier_traits_are_declared(self, storage: ConformanceBackend) -> None:
         # The battery gates its tier rows on these traits: popping them

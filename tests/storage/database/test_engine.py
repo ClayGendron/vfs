@@ -25,6 +25,7 @@ from sqlalchemy.pool import NullPool, QueuePool
 from ulid import ULID
 
 from tests.support.database_helpers import _fresh_url, _waits_out_every_lock, writer_engine
+from tests.support.floor_dialect import FLOOR_URL
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import EVERYONE_NAME
 from vfs.models import Entry
@@ -38,6 +39,7 @@ from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database.attempts import AttemptSession
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
+    PROFILES,
     SQLITE,
     DurabilityColumn,
     DurabilityProbe,
@@ -159,6 +161,19 @@ class TestConstruction:
         traits = DatabaseStorage(url=_fresh_url(tmp_path)).traits()
         assert set(traits) <= TRAIT_KEYS
         assert all(value in TRAIT_VALUES[key] for key, value in traits.items())
+
+    async def test_the_call_is_the_atomic_unit_on_every_tuned_profile_and_undeclared_on_the_floor(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Only a tuned engine's rollback is proven by the conformance legs, so the floor declares nothing."""
+        for profile in PROFILES.values():
+            with monkeypatch.context() as patched:
+                patched.setattr(EngineHost, "profile", property(lambda _host, profile=profile: profile))
+                assert DatabaseStorage(url=_fresh_url(tmp_path)).traits()["atomic_unit"] == "call"
+        floor = DatabaseStorage(url=FLOOR_URL)
+        assert floor._host.profile.name not in PROFILES
+        assert "atomic_unit" not in floor.traits()
+        await floor.close()
 
 
 # ---------------------------------------------------------------------------

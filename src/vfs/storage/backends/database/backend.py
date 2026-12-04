@@ -267,8 +267,8 @@ class DatabaseStorage:
             "search_staleness": "overlay",
             "listing_cursor": "keyset",
             "vid": "entry_version",
-            # The engine's own commit setting, read at first touch: absent before it, in memory and on the floor.
-            "durability": self._host.durability,
+            "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
+            "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
         }
         return {key: value for key, value in declared.items() if value is not None}
 
