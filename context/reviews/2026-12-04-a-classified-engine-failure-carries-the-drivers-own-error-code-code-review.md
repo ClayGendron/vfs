@@ -72,7 +72,8 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits an answer to L1 and L2.
+- L1: fixed in `296a908f`: the reader stores `str.__str__` of a string member and `int.__int__` of the code after the type check, and matches the alphabet on the plain copy; `tests/storage/database/test_failures.py::TestTheReader::test_a_value_of_a_drivers_own_type_is_kept_as_the_plain_builtin` was seen red first, on a `str` subclass with its own `__repr__` and a raising `__eq__` and on an `IntEnum` code.
+- L2: fixed in `296a908f`: each attribute is read through one helper that answers `None` when the read raises, so a raising `sqlite_errorname`, `sqlstate` or `pgcode` leaves its member out and the other members stand; `::test_an_attribute_whose_read_raises_is_left_out_and_nothing_is_raised` was seen red first with the property's own error. The classifier's earlier unguarded reads in `dialects.py` are as they were on `dev` and are not changed here.
 
 ## Verdict
 
