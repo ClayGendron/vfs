@@ -592,6 +592,9 @@ PLANNED_WINDOW: Final = 100
 WIDER_THAN_THE_INDEX: Final = 2_048
 """Embedding dimensions past pgvector's index cap, so the mount provisions no HNSW index."""
 
+NARROW_SCOPE: Final = tuple(f"/d{n:02d}/**" for n in range(10, 22))
+"""Twelve named directories of twenty files: an allow-list for the narrow rung, wider than twice the window."""
+
 DUPLICATES: Final = 300
 """Files of one body, whose chunks share one distance to any query: a tie wider than the window."""
 
@@ -693,8 +696,9 @@ class TestPostgresVectorPlan:
         """
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             await _load(storage, _planned_entries(), grants=True)
-            searches = [{"globs": ("/d08/**",)}, {"authority": BOB}, {"authority": BOB, "ext": ("txt",)}]
+            searches = [{"globs": NARROW_SCOPE}, {"authority": BOB}, {"authority": BOB, "ext": ("txt",)}]
             found = await _vector_statements(storage, searches)
+            assert "vfs_entries.id IN" in found[0][0]
             faults = [_unbounded_sorts(await _explain(storage, one, extra=INDEX_SCANS_OFF)) for one in found]
         async with server_storage(
             "VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(WIDER_THAN_THE_INDEX)
