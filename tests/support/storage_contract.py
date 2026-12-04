@@ -39,10 +39,10 @@ from tests.support.plan_store import (
     ENTRY_JOIN,
     FACTS_CONJUNCT,
     REFRESH_INDEXES,
-    RIGHTS_TERM,
     PlanBackend,
     PlanReadings,
     bounded_access,
+    carries_rights,
     decoded,
     entry_access,
     plan_readings,
@@ -1569,10 +1569,10 @@ class StorageContract:
         assert plan_store.overlay_whole, "the whole caller's grep issued no scan-tier statement"
         assert len(plan_store.overlay_partial) > 1, plan_store.overlay_partial
         assert len(plan_store.overlay_half) > 1, plan_store.overlay_half
-        ridden = [statement for statement, _plan in plan_store.overlay_whole if RIGHTS_TERM.search(statement)]
+        ridden = [statement for statement, _plan in plan_store.overlay_whole if carries_rights(statement)]
         assert ridden == [], ridden
         for statement, _plan in [*plan_store.overlay_partial, *plan_store.overlay_half]:
-            assert RIGHTS_TERM.search(statement), statement
+            assert carries_rights(statement), statement
         for _statement, plan in [*plan_store.overlay_whole, *plan_store.overlay_partial, *plan_store.overlay_half]:
             accesses = entry_access(plan_store.engine, plan)
             assert accesses, plan

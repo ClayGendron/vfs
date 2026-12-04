@@ -1,6 +1,6 @@
 # Postgres reads a subtree by its range, and searches vectors through its index only where pgvector fills the depth
 
-A draft, written on 2026-11-21 from candidates 1, 2 and 6 of [the drop's research memo](../2026-11-20-vfs-serves-sqlite-and-postgres-only/research.md), and amended on 2026-12-04 after [its review](reviews/2026-12-04-spec-review.md), whose findings it takes. Every claim about the tree was checked on `dev` at `bd9bc4d1`. It serves no roadmap story. Reviewed, fit to build.
+A draft, written on 2026-11-21 from candidates 1, 2 and 6 of [the drop's research memo](../2026-11-20-vfs-serves-sqlite-and-postgres-only/research.md), and amended on 2026-12-04 after [its review](reviews/2026-12-04-spec-review.md), whose findings it takes. Every claim about the tree was checked on `dev` at `bd9bc4d1`. It serves no roadmap story. Reviewed, fit to build, and built on the branch `postgres-reads-a-subtree-by-its-range`.
 
 ## The outcome wanted
 
@@ -57,6 +57,7 @@ Read. vfs is tested on 15 to 19 and states it, and a server of 14 or older is se
 
 - Per verb call: a subtree read on a Postgres connection whose plan went generic falls from a scan of `vfs_entries`, 10,000,000 rows at the reference deployment, to the subtree's own rows. On SQLite the plan is unchanged: both forms seek the path index.
 - Per batch: the tombstoning sends two bound values a root where it sent one, inside the same membership-budget chunks; no statement grows with the batch.
+- Per glob statement: a scope root clause binds two values for its subtree and three for the meta exclusion, and a pattern arm three for the meta exclusion, so the declared ceilings rise from 5 to 7 (`ROOT_ARM_BINDS`) and from 7 to 8 (`ARM_FIXED_BINDS`) in `reads.py`, and each fan statement carries fewer arms under the same parameter budget. Found in the build: at a budget of 1,000 the old pattern-arm ceiling sent 1,104 binds.
 - Per verb call on pgvector below 0.8: an exact scan of the scope in place of an index scan that returned at most 40 chunks.
 - Per first touch: one pool checkout before the vector probe, on Postgres alone.
 
@@ -79,11 +80,13 @@ Each is written and seen failing before its code.
 - `tests/storage/database/test_engine.py::TestServerFloor::test_a_server_older_than_the_oldest_supported_is_refused_at_first_touch`: on SQLite with the profile's `oldest_server` raised past the running version, first touch refuses `unavailable` naming both versions, provisions nothing, and serves once the floor is met.
 - `tests/storage/database/test_dialects.py`: `POSTGRESQL.oldest_server == (15,)`, `bytewise_keys` on both tuned engines and off on the floor.
 - `tests/models/test_vector.py` and `tests/models/test_rows.py`: `NativeEmbeddingConfig(dimension=8, index_method="hnsw")` raises `TypeError`, and the DDL names `USING hnsw`.
+- `tests/storage/database/test_reads.py::TestPatternFan::test_every_pattern_arm_statement_fits_the_budget` and the existing `TestScopeChannel::test_every_scope_statement_fits_the_budget`: the widest fan statement sends exactly the chunk times the declared ceiling, within the budget.
+- The test helpers that recognised a subtree by its `LIKE` read the range: `ROOT_CLAUSE` in `tests/support/plan_store.py`, the root-clause filter in `test_reads.py`, the live-read pick in `test_trash.py`, and `carries_rights` in `plan_store.py`, which sets the negated meta range aside before looking for a caller's rights term.
 - The HNSW plan test and the recall floor are owned by the two branches named under Builds on.
 
 ## Scope
 
-In: `src/vfs/storage/backends/database/descent.py` (the helper), `dialects.py` (`bytewise_keys`, `oldest_server`, `PGVECTOR_ANN_VERSION`), `listings.py`, `reads.py`, `rights.py`, `topology.py`, `trash.py`, `labels.py` and `ranges.py` (the nine sites), `backend.py` (the tier gate), `engine.py` (the server floor), `src/vfs/models/vector.py` and `rows.py` (`index_method`), and the tests above with the helpers that spell a root clause as `LIKE` (`tests/support/plan_store.py`, `tests/storage/database/test_reads.py`). Out: `search.py` and `distance.py`, which the open vector-leg branch changes; the glob prefilter, under Left as it is.
+In: `src/vfs/storage/backends/database/descent.py` (the helper), `dialects.py` (`bytewise_keys`, `oldest_server`, `PGVECTOR_ANN_VERSION`), `listings.py`, `reads.py`, `rights.py`, `topology.py`, `trash.py`, `labels.py` and `ranges.py` (the nine sites), `backend.py` (the tier gate), `engine.py` (the server floor), `src/vfs/models/vector.py` and `rows.py` (`index_method`), and the tests above with the helpers that spell a root clause as `LIKE` (`tests/support/plan_store.py`, `tests/support/storage_contract.py`, `tests/storage/database/test_reads.py`, `tests/storage/database/test_trash.py`). Out: `search.py` and `distance.py`, which the open vector-leg branch changes; the glob prefilter, under Left as it is.
 
 ## What the docs must say
 

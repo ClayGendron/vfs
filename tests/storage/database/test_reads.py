@@ -41,6 +41,7 @@ from vfs.storage.backends.database.dialects import SQLITE, StaleSnapshot, arm_bu
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.reads import (
+    ARM_FIXED_BINDS,
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
     NO_SCOPE_FACTS,
@@ -507,6 +508,25 @@ class TestExtPushdown:
 
 class TestPatternFan:
     """The batched executor: pure-OR arms, dead-arm drops, one session."""
+
+    async def test_every_pattern_arm_statement_fits_the_budget(self, tmp_path, monkeypatch) -> None:
+        """Guards: an arm's fixed binds charged below what the arm sends (its meta exclusion's
+        subtree pair among them), so a chunk of arms overruns the parameter budget."""
+        budget = 1_000  # tight enough that the chunk stays under the arm ceiling
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: budget))
+        storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+        await _seed(storage, [("/part00042/a.parquet", "file", "x")])
+        statements = _recorded(storage)
+        patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
+        result = await storage.glob(patterns=patterns, kind="file")
+        assert [str(o.path) for o in result.observations] == ["/part00042/a.parquet"]
+        host = storage._host
+        ride = ext_membership(host.tables.entry, frozenset(), host.membership_budget)
+        chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
+        fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+        assert len(fan) == math.ceil(len(patterns) / chunk)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (ARM_FIXED_BINDS + ride.binds)
+        await storage.close()
 
     async def test_a_contradicted_arm_is_dead_before_sql(self, tmp_path) -> None:
         # A derived ext contradicting the caller's set is provably empty:

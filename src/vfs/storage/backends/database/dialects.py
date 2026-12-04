@@ -314,18 +314,11 @@ class DialectProfile:
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
 
-    ``bytewise_keys`` declares that the engine orders the path key columns
-    byte by byte: SQLite's ``BINARY`` collation, and the ``COLLATE "C"``
-    vfs pins on Postgres. There a subtree is the open range between
-    ``root/`` and ``root0``, exact because ``/`` sorts just before ``0``,
-    and a range keeps its index condition under a plan cached without its
-    values, where a bound ``LIKE`` loses it. The floor's key columns carry
-    no collation pin, so it keeps the escaped ``LIKE``.
-
-    ``oldest_server`` is the oldest server version vfs serves, which first
-    touch refuses below: on Postgres, the oldest major version the
-    PostgreSQL project supports, which moves each November with its
-    support window. ``None`` checks nothing.
+    ``bytewise_keys``: the path keys order byte by byte (``BINARY``, the pinned
+    ``COLLATE "C"``), so a subtree is the range from ``root/`` to ``root0``, which
+    a plan cached without its values still seeks; the unpinned floor keeps ``LIKE``.
+    ``oldest_server``: the version first touch refuses below, on Postgres the
+    oldest the PostgreSQL project supports, moving with its window; ``None`` checks nothing.
     """
 
     name: str

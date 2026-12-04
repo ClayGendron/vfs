@@ -183,6 +183,9 @@ OVERLAY_FILE = f"{PLAN_ROOTS[0]}/a/late.md"
 # A compiled clause's term, as any dialect spells it: the everyone level, the owner, or a path bound or point.
 RIGHTS_TERM = re.compile(r"\b(?:everyone_level\s*>=|owner_id\s*=|path\s*[<>=]\s)", re.IGNORECASE)
 
+# The meta subtree's exclusion, a negated path range every enumeration carries and no caller's rights spell.
+META_EXCLUSION = re.compile(r"NOT \((?:\w+\.)*path > \S+ AND (?:\w+\.)*path < \S+\)", re.IGNORECASE)
+
 
 class PlanReading(NamedTuple):
     """One statement's plan as the engine printed it, and whether the root OR is index-served on the path index."""
@@ -373,6 +376,11 @@ async def pending_content_rows(storage: DatabaseStorage) -> int:
 def entry_access(engine: str, plan: str) -> list[EntryAccess]:
     """*plan*'s accesses to the entries table, read the way *engine* (a profile name) prints its plans."""
     return _ACCESSES[engine](plan)
+
+
+def carries_rights(statement: str) -> bool:
+    """Whether *statement* holds a rights term (:data:`RIGHTS_TERM`) once its meta exclusion is set aside."""
+    return RIGHTS_TERM.search(META_EXCLUSION.sub("", statement)) is not None
 
 
 def bounded_access(access: EntryAccess) -> bool:
