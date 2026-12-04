@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import sys
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
@@ -171,6 +172,13 @@ class TestTheEngineArguments:
         """Guards a driver that commits for VFS, or never does, where VFS sends its own ``BEGIN``."""
         with pytest.raises(ValueError, match=r"engine_arguments\['connect_args'\]\['autocommit'\]"):
             merge_engine_arguments(SQLITE, {"connect_args": {"autocommit": value}})
+
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="the driver takes autocommit from Python 3.12")
+    def test_the_drivers_own_autocommit_default_passes_through(self) -> None:
+        """Guards a refusal of the value the driver takes when the key is absent, which changes nothing."""
+        default = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL")  # noqa: B009
+        merged = merge_engine_arguments(SQLITE, {"connect_args": {"autocommit": default}})
+        assert merged["connect_args"]["autocommit"] == default
 
     @pytest.mark.parametrize("options", [None, ["no", "mapping"]], ids=["none", "a list"])
     def test_execution_options_that_are_no_mapping_are_left_to_sqlalchemy(self, options) -> None:
@@ -352,6 +360,28 @@ class TestAStorageRefusedAnArgument:
         await first.close()
         with pytest.raises(ValueError, match=r"engine_arguments\['pool'\] is held by another storage"):
             DatabaseStorage(url=url, engine_arguments={"pool": pool})
+
+    @pytest.mark.parametrize(
+        ("broken", "raised"),
+        [({"bogus": 1}, TypeError), ({"pool_size": "many"}, (TypeError, ValueError))],
+        ids=["an unknown argument", "a size that is no number"],
+    )
+    async def test_a_pool_whose_build_failed_is_not_held(self, tmp_path, connects, broken, raised) -> None:
+        """Guards a pool claimed before its engine is built: a failed build left it held by no storage."""
+        url = f"sqlite+aiosqlite:///{tmp_path / 'vfs.sqlite'}"
+        pool = create_async_engine(url).sync_engine.pool
+        with pytest.raises(raised):
+            DatabaseStorage(url=url, engine_arguments={"pool": pool, **broken})
+        storage = DatabaseStorage(url=url, engine_arguments={"pool": pool})
+        assert connects == []
+        await storage.close()
+
+    def test_a_pool_given_as_a_class_is_never_held(self, tmp_path) -> None:
+        """Guards a class claimed as a pool: SQLAlchemy refuses each build, and VFS never names it held."""
+        url = f"sqlite+aiosqlite:///{tmp_path / 'vfs.sqlite'}"
+        for _ in range(2):
+            with pytest.raises(AttributeError):
+                DatabaseStorage(url=url, engine_arguments={"pool": AsyncAdaptedQueuePool})
 
     async def test_a_shared_cache_in_memory_takes_turns_on_its_one_connection(self) -> None:
         """Guards a queue pool on ``file::memory:``: of eight writes at once, seven failed with the table locked."""

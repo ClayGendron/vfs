@@ -199,6 +199,19 @@ class TestSessionSettings:
         assert _settings(sent) == SETTINGS_PER_CONNECTION * len(opened)
         await storage.close()
 
+    async def test_a_second_lowering_in_one_checkout_restores_the_first_value(self, tmp_path: pathlib.Path) -> None:
+        """Guards a note overwritten by a second, lower cap, which would restore the first cap instead of the wait."""
+        core = EngineCore(url=_file_url(tmp_path), vector=False)
+        async with core.engine.connect() as conn:
+            for cap in (1_500, 1_000):
+                capped = await conn.execution_options(vfs_writer=True, **{BUSY_TIMEOUT_CAP: cap})
+                async with capped.begin():
+                    await capped.execute(text("SELECT 1"))
+        async with core.engine.connect() as conn:
+            wait = (await conn.execute(text("PRAGMA busy_timeout"))).scalar_one()
+        assert wait == 5_000
+        await core.close()
+
     async def test_a_clean_checkout_sends_nothing(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

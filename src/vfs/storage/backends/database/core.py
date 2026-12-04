@@ -117,9 +117,10 @@ class EngineCore:
         vector: bool = True,
     ) -> None:
         arguments = merge_engine_arguments(url, engine_arguments)
+        # Claimed once the engine is built, which opens no connection, so a build that raises holds nothing.
+        self._engine: AsyncEngine = create_async_engine(url, **arguments)
         if "pool" in arguments:
             claim_pool(arguments["pool"])
-        self._engine: AsyncEngine = create_async_engine(url, **arguments)
         self.engine_arguments = engine_arguments
         bind = self.engine.sync_engine
         # The declared policy and the live dialect it is read beside, both known with no IO.

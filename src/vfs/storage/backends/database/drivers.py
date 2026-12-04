@@ -70,6 +70,9 @@ RECORD_DIALECTS: Final = ("sqlite", "postgresql")
 
 _ONE_CONNECTION = "an in-memory database lives in its one connection"
 
+# The driver's own autocommit default, which changes nothing; a Python before 3.12 takes no such argument.
+_DRIVER_DEFAULT: Final = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", object())
+
 # Each pool a storage was built on, so a second storage on it is refused; a dropped pool leaves.
 _CLAIMED: weakref.WeakSet[Pool] = weakref.WeakSet()
 
@@ -134,9 +137,11 @@ def merge_engine_arguments(url: str | URL, given: Mapping[str, Any] | None = Non
 
     SQLite needs ``connect_args["factory"]`` to be ``ClosingConnection``,
     and the driver to leave transactions to VFS, so
-    ``connect_args["autocommit"]`` is refused. SQLAlchemy passes
-    ``connect_args`` to its own connect call only, so ``async_creator``,
-    which opens connections VFS cannot make closing ones, is refused.
+    ``connect_args["autocommit"]`` is refused, except the driver's own
+    default, ``sqlite3.LEGACY_TRANSACTION_CONTROL``, which changes
+    nothing. SQLAlchemy passes ``connect_args`` to its own connect call
+    only, so ``async_creator``, which opens connections VFS cannot make
+    closing ones, is refused.
 
     A SQLite database in memory lives in its one connection. Whatever its
     spelling, ``file::memory:`` and the ``memdb`` VFS among them, its
@@ -162,7 +167,8 @@ def merge_engine_arguments(url: str | URL, given: Mapping[str, Any] | None = Non
         _require(
             connect, "factory", ClosingConnection, "a cursor whose statement failed is closed at once", "connect_args"
         )
-        _refuse(connect, "autocommit", "VFS begins and commits each transaction itself", "connect_args")
+        if connect.get("autocommit", _DRIVER_DEFAULT) != _DRIVER_DEFAULT:
+            _refuse(connect, "autocommit", "VFS begins and commits each transaction itself", "connect_args")
         if lives_in_one_connection(address) or _memory_read_as_file(address):
             if "pool" in merged:
                 made = "VFS makes its pool, so leave it out"

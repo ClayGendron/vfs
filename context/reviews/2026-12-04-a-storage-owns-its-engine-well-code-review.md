@@ -78,7 +78,14 @@ Method: executed probes only. `probe_settings.py` on a file database, with the d
 
 ## Disposition
 
-Awaits the author.
+1. fixed: `claim_pool` now runs after `create_async_engine` (`core.py`), pinned by `tests/storage/database/test_drivers.py::TestAStorageRefusedAnArgument::test_a_pool_whose_build_failed_is_not_held` (an unknown argument, and a size that is no number), seen failing first; a pool given as a class is pinned by `test_a_pool_given_as_a_class_is_never_held`, where each build raises SQLAlchemy's `AttributeError` and none is told the class is held.
+2. fixed: the `DialectProfile` docstring carries the review's fix text.
+3. fixed: `tests/storage/database/test_core.py::TestSessionSettings::test_a_second_lowering_in_one_checkout_restores_the_first_value` added; mutant M4 now fails it, run, with the file restored from its backup and checked with `cmp`.
+4. fixed: the spec's `test_core.py` bullet now holds the read-only engine and `expire_on_commit` tests, and the `test_engine.py` bullet holds the Postgres leg alone.
+5. kept because the history is not rewritten: the squash subject and body of the pull request must not mention the rename of `session_factory`, and say that the rename is a landing of its own.
+6. fixed: `connect_args['autocommit']` set to `sqlite3.LEGACY_TRANSACTION_CONTROL`, the driver's own default, passes through, and every other value is refused; on a Python before 3.12, which takes no such argument, every value is refused; pinned by `test_drivers.py::TestTheEngineArguments::test_the_drivers_own_autocommit_default_passes_through`, seen failing first.
+
+The note outside this change is written as `agents/2026-12-04-two-storages-on-one-shared-memory-sqlite-database-lock-each-other-out/spec.md`.
 
 ## Verdict
 
