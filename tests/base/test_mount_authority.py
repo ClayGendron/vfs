@@ -340,9 +340,23 @@ async def test_a_mount_changed_while_rights_were_judged_refuses_the_install(repl
     if replaced:
         await fs.add_mount(replacement, "/m", authority=SYSTEM)
     root.release.set()
-    with pytest.raises(ValueError, match="retry"):
+    with pytest.raises(ValueError, match="retry" if replaced else "No mount at"):
         await pending
     assert (first.installs, replacement.installs) == (0, 0)
+
+
+async def test_a_close_while_rights_were_judged_refuses_the_install_as_no_mount() -> None:
+    root = SlowRights(name="root")
+    fs = AsyncVirtualFileSystem(storage=root)
+    first = InstallingStorage(name="first")
+    await fs.add_mount(first, "/m", authority=SYSTEM)
+    pending = asyncio.create_task(fs.install_extensions("/m", authority=ADA))
+    await root.asked.wait()
+    await fs.close()
+    root.release.set()
+    with pytest.raises(ValueError, match="No mount at"):
+        await pending
+    assert first.installs == 0
 
 
 @pytest.mark.parametrize("above", [False, True], ids=["replaced", "mount-added-above"])

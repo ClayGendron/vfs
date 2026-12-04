@@ -544,15 +544,15 @@ class AsyncVirtualFileSystem:
         install. ``path`` is a mount point, the root included; a path with no mount, one below a mount point, one
         through ``.vfs`` and a closed file system raise ``ValueError`` before any storage is asked.
 
-        ``authority`` names the caller, as for :meth:`add_mount`. Unless the caller holds ``read_write`` at the mount
-        point, the call raises :class:`MountError` and asks no storage. That is the whole gate: the mount's
-        ``permissions`` and ``deny_ops`` do not stop the install, which changes the storage's database and no file. A
-        mount changed while the rights were checked raises ``ValueError``; retry. A storage with no install succeeds
-        with nothing done. The storage's outcome, a refusal included, is returned with ``source`` naming the mount.
+        ``authority`` names the caller. Without ``read_write`` at the mount point the call raises :class:`MountError`
+        and asks no storage. The mount's ``permissions`` and ``deny_ops`` do not stop the install, which changes a
+        database and no file. A mount removed or replaced while the rights were checked raises ``ValueError``. A storage
+        with no install succeeds with nothing done. The outcome, a refusal included, names the mount in ``source``.
         """
         mount_path = normalize_mount_path(path, allow_root=True)
-        storage = require_mount(self._mounts, mount_path).storage
+        require_mount(self._mounts, mount_path)
         judged = await self._require_mount_rights("install the extensions of", mount_path, authority)
+        storage = require_mount(self._mounts, mount_path).storage
         require_judgement_stands(judged, "install the extensions of", mount_path, self._mounts)
         if not isinstance(storage, SupportsInstallExtensions):
             return Result(ops=("install_extensions",))
