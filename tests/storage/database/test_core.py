@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import Pool
 
 from vfs.models import Entry
@@ -22,7 +23,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
 from vfs.storage.backends.database.dialects import SQLITE, SQLITE_VEC_PROBE
-from vfs.storage.backends.database.drivers import ClosingCursor
+from vfs.storage.backends.database.drivers import ClosingCursor, load_sqlite_vec
 from vfs.storage.backends.database.engine import EngineHost
 
 if TYPE_CHECKING:
@@ -95,6 +96,21 @@ class TestConstruction:
             assert str((await conn.execute(text(SQLITE_VEC_PROBE))).scalar_one()).startswith("v")
         await vector.close()
         assert len(probes) == 1
+
+    async def test_a_connection_that_already_answers_the_vector_function_is_not_loaded_again(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards a second load into a connection the application's own pool listener loaded first."""
+        url = _file_url(tmp_path)
+        pool: Any = create_async_engine(url).sync_engine.pool
+        event.listen(pool, "connect", lambda connection, _record: load_sqlite_vec(connection))
+        loads: list[object] = []
+        monkeypatch.setattr(core_module, "load_sqlite_vec", loads.append)
+        core = EngineCore(url=url, engine_arguments={"pool": pool})
+        async with core.engine.connect() as conn:
+            assert str((await conn.execute(text(SQLITE_VEC_PROBE))).scalar_one()).startswith("v")
+        await core.close()
+        assert len(loads) == 0
 
 
 # ---------------------------------------------------------------------------
