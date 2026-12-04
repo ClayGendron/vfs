@@ -16,6 +16,8 @@ The five readers in `crates/vfs-shell/src/programs/`, at the branch `the-shell-r
 - `grep.rs`, its own index loop in `grep` (line 52).
 - `sed.rs`, `scripts` (line 146) and `Options::long` (line 285), which resolves a unique long prefix and answers `option '--X' is ambiguous` without GNU's list of possibilities.
 
+One difference from GNU stands in `seq` and belongs to this port: `seq` keeps reading options after its first operand, where GNU's `seq` stops at it. `seq 1 -s, 3` prints `1,2,3` where GNU answers `invalid floating point argument: ‘-s,’`, and `seq 1 -nan` and `seq 1 -inf` print `invalid option -- 'n'` and `invalid option -- 'i'` where GNU answers `invalid ‘not-a-number’ argument: ‘-nan’` and counts down without end. The one reader takes a per-program flag for programs whose options end at the first operand, and `seq` sets it.
+
 ## Decisions
 
 ### 1. `pure.rs`'s `getopt` moves to `programs/mod.rs` and every program is ported to it.
