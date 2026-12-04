@@ -159,12 +159,16 @@ Shape = Literal["text", "markdown", "bytes", "directory", "missing", "deleted"]
 
 
 class EditCase(NamedTuple):
-    """One edit asked of twin targets: the target's shape, the edits, the vid required and the answer of both."""
+    """One edit asked of twin targets: the target's shape, the edits, the vid required, and what both answer.
+
+    *body* is the text both files hold afterwards, written out by hand, for every case that edits one.
+    """
 
     shape: Shape
     edits: tuple[EditOperation, ...]
     vid: Literal["read", "stale", "absent"] | None
     answer: str
+    body: str | None = None
 
 
 def _ops(*pairs: tuple[str, str]) -> tuple[EditOperation, ...]:
@@ -172,18 +176,19 @@ def _ops(*pairs: tuple[str, str]) -> tuple[EditOperation, ...]:
 
 
 EDIT_CASES = {
-    "two-in-sequence": EditCase("text", _ops(("hello", "hi"), ("hi world", "hi there")), None, "updated"),
+    "two-in-sequence": EditCase("text", _ops(("hello", "hi"), ("hi world", "hi there")), None, "updated", "hi there"),
     "a-later-edit-misses": EditCase("text", _ops(("hello", "hi"), ("nope", "x")), None, ErrorKind.invalid),
     "a-nul-result": EditCase("text", _ops(("hello", "he\x00llo")), None, ErrorKind.invalid),
     "old-equals-new": EditCase("text", _ops(("hello", "hello")), None, ErrorKind.invalid),
-    "the-body-restored": EditCase("text", _ops(("hello", "bye"), ("bye", "hello")), None, "unchanged"),
-    "replace-all": EditCase("text", (EditOperation("o", "0", replace_all=True),), None, "updated"),
-    "markdown-kept": EditCase("markdown", _ops(("hello", "hi")), None, "updated"),
+    "the-body-restored": EditCase("text", _ops(("hello", "bye"), ("bye", "hello")), None, "unchanged", BODY),
+    "an-old-that-matches-twice": EditCase("text", _ops(("o", "0")), None, ErrorKind.invalid, BODY),
+    "replace-all": EditCase("text", (EditOperation("o", "0", replace_all=True),), None, "updated", "hell0 w0rld"),
+    "markdown-kept": EditCase("markdown", _ops(("hello", "hi")), None, "updated", "hi world"),
     "a-bytes-file": EditCase("bytes", _ops(("PDF", "x")), None, ErrorKind.wrong_kind),
     "a-directory": EditCase("directory", _ops(("a", "b")), None, ErrorKind.wrong_kind),
     "a-missing-path": EditCase("missing", _ops(("a", "b")), None, ErrorKind.not_found),
     "a-deleted-file": EditCase("deleted", _ops(("hello", "hi")), None, ErrorKind.not_found),
-    "the-reads-vid": EditCase("text", _ops(("hello", "hi")), "read", "updated"),
+    "the-reads-vid": EditCase("text", _ops(("hello", "hi")), "read", "updated", "hi world"),
     "a-stale-vid-and-a-miss": EditCase("text", _ops(("nope", "x")), "stale", ErrorKind.conflict),
     "absent-over-a-file": EditCase("text", _ops(("hello", "hi")), "absent", ErrorKind.conflict),
 }
@@ -431,7 +436,8 @@ class DerivedContract:
     async def test_edit_equals_read_then_a_guarded_write(self, storage: DerivedBackend, caller: str, case: str) -> None:
         """Guards: a status, version, size, mask, vid, body, media type or refusal other than the composition's.
 
-        Both sides must also give the case's own answer, so two that went wrong alike are not alike.
+        Both sides must also give the case's own answer and its own body, written out in the case, so two
+        that went wrong alike, through the edit semantics they share, are not alike.
         """
         await _edit_world(storage)
         actual, expected, native, oracle = await _both(storage, case, EDIT_CASES[case], EDIT_CALLERS[caller])
@@ -439,6 +445,9 @@ class DerivedContract:
         answer = EDIT_RUNG_ANSWERS.get(caller, EDIT_CASES[case].answer)
         assert _answer(actual) == _answer(expected) == str(answer)
         assert await _after(storage, native) == await _after(storage, oracle)
+        if caller not in EDIT_RUNG_ANSWERS and EDIT_CASES[case].body is not None:
+            bodies = [(await _after(storage, path))[0] for path in (native, oracle)]
+            assert bodies == [EDIT_CASES[case].body] * 2
 
     @needs("write", "edit", "read")
     async def test_a_rendered_bytes_file_is_never_edited_through_its_rendering(self, storage: DerivedBackend) -> None:
@@ -501,9 +510,10 @@ class DerivedContract:
     async def test_below_read_write_the_native_edit_judges_a_deleted_file_the_trash_view_names(
         self, storage: DerivedBackend, caller: str
     ) -> None:
-        """A deleted file is ``permission_denied`` to the native ``edit`` and ``not_found`` to the oracle's ``read``.
+        """A deleted file whose directory is live is ``permission_denied`` to ``edit`` and ``not_found`` to ``read``.
 
-        The trash view lists the file to the same caller, so the refusal names nothing it cannot list.
+        When the directory is deleted too, both answer ``not_found``. The trash view lists the file to the
+        same caller, so the refusal names nothing it cannot list.
         Guards: the native gate passing a deleted row over, or the trash view hiding it.
         """
         await _edit_world(storage)
@@ -525,7 +535,8 @@ class DerivedContract:
     ) -> None:
         """A ``write`` drops an equal body before it compares the vid it requires, so the rival's vid is never judged.
 
-        Guards: the write judging the vid first, which would turn this into ``conflict`` as the native ``edit`` answers.
+        Guards: the write judging the vid before the body, which would answer ``conflict``, as the native
+        ``edit`` answers a stale vid.
         """
         path = Path("/r.txt")
         assert (await storage.write(entries=[Entry(path=path, content=BODY)])).success is True

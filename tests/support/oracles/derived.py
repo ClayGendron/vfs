@@ -29,6 +29,12 @@ write the result back requiring the vid the read returned::
 The two agree at a caller who holds ``read_write``. Below it the native
 ``edit`` refuses at the rung before it reads anything, where the oracle's
 ``read`` passes; no seam verb judges a write's rights without writing.
+
+The oracle applies the edits through the same shared edit semantics the
+native ``edit`` uses, so a defect there moves both sides alike and parity
+cannot see it. Those semantics are the oracle's starting assumption, not
+what it defines: the cases that use it pin them with the body each edit
+must leave, written out by hand, and with an ``old`` that matches twice.
 """
 
 from __future__ import annotations
