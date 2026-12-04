@@ -116,6 +116,7 @@ The verifier, its prospective lock resolution, the SDK middleware bridge, the pr
 - Zero leeway is pinned by `test_dates_are_checked_with_no_leeway`, which spies on the decoder and reads no clock; a leeway of an hour fails it.
 - Importing `vfs.mcp` without the `mcp` extra raises `ImportError` naming `vfs-py[mcp]`, from the original error, in the wording of the other optional pieces; a fresh-interpreter test reads the message, and an in-process test runs the branch from an unregistered copy of the module so that no other test sees a half-imported package.
 - `vfs.results.kinds` no longer lists the private `_KIND_ALIASES` among its exports; nothing imported it from there.
+- Left for a ruling: the door admits, as ordinary principals, a subject holding a control character or only invisible characters, as decision 2 intends; where such an id is printed is the subject of [a draft spec](../2026-12-04-a-principal-id-is-printed-as-signed-control-characters-included/spec.md).
 
 ## One line
 
