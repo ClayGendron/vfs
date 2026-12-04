@@ -36,6 +36,20 @@ if TYPE_CHECKING:
     from vfs.results import Result, ResultError
 
 
+_EMPTY_WORDS: dict[str, str] = {
+    "ls": "(no entries)",
+    "tree": "(no entries)",
+    "glob": "(no matches)",
+    "grep": "(no matches)",
+    "search": "(no matches)",
+}
+"""The body of a successful listing or matching result that holds no rows."""
+_NO_ROWS = "(no rows)"
+"""The body of any other successful result with no rows, so no text is ever silent."""
+_SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS | GRANT_FUNCTIONS
+"""The verbs whose arrangement already words an empty answer: ``No changes``, ``No grants``."""
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -50,6 +64,10 @@ def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | N
       formatter regardless of projection.
     - For other ops, a failed result with no observations short-circuits
       to the error block alone.
+    - A successful result with no observations is never the empty string:
+      ``ls`` and ``tree`` read ``(no entries)``, ``glob``, ``grep`` and
+      ``search`` read ``(no matches)``, the action and grant verbs keep their
+      own words, and every other op reads ``(no rows)``.
     - A listing page with a key appends ``more: after=<key>`` after the
       body, so a reader sees the listing goes on and what to pass next.
     - Any remaining errors (warnings, info, partial failures) append as an
@@ -68,7 +86,10 @@ def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | N
         return _render_errors(result.errors)
 
     resolved = resolve_projection(proj, result.op, result.observations)
-    body = _render_body(result, resolved)
+    if result.observations or result.op in _SELF_WORDED_FUNCTIONS:
+        body = _render_body(result, resolved)
+    else:
+        body = _EMPTY_WORDS.get(result.op or "", _NO_ROWS)
     note = _render_unpopulated_projection_note(result, proj)
 
     more = "" if result.next_after is None else f"more: after={result.next_after}"
@@ -284,8 +305,6 @@ def _render_rows(observations: list[Observation], projection: tuple[str, ...]) -
     """*observations* in the order given — one path per line, or a Markdown table."""
     if projection == ("path",):
         return "\n".join(o.path for o in observations)
-    if not observations:
-        return ""
     rows = [[_row_field(o, f) for f in projection] for o in observations]
     return _markdown_table(list(projection), rows)
 
@@ -360,8 +379,6 @@ def _format_block_field(field: str, rendered: str) -> str:
 
 def _render_read(result: Result, projection: tuple[str, ...]) -> str:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers."""
-    if not result.observations:
-        return ""
     if projection != ("content",):
         # If the caller asks for more than content, fall back to block format.
         return _render_block(result, projection)
