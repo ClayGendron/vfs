@@ -79,7 +79,10 @@ Method: the vendored skill at `.claude/skills/security-audit/SKILL.md` in guidan
 
 ## Disposition
 
-- Awaits the author.
+- H1: fixed in `4436d655`: the test opens `PostgresStorage(url=place.url, schema=place.schema)`. The psycopg leg run as the workflow runs it, with the asyncpg URL empty, gives 514 passed and 11 skipped.
+- L1: fixed in `4436d655`: both 10,000-file tests assert the widest insert execution is within the parameter budget.
+- L2: fixed in `4436d655`: the marker is built by `getattr(pytest.mark, leg).mark`.
+- No second read was made: each fix is the review's own fix text, and the pull request's checks run the psycopg row on it.
 
 ## Verdict
 
