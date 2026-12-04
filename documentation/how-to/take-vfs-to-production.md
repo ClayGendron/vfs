@@ -95,9 +95,16 @@ schedule.close()
 
 On SQLite a sweep shares the file's one writer with your writes, so run a long sweep while the file is quiet. Postgres has no such wait.
 
+## Step 7: Rebuild After You Upgrade
+
+**After you upgrade VFS, run `rebuild`.** An upgrade can change how the index's grams are made. Until `rebuild` publishes a new index, a `grep` that reads the index may answer `unavailable`, and the error says to run `rebuild`. Every other call is served while you wait, and so is a `grep` that reads no index.
+
+Upgrade every process on a store before you run `rebuild`. A process older than this rule has no refusal. Beside an index a newer process has rebuilt, it plans with the old fold and can leave a file out without a signal, and a `rebuild` it runs puts the old index back.
+
 ## What You Did
 
 - **You gave the root a database.** VFS keeps its records in the root's own database, and a root in memory keeps them in memory.
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the sweep.** It empties the trash and removes expired records, and nothing is removed until it runs.
+- **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.

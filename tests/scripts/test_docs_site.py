@@ -105,7 +105,7 @@ def test_the_check_workflow_runs_the_docs_check() -> None:
     workflow: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text())
     triggers = workflow[True]  # PyYAML reads the key `on` as the boolean true
     assert set(triggers) == {"push", "pull_request"}
-    assert triggers["push"]["branches"] == ["main"]
+    assert triggers["push"]["branches"] == ["main", "dev"]
     assert set(triggers["push"]["paths"]) == WATCHED
     assert set(triggers["pull_request"]["paths"]) == WATCHED
     assert workflow["permissions"] == {"contents": "read"}
