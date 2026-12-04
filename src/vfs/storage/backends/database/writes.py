@@ -27,6 +27,12 @@ affirms the member that returned. Every parent bump also proves its
 parent is live: a parent tombstoned mid-window misses the guard and
 the batch redrives into an honest refusal.
 
+On Postgres a file write runs at the profile's write level, READ
+COMMITTED: each statement reads the latest commit, so a create waits
+for a sibling's bump of their parent and re-checks the guard on the
+row the sibling left. The guards, not a snapshot, keep the plan
+honest: a mutation that finds its row moved redrives the attempt.
+
 Concurrent create arbitration follows the dialect's declared mode:
 ``upsert`` rides ``ON CONFLICT`` on the ``(parent_id, name)`` index,
 ``catch_retry`` inserts each chunk under its own savepoint and re-runs
@@ -694,9 +700,10 @@ async def _classify_arbitration_loss(
 ) -> ResultError | None:
     """Probe the occupant that beat *staged*; classify, adopt, or redrive.
 
-    A vanished occupant raises :class:`StaleSnapshot`: the probe may be
-    snapshot-blinded (REPEATABLE READ cannot see the rival), and even an
-    honest vanishing is exactly what a fresh snapshot resolves. A
+    A vanished occupant raises :class:`StaleSnapshot`: where statements
+    read the latest commit it is a winner rolled back or removed since,
+    where one snapshot is read the probe may be blind to it, and a fresh
+    attempt resolves either. A
     directory losing to a directory at the matching address adopts it —
     the mkdir-p forgiveness the sequential gates grant — and returns no
     error.
@@ -780,8 +787,8 @@ async def _resolve_rows(
     requested path before any adoption: an incoherent row (a legacy torn
     ghost squatting the address) classifies a retryable ``conflict`` and
     is never absorbed into. A vanished occupant raises
-    :class:`StaleSnapshot` — the probe may be snapshot-blinded, and a
-    fresh snapshot resolves the race honestly either way. A directory
+    :class:`StaleSnapshot` — rolled back since, or hidden by a snapshot,
+    and a fresh attempt resolves the race honestly either way. A directory
     losing to a directory at the matching address adopts it silently.
     """
     errors: list[ResultError] = []
@@ -841,8 +848,9 @@ async def _update_materials(
     each statement's own rowcount; or a classified refusal — an
     unverifiable guarded write never proceeds. A guard miss classifies
     per the dialect's declared ``guard_miss`` mode: an honest re-probe
-    (``not_found`` vs ``conflict``), or a whole-method redrive where the
-    probe would lie. The absorb arm (arbitration clobbers) increments
+    (``not_found`` vs ``conflict``), or a whole-method redrive whose fresh
+    plan judges the rival's row: on Postgres, and wherever the probe
+    would lie. The absorb arm (arbitration clobbers) increments
     SQL-side, last-writer-wins between writers the landing admits — but
     it still proves its address: the update carries the path at probe time (a
     topology relocation always rewrites the path, so a row moved

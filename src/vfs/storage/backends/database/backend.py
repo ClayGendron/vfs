@@ -45,6 +45,7 @@ from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
+    write_execution_options,
 )
 from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
@@ -782,7 +783,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await (self._execute_append("write", run) if append else self._execute_write("write", run))
+        return await (self._execute_append("write", run) if append else self._execute_file_write("write", run))
 
     async def edit(
         self,
@@ -816,7 +817,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_write("edit", run)
+        return await self._execute_file_write("edit", run)
 
     async def delete(
         self,
@@ -985,7 +986,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_write("mkdir", run)
+        return await self._execute_file_write("mkdir", run)
 
     async def move(
         self,
@@ -1032,7 +1033,7 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_write("mkedge", run)
+        return await self._execute_file_write("mkedge", run)
 
     async def rmedge(
         self,
@@ -1061,7 +1062,7 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_write("rmedge", run)
+        return await self._execute_file_write("rmedge", run)
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
@@ -1437,6 +1438,17 @@ class DatabaseStorage:
         through :meth:`_execute_maintenance` and never does.
         """
         outcome = await self._mutate(op, fenced(fn, self._host), op_execution_options(self._host.profile, writer=True))
+        return self._host.take_advisories(outcome)
+
+    async def _execute_file_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+        """A file-write verb's batch: :meth:`_execute_write` at the declared write level, not the op pin.
+
+        Each statement reads the latest commit where that level says so,
+        so a create waits for a sibling's bump of their parent and then
+        re-checks its guard; grants, membership and posture keep the op
+        pin through :meth:`_execute_write`.
+        """
+        outcome = await self._mutate(op, fenced(fn, self._host), write_execution_options(self._host.profile))
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
