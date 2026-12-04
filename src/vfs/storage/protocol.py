@@ -532,6 +532,13 @@ class SupportsTraits(Protocol):
     discovery: staleness and durability are contracts a caller must be
     able to read, not surprises to probe for.
 
+    ``durability`` says what a commit that returned survives: ``full``, a
+    crash of the engine's host, process, operating system or power;
+    ``relaxed``, such a crash may lose it. A database storage reads it
+    from the engine's own setting on its live connection once, at first
+    touch, so the key is absent before first touch, in memory and on an
+    engine vfs does not tune, and a setting changed later is not seen.
+
     ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
     (:func:`vfs.vid.is_vid`); two of its rows carry equal vids when, and

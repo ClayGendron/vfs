@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+from sqlalchemy import event
+
 from vfs.models import Entry
 from vfs.paths import Path
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 
 
@@ -46,6 +50,25 @@ def test_capabilities_pin_the_landed_set() -> None:
             "remove_member",
         }
     )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [InMemoryStorage, lambda: DatabaseStorage(url="sqlite+aiosqlite:///file::memory:?cache=shared&uri=true")],
+    ids=["private", "shared cache"],
+)
+async def test_an_in_memory_storage_declares_no_durability_and_sends_no_probe(build) -> None:
+    """Guards: SQLite answers ``synchronous`` as FULL for a database in memory, which keeps nothing past it."""
+    storage = build()
+    sent: list[str] = []
+    event.listen(
+        storage.engine.sync_engine,
+        "before_cursor_execute",
+        lambda _conn, _cursor, statement, *_rest: sent.append(statement) if "synchronous" in statement else None,
+    )
+    assert (await storage.first_touch()).success is True
+    assert ("durability" in storage.traits(), sent) == (False, [])
+    await storage.close()
 
 
 class TestInMemoryConcurrency:

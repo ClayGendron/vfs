@@ -104,6 +104,20 @@ class VectorFunction(NamedTuple):
     install: str | None = None
 
 
+class DurabilityProbe(NamedTuple):
+    """The one statement that reads an engine's commit setting from a live connection, and how to read its answer.
+
+    ``statement`` is the probe, with ``{schema}`` where the setting is kept
+    per database; ``full`` and ``relaxed`` are the answers, compared as
+    text, that mean each value of the ``durability`` trait. Any other
+    answer declares nothing.
+    """
+
+    statement: str
+    full: frozenset[str]
+    relaxed: frozenset[str]
+
+
 class ShareLock(NamedTuple):
     """How a mint shares the lock on the everyone stamp, which a posture write takes whole.
 
@@ -246,6 +260,13 @@ class DialectProfile:
     pgvector's ``CREATE EXTENSION`` as the install. The generic floor
     declares none.
 
+    ``durability_probe`` declares how first touch reads what a returned
+    commit survives on this engine, which SQLAlchemy takes no position
+    on: SQLite's ``synchronous`` of the mount's own database, formatted
+    with its quoted schema, FULL and EXTRA meaning ``full``; Postgres's
+    ``synchronous_commit``, only ``off`` meaning ``relaxed``. The generic
+    floor declares none, so it never declares durability.
+
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
     ``LIKE`` on the path index) when one OR of the arms' leaf-name and
@@ -340,6 +361,7 @@ class DialectProfile:
     range_fence: str | None = None
     relabel_rows: int = RELABEL_ROWS
     vector_function: VectorFunction | None = None
+    durability_probe: DurabilityProbe | None = None
     scope_facts_beside_fan: bool = False
     statistics_listing: str | None = None
     rarity_hint: str | None = None
@@ -399,6 +421,10 @@ SQLITE: Final = DialectProfile(
             "(enable_load_extension is missing); use a Python built with extension loading"
         ),
     ),
+    # OFF and NORMAL may lose a returned commit in a power loss; FULL and EXTRA do not.
+    durability_probe=DurabilityProbe(
+        "PRAGMA {schema}.synchronous", full=frozenset({"2", "3"}), relaxed=frozenset({"0", "1"})
+    ),
     range_source="json_each",
     range_join="CROSS JOIN",
     range_fence="MATERIALIZED",
@@ -439,6 +465,12 @@ POSTGRESQL: Final = DialectProfile(
             "rds_superuser or cloudsqlsuperuser), or call install_extensions() under one"
         ),
         install="CREATE EXTENSION IF NOT EXISTS vector",
+    ),
+    # Only off returns before the commit's WAL is on disk; the rest differ in what a standby confirms.
+    durability_probe=DurabilityProbe(
+        "SHOW synchronous_commit",
+        full=frozenset({"on", "remote_apply", "remote_write", "local"}),
+        relaxed=frozenset({"off"}),
     ),
     range_source="unnest",
     range_settings=("SET LOCAL jit = off",),
