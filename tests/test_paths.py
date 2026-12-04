@@ -294,11 +294,17 @@ class TestCheckMutablePath:
     def test_non_metadata_paths_are_mutable(self):
         assert check_mutable_path(Path("/src/auth.py")) == (True, "")
 
-    def test_meta_scope_paths_are_mutable_but_the_trash_view_is_not(self):
-        # The meta scope hides rows from default enumeration; it does not
-        # refuse mutation. The trash view's head passes, as destroy addresses it.
-        assert check_mutable_path(Path("/.vfs/docs/x.txt")) == (True, "")
+    def test_nothing_beneath_the_meta_root_is_mutable_outside_the_trash_view(self):
+        # vfs keeps /.vfs for what it serves; the trash region keeps the verbs it serves.
+        refusal = (False, "Cannot mutate beneath the reserved tree '/.vfs'")
+        for path in ("/.vfs/docs/x.txt", "/.vfs/bin", "/.vfs/trashy/x"):
+            for op in (None, *sorted(MUTATING_OPS)):
+                assert check_mutable_path(Path(path), verb=op) == refusal, (path, op)
         assert check_mutable_path(Path("/.vfs/trash")) == (True, "")
+        trash = (False, "Cannot mutate the trash view beneath '/.vfs/trash'")
+        assert check_mutable_path(Path("/.vfs/trash/x.txt")) == trash
+        for path in ("/.vfsx/a", "/d/.vfs/x"):
+            assert check_mutable_path(Path(path)) == (True, ""), path
 
     def test_restore_names_a_path_beneath_the_trash_head(self):
         # Of the mutating verbs, restore and destroy alone name a deleted row by its trash path.
@@ -331,7 +337,10 @@ class TestCheckMutablePath:
         # The router runs it on the mount-local path: the root passes
         # (a mount's root is a lawful target there), the reserved space never does.
         assert check_reserved_path(Path("/")) == (True, "")
-        assert check_reserved_path(Path("/.vfs/docs/x.txt")) == (True, "")
+        assert check_reserved_path(Path("/.vfs/docs/x.txt")) == (
+            False,
+            "Cannot mutate beneath the reserved tree '/.vfs'",
+        )
         assert check_reserved_path(Path("/.vfs/trash")) == (True, "")
         assert check_reserved_path(Path(METADATA_ROOT)) == check_mutable_path(Path(METADATA_ROOT))
         assert check_reserved_path(Path("/.vfs/trash/x.txt")) == check_mutable_path(Path("/.vfs/trash/x.txt"))

@@ -184,3 +184,21 @@ def _granted(result: Result) -> list[dict[str, object]]:
     rows = (result.model_extra or {}).get("grants")
     assert isinstance(rows, list), result
     return rows
+
+
+async def test_a_posture_beneath_the_meta_root_lands_in_the_mount_that_holds_it(fs: AsyncVirtualFileSystem) -> None:
+    # The grant verbs are no mutation of a row, so the grammar that refuses writes beneath /.vfs never asks.
+    root, child = fs._mounts[Path("/")].storage, fs._mounts[Path("/m")].storage
+    assert isinstance(root, InMemoryStorage) and isinstance(child, InMemoryStorage)
+    storages = {"root": root, "child": child}
+
+    async def stored() -> dict[str, set[object]]:
+        listed = {
+            name: await storage.grants(path=Path("/.vfs/bin"), authority=SYSTEM) for name, storage in storages.items()
+        }
+        return {name: {row["path_prefix"] for row in _granted(result)} - {"/"} for name, result in listed.items()}
+
+    assert (await fs.set_posture("/.vfs/bin", "list")).success is True
+    assert await stored() == {"root": {"/.vfs/bin"}, "child": set()}
+    assert (await fs.set_posture("/m/.vfs/bin", "list")).success is True
+    assert await stored() == {"root": {"/.vfs/bin"}, "child": {"/.vfs/bin"}}

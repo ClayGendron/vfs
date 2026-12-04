@@ -1445,17 +1445,13 @@ async def test_write_entries_capability_gate_blocks() -> None:
     assert child.calls == []
 
 
-async def test_write_entries_meta_root_rejected_but_meta_scope_admitted() -> None:
-    # The two roots and the trash view are ingress-refused; other
-    # meta-scope targets flow through the ordinary grammar.
+async def test_write_entries_beneath_the_meta_root_are_rejected() -> None:
+    # The meta root, the trash view and every other path beneath /.vfs are ingress-refused.
     fs = RecorderFS()
-    result = await fs.write(entries=[Entry(path=Path("/.vfs"))])
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.invalid
+    for path in ("/.vfs", "/.vfs/docs/x.txt"):
+        result = await fs.write(entries=[Entry(path=Path(path))])
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(path))]
     assert fs.calls == []
-    admitted = await fs.write(entries=[Entry(path=Path("/.vfs/docs/x.txt"), kind="file", content="x")])
-    assert admitted.success is True
-    assert fs.calls and fs.calls[0][0] == "write"
 
 
 # ----------------------------------------------------------------------

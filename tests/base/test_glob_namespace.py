@@ -1014,9 +1014,12 @@ async def test_a_wildcard_headed_pattern_hides_the_meta_root_at_every_size() -> 
     call names enough roots to change storage's prefilter, where the same call
     with two roots hides it; a root that names the meta subtree still serves it."""
     system = Authority.system()
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
     others = tuple(f"/o{index:03}" for index in range(201))
-    rows = [Entry(path=Path("/.vfs/state/s.txt"), content="x"), Entry(path=Path("/.vfx/k.txt"), content="x")]
+    meta = [Entry(path=Path("/.vfs/state/s.txt"), content="x")]
+    assert (await storage.write(entries=meta, parents=True, authority=system)).success is True
+    rows = [Entry(path=Path("/.vfx/k.txt"), content="x")]
     rows += [Entry(path=Path(f"{other}/k.txt"), content="x") for other in others]
     assert (await fs.write(entries=rows, parents=True, authority=system)).success is True
     for paths in (("/", "/.vfs/state"), ("/", "/.vfs/state", *others)):
