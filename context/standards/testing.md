@@ -65,7 +65,7 @@ A real-engine leg runs when its `VFS_TEST_<ENGINE>_URL` variable is set and is d
 
 ```bash
 docker compose -f docker/compose.test.yml up -d --wait
-VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:54320/vfs" uv run pytest -m postgres
+VFS_TEST_POSTGRES_URL="postgresql+asyncpg://vfs:vfs@localhost:15419/vfs" uv run pytest -m postgres
 ```
 
 ## Running

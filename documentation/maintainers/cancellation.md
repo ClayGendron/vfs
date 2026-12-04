@@ -79,13 +79,13 @@ The three listeners are each put in place once. The statement listener is put on
 
 Each listener reads the mark of the task it runs in. Outside an attempt there is no mark, so the statistics pass, which runs in a task of the storage, is refused nothing.
 
-The rule that an application opens no connection on `storage.engine` is not a matter of taste. On an in-memory storage every checkout hands out the one connection. A checkout beside a running call stamps its settings on that connection inside the call's transaction, the stamp fails, and SQLAlchemy throws the connection away, and the database with it. Nothing prevents an application from doing this. The docstring of the property says not to.
+The rule that an application opens no connection on `storage.engine` is not a matter of taste. On an in-memory storage every checkout hands out the one connection, so a connection opened beside a running call runs its statements inside the call's transaction. The session settings are sent once, when a connection opens, so a checkout no longer sends them there; a checkout that must restore a lowered wait still does. Nothing prevents an application from doing this. The docstring of the property says not to.
 
 ## What is still sent after a mark
 
 Three things are still sent once an attempt is marked.
 
-The first is the settings of a checkout that has begun. The pool's checkout listener sends a probe for the vector function and six `PRAGMA` statements, and on a database in a file it also reads the planner statistics. These go straight to the driver's connection, so the statement listener does not see them, and that is wanted. A refusal raised in the checkout listener makes SQLAlchemy throw the connection away, which is the defect this page is about. So a checkout that has begun sends all its statements, and the attempt is refused at its `BEGIN`.
+The first is what a checkout that has begun sends. The vector function and the six `PRAGMA` statements are sent when a connection opens, not at checkout; a checkout restores a `busy_timeout` that the connection's last use lowered, and on a database in a file it reads the planner statistics. These go straight to the driver's connection, so the statement listener does not see them, and that is wanted. A refusal raised in the checkout listener makes SQLAlchemy throw the connection away, which is the defect this page is about. So a checkout that has begun sends all its statements, and the attempt is refused at its `BEGIN`.
 
 The second is every rollback, for the reason given above.
 

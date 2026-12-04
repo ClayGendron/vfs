@@ -217,11 +217,11 @@ def in_flight(names: list[str], cut: int) -> int:
 def left_of_a_checkout(names: list[str], cut: int) -> list[str]:
     """The statements a pool checkout still sends after the one in flight at round trip *cut*, when it is one of them.
 
-    A checkout stamps the connection's settings in the pool's own listener.
-    A refusal raised there would cost the connection, so a checkout that has
-    begun sends all its statements. A database in a file may find the
-    connection's planner statistics stale and stamp a second one in its place.
-    The first checkout of all makes the connection before it stamps it.
+    A connection is stamped with its settings in the pool's own listener when
+    it is opened. A refusal raised there would cost the connection, so a
+    checkout that has begun sends all its statements. A database in a file may
+    find the connection's planner statistics stale and open a second one in
+    its place. A checkout that opens a connection makes it before it stamps it.
     Outside a checkout the answer is none.
     """
     cut = in_flight(names, cut)
