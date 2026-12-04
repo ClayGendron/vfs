@@ -540,10 +540,10 @@ class SupportsTraits(Protocol):
     FULL or EXTRA; Postgres's ``synchronous_commit`` and ``fsync``, ``full``
     only when the first is not ``off`` and the second is ``on``. It reports
     the engine's own commit-flush settings, not whether the platform's flush
-    reaches the disk (macOS without ``fullfsync``, Postgres's
-    ``full_page_writes``). The key is absent before first touch, in memory
-    and on an engine vfs does not tune, and a setting changed later is not
-    seen.
+    reaches the disk (macOS without ``fullfsync``), nor Postgres's
+    ``full_page_writes``, which is safely off on storage that never tears a
+    page. The key is absent before first touch, in memory and on an engine
+    vfs does not tune, and a setting changed later is not seen.
 
     ``vid``, declared as ``entry_version``, is four promises: every row
     the backend returns with a version carries a vid of the public shape
