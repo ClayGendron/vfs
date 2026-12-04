@@ -78,9 +78,9 @@ from vfs.models.rows import ENCODING_DELTA_VARINT
 from vfs.offload import call_offloaded
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
-    bulk_insert,
     chunked,
     is_unique_violation,
     statement_budget,
