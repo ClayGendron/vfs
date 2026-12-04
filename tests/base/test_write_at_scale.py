@@ -15,9 +15,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import event
 
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, recorded
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, Entry
 from vfs.paths import Path
+from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import rows_per_statement
 
 if TYPE_CHECKING:
@@ -146,6 +147,21 @@ async def test_a_generator_of_ten_thousand_entries_costs_what_the_list_costs(tmp
     observed = {str(o.path) for o in result.observations}
     assert set(_file_paths(DIRECTORIES, FILES)) <= observed
     assert len(observed) == FILES  # the minted directories are staged by the parent walk, never observed
+
+
+@pytest.mark.slow
+async def test_one_entry_beneath_the_meta_root_refuses_a_ten_thousand_entry_batch(tmp_path: FsPath) -> None:
+    """The grammar judges every entry before any storage is called, so one bad entry costs no statement."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/refused.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.mkdir("/warm")).success is True
+    statements = recorded(storage)
+    entries = list(_entries(DIRECTORIES, FILES))
+    entries[4_999] = Entry(path=Path("/.vfs/d/f.txt"), content="x")
+    result = await fs.write(entries=entries, parents=True)
+    assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path("/.vfs/d/f.txt"))]
+    assert statements == []
+    await fs.close()
 
 
 async def test_the_formula_holds_under_a_shrunken_budget(tmp_path: FsPath) -> None:

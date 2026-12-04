@@ -70,28 +70,17 @@ def test_resolve_uses_longest_prefix_then_default() -> None:
 
 
 # ---------------------------------------------------------------------------
-# check_writable — the metadata-alias candidates
+# check_writable — a rule reaches its own path alone
 # ---------------------------------------------------------------------------
 
 
-def test_writable_hole_reaches_its_metadata_projection() -> None:
-    # /synthesis is writable, so /.vfs/synthesis/... inherits the hole
-    # through the alias candidate; unrelated meta paths stay read-only.
-    pmap = PermissionMap(default="read", overrides=(("/synthesis", "read_write"),))
-    assert check_writable(pmap, "write", Path("/.vfs/synthesis/notes.md")) is None
-    denied = check_writable(pmap, "write", Path("/.vfs/other/notes.md"))
+def test_a_rule_on_a_path_does_not_reach_the_same_name_beneath_the_meta_root() -> None:
+    # A writable hole at /synthesis opens nothing under /.vfs, and a read rule elsewhere refuses nothing there.
+    denied = check_writable(read_only(write=["/synthesis"]), "set_posture", Path("/.vfs/synthesis"))
     assert denied is not None
-    assert denied.errors[0].kind is ErrorKind.read_only
-
-
-def test_explicit_metadata_rule_outranks_the_alias() -> None:
-    pmap = PermissionMap(
-        default="read",
-        overrides=(("/synthesis", "read_write"), ("/.vfs/synthesis", "read")),
-    )
-    denied = check_writable(pmap, "write", Path("/.vfs/synthesis/notes.md"))
-    assert denied is not None
-    assert denied.errors[0].kind is ErrorKind.read_only
+    assert (denied.errors[0].kind, denied.errors[0].message) == (ErrorKind.read_only, "Read-only: by the mount default")
+    assert check_writable(read_write(read=["/p/locked"]), "destroy", Path("/.vfs/p"), subtree=True) is None
+    assert check_writable(read_write(read=["/trash"]), "destroy", Path("/.vfs/trash")) is None
 
 
 # ---------------------------------------------------------------------------
@@ -114,12 +103,10 @@ def test_a_read_rule_beneath_refuses_a_subtree_op() -> None:
         assert check_writable(rules, op, Path("/p/open"), subtree=True) is None
 
 
-def test_the_subtree_check_covers_the_root_and_the_alias() -> None:
+def test_the_subtree_check_covers_the_root() -> None:
     rules = read_write(read=["/p/locked"])
     at_root = check_writable(rules, "delete", Path("/"), subtree=True)
     assert at_root is not None and at_root.errors[0].kind == ErrorKind.read_only
-    via_alias = check_writable(rules, "delete", Path("/.vfs/p"), subtree=True)
-    assert via_alias is not None and via_alias.errors[0].data == {"rule_prefix": "/p/locked"}
 
 
 def test_the_scan_takes_neither_a_name_prefix_nor_a_carve_out_for_a_rule_beneath() -> None:
