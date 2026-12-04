@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, Path
+from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.kinds import kind_family
@@ -601,3 +601,25 @@ class EdgeLocation(NamedTuple):
     target: Location
     same_storage: bool
     reason: str | None
+
+
+# ---------------------------------------------------------------------------
+# Grant rows on a result
+# ---------------------------------------------------------------------------
+
+
+def rebase_grant_rows(result: Result, mount: Path) -> Result:
+    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
+
+    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
+    prefix that is not a valid path is left as the storage sent it.
+    """
+    rows = (result.model_extra or {}).get("grants")
+    if mount == ROOT or not isinstance(rows, list):
+        return result
+    rebased: list[object] = []
+    for row in rows:
+        prefix = row.get("path_prefix") if isinstance(row, dict) else None
+        local = resolve_path(prefix).path if isinstance(prefix, str) else None
+        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
+    return result.model_copy(update={"grants": rebased})
