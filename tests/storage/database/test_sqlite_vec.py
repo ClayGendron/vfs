@@ -17,6 +17,7 @@ from tests.support.database_helpers import _url
 from tests.support.server_schemas import server_storage
 from vfs.paths import Path
 from vfs.results import ErrorKind
+from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
 from vfs.storage.backends.database import drivers as drivers_module
@@ -175,6 +176,7 @@ class TestInstallExtensions:
         [refusal] = result.errors
         assert refusal.kind == ErrorKind.permission_denied and "ask a DBA" in refusal.message
         assert "permission denied to create extension" in refusal.message
+        assert refusal.data == {ENGINE_ERROR_KEY: {"dialect": "sqlite", "sqlstate": "42501"}}
         await storage.close()
 
     async def test_a_rival_installing_first_is_benign(self, tmp_path: Any, monkeypatch) -> None:

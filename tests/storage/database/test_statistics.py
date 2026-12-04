@@ -45,6 +45,7 @@ from vfs.models import Entry, Observation
 from vfs.paths import Path
 from vfs.pattern_matching import composed_pattern
 from vfs.results import ErrorKind, Severity
+from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -586,6 +587,7 @@ class TestPlannerStatistics:
         assert error.kind == ErrorKind.unavailable and error.severity == Severity.warning
         assert error.retryable is False
         assert "background planner-statistics pass" in error.message and "an earlier write" in error.message
+        assert error.data == {ENGINE_ERROR_KEY: {"dialect": "sqlite", "code": 1, "name": "SQLITE_ERROR"}}
         await storage._host.settle_statistics()
         assert _count(traced, ENTRIES_ANALYZE) == 1
         assert await _stat_rows(storage) != before
@@ -1120,6 +1122,7 @@ class TestPlannerStatistics:
         assert error.kind == ErrorKind.unavailable and error.severity == Severity.warning and error.retryable is False
         assert "planner-statistics detection inside a write" in error.message
         assert "vfs_no_such_table_for_this_pin" in error.message
+        assert error.data == {ENGINE_ERROR_KEY: {"dialect": "sqlite", "code": 1, "name": "SQLITE_ERROR"}}
         assert failing["seen"] == 1
         assert _count(traced, f"ROLLBACK TO {STATISTICS_NAME}") == 1
         assert _count(traced, f"RELEASE {STATISTICS_NAME}") == 1
