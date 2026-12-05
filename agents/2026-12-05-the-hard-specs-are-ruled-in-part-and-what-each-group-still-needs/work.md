@@ -1,0 +1,95 @@
+# The hard outstanding specs after the rulings of 2026-12-05: what is ruled, and the work each group still needs
+
+Written on 2026-12-05 against `dev` at `64179203`, on the branch `the-rulings-of-2026-12-05-are-written-into-their-specs`. It is a map of work, not a spec: it says which of the hard outstanding specs were walked through and ruled on that day, where each ruling is recorded, and what each group of specs still needs before it can be built. The branch holds this page, the rulings written into the specs and guides that own them, and the drafted action-log spec. It changes no file under `src/`, `tests/` or `crates/`. No pull request is open for it.
+
+## Picking this up
+
+- Read where `main`, `dev` and this branch stand, and merge `origin/dev` first if `dev` has moved. At the push the branch was 0 commits behind `dev`.
+- The branch changes `documentation/`, so `scripts/docs.sh check`, or the pull request's `Docs site` workflow, is its gate before it reaches `dev`. It was not run. `tests/lint` passed on every commit.
+- A spec is ready to build when three things are done: the rulings that touch it are written through its decisions and tests, its citations are trued against `dev` as it stands, and a fresh reader's spec review ends "Fit to build" (`.claude/skills/spec_review/SKILL.md`). None of the specs named below has had that review since the rulings.
+- A ruling is recorded where its spec lists the choice, as a paragraph that begins "Ruled on 2026-12-05". Each such paragraph names the decisions and tests that owe a rewrite and says it wins where they differ until then.
+
+## Where the ranked backlog stands
+
+The ranking is `agents/2026-11-26-the-backlog-ranked-on-a-path-to-0-1-0/ranked-list.md`, drawn against `dev` at `1a5c247f`, and its states are stale. Read from the subjects of the commits `dev` has gained since, and not checked item by item:
+
+- On `dev` in full: ranks 1 to 5, 9 to 11, 14, 15, 20 to 22, 32, 40 to 42, 44, 45, 75 to 77, 98 to 100, 108 and 109.
+- On `dev` in part: rank 7 (the subtree range is on `dev`; the vector index is pull request 84), rank 8 (the relabel fix is built; the lock itself is not, and its spec review stands at "not yet"), rank 33 (landing 1 of 3), rank 34 (landing 1 of 2), rank 35 (landing 1; the rest is `agents/2026-12-04-the-shell-runs-the-rest-of-the-program-table/`), rank 59 (landing 1 of 3) and rank 96 (`edit` and `tree`).
+- Open and ready, each reviewed "Lands" and green on its head: pull request 64 (rank 6), pull request 84 (the vector index on every supported Postgres version) and pull request 109 (a cost test that counted while a background statistics pass ran).
+- Rank 110 was decided against: pull request 103 was closed on decision D, and its spec on `dev`, `agents/2026-11-21-the-sync-session-twin-imports-nothing-above-it/spec.md`, still reads as work to do.
+
+About eighty ranked items remain. Most are small or medium. The difficulty sits in the seven groups below.
+
+## The rulings of 2026-12-05
+
+| # | Ruling | Recorded in |
+|---|---|---|
+| 1 | Eleven verbs are keyed, and `set_posture` takes no request key in 0.1.0. | The three replay specs, under "The twelfth verb" |
+| 2 | The action log is one row for every verb call, reads included, on by default, kept 30 days, in a documented table. | The action-log spec, decision 1 |
+| 3 | Only a session is guarded, by one argument, `write_guard`, `True` for both refusals or `False` for neither. Every session defaults to `True`, the system authority's included. A bare `fs.cli` line is not guarded. `strict=` is gone, and so is the setting that kept one refusal. | The read-memory spec, above its choices |
+| 4 | A waiting job lapses after 7 days by default. | The job spec, decision 36 |
+| 5 | The name `fs.session` is kept, and the naming page gains the one exception. | The session spec, choice 1 |
+| 6 | An approval belongs to the people the call was made for: any one subject of kind `user` of the authority that made the call answers, as itself or through a service, and the first answer decides. The job's actor never answers when it is not one of those people. Nobody outside the call answers, whatever is held on the paths. No rung is asked of the answerer. | The job spec, above its choices |
+| 7 | A call whose authority names no person is never interrupted: its step fails, and no job is stored. | The same paragraph |
+| 8 | A policy that names other approvers is left for after 0.1.0. | The same paragraph |
+| 9 | The system authority may answer any job, an approval included, and its answer is recorded as the system's. | The same paragraph |
+| 10 | A rewind that puts files back is all or nothing. A rollback that passed its plan and then failed partway stops, reports, and undoes nothing it had put back. | The rewind spec, choice 1 |
+| 11 | A session is carried over when its set of people changes, by `session.fork(id, authority=new)`, and the two owners share at least one subject. | The session spec, choice 3, and the turns spec, above its choices |
+| 12 | A cancelled line returns the output it had printed before its stop, by a walk of its journal; a walk that cannot replay does not stop the cancel. | The line-replay spec, choice 5 |
+
+The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
+
+## Group 1: jobs and sessions
+
+Seven specs, none reviewed, written against a branch of 2026-11-22. Their two foundations, the kernel store and the vid, are on `dev`. Build order: the policy spec, the job spec, the line-replay spec on one line; the session spec, the read-memory spec, the turns spec, the rewind spec on the other.
+
+| Spec, under `agents/` | What the rulings leave to rewrite |
+|---|---|
+| `2026-11-22-a-policy-judges-each-step` | Ruling 7 where a policy interrupts a call that names no person. Its choices 9 and 10 name spec 7 and spec 8 and are re-read after those are rewritten. |
+| `2026-11-22-a-job-is-interrupted-and-resumed` | Rulings 4 and 6 to 9: decisions 7, 17, 18, 26, 30 and 31, the tools half of decision 17, the tests that name the rung, and choices 1, 2, 9 and 13. A listing for a person is read by subject, which needs an index or a table of a job's subjects. |
+| `2026-11-22-an-interrupted-line-replays-its-replies` | Ruling 12: decisions 17 and 22, and `test_a_cancel_ends_the_job_and_walks_nothing`. Spec 7's decision 29 is amended with it. Every mention of a strict bare line follows ruling 3. |
+| `2026-11-22-a-session-is-stored-named-and-forked` | Rulings 3, 5 and 11: the signature of `fs.session`, the rule for a changed subject set, and every `strict`. |
+| `2026-11-22-the-session-remembers-what-it-read` | Ruling 3: decisions 9, 16, 17 and 18, the tests that name `strict` or a bare line's refusal, and choices 5 and 7. A bare line now runs through the plain router and keeps no table of stamps, which removes work from the spec. |
+| `2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one` | Ruling 11: `fork` takes `authority=`, with the shared-subject rule and the tests of lineage. |
+| `2026-11-22-a-rewind-puts-a-sessions-files-back` | Ruling 10: decision 10 and its verdict table, and the tests of a rollback that leaves an entry. |
+
+Also owed: the guide `documentation/how-to/rewind-a-conversation-and-put-its-files-back.md` still shows one file left and two put back, against ruling 10; both jobs guides were edited by hand and want one read from top to bottom for an example that no longer matches its text; and `documentation/maintainers/how-we-name.md` takes the exception of ruling 5 when the session spec is built.
+
+The other choices these seven specs list for the owner, about sixty, were read and none was found to need a ruling: the side each spec takes stands.
+
+## Group 2: safe retries
+
+`2026-11-25-request-key-is-an-argument-of-every-keyed-verb-at-the-router`, `2026-11-25-a-keyed-call-stores-its-answer-with-its-change-and-a-resend-gets-it-back` and `2026-11-25-every-mutating-verb-sent-twice-answers-as-a-pinned-replay-table-says`. Ruling 1 closes the one choice they left open. The first step of the chain, a commit that answers in doubt, is on `dev`. Left: each trued against `dev` (they were checked against `27f3d24d`) and reviewed. Their other choices to confirm were not put to the owner; each has a side taken.
+
+## Group 3: the action log
+
+Drafted on 2026-12-05 as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/spec.md`, with its probes beside it. It is not reviewed. Three things stand before a review.
+
+- **Twelve choices for the owner are not ruled.** The three a caller or an operator would notice: every row is written behind, so a change's row can be lost in a crash, where the roadmap had a synchronous claim and completion; patterns, queries and a line's text are left out of the row; and the table is read with plain SQL, with no `fs.calls`.
+- **It contradicts five documents on `dev`**, each on the claim and completion it does not write: the run-record spec (decisions 2 and 3), the mounted-server spec (decision 11), the overview's "a change writes its records with the change", the kernel-store spec (`spec.md:174`), and roadmap story H0 with decisions D52 and D53. Each is trued to the log as ruled, or the log's choice 1 is ruled the other way.
+- **Found while drafting, and owing specs of their own:** `KernelStore.upsert_rows` holds the event loop about 200 ms for a full flush of a wide kind, which the session and job kinds will meet; `src/vfs/base.py` stands exactly at its line ceiling, so the spec that gives back the lines its records added lands first; and `owner_key` is specified by the session spec and is not on `dev`.
+
+## The groups not yet walked through
+
+No choice of these was put to the owner. Each spec lists its own under "Choices to confirm".
+
+- **Group 4, serving over MCP.** `2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget`, `2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount`, `2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire`, and the `vfs serve` command, which has no spec. The token edge, the door token, the renderer and the verb budget they rest on are on `dev`. Names here freeze at 0.1.0. Interrupts and sessions on the wire have no spec either, and rulings 6 to 9 are its starting point.
+- **Group 5, tools and guests.** `2026-11-25-the-router-serves-the-program-and-skill-views-and-resolves-a-name-by-the-index`, `2026-11-25-a-registered-host-tool-has-a-manual-in-vfs-bin-and-runs-by-name-through-run`, `2026-11-25-the-python-guest-runs-over-wasi-python-as-the-caller`, `2026-11-25-a-connected-mcp-server-is-a-directory-of-tools-resources-and-prompts` (the largest single item, which opens with three spikes) and `2026-11-25-a-mounted-server-is-called-with-the-credential-the-host-resolves-for-the-caller`. A tool that interrupts follows rulings 6 to 9.
+- **Group 6, shell hardening.** `2026-11-22-shell-runtime-termination` (a line given a 0.3 second deadline was measured ending at 4.06 seconds), `2026-11-22-a-served-grep-hands-its-matches-to-the-line-a-page-at-a-time`, `2026-11-22-a-file-carries-its-executable-bit` and `2026-11-22-the-shell-acts-as-bash-where-it-refused`. The last three run from 370 to 1,750 words for work sized large or larger: each is written out as a full spec before it is reviewed.
+- **Group 7, locks, moves and history.** `2026-11-21-the-topology-lock-is-held-for-a-commit` (reviewed "not yet" on 2026-12-04), `2026-11-25-move-and-copy-take-replace-and-a-move-keeps-the-moved-file`, `2026-11-25-a-cross-mount-file-copy-is-a-read-on-one-mount-and-a-write-on-the-other`, `2026-11-25-a-files-replaced-versions-are-listed-newest-first-in-pages-with-who-wrote-each` and `2026-11-25-the-trash-retention-pass-reclaims-in-short-slices-one-transaction-each`.
+- **Before the freeze, small to build and not reversible after:** `2026-11-25-a-readable-row-reports-its-owner-and-no-row-reports-the-entrys-id`, `2026-11-25-every-routed-op-sits-in-one-group-and-every-face-lists-the-verbs-in-that-order`, `2026-11-25-the-storage-protocols-are-regrouped-into-families-before-the-freeze` and `2026-11-21-search-and-grep-agree-over-rows-in-hand`.
+- **Required by the roadmap and with no spec:** the schema's life across versions, the tutorials and reference, the release and trust documents, ranked search over tools, search defaults and pins, and scale pins per verb.
+
+## Loose ends
+
+- Pull requests 64, 84 and 109 wait for a merge. Pull request 64 carries one Low write-in from its third read: the leak test at `tests/storage/database/test_engine.py:1017` could compare the engine's code to its two exact mappings.
+- Decision D for the sync session twin is recorded on closed pull request 103 and not in the spec or beside the allowlist entry on `dev`.
+- The branch `the-action-log-is-specified` holds the action-log spec alone and is merged into this one.
+
+## Not checked
+
+Which ranked items are on `dev` was read from commit subjects. No spec was trued against `dev` on this branch. No Postgres claim of the action-log spec was run. `scripts/docs.sh check` was not run on the guides as edited.
+
+## One line
+
+Twelve rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is drafted with twelve choices unruled; and four groups have not yet been put to the owner.

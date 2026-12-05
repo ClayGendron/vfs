@@ -116,7 +116,7 @@ session.resume(answer, *, job=None, authority) -> Result
 
 ### Who May Resume
 
-A job is answered by the people its call was made for: any one subject of the job's authority whose kind is `user`, as itself or with a service as its actor. The first answer decides. The job's own actor is refused when it is not one of those people, so an agent never answers its own job, and so is every authority that names none of them, whatever it holds on the paths. The system authority sees and cancels every job and gives no approving answer. A call whose authority names no person is never interrupted: its step fails, and no job is stored. **Never offer `resume` to an agent as a tool.** It is not a shell command, and a session handed to a tool does not carry it.
+A job is answered by the people its call was made for: any one subject of the job's authority whose kind is `user`, as itself or with a service as its actor. The first answer decides. The job's own actor is refused when it is not one of those people, so an agent never answers its own job, and so is every authority that names none of them, whatever it holds on the paths. The system authority sees every job and may answer or cancel any of them; its answer is recorded as the system's. A call whose authority names no person is never interrupted: its step fails, and no job is stored. **Never offer `resume` to an agent as a tool.** It is not a shell command, and a session handed to a tool does not carry it.
 
 A job that a session's own policies judged is resumed with `session.resume`, on a handle given the same policies.
 
