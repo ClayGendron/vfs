@@ -516,7 +516,7 @@ A file system whose root storage is in memory keeps its jobs in memory too, even
 
 ## Who May Resume, and for How Long
 
-**A question belongs to the people the call was made for.** Scout works for Ada, so Ada may resume Scout's job, as herself or through an application that passes her answer on. When an agent works for several people at once, any one of them may answer, and the first answer decides. A person who makes a call as themselves answers their own question. Nobody else may answer: not the agent, which does the work and is not a person, and not a person outside the call, whatever access they hold. Anyone else is refused, and nothing is recorded. The `system` authority may cancel any job, and it approves none.
+**A question belongs to the people the call was made for.** Scout works for Ada, so Ada may resume Scout's job, as herself or through an application that passes her answer on. When an agent works for several people at once, any one of them may answer, and the first answer decides. A person who makes a call as themselves answers their own question. Nobody else may answer: not the agent, which does the work and is not a person, and not a person outside the call, whatever access they hold. Anyone else is refused, and nothing is recorded. The `system` authority, which is your own application code, may answer or cancel any job, and its answer is reported as the system's and not as a person's.
 
 An interrupt puts a person in the loop, so a call made for no person has nobody to ask. When a service acts for itself, or the caller has no name, a step that needs a person is refused at once, and no job is saved.
 

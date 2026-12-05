@@ -66,11 +66,11 @@ Eight more were made on 2026-12-05, and each is written into the spec that owns 
 16. Only a session is guarded, by one argument, `write_guard`, that is `True` for both refusals or `False` for neither. Every session defaults to `True`, and a bare `fs.cli` line is not guarded. Spec 3 owns it.
 17. A waiting job lapses after 7 days by default, not 24 hours. Spec 7 owns it.
 18. The name `fs.session` is kept, and the naming page gains the one exception. Spec 2 owns it.
-19. A job is answered by the people its call was made for: any one subject of kind `user` of the authority that made the call, and never its actor when that is a service, a principal outside the call, or the holder of a rung on the paths. The system authority cancels and approves nothing. A call that names no person is never interrupted, and its step fails. Spec 7 owns it.
+19. A job is answered by the people its call was made for: any one subject of kind `user` of the authority that made the call, and never its actor when that is a service, a principal outside the call, or the holder of a rung on the paths. The system authority may answer any job, and its answer is recorded as the system's. A call that names no person is never interrupted, and its step fails. Spec 7 owns it.
 20. A rewind that puts files back is all or nothing: one entry that cannot go back stops every entry and the memory, and the call reports why. Spec 5 owns it.
 21. A session is carried over when its set of people changes, by a fork to the new owner that the host calls, and the two owners share at least one subject. Specs 2 and 4 own it.
 22. A cancelled line returns the output it had printed before its stop. Spec 8 owns it.
-23. The action log is one row for every verb call, reads included, on by default and kept 30 days. Its spec is drafted from that ruling in a work directory of its own.
+23. The action log is one row for every verb call, reads included, on by default and kept 30 days. Its spec is drafted from that ruling as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/spec.md`.
 
 ## Shared decisions
 
