@@ -1,5 +1,7 @@
 # A completed shell line leaves its output and status under its owner's run directory
 
+Held on 2026-12-05: the design of the run record as a whole is to be gone through in a session of its own, and nothing here is built until then. The questions that session starts from are in [the write-up of 2026-12-05](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md), under the rulings table. The ruling that a shell line writes no claim (decision 3) stands whatever that session decides.
+
 A draft, written on 2026-11-25. It is not reviewed, and nothing of the run view is built. Checked against `dev` at `27f3d24d` for [roadmap story T2](../../context/standards/roadmap.md), gate b, unit 169-3; its kernel-store facts were read again on `dev` at `64179203` on 2026-12-05. It converts [archived spec 169, §c1](../../context/specifications/archive/169-programs-the-index-and-the-vfs-views/spec.md). It rests on the shell, the root's kernel store, the served meta heads and the action log's outer call identity.
 
 ## The outcome wanted
