@@ -43,7 +43,7 @@ An id is 1 to 255 visible ASCII characters, with no space. It is kept exactly as
 - An agent acting for Ada and the same agent acting for Grace are two owners. The same id is two different sessions for them.
 - Another owner's session is answered exactly as one that does not exist.
 - **An anonymous caller owns no session.** Asking for one raises an error. Give each caller a principal of its own.
-- **When the people an agent acts for change, the owner changes.** If someone joins a group chat, the same id is then a new and empty session, and the agent reads files again before it changes them.
+- **When the people an agent acts for change, the owner changes.** If someone joins a group chat, the same id then names a new session, and the host carries the earlier one over with `session.fork(id, authority=new_authority)`. The two owners must share at least one person.
 - A session stores no right. Every call is checked against its authority at the time of the call.
 
 ## What a Session Remembers
@@ -129,8 +129,8 @@ With `files=True`, the files the session changed in the removed turns are put ba
 | Deleted a file or a directory | Restores it |
 | Moved a file or a directory | Moves it back |
 
-- **A file is put back only if nobody else has changed it since** the session's last change to it. Otherwise it is left as it is and reported.
-- It puts back what it can and reports the rest. One file that cannot be put back does not stop the others.
+- **A file is put back only if nobody else has changed it since** the session's last change to it. Otherwise nothing is put back, and it is reported.
+- It is all or nothing. One file that cannot be put back stops every file and leaves the session's memory as it was, and the result says which file and why.
 - Nothing is destroyed. Replaced content is kept as a version, and a removed file goes to the trash.
 - A rewind with files is one [step](../glossary.md#step), `RewindStep`, to your policies, and one job if it is interrupted.
 
@@ -230,7 +230,7 @@ Each of these is decided in the specs for now, and is the project owner's to con
 |---|---|
 | The name `fs.session` | Kept, with one exception added to the naming rules. Ruled on 2026-12-05. |
 | An anonymous caller | Owns no session |
-| A changed set of people | Is a new owner, so a new and empty session |
+| A changed set of people | Is a new owner. The session is carried over by a fork to it. Ruled on 2026-12-05. |
 | The characters of an id | Visible ASCII only |
 | A bare shell line | Is not guarded, so `fs.cli("rm /f")` lands. Ruled on 2026-12-05: only a session is guarded. |
 | An append to a file the session has read | Is never held to a stamp |

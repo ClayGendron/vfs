@@ -269,7 +269,7 @@ Every chat protocol already carries the two ids a session needs.
 
 A request handler therefore begins with two lines: `scout = fs.session(authority, session_id)` and `scout.start_turn(turn_id)`. In AG-UI one message can span several runs, so the turn id is the message's id and not `runId`.
 
-When the people an agent acts for change, as when someone joins a group chat, the authority changes, and `fs.session(authority, session_id)` is then a new and empty session. The earlier one stays with the earlier authority.
+When the people an agent acts for change, as when someone joins a group chat, the authority changes, and `fs.session(authority, session_id)` then names a new session. Carry the earlier one over with a fork to the new authority: `earlier.fork(session_id, authority=new_authority)` gives the new group what the session had read, its turns and its shell's place. The two groups must have at least one person in common. A question still waiting stays with the people it was asked of.
 
 These ids often come from the browser. That is safe, because the session id is only a name inside its owner. Check who the user is in your own code, build the authority from that, and pass the id as it came.
 
