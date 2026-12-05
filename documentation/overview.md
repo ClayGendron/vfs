@@ -135,7 +135,7 @@ Before any command runs, the kernel asks four questions in order and refuses at 
 
 These checks apply to search as well. Results never include a file the caller cannot read, and following a connection between files is checked at every hop.
 
-Governance also covers what happens after an action. A delete moves a file to the trash, where it can be restored. An overwrite keeps the earlier version along with a record of who made the change. Permanent deletion is a developer action that no AI agent can call. The rules themselves are also out of an AI agent's reach. What is mounted and who is permitted are set by the developer, and no command changes them.
+Governance also covers what happens after an action. A delete moves a file to the trash, where it can be restored. An overwrite keeps the earlier version along with a record of who made the change. Removing a file for good is a developer action, `destroy`, that no AI agent can call. It acts only on what is already in the trash, and where everyone does not hold `read_write` only the system actor may run it. The rules themselves are also out of an AI agent's reach. What is mounted and who is permitted are set by the developer, and no command changes them.
 
 ## When to Use VFS
 

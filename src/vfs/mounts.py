@@ -23,10 +23,10 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, Path
+from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Result, classified
-from vfs.results.kinds import TRASHED_KEY, kind_family
+from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
 
 if TYPE_CHECKING:
@@ -419,15 +419,6 @@ async def require_mount_rights(
     return judged
 
 
-def is_tombstoned_site(result: Result, path: Path) -> bool:
-    """Return whether ``result`` was refused because ``path`` itself holds a deleted row.
-
-    That is the one refusal that a ``restore`` can put right.
-    """
-    error = result.errors[0]
-    return error.kind is ErrorKind.not_found and error.path == path and bool((error.data or {}).get(TRASHED_KEY))
-
-
 def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Result | None:
     """Return why no posture can be set on ``storage`` mounted at ``mount_path``, or ``None`` when one can.
 
@@ -610,3 +601,25 @@ class EdgeLocation(NamedTuple):
     target: Location
     same_storage: bool
     reason: str | None
+
+
+# ---------------------------------------------------------------------------
+# Grant rows on a result
+# ---------------------------------------------------------------------------
+
+
+def rebase_grant_rows(result: Result, mount: Path) -> Result:
+    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
+
+    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
+    prefix that is not a valid path is left as the storage sent it.
+    """
+    rows = (result.model_extra or {}).get("grants")
+    if mount == ROOT or not isinstance(rows, list):
+        return result
+    rebased: list[object] = []
+    for row in rows:
+        prefix = row.get("path_prefix") if isinstance(row, dict) else None
+        local = resolve_path(prefix).path if isinstance(prefix, str) else None
+        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
+    return result.model_copy(update={"grants": rebased})

@@ -174,7 +174,7 @@ No policy is asked about a rewind made as the system authority.
 - **A change made without a session.** A call on the file system with `authority=`, or a shell line run with `fs.cli`, is not recorded under any session.
 - **Anything outside VFS.** A request a tool sent, a message, or a process that was started cannot be undone.
 - **Rights.** Grants, revokes, postures and memberships are not put back.
-- **A file destroyed for good.** A file the session deleted that has since been swept from the trash is reported as `gone`.
+- **A file destroyed for good.** A file the session deleted that has since been destroyed, removed from the trash by `destroy`, is reported as `gone`.
 - **Dates.** A file put back shows the time it was put back as its last change.
 
 A fork puts back only what the fork itself changed, never what its parent changed.

@@ -9,6 +9,7 @@ class SQLAlchemy's asyncpg adapter raises for each code.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -16,12 +17,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from tests.support.database_helpers import asyncpg_error
+from tests.support.database_helpers import UnwrappedDriverError, asyncpg_error
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.schemas import (
     ensure_schema,
     first_touch_refusal,
+    is_missing_schema,
+    is_unwrapped_privilege_refusal,
     named_schema,
     schema_step_due,
     table_refusal,
@@ -188,6 +191,24 @@ async def test_any_other_failure_of_the_statement_propagates(sync: Connection) -
 # ---------------------------------------------------------------------------
 # The refusals
 # ---------------------------------------------------------------------------
+
+
+def test_a_privilege_refused_at_connect_is_read_off_the_drivers_own_error() -> None:
+    """Guards: a wrapped error read twice, another code read as a refusal, or the code read off a class."""
+    assert is_unwrapped_privilege_refusal(UnwrappedDriverError("42501")) is True
+    psycopg2_shaped = Exception("permission denied")
+    psycopg2_shaped.pgcode = "42501"  # ty: ignore[unresolved-attribute]
+    assert is_unwrapped_privilege_refusal(psycopg2_shaped) is True
+    others = [asyncpg_error("42501"), UnwrappedDriverError("53300"), Exception("42501")]
+    assert [is_unwrapped_privilege_refusal(exc) for exc in others] == [False] * 3
+
+
+def test_a_missing_schema_is_read_from_its_sqlstate() -> None:
+    """Guards: a missing schema told from a missing table, a refused privilege, or SQLite's generic code."""
+    assert is_missing_schema(UnwrappedDriverError("3F000")) is True
+    assert is_missing_schema(asyncpg_error("3F000")) is True
+    refused = [UnwrappedDriverError("42P01"), UnwrappedDriverError("42501"), sqlite3.OperationalError("no such table")]
+    assert [is_missing_schema(exc) for exc in refused] == [False] * 3
 
 
 def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:

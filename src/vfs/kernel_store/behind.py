@@ -9,7 +9,7 @@ it. A record that may not be dropped is written with ``commit`` or
 ``record_after`` instead.
 
 The task flushes while the buffer holds anything, up to ``FLUSH_ROWS``
-rows a transaction, and then waits for the next put, ``drain``, sweep
+rows a transaction, and then waits for the next put, ``drain``, destroy pass
 chunk or ``close``: there is no row count to reach and no timer. A flush
 that fails for a reason a retry can clear keeps its rows at the head of
 the buffer; one that can never land is tried once more a kind at a time,
@@ -363,7 +363,7 @@ class BehindWriter:
 
         A flush *held* for a retry is raised to every drain with a row still
         waiting: the task flushes from the head, so no row moves past the held
-        ones, and it tries again only at the next put, drain, sweep or close.
+        ones, and it tries again only at the next put, drain, destroy pass or close.
         """
         waiting: list[_Drain] = []
         for waiter in (waiter for waiter in self._drains if not waiter.done.done()):

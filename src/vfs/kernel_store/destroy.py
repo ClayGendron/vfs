@@ -1,19 +1,19 @@
-"""The sweep: expired records are removed in bounded chunks, and only when the public ``sweep`` is called.
+"""The destroy pass: expired records are removed in bounded chunks, and only when the public ``destroy`` is called.
 
-Expiry does not depend on the sweep: every read of a table that expires
+Expiry does not depend on the destroy pass: every read of a table that expires
 filters on its expiry against ``store.now()``, so a record past its
-expiry reads as absent before it is swept. The sweep only gives the
-space back. A table that expires registers a :data:`Sweeper`, and a pass
-calls each sweeper in a ``commit`` of its own with ``SWEEP_CHUNK`` until a
+expiry reads as absent before it is removed. The destroy pass only gives the
+space back. A table that expires registers a :data:`Destroyer`, and a pass
+calls each destroyer in a ``commit`` of its own with ``DESTROY_CHUNK`` until a
 call removes no row. Each chunk is a transaction of its own, so a lock is
 held for a commit's length, and a pass that is cancelled or fails has
 removed whole chunks and nothing else. Between two chunks the store's own
 flush goes first, so rows written behind wait a chunk and not a pass.
 
-    store.register_sweeper("jobs", expiry_sweeper(jobs, key=jobs.c.job_id,
+    store.register_destroyer("jobs", expiry_destroyer(jobs, key=jobs.c.job_id,
                                                   expires=jobs.c.expires_at,
                                                   dependents=(pages.c.job_id,)))
-    removed = await store.sweep()
+    removed = await store.destroy_expired()
 """
 
 from __future__ import annotations
@@ -31,20 +31,20 @@ if TYPE_CHECKING:
 
     from vfs.kernel_store.store import KernelStore, Transaction
 
-Sweeper: TypeAlias = "Callable[[KernelStore, Transaction, datetime, int], Awaitable[int]]"
+Destroyer: TypeAlias = "Callable[[KernelStore, Transaction, datetime, int], Awaitable[int]]"
 """A function that removes at most its limit of expired rows in the transaction it is handed, and says how many.
 
 It is handed the store, a transaction, the pass's one reading of the
 clock and a limit, and removes a parent only when its dependents are gone.
 """
 
-SWEEP_CHUNK: Final = 5_000
-"""The rows one call of a sweeper may remove: one transaction of a pass."""
+DESTROY_CHUNK: Final = 5_000
+"""The rows one call of a destroyer may remove: one transaction of a pass."""
 
 _log: Final = logging.getLogger(__name__)
 
 _FAILED: Final = (
-    "a sweep of the kernel store at %s failed after %d records were removed (%s); the next sweep starts over"
+    "a destroy pass of the kernel store at %s failed after %d records were removed (%s); the next pass starts over"
 )
 
 
@@ -53,14 +53,14 @@ _FAILED: Final = (
 # ---------------------------------------------------------------------------
 
 
-def expiry_sweeper(
+def expiry_destroyer(
     table: Table,
     *,
     key: Column[Any],
     expires: Column[datetime],
     dependents: Sequence[Column[Any]] = (),
-) -> Sweeper:
-    """A sweeper for *table*, whose rows expire at *expires*, and for the rows of other tables that name them.
+) -> Destroyer:
+    """A destroyer for *table*, whose rows expire at *expires*, and for the rows of other tables that name them.
 
     Each of *dependents* is a column of another table that holds the
     parent's *key*; that table's primary key is what its rows are deleted
@@ -71,7 +71,7 @@ def expiry_sweeper(
     statement binds the same few values at any size.
     """
 
-    async def sweep(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
         removed = 0
         expired = select(key).where(expires <= now)
         for column in dependents:
@@ -90,7 +90,7 @@ def expiry_sweeper(
         )
         return removed
 
-    return sweep
+    return destroy
 
 
 # ---------------------------------------------------------------------------
@@ -98,15 +98,15 @@ def expiry_sweeper(
 # ---------------------------------------------------------------------------
 
 
-async def sweep_pass(
+async def destroy_pass(
     store: KernelStore,
-    sweepers: Iterable[Sweeper],
+    destroyers: Iterable[Destroyer],
     *,
     label: str,
     keeps_records: Callable[[], Awaitable[bool]],
     between: Callable[[], Awaitable[None]],
 ) -> int:
-    """One pass: each sweeper in turn, a ``commit`` a chunk, until a call removes no row; the rows removed.
+    """One pass: each destroyer in turn, a ``commit`` a chunk, until a call removes no row; the rows removed.
 
     *keeps_records* says whether the place holds the kernel's tables at
     all; a place that holds none is swept of nothing and given no table.
@@ -118,9 +118,9 @@ async def sweep_pass(
         if not await keeps_records():
             return 0
         now = store.now()
-        for sweeper in sweepers:
+        for destroyer in destroyers:
             while True:
-                found = await store.commit(_chunk(store, sweeper, now))
+                found = await store.commit(_chunk(store, destroyer, now))
                 removed += found
                 if not found:
                     break
@@ -136,10 +136,10 @@ async def sweep_pass(
 # ---------------------------------------------------------------------------
 
 
-def _chunk(store: KernelStore, sweeper: Sweeper, now: datetime) -> Callable[[Transaction], Awaitable[int]]:
-    """The ``fn`` of one chunk's commit: one call of *sweeper*, with the pass's clock and the chunk's limit."""
+def _chunk(store: KernelStore, destroyer: Destroyer, now: datetime) -> Callable[[Transaction], Awaitable[int]]:
+    """The ``fn`` of one chunk's commit: one call of *destroyer*, with the pass's clock and the chunk's limit."""
 
     async def chunk(transaction: Transaction) -> int:
-        return await sweeper(store, transaction, now, SWEEP_CHUNK)
+        return await destroyer(store, transaction, now, DESTROY_CHUNK)
 
     return chunk

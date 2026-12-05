@@ -54,6 +54,9 @@ pub struct Limits {
     pub slice: u64,
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
+    /// Requests the line may send that its host may answer with a call of a verb: every
+    /// request but a `Value` and a `Feed`, which the host answers without one.
+    pub verb_calls: u64,
 }
 
 /// 64 MiB: the tree of a full-size line, its variables and its buffers.
@@ -66,6 +69,9 @@ pub const NESTING: u32 = 1_000;
 pub const SLICE: u64 = 10_000;
 /// 16 MiB: far past any listing or file a caller reads back, and a bound on a line that only prints.
 pub const OUTPUT_BYTES: u64 = 16 << 20;
+/// Ten thousand: a loop over every file of a large directory, a hundredth of what a line
+/// sends at memory speed before its deadline.
+pub const VERB_CALLS: u64 = 10_000;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -77,6 +83,7 @@ impl Default for Limits {
             nesting: NESTING,
             slice: SLICE,
             output_bytes: OUTPUT_BYTES,
+            verb_calls: VERB_CALLS,
         }
     }
 }
@@ -372,6 +379,7 @@ impl Machine {
             limits.loop_iterations,
         )));
         hub.borrow_mut().output_limit = limits.output_bytes;
+        hub.borrow_mut().verb_limit = limits.verb_calls;
         let tree_bytes = script.footprint.saturating_add(source.len());
         hub.borrow_mut()
             .charge(tree_bytes)

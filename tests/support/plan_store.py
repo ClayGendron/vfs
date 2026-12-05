@@ -55,7 +55,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from unittest import mock
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import Index, UniqueConstraint, event, func, select, text
 from ulid import ULID
 
 from tests.support.database_helpers import begin_as_writer
@@ -96,17 +96,21 @@ PLAN_EXTENSIONS: tuple[str, ...] = ("py", "ts", "md", "txt", "rs")
 PLAN_BODY = "plan body"
 """Every plan file's body: past the gram size, so the rebuild encodes the file and the overlay holds none of them."""
 
-# The path index's name as every engine reports it, case aside, and the partial one over the live rows alone.
-PATH_INDEX = "ix_vfs_entries_path"
+# The path key as each engine reports it, case aside: SQLite names a table's unique constraints by their
+# order, and the path key is the first. Then the partial path index over the live rows alone.
+PATH_KEYS: Final = ("sqlite_autoindex_vfs_entries_1", "uq_vfs_entries_path_generation")
 LIVE_PATH_INDEX = "ix_vfs_entries_live_path"
-PATH_INDEXES: Final = (PATH_INDEX, LIVE_PATH_INDEX)
+PATH_INDEXES: Final = (*PATH_KEYS, LIVE_PATH_INDEX)
 
 # The indexes it may seek on an equality alone: the caller's own rows (the owner floor) and paths.
 EQUALITY_INDEXES = frozenset({"ix_vfs_entries_owner_id", *PATH_INDEXES})
 
 # Each entries index's leading column: a seek bounds it, or it walks the index.
+_ENTRIES: Final = build_vfs_tables().entry
 LEADING_COLUMNS: Final[dict[str, str]] = {
-    index.name.lower(): next(iter(index.columns)).name for index in build_vfs_tables().entry.indexes if index.name
+    key.name.lower(): next(iter(key.columns)).name
+    for key in (*_ENTRIES.indexes, *_ENTRIES.constraints)
+    if isinstance(key, (Index, UniqueConstraint)) and isinstance(key.name, str)
 }
 
 
@@ -125,8 +129,8 @@ DIRTY_INDEXES: Final = dirty_indexes(build_vfs_tables().entry)
 # The arms' facts beside the root OR, as any dialect spells them: a name or ext test.
 FACTS_CONJUNCT = re.compile(r"\bvfs_entries\.(name|ext)\s*(=|LIKE)", re.IGNORECASE)
 
-# A scope statement's root clause, as any dialect spells it: the path's strict-descendant LIKE.
-ROOT_CLAUSE = re.compile(r"\bvfs_entries\.path\s+LIKE", re.IGNORECASE)
+# A scope statement's root clause, as any dialect spells it: the path's strict-descendant key range.
+ROOT_CLAUSE = re.compile(r"\bvfs_entries\.path\s*>\s*\S+\s+AND\s+vfs_entries\.path\s*<", re.IGNORECASE)
 
 # A chunk page's join to the entry table, as any dialect spells it, schema-qualified or not.
 ENTRY_JOIN = re.compile(r"\bJOIN\s+(?:\w+\.)?vfs_entries\b", re.IGNORECASE)
@@ -182,6 +186,9 @@ OVERLAY_FILE = f"{PLAN_ROOTS[0]}/a/late.md"
 
 # A compiled clause's term, as any dialect spells it: the everyone level, the owner, or a path bound or point.
 RIGHTS_TERM = re.compile(r"\b(?:everyone_level\s*>=|owner_id\s*=|path\s*[<>=]\s)", re.IGNORECASE)
+
+# The meta subtree's exclusion, a negated path range every enumeration carries and no caller's rights spell.
+META_EXCLUSION = re.compile(r"NOT \((?:\w+\.)*path > \S+ AND (?:\w+\.)*path < \S+\)", re.IGNORECASE)
 
 
 class PlanReading(NamedTuple):
@@ -375,6 +382,16 @@ def entry_access(engine: str, plan: str) -> list[EntryAccess]:
     return _ACCESSES[engine](plan)
 
 
+def carries_rights(statement: str) -> bool:
+    """Whether *statement* holds a rights term (:data:`RIGHTS_TERM`) once its meta exclusion is set aside."""
+    return RIGHTS_TERM.search(META_EXCLUSION.sub("", statement)) is not None
+
+
+def reads_a_root(statement: str) -> bool:
+    """Whether *statement* holds a scope root's clause (:data:`ROOT_CLAUSE`) once its meta exclusion is set aside."""
+    return ROOT_CLAUSE.search(META_EXCLUSION.sub("", statement)) is not None
+
+
 def bounded_access(access: EntryAccess) -> bool:
     """Whether *access* is a seek the scan tier's statement means, never a scan of the table or a walk of an index.
 
@@ -428,7 +445,7 @@ async def scope_statements(storage: DatabaseStorage) -> list[str]:
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert result.success is True, result.errors
-    return [statement for statement in recorded if ROOT_CLAUSE.search(statement)]
+    return [statement for statement in recorded if reads_a_root(statement)]
 
 
 async def chunk_page_statements(storage: DatabaseStorage) -> dict[str, str]:

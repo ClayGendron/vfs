@@ -38,9 +38,11 @@ from sqlalchemy.schema import CreateSchema
 
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage.backends.database.dialects import (
+    _sqlstate_of,
+    driver_origin,
     is_insufficient_privilege,
-    is_missing_schema,
     is_unique_violation,
+    sqlstate_attribute,
 )
 
 if TYPE_CHECKING:
@@ -53,6 +55,8 @@ if TYPE_CHECKING:
 
 # The privilege both refused statements need, the schema's and the tables'.
 _CREATE = "CREATE"
+# Invalid schema name: the schema a statement names, or the search path's, is absent.
+_SQLSTATE_INVALID_SCHEMA = "3F000"
 
 
 class SchemaStep(Enum):
@@ -107,6 +111,33 @@ async def ensure_schema(
             raise
         await session.commit()
     return None
+
+
+# ---------------------------------------------------------------------------
+# The codes first touch reads
+# ---------------------------------------------------------------------------
+
+
+def is_unwrapped_privilege_refusal(exc: BaseException) -> bool:
+    """Whether *exc* is a driver's own exception, never wrapped by SQLAlchemy, carrying SQLSTATE 42501.
+
+    SQLAlchemy's asyncpg adapter wraps no failure of the driver's connect,
+    so a role refused ``CONNECT`` on the database reaches vfs as the
+    driver's exception. The code is read off its own ``sqlstate`` or
+    ``pgcode`` attribute, which a SQLAlchemy wrapper does not carry, and
+    never off its class, so no driver is imported.
+    """
+    return sqlstate_attribute(exc) is not None and is_insufficient_privilege(exc)
+
+
+def is_missing_schema(exc: BaseException) -> bool:
+    """Whether *exc* reports that the schema a statement names, or the one its search path should give, is absent.
+
+    SQLSTATE 3F000, invalid schema name: no wait makes the schema, so it
+    is never a transient condition. Takes the wrapper or the driver
+    exception alike.
+    """
+    return _sqlstate_of(driver_origin(exc)) == _SQLSTATE_INVALID_SCHEMA
 
 
 # ---------------------------------------------------------------------------

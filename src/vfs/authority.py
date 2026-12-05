@@ -14,9 +14,11 @@ gives everyone.
     Authority.on_behalf_of({me, Principal("bob")}, actor=Principal("bot", kind="service"))
     Authority.system()                                 # the marked exception
     Authority.anonymous()                              # nobody in particular, by name
+    authority_from_token(verified_claims)              # a verified bearer, proven at the edge
 
-Four construction doors exist, the classmethods above, and no ordinary
-call builds one otherwise. The constructor demands the module's own token, which only
+Five construction doors exist, the four classmethods above and
+:func:`authority_from_token`, and no ordinary call builds one otherwise.
+The constructor demands the module's own token, which only
 the doors pass: called without it, or through ``dataclasses.replace``, it
 raises ``TypeError`` naming the doors. A class statement that subclasses
 it raises ``TypeError``.
@@ -29,9 +31,13 @@ code, never from a caller.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Mapping
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
-from typing import Final, Literal
+from typing import Final, Literal, cast
+
+from vfs.result_errors import ErrorKind, ResultError, classified
 
 # ---------------------------------------------------------------------------
 # Module constants and shared types
@@ -67,6 +73,20 @@ GROUP_NAME_PREFIX: Final = "group:"
 MAX_SUBJECTS: Final = 64
 """The declared bound on a subject set. An oversize set is refused at the
 edge with a classified error; the type's own check is narrowing only."""
+
+MAX_PRINCIPAL_ID_LENGTH: Final = 255
+"""The widest principal id, in characters: what an owner, actor, subject,
+grant or membership column stores, and the most a token's id may carry."""
+
+MAX_TOKEN_BYTES: Final = 16 * 1024
+"""The longest compact bearer token the edge admits, and the longest
+``scope`` claim the token door reads; both are checked before any scan."""
+
+_INVALID_IDENTITY: Final = "invalid token identity"
+# A NUL or an unpaired surrogate: neither can be stored in a Postgres text column.
+_UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
+# RFC 6749's scope grammar: tokens of %x21 / %x23-5B / %x5D-7E, each separated by one space.
+_SCOPE: Final = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*")
 
 
 class Narrowing(Enum):
@@ -120,7 +140,13 @@ class Principal:
 
 
 _DOOR: Final = object()
-_DOORS: Final = ("Authority.of", "Authority.on_behalf_of", "Authority.system", "Authority.anonymous")
+_DOORS: Final = (
+    "Authority.of",
+    "Authority.on_behalf_of",
+    "Authority.system",
+    "Authority.anonymous",
+    "authority_from_token",
+)
 _REBUILD_DOORS: Final[tuple[str, ...]] = ()
 
 
@@ -134,9 +160,10 @@ class Authority:
 
     The constructor is not for callers: an authority is built through
     :meth:`of`, :meth:`on_behalf_of`, :meth:`system` or :meth:`anonymous`,
-    and a call without the module's own token raises ``TypeError`` naming
-    them. ``door`` is that token and no caller's argument. A class
-    statement that subclasses it raises ``TypeError``.
+    or from verified token claims by :func:`authority_from_token`, and a
+    call without the module's own token raises ``TypeError`` naming them.
+    ``door`` is that token and no caller's argument. A class statement
+    that subclasses it raises ``TypeError``.
     """
 
     subjects: frozenset[Principal]
@@ -247,6 +274,61 @@ _ANONYMOUS_AUTHORITY: Final = Authority.anonymous()
 
 
 # ---------------------------------------------------------------------------
+# The token door
+# ---------------------------------------------------------------------------
+
+
+def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultError:
+    """The authority a verified bearer token proves, or the one ``vfs.invalid`` refusal.
+
+    *claims* is the JSON object a trusted verifier returned on success, and
+    nothing else: never request arguments, never an unverified decode. A
+    mapping passed here is an assertion by the code that passes it. The door
+    decodes nothing, verifies nothing, and makes no I/O or lookup.
+
+    The signed ``sub`` is the one subject, kept exactly as signed, and
+    ``source_identity`` is that same string. Its ``kind`` is ``user`` or
+    ``service``, ``user`` when absent, and the top-level OAuth ``scope``
+    string becomes its scopes. With no ``act`` claim the subject is its own
+    actor. With ``act``, the outer actor object names the actor, with empty
+    scopes and none of its own rights; an ``iss`` it carries must equal the
+    top-level ``iss``, and actors nested inside it are history and never read.
+    The authority's provenance is ``edge`` and its narrowing is nothing.
+
+    Groups are never read from the token: a ``groups`` claim, a display
+    ``name``, a claimed provenance and every other claim are ignored, and
+    group membership comes from the mount's own membership rows when the
+    call is judged.
+
+    A principal id is a nonblank string of at most
+    :data:`MAX_PRINCIPAL_ID_LENGTH` characters with no NUL and no unpaired
+    surrogate, and never ``system``, ``anon``, ``*`` or a ``group:`` name. A
+    ``scope`` is at most :data:`MAX_TOKEN_BYTES` characters of RFC 6749's
+    space-delimited grammar. Anything else returns
+    ``classified(ErrorKind.invalid, detail="invalid token identity")``,
+    which names no claim value.
+    """
+    if not isinstance(claims, Mapping):
+        return _invalid_identity()
+    sub = _principal_id(claims.get("sub"))
+    kind = _token_kind(claims)
+    scopes = _scopes(claims)
+    if sub is None or kind is None or scopes is None:
+        return _invalid_identity()
+    subject = Principal(sub, kind=kind, scopes=scopes)
+    actor = _actor(claims) if "act" in claims else subject
+    if actor is None:
+        return _invalid_identity()
+    return Authority(
+        subjects=frozenset({subject}),
+        actor=actor,
+        provenance="edge",
+        source_identity=sub,
+        door=_DOOR,
+    )
+
+
+# ---------------------------------------------------------------------------
 # The caller a call runs as
 # ---------------------------------------------------------------------------
 
@@ -320,3 +402,55 @@ def owner_for(authority: Authority | None, declared: str | None = None) -> str |
     if authority.is_system:
         return None if owner_refusal(declared) is not None else declared
     return authority.owner_subject
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _invalid_identity() -> ResultError:
+    return classified(ErrorKind.invalid, detail=_INVALID_IDENTITY)
+
+
+def _principal_id(value: object) -> str | None:
+    """*value* when it is a lawful token principal id, else ``None``; the length is read before any scan."""
+    if not isinstance(value, str) or len(value) > MAX_PRINCIPAL_ID_LENGTH:
+        return None
+    if not value.strip() or _UNSTORABLE.search(value) is not None:
+        return None
+    if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
+        return None
+    return value
+
+
+def _token_kind(principal: Mapping[str, object]) -> PrincipalKind | None:
+    """The ``kind`` of a token principal object: ``user`` when absent, else ``user`` or ``service`` exactly."""
+    kind = principal.get("kind", "user")
+    if kind == "service":
+        return "service"
+    return "user" if kind == "user" else None
+
+
+def _scopes(claims: Mapping[str, object]) -> frozenset[str] | None:
+    """The top-level ``scope`` as a set: empty when absent, ``None`` when it breaks the grammar or the bound."""
+    if "scope" not in claims:
+        return frozenset()
+    scope = claims["scope"]
+    if not isinstance(scope, str) or len(scope) > MAX_TOKEN_BYTES or _SCOPE.fullmatch(scope) is None:
+        return None
+    return frozenset(scope.split(" "))
+
+
+def _actor(claims: Mapping[str, object]) -> Principal | None:
+    """The outer ``act`` object's principal, with empty scopes, or ``None`` when it is unusable."""
+    if not isinstance(claims["act"], Mapping):
+        return None
+    act = cast("Mapping[str, object]", claims["act"])
+    if "iss" in act and (not isinstance(act["iss"], str) or act["iss"] != claims.get("iss")):
+        return None
+    sub = _principal_id(act.get("sub"))
+    kind = _token_kind(act)
+    if sub is None or kind is None:
+        return None
+    return Principal(sub, kind=kind)

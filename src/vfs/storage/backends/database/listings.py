@@ -22,21 +22,22 @@ SELECTs; none begins or commits.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
-from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of
+from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import Result
 from vfs.storage.backends.database.descent import (
     descendant_filter,
     liveness_filters,
+    reported_path,
     rows_by_path,
     tombstoned_roots,
 )
-from vfs.storage.backends.database.dialects import chunked
-from vfs.storage.backends.database.keyset import filled, keyed
+from vfs.storage.backends.database.dialects import arms_within, chunked
+from vfs.storage.backends.database.keyset import filled, keyed, seek, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,
@@ -66,6 +67,9 @@ if TYPE_CHECKING:
 
     # The statement of one stream, read strictly after a path and at most a batch of rows.
     Build = Callable[[str | None, int | None], Select[Any]]
+
+# The binds of one directory's range one level down: its two bounds and its depth.
+_LEVEL_BINDS: Final = 3
 
 # ---------------------------------------------------------------------------
 # ls
@@ -102,7 +106,7 @@ async def ls_rows(
     at every depth (:func:`~vfs.storage.backends.database.keyset.page_refused`).
     A page of that head is not bounded by its limit: it reads every
     tombstone of the mount, roots and their descendants alike, and sorts
-    the roots among them by path, a set ``sweep`` bounds.
+    the roots among them by path, a set ``destroy`` bounds.
     """
     if after is not None or limit is not None:
         return await _ls_page(
@@ -214,7 +218,7 @@ async def tree_rows(
         if ancestor not in visible
     }
     observed = {p: observe_for(view, m, fetched, mint) for p, m in visible.items()}
-    observed |= {p: road_observation(p) for p in bare}
+    observed |= {p: road_observation(trash_path_of(p) if address.trashed else p) for p in bare}
     return Result(ops=("tree",), observations=[observed[p] for p in sorted(observed)])
 
 
@@ -277,17 +281,22 @@ def _children_page(
     The key's last segment is the bound, because siblings sort by name as
     they sort by path, so one index serves the equality, the bound and the
     order. Its binds are the parent, the bound, the two meta-exclusion
-    literals and the limit, whatever the directory holds.
+    literals and the limit, whatever the directory holds. A directory of
+    the trash view lists the deleted rows one level beneath its stored
+    path, by path, since a deleted row's ``parent_id`` is a record of
+    where it was deleted; that page reads the deleted rows in its range.
     """
 
     async def fetch(position: str | None, batch: int | None) -> Sequence[RowMapping]:
-        stmt = select(*entry_columns(entry, wanted)).where(
-            entry.c.parent_id == parent,
-            *liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed),
-        )
-        if position is not None:
-            stmt = stmt.where(entry.c.name > position.rsplit("/", 1)[1])
-        stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
+        sided = liveness_filters(entry, profile, include_meta=address.meta, trashed=address.trashed)
+        if address.trashed:
+            stmt = select(*entry_columns(entry, wanted)).where(_one_level(entry, address.stored), *sided)
+            stmt = _ranged(stmt.order_by(entry.c.path), entry, address, position, None)
+        else:
+            stmt = select(*entry_columns(entry, wanted)).where(entry.c.parent_id == parent, *sided)
+            if position is not None:
+                stmt = stmt.where(entry.c.name > position.rsplit("/", 1)[1])
+            stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, address, LIVE_CHILDREN_INDEX)
         return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
 
     return fetch
@@ -304,7 +313,7 @@ def _children_shown(
         hidden = [m["path"] for m in mappings if m["kind"] == "directory" and not view.shows(m)]
         road = await view.road(session, hidden, trashed=trashed) if hidden else set()
         return [
-            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(m["path"])
+            observe_for(view, m, fetched, mint) if view.shows(m) else road_observation(reported_path(m))
             for m in mappings
             if view.shows(m) or m["path"] in road
         ]
@@ -335,27 +344,29 @@ class _TreePage(NamedTuple):
         view by name, and the key moves back over what it finds until no
         such directory is left. A key with no such prefix costs nothing more.
         """
-        view, stored = self.view, self.address.stored
+        view, stored, trashed = self.view, self.address.stored, self.address.trashed
         streams = _narrowed(self.session, subtree, view, stored)
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
         rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
         if view is None:
             return Result(ops=("tree",), observations=rows, next_after=key)
-        have = {row.path for row in found.rows}
+        since = None if after is None else stored_order(after)
+        have = {stored_order(row.path) for row in found.rows}
         roads = {
             ancestor
             for row in found.rows
-            for ancestor in _ancestors_below(row.path, stored)
-            if ancestor not in have and (after is None or ancestor > after)
+            for ancestor in _ancestors_below(stored_order(row.path), stored)
+            if ancestor not in have and (since is None or ancestor > since)
         }
         asked: set[str] = set()
         while True:
-            everything = [*found.rows, *(road_observation(path) for path in sorted(roads))]
+            shown_roads = (road_observation(trash_path_of(path) if trashed else path) for path in sorted(roads))
+            everything = [*found.rows, *shown_roads]
             rows, key = keyed(everything, found.frontier, after=after, limit=limit)
             candidates = [
                 prefix
-                for prefix in _doors_before(key, stored)
-                if prefix not in have | roads | asked and (after is None or prefix > after)
+                for prefix in _doors_before(None if key is None else stored_order(key), stored)
+                if prefix not in have | roads | asked and (since is None or prefix > since)
             ]
             if not candidates:
                 return Result(ops=("tree",), observations=rows, next_after=key)
@@ -374,16 +385,18 @@ class _TreePage(NamedTuple):
         entry, view = self.entry, self.view
         assert view is not None
         columns = [entry.c.path, entry.c.kind, entry.c.deleted_at]
-        found = await rows_by_path(self.session, entry, candidates, columns, self.profile, self.membership_budget)
-        trashed = self.address.trashed
-        doors = [
-            p for p, row in found.items() if row["kind"] == "directory" and (row["deleted_at"] is not None) == trashed
-        ]
+        side = "newest_deleted" if self.address.trashed else "live"
+        found = await rows_by_path(
+            self.session, entry, candidates, columns, self.profile, self.membership_budget, side=side
+        )
+        doors = [p for p, row in found.items() if row["kind"] == "directory"]
         roads: set[str] = set()
+        trashed = self.address.trashed
         for door in doors:
 
             def beneath(position: str | None, batch: int | None, door: str = door) -> Select[Any]:
-                stmt = subtree(None, None).where(entry.c.path > (position or door + "/"), entry.c.path < door + "0")
+                start = entry.c.path > door + "/" if position is None else seek(entry.c.path, position, trashed=trashed)
+                stmt = subtree(None, None).where(start, entry.c.path < door + "0")
                 return stmt if batch is None else stmt.limit(batch)
 
             streams = _narrowed(self.session, beneath, view, door)
@@ -427,7 +440,10 @@ def _ranged(stmt: Select[Any], entry: Table, address: Address, position: str | N
     The explicit bounds make the range sargable on every engine, beside
     the ``LIKE`` that stays as the correctness term.
     """
-    stmt = stmt.where(entry.c.path > (address.stored if position is None else position))
+    if position is None:
+        stmt = stmt.where(entry.c.path > address.stored)
+    else:
+        stmt = stmt.where(seek(entry.c.path, position, trashed=address.trashed))
     if address.stored != "/":
         stmt = stmt.where(entry.c.path < address.stored + "0")
     return stmt if batch is None else stmt.limit(batch)
@@ -445,8 +461,8 @@ def _pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, address: A
 
 
 def _after(stmt: Select[Any], entry: Table, position: str | None, batch: int | None) -> Select[Any]:
-    """``stmt`` read strictly after ``position``, at most ``batch`` rows."""
-    stmt = stmt if position is None else stmt.where(entry.c.path > position)
+    """``stmt``, a statement of the deleted side, read strictly after ``position``, at most ``batch`` rows."""
+    stmt = stmt if position is None else stmt.where(seek(entry.c.path, position, trashed=True))
     return stmt if batch is None else stmt.limit(batch)
 
 
@@ -489,8 +505,9 @@ async def _children_by_parent(
     """Chunked ``parent_id IN`` children selects, regrouped per parent.
 
     One scope per liveness class: meta-addressed targets see meta rows,
-    and trash-view targets see the tombstoned children of the tombstoned
-    directory beneath the head. Chunks partition parents, so each
+    and trash-view targets see the deleted rows one level beneath the
+    stored path of the directory beneath the head, by path, in chunks of
+    path ranges, since a deleted row's ``parent_id`` is only a record. Chunks partition parents, so each
     parent's children arrive whole and name-ordered; the dict preserves
     that order per parent. Under a view a child the caller holds only
     ``list`` on shows bare, a hidden child directory stays in its place
@@ -498,24 +515,27 @@ async def _children_by_parent(
     drops.
     """
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
-    scopes: dict[tuple[bool, bool], set[str]] = {}
+    scopes: dict[tuple[bool, bool], dict[str, str]] = {}
     for target in directories:
         address = address_of(str(target))
-        scopes.setdefault((address.meta, address.trashed), set()).add(found[str(target)]["entry_id"])
+        key = address.stored if address.trashed else found[str(target)]["entry_id"]
+        scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
     children: dict[str, list[Observation]] = {}
     for (include_meta, trashed), parents in sorted(scopes.items()):
         listed: dict[str, list[RowMapping]] = {}
-        for chunk in chunked(sorted(parents), membership_budget):
-            stmt = (
-                select(entry.c.parent_id, *entry_columns(entry, wanted))
-                .where(
-                    membership(entry.c.parent_id, chunk, profile),
-                    *liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed),
-                )
-                .order_by(entry.c.parent_id, entry.c.name)
-            )
+        sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
+        size = arms_within(profile, membership_budget, _LEVEL_BINDS) if trashed else membership_budget
+        for chunk in chunked(sorted(parents), size):
+            if trashed:
+                where = or_(*(_one_level(entry, stored) for stored in chunk))
+                stmt = select(*entry_columns(entry, wanted)).where(where, *sided).order_by(entry.c.path)
+            else:
+                stmt = select(entry.c.parent_id, *entry_columns(entry, wanted))
+                stmt = stmt.where(membership(entry.c.parent_id, chunk, profile), *sided)
+                stmt = stmt.order_by(entry.c.parent_id, entry.c.name)
             for mapping in (await session.execute(stmt)).mappings():
-                listed.setdefault(mapping["parent_id"], []).append(mapping)
+                key = (mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]
+                listed.setdefault(parents[key], []).append(mapping)
         if view is None:
             children |= {parent: [observe(m, fetched, mint) for m in rows] for parent, rows in listed.items()}
             continue
@@ -527,7 +547,7 @@ async def _children_by_parent(
                 if view.shows(mapping):
                     children.setdefault(parent, []).append(observe_for(view, mapping, fetched, mint))
                 elif mapping["path"] in road:
-                    children.setdefault(parent, []).append(road_observation(mapping["path"]))
+                    children.setdefault(parent, []).append(road_observation(reported_path(mapping)))
     return children
 
 
@@ -582,6 +602,11 @@ async def _trash_roots(
 def _with_trash_view(listed: list[Observation]) -> list[Observation]:
     """The meta root's listing with the synthesized trash view in its name order — no row is ever stored there."""
     return sorted([*listed, road_observation(TRASH_ROOT)], key=lambda row: row.path.name)
+
+
+def _one_level(entry: Table, stored: str) -> ColumnElement[bool]:
+    """The rows one level beneath *stored*, by path: its range, sargable on every engine, at one more segment."""
+    return and_(entry.c.path > stored + "/", entry.c.path < stored + "0", _slash_count(entry) == _depth(stored) + 1)
 
 
 def _depth(stored: str) -> int:

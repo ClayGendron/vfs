@@ -1566,7 +1566,7 @@ async def test_the_trash_view_lists_a_deleted_row_at_a_mount_path() -> None:
     ):
         seen = ok(await getattr(viewer, verb)(*args, **kwargs)).paths
         assert seen == ok(await getattr(writer, verb)(*args, **kwargs)).paths
-        assert "/m" in seen, verb
+        assert "/.vfs/trash/m" in seen, verb
 
 
 async def test_a_graph_walk_keeps_the_node_at_a_mount_point() -> None:

@@ -62,7 +62,7 @@ def single_or_batch(
 
 
 def required_by_mount(
-    if_vids: Mapping[str, VidOrAbsent], sites: Mapping[Path, Site], *, noun: str
+    if_vids: Mapping[str, VidOrAbsent], sites: Mapping[Path, Site], *, noun: str, verb: str | None = None
 ) -> Required | ResultError:
     """Each key of *if_vids* resolved, matched to its target in *sites*, and keyed as its mount sees it.
 
@@ -72,7 +72,7 @@ def required_by_mount(
     """
     required: Required = {}
     for key, vid in if_vids.items():
-        resolved = resolve_path(key, mutation=True)
+        resolved = resolve_path(key, mutation=True, verb=verb)
         site = sites.get(resolved.path) if resolved.path is not None else None
         if site is None:
             detail = f"each key of if_vids must be the path of {noun}"
@@ -85,14 +85,19 @@ def required_by_mount(
 
 
 def routed_vids(
-    if_vids: Mapping[str, VidOrAbsent], sites: Mapping[Path, Site], mounts: Mapping[Path, Mount], *, noun: str
+    if_vids: Mapping[str, VidOrAbsent],
+    sites: Mapping[Path, Site],
+    mounts: Mapping[Path, Mount],
+    *,
+    noun: str,
+    verb: str | None = None,
 ) -> Required | ResultError:
     """The keys of *if_vids* keyed by mount, as :func:`required_by_mount` keys them, or the first refusal.
 
     A key that names no target or names one twice is refused first; then
     a mount that receives a key and whose storage issues no vid.
     """
-    required = required_by_mount(if_vids, sites, noun=noun)
+    required = required_by_mount(if_vids, sites, noun=noun, verb=verb)
     if isinstance(required, ResultError):
         return required
     return vids_unissued(required, mounts) or required

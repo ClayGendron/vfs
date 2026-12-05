@@ -119,6 +119,7 @@ class VirtualFileSystem(Kernel):
         close_timeout: float = 10.0,
         rerankers: Iterable[Reranker] = (BM25Rerank(),),
         default_authority: Authority | None = None,
+        shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -134,6 +135,7 @@ class VirtualFileSystem(Kernel):
             close_timeout=close_timeout,
             rerankers=rerankers,
             default_authority=default_authority,
+            shell_budgets=shell_budgets,
         )
         self._attach(router)
 
@@ -416,8 +418,8 @@ class VirtualFileSystem(Kernel):
             "restore", self._fs.restore, path, observations, if_vid=if_vid, if_vids=if_vids, authority=authority
         )
 
-    def sweep(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
-        return self._result("sweep", self._fs.sweep, path, authority=authority)
+    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
+        return self._result("destroy", self._fs.destroy, path, authority=authority)
 
     def mkdir(
         self,
@@ -638,8 +640,16 @@ class VirtualFileSystem(Kernel):
     ) -> Result:
         return self._result("run", self._fs.run, path, arguments=arguments, authority=authority)
 
-    def cli(self, line: str, *, cwd: str = "/", stdin: bytes = b"", authority: Authority | None = None) -> LineResult:
-        return self._line(self._fs.cli, line, cwd=cwd, stdin=stdin, authority=authority)
+    def cli(
+        self,
+        line: str,
+        *,
+        cwd: str = "/",
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        authority: Authority | None = None,
+    ) -> LineResult:
+        return self._line(self._fs.cli, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
 
     # -------------------------------------------------------------------
     # grants

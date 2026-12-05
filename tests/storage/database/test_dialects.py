@@ -20,7 +20,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from tests.support.database_helpers import _SqliteError, _url
+from tests.support.database_helpers import _SqliteError, _url, purge
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -40,11 +40,9 @@ from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     arm_budget,
     is_disconnect,
-    is_missing_schema,
     is_permanent_defect,
     is_retryable,
     is_unique_violation,
-    is_unwrapped_privilege_refusal,
     is_value_too_large,
     lock_rows,
     membership_budget,
@@ -143,21 +141,11 @@ class TestDialectPolicy:
         assert POSTGRESQL.creates_schema is True
         assert [p.creates_schema for p in (SQLITE, GENERIC, profile_for("oracle"))] == [False] * 3
 
-    def test_a_privilege_refused_at_connect_is_read_off_the_drivers_own_error(self) -> None:
-        """Guards: a wrapped error read twice, another code read as a refusal, or the code read off a class."""
-        assert is_unwrapped_privilege_refusal(_PgError("42501")) is True
-        psycopg2_shaped = Exception("permission denied")
-        psycopg2_shaped.pgcode = "42501"  # ty: ignore[unresolved-attribute]
-        assert is_unwrapped_privilege_refusal(psycopg2_shaped) is True
-        others = [DBAPIError("SELECT", None, _PgError("42501")), _PgError("53300"), Exception("42501")]
-        assert [is_unwrapped_privilege_refusal(exc) for exc in others] == [False] * 3
-
-    def test_a_missing_schema_is_read_from_its_sqlstate(self) -> None:
-        """Guards: a missing schema told from a missing table, a refused privilege, or SQLite's generic code."""
-        assert is_missing_schema(_PgError("3F000")) is True
-        assert is_missing_schema(DBAPIError("SELECT", None, _PgError("3F000"))) is True
-        refused = [_PgError("42P01"), _PgError("42501"), sqlite3.OperationalError("no such table: x")]
-        assert [is_missing_schema(exc) for exc in refused] == [False] * 3
+    def test_postgres_seeks_by_lateral_and_every_other_profile_by_scalar_join(self) -> None:
+        """Guards: the lateral join sent to an engine that cannot spell it, or Postgres losing the driven seek."""
+        seeks = [profile.target_seek for profile in (SQLITE, POSTGRESQL, GENERIC)]
+        assert seeks == ["scalar_join", "lateral", "scalar_join"]
+        assert profile_for("mysql").target_seek == "scalar_join"
 
     def test_each_tuned_profile_declares_its_body_slice_and_the_floor_none(self) -> None:
         """Guards: an unknown dialect sent a slice spelling, or a tuned engine left to cut a body in Python."""
@@ -224,6 +212,20 @@ class TestDialectPolicy:
         for profile in PROFILES.values():
             assert profile.vector_distance in ("exact", "ann"), profile.name
         assert GENERIC.vector_distance == "none" and SQLITE.vector_distance == "exact"
+
+    def test_the_tuned_engines_order_their_keys_bytewise_and_the_floor_does_not(self) -> None:
+        assert [(p.name, p.bytewise_keys) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
+            ("sqlite", True),
+            ("postgresql", True),
+            ("generic", False),
+        ]
+
+    def test_postgres_alone_declares_the_oldest_server_it_serves(self) -> None:
+        assert [(p.name, p.oldest_server) for p in (SQLITE, POSTGRESQL, GENERIC)] == [
+            ("sqlite", None),
+            ("postgresql", (15,)),
+            ("generic", None),
+        ]
 
     def test_every_lawful_path_fits_every_declared_key_budget(self) -> None:
         # The contract is byte-denominated, so the worst-case index key is
@@ -708,9 +710,10 @@ class TestMembershipChunking:
         assert deleted.success is True, deleted.errors
         assert len(deleted.observations) == 40
         assert (await storage.ls(path=Path("/src"))).observations == []
-        purged = await storage.sweep(path=Path("/dst"))
+        purged = await purge(storage, "/dst")
         assert purged.success is True, purged.errors
         assert (await storage.stat(path=Path("/dst"))).success is False
+        assert (await storage.stat(path=Path("/.vfs/trash/dst"))).success is False
         await storage.close()
 
     @pytest.mark.parametrize("batch", BATCH_SIZES)
