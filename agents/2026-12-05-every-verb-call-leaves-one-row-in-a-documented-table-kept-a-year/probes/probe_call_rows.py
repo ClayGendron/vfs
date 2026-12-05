@@ -2,7 +2,7 @@
 
 Run from the repository root, against the tree as it stands:
 
-    PYTHONPATH=src python agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/probes/probe_call_rows.py
+    PYTHONPATH=src python agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/probes/probe_call_rows.py
 
 It builds a stand-in for the table the spec decides, registers it on the real
 ``KernelStore`` of a file system on a SQLite file, and prints:

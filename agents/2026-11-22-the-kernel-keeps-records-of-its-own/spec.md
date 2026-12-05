@@ -171,7 +171,7 @@ This is the rule Postgres has in decision 5: the kernel's tables live in the roo
 - **A read still never waits.** A read's whole dealing with the store is `put_behind`, and a `query` reads beside the writer in WAL.
 - **A store write waits behind a mount write, and a mount write behind a store write.** A flush holds the writer for one batch of at most 1,024 rows, a `commit` for its statements, a sweep for one chunk. Each is a commit's length.
 - **During a batch on the mount, the store's writes stall.** A 10,000-entry write held the writer for about 28 seconds in the study. With the log in the mount's file, 12 of 19 flushes failed, the buffer grew to 2,360 rows, and claims timed out (`research.md:13`, `:89`). With a file of its own no flush failed. That measured difference is what this ruling gives up.
-- **The action log, when it is built, shares the same writer** and writes twice for each change. Its spec costs that against this decision.
+- **The action log, when it is built, shares the same writer.** As first written here it wrote twice for each change. Ruled on 2026-12-05, in [its spec](../2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md), decision 3: it writes every row behind and nothing with a change, so that price is not paid.
 
 **What was measured on 2026-11-23**, on a stand-in for this store beside today's code (`probes/output.md`, sections 1 to 5). The stand-in waits four tries and flushes as soon as it is free, as this store does. In every window no read waited and no read failed.
 

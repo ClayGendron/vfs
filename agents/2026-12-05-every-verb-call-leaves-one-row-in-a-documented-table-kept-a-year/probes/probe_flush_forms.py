@@ -2,7 +2,7 @@
 
 Run from the repository root:
 
-    PYTHONPATH=src python agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/probes/probe_flush_forms.py
+    PYTHONPATH=src python agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/probes/probe_flush_forms.py
 
 Three forms write the same rows of the stand-in table of ``probe_call_rows.py``:
 

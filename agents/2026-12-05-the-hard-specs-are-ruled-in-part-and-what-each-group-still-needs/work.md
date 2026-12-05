@@ -36,6 +36,10 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 10 | A rewind that puts files back is all or nothing. A rollback that passed its plan and then failed partway stops, reports, and undoes nothing it had put back. | The rewind spec, choice 1 |
 | 11 | A session is carried over when its set of people changes, by `session.fork(id, authority=new)`, and the two owners share at least one subject. | The session spec, choice 3, and the turns spec, above its choices |
 | 12 | A cancelled line returns the output it had printed before its stop, by a walk of its journal; a walk that cannot replay does not stop the cancel. | The line-replay spec, choice 5 |
+| 13 | The action log writes every row behind, a change's as a read's. It is a record for analytics that may lose rows; nothing resumes from it; a record that must be certain is written by the mount with its change. | The action-log spec, decision 3 and choice 1 |
+| 14 | A row the action log loses is recorded where a reader of its table can see it. The form is not decided. | The action-log spec, decision 16 and choice 6 |
+| 15 | The action log's rows are kept a year by default, against ruling 2's 30 days. A host sets `log_lifetime` for less or more. | The action-log spec, decisions 1 and 19 |
+| 16 | The history of rights changes is kept by the mount, in the transaction of the change. Whether it is built for 0.1.0 is not ruled. | `agents/2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md`, decision 1 |
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
@@ -63,10 +67,10 @@ The other choices these seven specs list for the owner, about sixty, were read a
 
 ## Group 3: the action log
 
-Drafted on 2026-12-05 as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/spec.md`, with its probes beside it. It is not reviewed. Three things stand before a review.
+Drafted on 2026-12-05 as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md`, with its probes beside it. It is not reviewed. Three things stand before a review.
 
-- **Twelve choices for the owner are not ruled.** The three a caller or an operator would notice: every row is written behind, so a change's row can be lost in a crash, where the roadmap had a synchronous claim and completion; patterns, queries and a line's text are left out of the row; and the table is read with plain SQL, with no `fs.calls`.
-- **It contradicts five documents on `dev`**, each on the claim and completion it does not write: the run-record spec (decisions 2 and 3), the mounted-server spec (decision 11), the overview's "a change writes its records with the change", the kernel-store spec (`spec.md:174`), and roadmap story H0 with decisions D52 and D53. Each is trued to the log as ruled, or the log's choice 1 is ruled the other way.
+- **Ten choices for the owner are not ruled.** Choices 1 and 6 are ruled (rulings 13 and 14), and the form of ruling 14's record is still to decide. The two left that a caller or an operator would notice: patterns, queries and a line's text are left out of the row; and the table is read with plain SQL, with no `fs.calls`.
+- **Ruling 13 is written into four of the five documents it contradicted**: the run-record spec (choice 4, against its decisions 2 and 3), the spec for a connected MCP server (choice 3, against its decision 11), the overview (its line on a change's records, and rulings 24 and 25), and the kernel-store spec (`spec.md:174`). The run-record spec and the connected-server spec each owe a rewrite of the decisions their paragraph names: each writes its own claim and completion in the kernel store, keyed by the log's call id. Roadmap story H0, with decisions D52 and D53, is not changed; the action-log spec lists what it reverses there, and the roadmap's state line is its build's to change.
 - **Found while drafting, and owing specs of their own:** `KernelStore.upsert_rows` holds the event loop about 200 ms for a full flush of a wide kind, which the session and job kinds will meet; `src/vfs/base.py` stands exactly at its line ceiling, so the spec that gives back the lines its records added lands first; and `owner_key` is specified by the session spec and is not on `dev`.
 
 ## The groups not yet walked through
@@ -92,4 +96,4 @@ Which ranked items are on `dev` was read from commit subjects. No spec was trued
 
 ## One line
 
-Twelve rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is drafted with twelve choices unruled; and four groups have not yet been put to the owner.
+Sixteen rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is drafted with ten choices unruled and the form of its record of a loss undecided; a history of rights changes is drafted as a spec of its own; and four groups have not yet been put to the owner.
