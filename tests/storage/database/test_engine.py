@@ -35,6 +35,7 @@ from tests.support.database_helpers import (
     _waits_out_every_lock,
     asyncpg_error,
     ended_after,
+    engine_code,
     spy_on_the_schema_step,
     starting,
     trace_of,
@@ -741,7 +742,9 @@ class TestSchemaAtFirstTouch:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         _refusing_the_tables_once(monkeypatch, storage)
         refused = _refusals(await storage.first_touch())
-        assert refused == [(ErrorKind.unavailable, False, {"schema": "main", "privilege": "CREATE"})]
+        assert refused == [
+            (ErrorKind.unavailable, False, {"schema": "main", "privilege": "CREATE", **engine_code("sqlite", "42501")})
+        ]
         await storage.close()
 
     async def test_any_other_failure_of_the_tables_reaches_the_classifier(
@@ -764,7 +767,9 @@ class TestSchemaAtFirstTouch:
         """Guards: a privilege refused on a provisioned mount read as internal, or naming a privilege vfs guessed."""
         storage = DatabaseStorage(url=_url(tmp_path))
         _raising_at_the_meta_read(monkeypatch, asyncpg_error("42501", "SELECT"))
-        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "main"})]
+        assert _refusals(await storage.first_touch()) == [
+            (ErrorKind.unavailable, False, {"schema": "main", **engine_code("sqlite", "42501")})
+        ]
         await storage.close()
 
     async def test_a_missing_schema_at_first_touch_is_never_retryable(
@@ -773,7 +778,9 @@ class TestSchemaAtFirstTouch:
         """Guards: a missing schema answered as retryable, which no wait makes."""
         storage = DatabaseStorage(url=_url(tmp_path))
         _raising_at_the_meta_read(monkeypatch, asyncpg_error("3F000", "SELECT"))
-        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "main"})]
+        assert _refusals(await storage.first_touch()) == [
+            (ErrorKind.unavailable, False, {"schema": "main", **engine_code("sqlite", "3F000")})
+        ]
         await storage.close()
 
     async def test_an_unwrapped_driver_error_at_first_touch_is_answered_only_for_a_refused_privilege(
@@ -787,7 +794,9 @@ class TestSchemaAtFirstTouch:
             raise raised[0]
 
         monkeypatch.setattr(storage._host, "apply_file_settings", connect_fails)
-        assert _refusals(await storage.first_touch()) == [(ErrorKind.unavailable, False, {"schema": "vfs"})]
+        assert _refusals(await storage.first_touch()) == [
+            (ErrorKind.unavailable, False, {"schema": "vfs", **engine_code("sqlite", "42501")})
+        ]
         raised[0] = RuntimeError("not a driver's refusal")
         with pytest.raises(RuntimeError):
             await storage.first_touch()
@@ -896,7 +905,13 @@ class TestSchemaAtFirstTouch:
                 refused = _refusals(await storage.write(entries=_a_file()))
             finally:
                 await storage.close()
-            assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+            assert refused == [
+                (
+                    ErrorKind.unavailable,
+                    False,
+                    {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")},
+                )
+            ]
             assert await tables_in(url, name) is None
 
     @pytest.mark.postgres
@@ -924,7 +939,13 @@ class TestSchemaAtFirstTouch:
                     refused = _refusals(await storage.write(entries=_a_file()))
                 finally:
                     await storage.close()
-        assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+        assert refused == [
+            (
+                ErrorKind.unavailable,
+                False,
+                {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")},
+            )
+        ]
 
     @pytest.mark.postgres
     async def test_a_role_that_may_not_use_a_provisioned_mount_names_the_schema_only(self) -> None:
@@ -941,7 +962,7 @@ class TestSchemaAtFirstTouch:
                     refused = _refusals(await storage.write(entries=_a_file()))
                 finally:
                     await storage.close()
-        assert refused == [(ErrorKind.unavailable, False, {"schema": name})]
+        assert refused == [(ErrorKind.unavailable, False, {"schema": name, **engine_code("postgresql", "42501")})]
 
     @pytest.mark.postgres
     async def test_no_refusal_names_the_database_a_role_the_server_version_or_the_drivers_words(self) -> None:
@@ -1009,7 +1030,7 @@ class TestSchemaAtFirstTouch:
                 touched = await storage.first_touch()
             finally:
                 await storage.close()
-        refused = [(ErrorKind.unavailable, False, {"schema": name})]
+        refused = [(ErrorKind.unavailable, False, {"schema": name, **engine_code("postgresql", "42501")})]
         assert (_refusals(written), _refusals(touched)) == (refused, refused)
 
     @pytest.mark.postgres
@@ -1059,7 +1080,13 @@ class TestSchemaAtFirstTouch:
                 served = await storage.write(entries=_a_file())
             finally:
                 await storage.close()
-        assert refused == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+        assert refused == [
+            (
+                ErrorKind.unavailable,
+                False,
+                {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")},
+            )
+        ]
         assert (left, served.success, starting(trace, "CREATE SCHEMA")) == (0, True, [])
 
 

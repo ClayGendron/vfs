@@ -17,7 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from tests.support.database_helpers import UnwrappedDriverError, asyncpg_error
+from tests.support.database_helpers import UnwrappedDriverError, asyncpg_error, engine_code
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.schemas import (
@@ -175,7 +175,7 @@ async def test_a_role_that_may_not_make_the_schema_is_refused_naming_it_and_crea
     refusal = await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "Mixed Case")
     assert refusal is not None
     assert (refusal.kind, refusal.retryable) == (ErrorKind.unavailable, False)
-    assert refusal.data == {"schema": "Mixed Case", "privilege": "CREATE"}
+    assert refusal.data == {"schema": "Mixed Case", "privilege": "CREATE", **engine_code("postgresql", "42501")}
     assert "grant this role CREATE on the database" in refusal.message
     assert sessions.opened[0].commits == 0
 
@@ -214,32 +214,56 @@ def test_a_missing_schema_is_read_from_its_sqlstate() -> None:
 def test_first_touch_refusal_reads_privilege_and_missing_schema_only() -> None:
     """Guards: a privilege or missing-schema refusal read as internal or retryable, a guessed privilege, or an
     empty mapping where no key is written."""
-    denied = first_touch_refusal(asyncpg_error("42501", "SELECT"), "vfs")
+    denied = first_touch_refusal(asyncpg_error("42501", "SELECT"), "vfs", POSTGRESQL)
     assert denied is not None
-    assert (denied.kind, denied.retryable, denied.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
-    missing = first_touch_refusal(asyncpg_error("3F000", "SELECT"), "vfs")
+    carried = {"schema": "vfs", **engine_code("postgresql", "42501")}
+    assert (denied.kind, denied.retryable, denied.data) == (ErrorKind.unavailable, False, carried)
+    missing = first_touch_refusal(asyncpg_error("3F000", "SELECT"), "vfs", POSTGRESQL)
     assert missing is not None
-    assert (missing.kind, missing.retryable, missing.data) == (ErrorKind.unavailable, False, {"schema": "vfs"})
-    unnamed = first_touch_refusal(asyncpg_error("3F000", "CREATE TABLE"), None)
+    carried = {"schema": "vfs", **engine_code("postgresql", "3F000")}
+    assert (missing.kind, missing.retryable, missing.data) == (ErrorKind.unavailable, False, carried)
+    unnamed = first_touch_refusal(asyncpg_error("3F000", "CREATE TABLE"), None, POSTGRESQL)
     assert unnamed is not None
-    assert (unnamed.kind, unnamed.retryable, unnamed.data) == (ErrorKind.unavailable, False, None)
-    assert [first_touch_refusal(asyncpg_error(code, "SELECT"), "vfs") for code in ("42601", "40001")] == [None] * 2
-    tables = table_refusal("vfs")
+    assert (unnamed.kind, unnamed.retryable) == (ErrorKind.unavailable, False)
+    assert unnamed.data == engine_code("postgresql", "3F000")
+    # A code read off a driver's first argument names no schema and carries no engine field: no key is written.
+    bare = first_touch_refusal(Exception("42501", "permission denied"), None, GENERIC)
+    assert bare is not None
+    assert bare.data is None
+    refused = [first_touch_refusal(asyncpg_error(code, "SELECT"), "vfs", POSTGRESQL) for code in ("42601", "40001")]
+    assert refused == [None] * 2
+    create = asyncpg_error("42501", "CREATE TABLE")
+    tables = table_refusal(create, "vfs", POSTGRESQL)
     assert (tables.kind, tables.retryable) == (ErrorKind.unavailable, False)
-    assert tables.data == {"schema": "vfs", "privilege": "CREATE"}
+    assert tables.data == {"schema": "vfs", "privilege": "CREATE", **engine_code("postgresql", "42501")}
     assert "grant it CREATE on that schema" in tables.message
-    assert table_refusal(None).data == {"privilege": "CREATE"}
+    assert table_refusal(create, None, POSTGRESQL).data == {"privilege": "CREATE", **engine_code("postgresql", "42501")}
+
+
+async def test_a_schema_refusal_carries_the_engines_code_after_its_own_keys(sync: Connection) -> None:
+    """Guards: a schema refusal with no engine code, or the code ahead of the refusal's own keys."""
+    sessions = _Sessions(sync, raises=asyncpg_error("42501", "CREATE SCHEMA"))
+    step = await ensure_schema(sessions, POSTGRESQL, _POSTGRES, "Mixed Case")
+    tables = table_refusal(asyncpg_error("42501", "CREATE TABLE"), "vfs", POSTGRESQL)
+    missing = first_touch_refusal(asyncpg_error("3F000", "SELECT"), "vfs", POSTGRESQL)
+    assert step is not None and missing is not None
+    assert step.data is not None and tables.data is not None and missing.data is not None
+    for refusal in (step.data, tables.data):
+        assert list(refusal) == ["schema", "privilege", "vfs.engine_error"]
+        assert refusal["vfs.engine_error"] == {"dialect": "postgresql", "sqlstate": "42501"}
+    assert list(missing.data) == ["schema", "vfs.engine_error"]
+    assert missing.data["vfs.engine_error"] == {"dialect": "postgresql", "sqlstate": "3F000"}
 
 
 def test_every_refusal_reads_as_a_sentence_with_and_without_a_schema_name() -> None:
     """Guards: a detail that begins with its parenthesis, or one that reads wrong where no schema is known."""
     refusals = {
-        (code, schema): first_touch_refusal(asyncpg_error(code, "SELECT"), schema)
+        (code, schema): first_touch_refusal(asyncpg_error(code, "SELECT"), schema, POSTGRESQL)
         for code in ("42501", "3F000")
         for schema in ("vfs_demo", None)
     }
     for schema in ("vfs_demo", None):
-        refusals["tables", schema] = table_refusal(schema)
+        refusals["tables", schema] = table_refusal(asyncpg_error("42501", "CREATE TABLE"), schema, POSTGRESQL)
     for (_kind, schema), refusal in refusals.items():
         assert refusal is not None
         detail = refusal.message.removeprefix("Unavailable: ")

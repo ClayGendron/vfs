@@ -831,7 +831,8 @@ class KernelStore:
 
     def _first_touch_refusal(self, exc: BaseException) -> KernelStoreUnavailable:
         """A missing schema or a refused connect at first touch, refused as a mount's first touch refuses it."""
-        refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, self._engine_core().engine.dialect))
+        core = self._engine_core()
+        refusal = first_touch_refusal(exc, named_schema(self.tables.meta.schema, core.engine.dialect), core.profile)
         assert refusal is not None, "only a missing schema or a refused privilege reaches here"
         return KernelStoreUnavailable(refusal)
 

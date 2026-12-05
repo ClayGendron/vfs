@@ -19,8 +19,10 @@ A database role that lacks a privilege first touch needs is answered
 ``unavailable``, never retryable, since no wait grants a privilege or
 makes a schema: ``data["schema"]`` names the schema the tables were
 headed for, and ``data["privilege"]`` is ``CREATE`` where the missing
-right is to create. Each message is vfs's own words naming the schema
-and the privilege, never the driver's text, which names the database.
+right is to create. The engine's code follows those keys under
+``vfs.engine_error``, as on every classified engine failure. Each
+message is vfs's own words naming the schema and the privilege, never
+the driver's text, which names the database.
 Only first touch reads these codes; a verb's own failure keeps the
 engine core's classification.
 
@@ -44,6 +46,7 @@ from vfs.storage.backends.database.dialects import (
     is_unique_violation,
     sqlstate_attribute,
 )
+from vfs.storage.backends.database.failures import engine_error_data
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,7 +110,7 @@ async def ensure_schema(
             if is_unique_violation(exc):
                 return None
             if is_insufficient_privilege(exc):
-                return _schema_refusal(schema)
+                return _schema_refusal(exc, schema, profile)
             raise
         await session.commit()
     return None
@@ -150,32 +153,37 @@ def named_schema(schema: str | None, dialect: Dialect) -> str | None:
     return schema if schema is not None else dialect.default_schema_name
 
 
-def first_touch_refusal(exc: BaseException, schema: str | None) -> ResultError | None:
+def first_touch_refusal(exc: BaseException, schema: str | None, profile: DialectProfile) -> ResultError | None:
     """First touch's answer for a refused privilege or a missing schema in *exc*; ``None`` for any other failure.
 
     The privilege is not guessed, and the driver's text, which names the
     database, is not carried: the detail names the schema alone, and
-    ``data`` holds it.
+    ``data`` holds it, then the engine's code as *profile*'s engine
+    reported it.
     """
     if is_insufficient_privilege(exc):
         where = f" on the schema {schema}" if schema is not None else ""
         detail = f"this database role lacks a privilege first touch needs{where}"
-        return classified(ErrorKind.unavailable, detail=detail, data=_named(schema))
+        return classified(ErrorKind.unavailable, detail=detail, data=_data(_named(schema), exc, profile))
     if is_missing_schema(exc):
         if schema is not None:
             detail = f"the schema {schema} does not exist; create it, or name one that exists"
         else:
             detail = "no schema on this role's search path exists; create one, or name one with schema="
-        return classified(ErrorKind.unavailable, detail=detail, data=_named(schema))
+        return classified(ErrorKind.unavailable, detail=detail, data=_data(_named(schema), exc, profile))
     return None
 
 
-def table_refusal(schema: str | None) -> ResultError:
-    """The refusal of a role that may not create the mount's tables in *schema*, naming it and ``CREATE``."""
+def table_refusal(exc: BaseException, schema: str | None, profile: DialectProfile) -> ResultError:
+    """The refusal of a role that may not create the mount's tables in *schema*, naming it and ``CREATE``.
+
+    *exc* is the refused statement's error: its text is never carried,
+    and its code rides last in ``data``.
+    """
     where = f"the schema {schema}" if schema is not None else "its schema"
     detail = f"this database role may not create tables in {where}; grant it CREATE on that schema"
-    data = {"privilege": _CREATE} if schema is None else {"schema": schema, "privilege": _CREATE}
-    return classified(ErrorKind.unavailable, detail=detail, data=data)
+    own = {**_named(schema), "privilege": _CREATE}
+    return classified(ErrorKind.unavailable, detail=detail, data=_data(own, exc, profile))
 
 
 # ---------------------------------------------------------------------------
@@ -187,14 +195,24 @@ def _has_schema(connection: Connection, schema: str) -> bool:
     return inspect(connection).has_schema(schema)
 
 
-def _schema_refusal(schema: str) -> ResultError:
+def _schema_refusal(exc: BaseException, schema: str, profile: DialectProfile) -> ResultError:
     detail = (
         f"this database role may not create the schema {schema}; "
         "create it once with a role that may, or grant this role CREATE on the database"
     )
-    return classified(ErrorKind.unavailable, detail=detail, data={"schema": schema, "privilege": _CREATE})
+    own = {"schema": schema, "privilege": _CREATE}
+    return classified(ErrorKind.unavailable, detail=detail, data=_data(own, exc, profile))
 
 
-def _named(schema: str | None) -> dict[str, str] | None:
-    """A refusal's data naming *schema*, or ``None`` where no schema is known and no key is written."""
-    return None if schema is None else {"schema": schema}
+def _named(schema: str | None) -> dict[str, str]:
+    """A refusal's own key naming *schema*, or no key where no schema is known."""
+    return {} if schema is None else {"schema": schema}
+
+
+def _data(own: dict[str, str], exc: BaseException, profile: DialectProfile) -> dict[str, object]:
+    """A refusal's data: its *own* keys first, then the engine's code where *exc*'s driver error reports one.
+
+    The fixed order keeps two equal refusals equal in ``repr``. Empty
+    where neither is known, which a classified error stores as no data.
+    """
+    return {**own, **(engine_error_data(profile, exc) or {})}

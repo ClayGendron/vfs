@@ -35,6 +35,7 @@ from tests.support.database_helpers import (
     UnwrappedDriverError,
     asyncpg_error,
     ended_after,
+    engine_code,
     spy_on_the_schema_step,
     starting,
     trace_of,
@@ -428,7 +429,9 @@ async def test_a_store_whose_role_may_not_make_the_schema_names_it_and_create() 
             await store.close()
         left = await tables_in(url, name)
     errors = [(refusal.error.kind, refusal.error.retryable, refusal.error.data) for refusal in raised]
-    assert errors == [(ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE"})]
+    assert errors == [
+        (ErrorKind.unavailable, False, {"schema": name, "privilege": "CREATE", **engine_code("postgresql", "42501")})
+    ]
     assert left is None
 
 
@@ -447,7 +450,7 @@ async def test_a_store_whose_role_is_refused_connect_raises_its_one_exception() 
         finally:
             await store.close()
     errors = [(refusal.error.kind, refusal.error.retryable, refusal.error.data) for refusal in raised]
-    assert errors == [(ErrorKind.unavailable, False, {"schema": name})]
+    assert errors == [(ErrorKind.unavailable, False, {"schema": name, **engine_code("postgresql", "42501")})]
 
 
 async def test_an_unwrapped_driver_error_at_the_stores_first_touch_is_raised_as_its_one_exception_only_if_refused(
@@ -493,14 +496,18 @@ async def test_a_schema_dropped_after_the_stores_step_is_refused_as_the_mount_re
         finally:
             await store.close()
     error = refused.value.error
-    assert (error.kind, error.retryable, error.data) == (ErrorKind.unavailable, False, {"schema": name})
+    assert (error.kind, error.retryable, error.data) == (
+        ErrorKind.unavailable,
+        False,
+        {"schema": name, **engine_code("postgresql", "3F000")},
+    )
 
 
 async def test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry_helps(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards: a missing schema at the store's first touch answered retryable; no schema is known before a connect,
-    so none is named."""
+    so none is named and the engine's code rides alone."""
     place = SQLiteStorage(path=str(tmp_path / "knowledge.db")).record_place
     assert place is not None
     store = KernelStore(place)
@@ -515,7 +522,8 @@ async def test_a_missing_schema_at_the_stores_first_touch_is_refused_as_no_retry
     finally:
         await store.close()
     error = refused.value.error
-    assert (error.kind, error.retryable, error.data) == (ErrorKind.unavailable, False, None)
+    assert (error.kind, error.retryable) == (ErrorKind.unavailable, False)
+    assert error.data == engine_code("sqlite", "3F000")
 
 
 async def test_the_stores_schema_step_runs_between_two_passes_and_never_on_a_reopen(

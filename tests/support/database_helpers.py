@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from vfs.paths import Path, trash_path_of
+from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage, schemas
 from vfs.storage.backends.database.staging import StagedEntry
 
@@ -220,6 +221,11 @@ class UnwrappedDriverError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(f"error {code}")
         self.sqlstate = code
+
+
+def engine_code(dialect: str, sqlstate: str) -> dict[str, object]:
+    """The engine's code as a classified failure carries it in ``data``, for a driver error naming *sqlstate*."""
+    return {ENGINE_ERROR_KEY: {"dialect": dialect, "sqlstate": sqlstate}}
 
 
 def asyncpg_error(code: str, statement: str = "SELECT 1") -> DBAPIError:

@@ -284,13 +284,13 @@ class EngineHost(EngineCore):
             except (SQLAlchemyError, OSError) as exc:
                 # SQLAlchemyError, not just DBAPIError: pool exhaustion
                 # (TimeoutError) is an operating condition, never a raise.
-                refusal = first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
+                refusal = first_touch_refusal(exc, self._named_schema(), self.profile)
                 return refusal if refusal is not None else self.classify_failure(exc, context="First touch")
             except Exception as exc:
                 # A refused CONNECT reaches here as the driver's own error; any other is raised unchanged.
                 if not is_unwrapped_privilege_refusal(exc):
                     raise
-                return first_touch_refusal(exc, named_schema(self.tables.entry.schema, self._dialect))
+                return first_touch_refusal(exc, self._named_schema(), self.profile)
 
     async def install_extensions(self) -> ResultError | None:
         """Install what the dialect requires and this role may, then prove it; ``None`` when the mount can serve.
@@ -628,7 +628,7 @@ class EngineHost(EngineCore):
                 except DBAPIError as exc:
                     if not is_insufficient_privilege(exc):
                         raise
-                    return table_refusal(named_schema(self.tables.entry.schema, self._dialect))
+                    return table_refusal(exc, self._named_schema(), self.profile)
             row = (await conn.execute(version_and_identity)).one_or_none()
             if row is None:
                 try:
@@ -689,6 +689,10 @@ class EngineHost(EngineCore):
 
     async def _serialization_point(self, conn: AsyncConnection) -> None:
         await self.serialization_point(conn, self._table_key)
+
+    def _named_schema(self) -> str | None:
+        """The schema a first-touch refusal names: the mount's, else the live dialect's default."""
+        return named_schema(self.tables.entry.schema, self._dialect)
 
     def _has_meta_table(self, connection: Connection) -> bool:
         return self.has_table(connection, self.tables.meta)

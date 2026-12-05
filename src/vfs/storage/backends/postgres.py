@@ -59,7 +59,8 @@ class PostgresStorage(DatabaseStorage):
     an ``unavailable`` error whose ``retryable`` is false, with
     ``data["schema"]`` naming the schema and, where the missing right is
     to create, ``data["privilege"]`` set to ``CREATE`` and a message that
-    names the grant.
+    names the grant. The engine's own code for the refusal follows them
+    under ``data["vfs.engine_error"]``.
 
     A file system whose root is this storage keeps the kernel's own
     records in the same database and schema, in tables whose names begin
