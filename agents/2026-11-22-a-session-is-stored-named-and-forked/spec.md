@@ -826,7 +826,7 @@ The guide `keep-a-session-for-each-conversation.md` changes in five places. Four
 
 ## Choices for the owner
 
-1. **The name `fs.session`.** Taken: `session(authority, id)`, with the amendment of decision 25. The alternative is `use_session(authority, id)`, which needs `use` added to the page's verbs as "the method returns a handle to a named thing and makes nothing".
+1. **Ruled on 2026-12-05: the name is `fs.session(authority, id)`, with the amendment of decision 25.** The alternative was `use_session(authority, id)`, which needed `use` added to the page's verbs as "the method returns a handle to a named thing and makes nothing".
 2. **Anonymous callers.** Taken: an anonymous authority owns no session, and asking raises. The alternative is one owner shared by every anonymous caller, with the id as the only separation.
 3. **A changed subject set.** Taken: a new owner and a new, empty session. The alternative needs a copy of a session to another owner, which is not designed.
 4. **The id's alphabet.** Taken: visible ASCII. The alternative is any text without control characters, which makes a character more than one byte and brings Unicode look-alikes into a name. Spec 4 takes that alternative for a turn id (its decision 3), so the two ids have two alphabets.

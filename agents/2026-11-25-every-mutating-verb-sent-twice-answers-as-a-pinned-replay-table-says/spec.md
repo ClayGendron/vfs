@@ -277,7 +277,7 @@ A key changes no shape. `Replay.shape` and `IDEMPOTENT_OPS` are computed from ke
 | Rows of the table | Takes a request key |
 |---|---|
 | `write`, `edit`, `mkdir`, `delete`, `restore`, `copy`, `move`, `mkedge`, `rmedge`, `grant`, `revoke` | yes: 177-3's decision 2 and 177-4's decision 1, eleven verbs |
-| `set_posture` | waits for the ruling that 177-3 and 177-4 each list as "The twelfth verb" |
+| `set_posture` | not keyed in 0.1.0, by the ruling of 2026-12-05 that 177-3 and 177-4 each record under "The twelfth verb" |
 | `sweep` (`destroy`, after the deletes spec), `add_member`, `remove_member` | never |
 
 No row waits. The `set_posture` row is the keyless answer, a success with no row. Run on `dev`, two sends each report the same `relabel` counts and leave every label as the first left it; the counts are an extra on the result, which no `ReplayAnswer` field holds. A resend after a crash between the posture row's commit and its relabel chunks finishes those chunks (`backend.py:1317-1344`), which moves the state to the one a completed first send leaves. That is why 177-3's decision 11 cannot store a posture answer in one transaction, and it changes nothing here. The row stands under a ruling for eleven keyed verbs and under a ruling for twelve: the ruling settles whether `set_posture` joins `KEYED_OPS`, and `KEYED_OPS` is no part of this table.

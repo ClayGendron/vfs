@@ -652,7 +652,7 @@ One call, with `limit` rows to spend:
 
 It returns the rows it removed in all. A parent is never removed before its dependents, and every statement binds the same few values at any size. A spec that lands later and keeps rows under the same parent adds its column to `dependents`.
 
-Who uses it: spec 7 sweeps `vfs_jobs` with `vfs_job_pages.job_id` as its dependent (its decision 36, "A waiting job lapses `job_lifetime` after it stopped, 24 hours by default, and the sweep removes it"). Spec 8 removes a line's pages by a sweeper of its own, one bounded statement registered before spec 7's, which also takes the pages of a job whose row is gone (its decision 9). Spec 7's decision 36 also names `vfs_job_replies.job_id` as a dependent. Both may stand: the pages are gone before the row either way, and the second to look finds nothing. Spec 2's sweep is not this shape. It is one sweeper of its own, `sessions` (its decision 22).
+Who uses it: spec 7 sweeps `vfs_jobs` with `vfs_job_pages.job_id` as its dependent (its decision 36, "A waiting job lapses `job_lifetime` after it stopped, 7 days by default, and the sweep removes it"). Spec 8 removes a line's pages by a sweeper of its own, one bounded statement registered before spec 7's, which also takes the pages of a job whose row is gone (its decision 9). Spec 7's decision 36 also names `vfs_job_replies.job_id` as a dependent. Both may stand: the pages are gone before the row either way, and the second to look finds nothing. Spec 2's sweep is not this shape. It is one sweeper of its own, `sessions` (its decision 22).
 
 A dependent row whose parent's row is already gone is not this sweeper's: it looks for expired parents. That case is spec 8's own statement.
 

@@ -9,14 +9,14 @@ Every call is on both the asynchronous and the synchronous file system, with the
 ## Ask for a Session
 
 ```python
-fs.session(authority=None, id=None, *, strict=True, policies=())
+fs.session(authority=None, id=None, *, write_guard=True, policies=())
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `authority` | The file system's default authority | Who every call through the handle is made as, and who owns the session |
 | `id` | VFS makes one | The session's name inside its owner |
-| `strict` | `True` | Refuse a change to a file the session has not been shown |
+| `write_guard` | `True` | `True` refuses a change to a file that changed since the session was shown it, and a change to a file the session has not been shown. `False` refuses neither. |
 | `policies` | None | The session's own policies, asked after the file system's |
 
 It returns a handle, an `AsyncSession` or a `Session`. **Making a handle stores nothing and reads nothing.** The same call returns the same session whether or not it existed before, and nothing is stored until the session has something to remember. There is nothing to open and nothing to close.
@@ -25,7 +25,7 @@ It returns a handle, an `AsyncSession` or a `Session`. **Making a handle stores 
 |---|---|
 | `session.id` | The id, as given or as made |
 | `session.authority` | The authority every call is made as |
-| `session.strict`, `session.policies` | As given. Neither is stored, so pass them each time. |
+| `session.write_guard`, `session.policies` | As given. Neither is stored, so pass them each time. |
 | `session.turn` | The id of the turn the handle is in, or `None` before one is started |
 | `session.parent` | On the handle `fork` returns, the id of the session it was forked from |
 | Every verb, and `cli` | The file system's call, with the authority filled in |
@@ -58,7 +58,7 @@ A session keeps a [stamp](../glossary.md#stamp) for each path it has been shown.
 
 When the caller states no precondition of its own, the session fills one in.
 
-| Call | The session was shown the file | Not shown, and strict | Not shown, `strict=False` |
+| Call | The session was shown the file | Not shown | Either, with `write_guard=False` |
 |---|---|---|---|
 | `write` of one path | Sent with the vid it was shown | A new file is made. A file that is already there is refused as unread. | Sent as written |
 | `write(append=True)` | No precondition | No precondition | No precondition |
@@ -160,7 +160,7 @@ A session keeps two things of its shell from one line to the next. They are the 
 
 `session.cli(line, *, cwd=None, stdin=b"")` starts in the session's own directory when `cwd` is `None`.
 
-A line run with `fs.cli(...)` and no session gets a strict session of its own for the length of the line. It is never stored.
+A line run with `fs.cli(...)` and no session is not guarded. Only a session is: a line run through `session.cli` is held to what the session was shown.
 
 ## List and Remove Sessions
 
@@ -208,7 +208,7 @@ A session does not expire unless you set `VirtualFileSystem(session_lifetime=...
 | The exported variables a session keeps | 32,768 bytes |
 | A page of `fs.sessions`, and of `turns` | 100 |
 
-In a strict session, forgetting a stamp can only cause a refusal that one read clears.
+In a guarded session, forgetting a stamp can only cause a refusal that one read clears.
 
 A file system whose root storage is in memory keeps its sessions in memory, even when a database is mounted beneath the root. To keep sessions across processes and restarts, give the root a database when you create the file system. On SQLite the sessions are kept in that same file.
 
@@ -228,11 +228,11 @@ Each of these is decided in the specs for now, and is the project owner's to con
 
 | Choice | Decided for now |
 |---|---|
-| The name `fs.session` | Kept, with one exception added to the naming rules. The other choice is `fs.use_session`. |
+| The name `fs.session` | Kept, with one exception added to the naming rules. Ruled on 2026-12-05. |
 | An anonymous caller | Owns no session |
 | A changed set of people | Is a new owner, so a new and empty session |
 | The characters of an id | Visible ASCII only |
-| A bare shell line | Is strict, so `fs.cli("rm /f")` on a file the line has not listed is refused |
+| A bare shell line | Is not guarded, so `fs.cli("rm /f")` lands. Ruled on 2026-12-05: only a session is guarded. |
 | An append to a file the session has read | Is never held to a stamp |
 | A public call that writes waiting stamps | None. Closing the file system does it. |
 | Shell history between lines | Not kept |

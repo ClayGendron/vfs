@@ -513,7 +513,7 @@ A file system whose root storage is in memory keeps its jobs in memory too, even
 
 A person may resume a job interrupted before a change when they have `read_write` access to every path the step names. A person may resume a job a tool interrupted when they may run that tool. Anyone else is refused, and nothing is recorded. The `system` authority may resume any job.
 
-A job that waits lapses 24 hours after it stopped. Change the time when you create the file system, with `VirtualFileSystem(job_lifetime=timedelta(hours=72))`. To give up on a job before then, resume it with `Cancel`, as [Cancel a Job](#cancel-a-job) shows; your application can do that as the `system` authority when nobody is going to answer. The agent then reads "Cancelled by the system". Give the system principal a name, with `Authority.system(name="Nightly cleanup")`, and it reads "Cancelled by Nightly cleanup". A lapsed or cancelled job cannot be resumed, and nothing it was waiting to do is done.
+A job that waits lapses 7 days after it stopped, so a question asked before a weekend is still there after it. Change the time when you create the file system, with `VirtualFileSystem(job_lifetime=timedelta(days=30))`. To give up on a job before then, resume it with `Cancel`, as [Cancel a Job](#cancel-a-job) shows; your application can do that as the `system` authority when nobody is going to answer. The agent then reads "Cancelled by the system". Give the system principal a name, with `Authority.system(name="Nightly cleanup")`, and it reads "Cancelled by Nightly cleanup". A lapsed or cancelled job cannot be resumed, and nothing it was waiting to do is done.
 
 ## Use It Inside a LangGraph Application
 
