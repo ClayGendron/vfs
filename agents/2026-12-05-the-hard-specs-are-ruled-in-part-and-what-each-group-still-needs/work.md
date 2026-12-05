@@ -53,7 +53,9 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 27 | Over HTTP a request with no credentials is refused with a 401, unless the host passes `allow_anonymous=True`. | The serve spec, decision 5 |
 | 28 | The `cli` tool's starting directory is `cwd`, as the Python method's is. | The cli-tool spec, decision 1 |
 
-Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Which tools a server offers by default is open: the two uses to serve are a vfs mounted at a path of another, which needs the verbs and not `cli`, and an agent calling the server directly, which needs `cli` alone.
+| 29 | A served vfs has two faces at two addresses: `cli` alone for an agent, and the verbs and never `cli` for a vfs that mounts it. | The serve spec, decision 6 |
+
+Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Found and not done: no spec makes a storage out of a served vfs, which is the use the verbs face is for; it is drafted as `agents/2026-12-05-a-served-vfs-is-mounted-at-a-path-of-another-and-its-files-appear-there/spec.md`.
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
