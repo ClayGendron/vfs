@@ -1011,7 +1011,11 @@ class TestSchemaAtFirstTouch:
                 await engine.dispose()
         assert [(error.kind, error.retryable) for _role, error in refusals] == [(ErrorKind.unavailable, False)] * 6
         for role, error in refusals:
-            told = f"{error.message} {error.data}".replace(name, "")  # the schema is named on purpose
+            own = dict(error.data or {})
+            # The engine's code is read on its own: its key holds no name the server gave.
+            code = own.pop(ENGINE_ERROR_KEY, None)
+            assert code is None or (code["dialect"], code["sqlstate"] in {"42501", "3F000"}) == ("postgresql", True)
+            told = f"{error.message} {own}".replace(name, "")  # the schema is named on purpose
             for secret in (database, role, version, version.split()[0], "permission denied", "asyncpg"):
                 assert secret not in told, (secret, told)
 
