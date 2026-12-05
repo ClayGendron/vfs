@@ -51,6 +51,17 @@ class PostgresStorage(DatabaseStorage):
     A ``url`` of another dialect raises a ``ValueError`` before any
     engine is built, and the error names both dialects.
 
+    When ``schema`` names a schema the database does not have, first
+    touch makes it in a transaction of its own and commits it before it
+    makes the tables, so a first touch refused at the tables leaves the
+    empty schema for the next one to use. A database role that may not
+    make the schema, or the tables in it, or may not use it, is answered
+    an ``unavailable`` error whose ``retryable`` is false, with
+    ``data["schema"]`` naming the schema and, where the missing right is
+    to create, ``data["privilege"]`` set to ``CREATE`` and a message that
+    names the grant. The engine's own code for the refusal follows them
+    under ``data["vfs.engine_error"]``.
+
     A file system whose root is this storage keeps the kernel's own
     records in the same database and schema, in tables whose names begin
     ``vfs_kernel_``, ``vfs_session`` or ``vfs_job``, on a second pool of

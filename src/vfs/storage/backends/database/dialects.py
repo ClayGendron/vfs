@@ -379,6 +379,11 @@ class DialectProfile:
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
 
+    ``creates_schema`` declares that first touch makes a mount's absent
+    ``schema`` with ``CREATE SCHEMA``, a position SQLAlchemy does not
+    take: it declares ``supports_schemas`` on SQLite too, where a schema
+    is a database the application attaches. Postgres alone declares it.
+
     ``target_seek`` names the spelling of a lookup on the deleted side that
     is driven by its list of target paths, one seek of the deleted side's
     path index for each target, which reads the newest deleted row there
@@ -436,6 +441,7 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    creates_schema: bool = False
     target_seek: TargetSeek = "scalar_join"
     bytewise_keys: bool = False
     oldest_server: tuple[int, ...] | None = None
@@ -563,6 +569,7 @@ POSTGRESQL: Final = DialectProfile(
     # lower() over a COLLATE "C" key column folds ASCII alone.
     folded_residual=True,
     stored_length="octet_length",
+    creates_schema=True,
     # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
     target_seek="lateral",
     bytewise_keys=True,
