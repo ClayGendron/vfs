@@ -53,9 +53,11 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 27 | Over HTTP a request with no credentials is refused with a 401, unless the host passes `allow_anonymous=True`. | The serve spec, decision 5 |
 | 28 | The `cli` tool's starting directory is `cwd`, as the Python method's is. | The cli-tool spec, decision 1 |
 
-| 29 | A served vfs has two faces at two addresses: `cli` alone for an agent, and the verbs and never `cli` for a vfs that mounts it. | The serve spec, decision 6 |
+| 29 | A served vfs has two tool lists at two addresses: `cli` alone at `/mcp` for an agent, and the verbs and never `cli` at `/mcp/verbs` for a vfs that mounts it. | The serve spec, decision 6 |
+| 30 | No argument is added to say which list stdio serves: `tools="cli"`, `tools="verbs"` or a collection of names. Requests with no token are let in by `allow_anonymous`. | The serve spec, decisions 5 and 6 |
+| 31 | Mounting a served vfs at a path of another is built after 0.1.0. | Its own spec, choice 1 |
 
-Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Found and not done: no spec makes a storage out of a served vfs, which is the use the verbs face is for; it is drafted as `agents/2026-12-05-a-served-vfs-is-mounted-at-a-path-of-another-and-its-files-appear-there/spec.md`.
+Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Found and not done: no spec makes a storage out of a served vfs, which is the use the verbs list is for; it is drafted as `agents/2026-12-05-a-served-vfs-is-mounted-at-a-path-of-another-and-its-files-appear-there/spec.md`.
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
