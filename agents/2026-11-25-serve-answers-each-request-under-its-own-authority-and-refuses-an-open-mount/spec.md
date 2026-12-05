@@ -98,9 +98,9 @@ The resource SQL prototype on real dev-written rows, separate from the proposed 
 
 1. Treat a grants-capable storage without inspection as open and allow an explicit override. Rejecting it unconditionally would make existing plugins unservable. A positive inspection can be added later. A failing inspector is a startup error.
 2. Start the default and maximum wire listing page at the adapter text budget in rows. A smaller independent page reduces work but changes where a client sees the first cursor. The selected bound permits the 10,000-file M1 check and can be tuned at the front with no kernel change.
+3. Use a private bounded-fetch seam and refuse resource contents on a backend that cannot guarantee the bound. A public byte-limit parameter or a ranged fallback changes the general read contract, and an unrestricted read followed by truncation cannot enforce the allocation bound. Adding support to a backend later admits new reads.
 4. **The two addresses and the name of the stdio argument.** Taken: `/mcp` for the `cli` face, `/mcp/verbs` for the verbs face, and `face=` on `serve` (decision 6). The other: `/mcp/cli` beside `/mcp/verbs` with nothing at `/mcp`, or two servers on two ports. The paths are named in every client's configuration, so they freeze at the first beta.
 5. **`allow_anonymous`, or another name.** Taken: `allow_anonymous`, beside `allow_open` (decision 5). The name freezes at the first beta.
-3. Use a private bounded-fetch seam and refuse resource contents on a backend that cannot guarantee the bound. A public byte-limit parameter or a ranged fallback changes the general read contract, and an unrestricted read followed by truncation cannot enforce the allocation bound. Adding support to a backend later admits new reads.
 
 ## One line
 
