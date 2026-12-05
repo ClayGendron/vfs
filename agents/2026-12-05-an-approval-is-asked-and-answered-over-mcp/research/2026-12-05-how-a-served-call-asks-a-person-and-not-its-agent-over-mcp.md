@@ -4,6 +4,8 @@ Asked on 2026-12-05, the day the rulings on who answers a job and on the two fac
 
 Labels: READ means read in a file at a cited `path:line` or a page at a cited URL. RUN means a command was run here and the claim reports its output (the research README calls this EXECUTED). INFERRED means reasoning from the two. Synthesis is in sections 3 to 5 and is kept apart from the evidence in sections 1 and 2.
 
+Ruled on 2026-12-05, after this memo was written: its recommendation is not taken. vfs is a kernel and does not establish that a person answered; a stopped call asks its caller, and the caller's answer is taken. Over MCP every tool call is made on behalf of its subjects, so the finding below that an agent's call and a person's answer are one authority no longer holds. The facts read here about MCP, its SDKs and its clients stand. The rulings are in [the spec beside this folder](../spec.md).
+
 ## Sources
 
 - `modelcontextprotocol` at `e1effa02`, 2026-12-03, refreshed to `origin/main`. Licence: in transition from MIT to Apache-2.0, new specification contributions Apache-2.0 (`LICENSE`, first lines). Read: `docs/specification/2026-07-28/` (client/elicitation, basic/patterns/mrtr, basic/patterns/cancellation, basic/index, server/tools, basic/authorization), `docs/specification/draft/changelog.mdx`, `schema/2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` and `draft`, `seps/2663-tasks-extension.md`, `seps/2567-sessionless-mcp.md`, `seps/1036-url-mode-elicitation-for-secure-out-of-band-intera.md`, `docs/extensions/client-matrix.mdx`, `docs/extensions/tasks/overview.mdx`, `docs/extensions/events/overview.mdx`, `docs/docs/2026-07-28/tutorials/security/security_best_practices.mdx`.
