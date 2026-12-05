@@ -416,3 +416,37 @@ PostgreSQL 19.0 (Debian 19.0-1.pgdg12+1)
 ```
 
 The SQLite run's `flush` printed "median of 7" because it ran before the probe's repeats were raised to fifteen; every other run is the probe as committed.
+
+## `probe_buffer_bytes.py`: what a waiting row holds at its widest, and the buffer with the flush in flight
+
+Run on 2026-12-05 against `dev` at `64179203` (the branch holds `origin/dev` at that commit and is not behind it), on Python 3.13.11 and the ten-core machine, with no database reached. The rows are the decided shape with the column `entry_id` added (37 values), every text column at its full width. The bytes are measured with `tracemalloc` over 256 rows and move a little from run to run; the buffer totals are arithmetic from them.
+
+```text
+== bytes held by one waiting row at its widest, measured over 256 rows
+   ASCII, without text, subjects shared: 7,854 bytes
+   ASCII, with five values of 8,192, subjects shared: 48,999 bytes
+   ASCII, without text, its own subjects: 24,388 bytes
+   ASCII, with five values of 8,192, its own subjects: 65,553 bytes
+   one character of U+0100 to U+FFFF in each value (an em dash), without text, subjects shared: 14,382 bytes
+   one character of U+0100 to U+FFFF in each value (an em dash), with five values of 8,192, subjects shared: 96,592 bytes
+   one character of U+0100 to U+FFFF in each value (an em dash), without text, its own subjects: 47,467 bytes
+   one character of U+0100 to U+FFFF in each value (an em dash), with five values of 8,192, its own subjects: 129,677 bytes
+   one character past U+FFFF in each value (an emoji), without text, subjects shared: 27,190 bytes
+   one character past U+FFFF in each value (an emoji), with five values of 8,192, subjects shared: 191,330 bytes
+   one character past U+FFFF in each value (an emoji), without text, its own subjects: 93,303 bytes
+   one character past U+FFFF in each value (an emoji), with five values of 8,192, its own subjects: 257,443 bytes
+== the buffer's worst case (arithmetic from the rows above)
+   ASCII, one caller: 17,408 rows, 1,024 with text: 171 MiB
+   ASCII, every row a different caller: 17,408 rows, 1,024 with text: 445 MiB
+   one character of U+0100 to U+FFFF in each value (an em dash), one caller: 17,408 rows, 1,024 with text: 319 MiB
+   one character of U+0100 to U+FFFF in each value (an em dash), every row a different caller: 17,408 rows, 1,024 with text: 868 MiB
+   one character past U+FFFF in each value (an emoji), one caller: 17,408 rows, 1,024 with text: 612 MiB
+   one character past U+FFFF in each value (an emoji), every row a different caller: 17,408 rows, 1,024 with text: 1,709 MiB
+== the same with no row shed, every one of the 17,408 rows with text (arithmetic)
+   ASCII, one caller: 0.79 GiB
+   ASCII, every row a different caller: 1.06 GiB
+   one character of U+0100 to U+FFFF in each value (an em dash), one caller: 1.57 GiB
+   one character of U+0100 to U+FFFF in each value (an em dash), every row a different caller: 2.10 GiB
+   one character past U+FFFF in each value (an emoji), one caller: 3.10 GiB
+   one character past U+FFFF in each value (an emoji), every row a different caller: 4.17 GiB
+```
