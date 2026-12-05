@@ -122,7 +122,7 @@ Every column but `call_id`, `started_at`, `verb`, `status`, `actor`, `actor_kind
 | `stderr` | `Text` | The first 8,192 characters a line printed to its error stream; `cli` only. |
 | `stdout_chars` | `Integer` | How many characters the line printed to its output in all; `cli` only. |
 | `stderr_chars` | `Integer` | How many characters the line printed to its error stream in all; `cli` only. |
-| `error_message` | `Text` | The message of the first fatal error, or of the exception raised, cut at 8,192 characters. |
+| `error_message` | `Text` | The message of the first fatal error, cut at 8,192 characters, or the class name of the exception raised. |
 | `clipped` | `Boolean` | True when any text of the row was cut or left out for want of room. |
 | `version` | `Integer` | The version the call left its entry at, when the call changed exactly one entry. |
 | `vid` | `BytewiseString(20)` | The vid of that entry at that version. |
@@ -170,7 +170,7 @@ Reason for sixteen: roadmap rule (ii) leans to it (`roadmap.md:304`), and with t
 
 - **`status`.** `ok` when the result's `success` is true. `error` when it is false. `raised` when the verb raised. `cancelled` when it was cancelled. The raise and the cancellation pass through unchanged.
 - **`error_kind`.** The kind of the first error whose `is_fatal` is true; null when there is none, and null for `raised` and `cancelled`.
-- **`error_message`.** The message of that first fatal error. For `raised`, the exception's class name, a colon and its text. Null when there is neither, and null when the text is not kept (decision 12).
+- **`error_message`.** The message of that first fatal error. For `raised`, the exception's class name and nothing of its text. Null when there is neither, and null when the text is not kept (decision 12). Decided 2026-12-05, against the side first taken, which kept the text: a database driver's exception can quote a statement and its values, so the text of a raise may hold part of a body, and a value written to a table kept a year cannot be unwritten. A raise is rare, its class names it, and its whole text goes to the process's log.
 - **`exit_code`.** `LineResult.exit_code`, for `cli` only.
 - **`rows`.** `len(result.observations)`; null for `cli`, whose verbs hold their own.
 - **`rows_changed`.** The observations whose status is `created`, `updated`, `deleted` or `destroyed`; null for the ops of `READ_OPS` and for `cli`, so a read's rows are never walked. The walk over a 10,000-row result took 0.45 ms (run).
@@ -367,7 +367,8 @@ Each is written before the code and counts statements, rows or states. None read
 - `test_text_past_the_bound_is_cut_and_the_row_says_so`: a line, a pattern, an output and a message of 8,193 characters are each stored as 8,192, `clipped` is true and `stdout_chars` is 8,193; at exactly 8,192 nothing is cut and `clipped` is false.
 - `test_no_row_holds_a_body`: one marker string is passed as a write's `content`, a write's `data`, an edit's `old` and `new` and a line's `stdin`; after a drain no column of any row contains a marker, and `arguments` holds each one's size.
 - `test_a_change_of_one_entry_names_its_version`: a write and an edit of one file hold the `version` and the `vid` their result reported, and the content is read from `vfs_versions` by `path` and `version`; a write of two files holds null in both.
-- `test_a_refused_call_holds_its_message` and `test_a_raised_call_holds_the_exceptions_name_and_text`.
+- `test_a_refused_call_holds_its_message`.
+- `test_a_raised_call_holds_the_exceptions_name_and_none_of_its_text`: an exception raised with a marker in its text leaves its class name in `error_message` and the marker in no column.
 - `test_log_text_false_keeps_the_row_and_no_text`: the five text columns are null in every row, a marker passed as a pattern and as a line is in no column, and the counts, the lengths and the version are kept.
 - `test_text_is_shed_when_more_than_a_flush_waits`: with every flush held, the row put when 1,025 rows wait holds no text and `clipped` is true, and the rows before it hold theirs.
 - `test_no_row_holds_a_scope_or_a_token`: an authority built with scopes and a source identity makes every verb; no scope is in any column of any row.
@@ -466,7 +467,7 @@ Out:
 - **The text's size in vfs.** The lengths are of shell lines and outputs recorded from an ordinary shell, where the recorder itself kept at most about 30,000 characters of an output. No vfs line was measured, and the share of a deployment's calls that are lines is not known.
 - **The writer's row and the episodes.** No statement of decision 16 was written or run for this spec. The study's probe wrote such rows by hand on a 12-column stand-in on SQLite 3.50.4. The update of a writer's row on Postgres, and whether a fork is seen where the store is made, were not run.
 - **The join to the versions.** That a row's `path` and `version` find the version's row was read from the tables' keys (`rows.py:546-578`) and not run. An entry that has since been moved or deleted is found by another path or not by its path at all, and that was not worked through.
-- **What `str()` of an exception holds.** A database driver's exception can quote a statement and its values, so `error_message` for a raised call may hold part of a body. It was not checked which of vfs's raises reach a caller unclassified.
+- **What a classified error's message holds.** A raise leaves its class name alone (decision 9). A classified error's message is written for the caller and is kept; it was not checked that no classified message quotes a body.
 - **The real wrapper.** The probes put stand-in rows from inside a patched storage call. No decorator was written, so the cost of wrapping 29 methods, and that the docs export and `ty` read a wrapped method's signature as before, are unverified.
 - **The stand-in's types and values.** The probe's table uses `String` where decision 5 says `BytewiseString`, and its rows hold made-up paths and names. Bytes a row will differ with real ones.
 - **The suite's time with the log on**, and the Postgres legs' connections with a second pool in each file system. The size of the store's pool was not read.
@@ -489,16 +490,16 @@ Each is taken on the side that adds less and is cheaper to reverse, and the buil
 7. **An in-memory root keeps no log, or keeps one in memory.** Taken: none, and no warning (decision 18). The others: an in-memory log nobody can query, or one `WARNING` when a mount on a database sits under an in-memory root.
 8. **`log_lifetime` as a `timedelta`, or `LOG_RETENTION_DAYS`.** Taken: the `timedelta` (decision 19).
 9. **The name `vfs_calls`, or `vfs_kernel_calls`. Ruled on 2026-12-05: `vfs_calls`**, with a prefix of its own (decision 4). The name is frozen at the first beta, so it is the one choice here that grows dearer with time.
-10. **Subjects as JSON text, or as rows of a child table.** Taken: JSON text (decision 6).
+10. **Subjects as JSON text, or as rows of a child table. Ruled on 2026-12-05: JSON text** (decision 6).
 11. **No row cap on a destroy pass, or one.** Taken: none; a pass removes what had expired when it began (decision 19). The other: a cap for each pass, which bounds the `destroy` call and becomes a ceiling on calls a day.
 12. **Management methods leave no row, or leave one. Ruled on 2026-12-05, against decision 2 as first taken: `add_mount`, `remove_mount` and `update_mount` each leave a row.** Decisions 2 and 7 are written to it.
-13. **The version on the call's row, or the call on the version's row.** Taken: the call's row holds the `version` and the `vid` of a call that changed one entry (decision 12). The other: `vfs_versions` gains the id of the call that wrote each version, in the change's own transaction, which also links every entry of a batch and is certain where the log is not. It adds 26 characters to about a million version rows a day and a column to a mount table. It can be added beside this one.
+13. **The version on the call's row, or the call on the version's row. Ruled on 2026-12-05: the call's row.** It holds the `version` and the `vid` of a call that changed one entry (decision 12). The other: `vfs_versions` gains the id of the call that wrote each version, in the change's own transaction, which also links every entry of a batch and is certain where the log is not. It adds 26 characters to about a million version rows a day and a column to a mount table. It can be added beside this one.
 14. **The names `vfs_call_writers` and `vfs_call_losses`, or tables for every kind written behind. Ruled on 2026-12-05: the two names**, under the log's own prefix. The other: `vfs_kernel_` tables with a `kind` column, which would also show a lost session or job record. The names freeze at the first beta.
 15. **A writer for each kernel store, or for each process.** Taken: for each store, since the buffer and its drops are the store's. A deployment that makes a file system for each request would make a writer row for each, and should then be given one writer for its process.
 16. **Text shed when more than a flush waits, or a buffer bounded by bytes.** Taken: shed (decision 12), which needs only a count the writer already has. The other: a byte bound in the kernel store's writer for every kind.
-17. **A line's text in a column of its own, or inside `arguments`.** Taken: `line`, a column, because it is the value most often read and filtered. The streams have columns for the same reason.
+17. **A line's text in a column of its own, or inside `arguments`. Ruled on 2026-12-05: `line`, a column,** because it is the value most often read and filtered. The streams have columns for the same reason.
 18. **Each stream bounded on its own, or the two together.** Taken: `stdout` and `stderr` are each cut at 8,192.
-19. **A raised exception's text kept, or its class name alone.** Taken: both, cut at the bound. The other: the name alone, since a driver's exception can quote a statement's values (Not checked).
+19. **A raised exception's text kept, or its class name alone. Ruled on 2026-12-05, against the side first taken: the class name alone** (decision 9).
 
 ## One line
 
