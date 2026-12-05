@@ -1,6 +1,6 @@
 # What the probes printed
 
-Both probes were run on 2026-12-05 on macOS (arm64) with Python 3.13.11, SQLAlchemy 2.0.52 and SQLite 3.50.4, from the branch `the-rights-history-spec-is-written-out` at `a9867c86`, against the tree's built environment. No Postgres server was reached.
+The first two probes were run on 2026-12-05 on macOS (arm64) with Python 3.13.11, SQLAlchemy 2.0.52 and SQLite 3.50.4, from the branch `the-rights-history-spec-is-written-out` at `a9867c86`, against the tree's built environment. No Postgres server was reached.
 
 ## `what_a_rights_change_leaves.py`
 
@@ -81,3 +81,100 @@ It writes the table of the spec's decision 3 as SQLite DDL by hand, keyed on `re
 ```
 
 What it shows: at ten thousand rows, which is a few changes a day for several years, every query an operator asks is under a millisecond with no index. At a million rows, a hundred times the reference deployment's rate for ten years, a scan is about a tenth of a second. The values are made up, with paths of one to six segments and ids of about twenty characters, so the bytes a row will differ with real ones.
+
+## `what_an_unstorable_name_does_today.py`
+
+Run on 2026-12-05 for the answer to the spec review, on macOS (arm64) with Python 3.13.11, SQLAlchemy 2.0.52 and SQLite 3.50.4, from the branch `the-rights-history-spec-answers-its-review` at `4ae38934`, against the tree's built environment, whose `src/` was the same. No Postgres server was reached. It builds authorities through the in-process doors whose actor, subject, kind or source identity holds a NUL, an unpaired surrogate or more characters than the column, and has each make a grant, a posture change, a create and an overwrite on a SQLite file mount; it calls the storage directly, as the kernel's `_storage_answer` does. One line of 300 characters is shortened below; nothing else is changed.
+
+```text
+-- 1. which in-process doors build such an authority
+build Authority.of(Principal(sub with NUL)): built
+build Authority.of(Principal(sub with unpaired surrogate)): built
+build Authority.of(Principal(sub of 300 characters)): built
+build Authority.of(Principal(kind of 25 characters)): built
+build Authority.of(source_identity with NUL): built
+build Authority.of(source_identity with surrogate): built
+build Authority.of(source_identity of 300): built
+build on_behalf_of(subject with NUL): built
+build on_behalf_of(subject with surrogate): built
+build on_behalf_of(subject of 300): built
+posture at /: [('*', '/', 'read_write')]
+
+-- 2. a grant by each, under the open posture every caller holds read_write by
+grant by Authority.of(Principal(sub with NUL)): success=True errors=[]
+grant by Authority.of(Principal(sub with unpaired surrogate)): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+grant by Authority.of(Principal(sub of 300 characters)): success=True errors=[]
+grant by Authority.of(Principal(kind of 25 characters)): success=True errors=[]
+grant by Authority.of(source_identity with NUL): success=True errors=[]
+grant by Authority.of(source_identity with surrogate): success=True errors=[]
+grant by Authority.of(source_identity of 300): success=True errors=[]
+grant by on_behalf_of(subject with NUL): success=True errors=[]
+grant by on_behalf_of(subject with surrogate): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+grant by on_behalf_of(subject of 300): success=True errors=[]
+grant rows on /g (grantee, length of granted_by, granted_by):
+    ('grantee-0', 3, 'nul\x00name')
+    ('grantee-2', 300, 'aaa…' (300 characters, shortened here))
+    ('grantee-3', 6, 'kinder')
+    ('grantee-4', 6, 'si-nul')
+    ('grantee-5', 6, 'si-sur')
+    ('grantee-6', 7, 'si-long')
+    ('grantee-7', 3, 'bot')
+    ('grantee-9', 3, 'bot')
+
+-- 3. a grant to a grantee whose own name is unstorable, by the system actor
+grant to a grantee with NUL: success=True errors=[]
+grant to a grantee with surrogate: RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+
+-- 4. a posture change by each
+set_posture by Authority.of(Principal(sub with NUL)): success=True errors=[]
+set_posture by Authority.of(Principal(sub with unpaired surrogate)): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+
+-- 5. a create, then an overwrite that mints a version, by each
+create by Authority.of(Principal(sub with NUL)): success=True errors=[]
+overwrite by Authority.of(Principal(sub with NUL)): success=True errors=[]
+create by Authority.of(Principal(sub with unpaired surrogate)): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+overwrite by Authority.of(Principal(sub with unpaired surrogate)): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+create by Authority.of(Principal(sub of 300 characters)): success=True errors=[]
+overwrite by Authority.of(Principal(sub of 300 characters)): success=True errors=[]
+create by Authority.of(Principal(kind of 25 characters)): success=True errors=[]
+overwrite by Authority.of(Principal(kind of 25 characters)): success=True errors=[]
+create by Authority.of(source_identity with NUL): success=True errors=[]
+overwrite by Authority.of(source_identity with NUL): success=True errors=[]
+create by Authority.of(source_identity with surrogate): success=True errors=[]
+overwrite by Authority.of(source_identity with surrogate): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+create by Authority.of(source_identity of 300): success=True errors=[]
+overwrite by Authority.of(source_identity of 300): success=True errors=[]
+create by on_behalf_of(subject with NUL): success=True errors=[]
+overwrite by on_behalf_of(subject with NUL): success=True errors=[]
+create by on_behalf_of(subject with surrogate): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+overwrite by on_behalf_of(subject with surrogate): RAISED UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 4: surrogates not allowed
+create by on_behalf_of(subject of 300): success=True errors=[]
+overwrite by on_behalf_of(subject of 300): success=True errors=[]
+version rows (actor length, source_identity length): [(3, None), (300, None), (6, None), (6, 3), (7, 300), (3, None), (3, None)]
+version subjects (length): [(3,), (300,), (6,), (6,), (7,), (3,), (5,), (300,), (5,)]
+owner_id lengths: [(300,), (6,), (3,), (7,), (6,), (6,)]
+
+-- 6. which statements of a grant and a revoke carry the caller's names as binds
+grant by the marked authority: success=True errors=[]
+revoke by the marked authority: success=True errors=[]
+    SELECT vfs_memberships.principal_id, vfs_memberships.group_id ... carries ['subject-marker']
+    SELECT max(vfs_principal_revisions.revision) AS ... carries ['subject-marker']
+    SELECT vfs_grants.principal_id, vfs_grants.path_prefix, ... carries ['subject-marker']
+    UPDATE vfs_grants SET ... carries ['actor-marker']
+    INSERT INTO vfs_grants ... carries ['actor-marker']
+    SELECT vfs_memberships.principal_id, vfs_memberships.group_id ... carries ['subject-marker']
+    SELECT max(vfs_principal_revisions.revision) AS ... carries ['subject-marker']
+    SELECT vfs_grants.principal_id, vfs_grants.path_prefix, ... carries ['subject-marker']
+
+-- 7. what the decided subjects encoding makes of each name
+   NUL: '["nul\\u0000name"]', NUL character present=False, encodes as UTF-8
+   surrogate: '["lone\ud800name"]', NUL character present=False, does not encode as UTF-8
+```
+
+What it shows:
+
+- `Authority.of` and `Authority.on_behalf_of` build an authority whose actor or subject holds a NUL, an unpaired surrogate or 300 characters, whose actor's `kind` is 25 characters, and whose source identity is any of the three. Only the token door refuses such names (`src/vfs/authority.py:416-424`).
+- On SQLite a NUL and a name past the column's width are stored as given: `granted_by`, `owner_id`, `vfs_versions.actor`, `vfs_versions.source_identity` and `vfs_version_subjects.principal_id` each held a 300-character name, and `granted_by` held the NUL whole. SQLite enforces no width.
+- On SQLite an unpaired surrogate does not answer with a Result: the driver cannot encode it, `UnicodeEncodeError` is raised out of the storage method, and the kernel's `_storage_answer` raises every exception that is not a `TransportError` (`src/vfs/base.py:3003-3004`). It happens wherever the name becomes a bind: an actor's name in `granted_by` and `owner_id`; a subject's name in the gate's reads, so for every gated verb; a source identity in a version row.
+- A grant and a revoke by a named caller send each subject's name as a bind of three reads of the gate. A grant sends the actor's name as `granted_by`. A revoke sends neither the actor's name nor the source identity, and no rights verb sends the source identity or the actor's kind.
+- The subjects as the spec encodes them, `json.dumps(..., ensure_ascii=False)`, write a NUL as the six characters `\u0000`, which any text column holds, and leave an unpaired surrogate as it is, which no engine's UTF-8 text holds.
