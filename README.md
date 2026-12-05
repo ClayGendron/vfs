@@ -98,17 +98,15 @@ Every verb returns a `Result` carrying typed `Observation` rows. Results merge w
 
 ## Everything is a file
 
-Files live in the user namespace; everything derived from them lives at reserved paths beneath it:
+Files and directories live in one namespace. vfs keeps one directory in it for what it serves itself:
 
 ```
 /enterprise/auth.py                      the file
-/.vfs/enterprise/auth.py/__meta__/
-├── chunks/login                         a function, addressable on its own
-└── edges/out/imports/enterprise/utils.py   a typed link to another file
-/.agents/tools/<name>/                   a tool an agent can discover and run
+/.vfs/                                   kept by vfs; nothing is written beneath it
+/.vfs/trash/enterprise/auth.py           the same file after a delete, until it is restored
 ```
 
-Chunks, edges, tools, and skills are ordinary entries: `ls` them, `grep` them, `mkedge` new links, `run` a tool. One abstraction, one set of verbs.
+A deleted file is still a path: read it through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
 
 ## Storage is composed, not inherited
 

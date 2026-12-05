@@ -74,6 +74,7 @@ class StaleSnapshot(Exception):  # noqa: N818 — a control-flow signal, not an 
 BulkInsertMode = Literal["driver", "copy", "core"]
 VectorDistance = Literal["none", "exact", "ann"]
 RangeSource = Literal["json_each", "unnest"]
+TargetSeek = Literal["lateral", "scalar_join"]
 BodySlice = Literal["blob_cast", "convert_to"]
 
 RELABEL_ROWS: Final = 50_000
@@ -275,7 +276,12 @@ class DialectProfile:
     one transaction per statement, was measured safe on every engine
     vfs has run, and is kept until it is measured on Postgres alone;
     the value is the same on every profile because no engine measured a
-    reason to differ.
+    reason to differ. A chunk is cut at a path, since the relabel's
+    cursor is a path, and deleted rows share a path with each other and
+    with a live row: a chunk holds at most ``relabel_rows`` rows and the
+    deleted rows that share its points and its boundary path. A cut
+    inside a path, which changes the cursor, is the direction where that
+    tail shows in a profile.
 
     ``vector_function`` declares the engine's cosine distance function
     as a precondition first touch proves and never installs on its own:
@@ -299,7 +305,7 @@ class DialectProfile:
 
     ``scope_facts_beside_fan`` declares that the engine keeps an
     index-served OR of scope root clauses (each a strict-descendant
-    ``LIKE`` on the path index) when one OR of the arms' leaf-name and
+    subtree on the path index) when one OR of the arms' leaf-name and
     extension facts rides beside it as a conjunct — a plan-quality fact
     SQLAlchemy takes no position on, and one a planner could break by
     making the facts the access path. A profile declares it only where
@@ -372,6 +378,23 @@ class DialectProfile:
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
     connection a cancellation reached: on SQLite, the database or its lock.
+
+    ``target_seek`` names the spelling of a lookup on the deleted side that
+    is driven by its list of target paths, one seek of the deleted side's
+    path index for each target, which reads the newest deleted row there
+    as that index's last entry for the path. ``"lateral"`` joins each
+    target to its own ordered, limited select; ``"scalar_join"`` joins each
+    target to the row a scalar subquery names by id. Which spelling keeps
+    the target list driving the read at a full chunk is a matter of plan
+    SQLAlchemy takes no position on: Postgres was measured to keep it only
+    with the lateral join, which SQLite cannot spell, and on Postgres the
+    scalar form at 32,000 targets reads the table by a sequential scan.
+
+    ``bytewise_keys``: the path keys order byte by byte (``BINARY``, the pinned
+    ``COLLATE "C"``), so a subtree is the range from ``root/`` to ``root0``, which
+    a plan cached without its values still seeks; the unpinned floor keeps ``LIKE``.
+    ``oldest_server``: the version first touch refuses below, on Postgres the
+    oldest the PostgreSQL project supports, moving with its window; ``None`` checks nothing.
     """
 
     name: str
@@ -413,6 +436,9 @@ class DialectProfile:
     # encoding bytes on Postgres, characters elsewhere (the floor's ``length``).
     stored_length: str = "length"
     attempts_out_of_reach: bool = False
+    target_seek: TargetSeek = "scalar_join"
+    bytewise_keys: bool = False
+    oldest_server: tuple[int, ...] | None = None
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -420,6 +446,9 @@ SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
 
 PGVECTOR_ITERATIVE_SCAN: Final = "SET LOCAL hnsw.iterative_scan = relaxed_order"
 """pgvector 0.8+: keep scanning the HNSW index until a scoped query's window fills."""
+
+PGVECTOR_ANN_VERSION: Final = (0, 8)
+"""The first pgvector whose iterative scan fills a window past ``ef_search``; below it the exact tier serves."""
 
 PGVECTOR_PROBE: Final = "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
 """Proves pgvector is installed in the database; no row means it is not, and the answer is its version."""
@@ -485,6 +514,7 @@ SQLITE: Final = DialectProfile(
     # Plan-pinned: a live listing page reads its partial index on statistics that predate a mass delete.
     live_index_hint="INDEXED BY {index}",
     attempts_out_of_reach=True,
+    bytewise_keys=True,
 )
 
 POSTGRESQL: Final = DialectProfile(
@@ -533,6 +563,10 @@ POSTGRESQL: Final = DialectProfile(
     # lower() over a COLLATE "C" key column folds ASCII alone.
     folded_residual=True,
     stored_length="octet_length",
+    # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
+    target_seek="lateral",
+    bytewise_keys=True,
+    oldest_server=(15,),
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs
@@ -660,9 +694,13 @@ def arm_budget(profile: DialectProfile, parameter_budget: int, arm_binds: int) -
     depth reserve). The measured ceiling binds before either engine cap
     on every profiled dialect.
     """
-    by_binds = membership_budget(profile, parameter_budget) // max(1, arm_binds)
+    return arms_within(profile, membership_budget(profile, parameter_budget), arm_binds)
+
+
+def arms_within(profile: DialectProfile, membership: int, arm_binds: int) -> int:
+    """:func:`arm_budget` for a caller that holds the membership budget already worked out, *membership*."""
     by_depth = profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE
-    return max(1, min(_PATTERN_ARM_CEILING, by_binds, by_depth))
+    return max(1, min(_PATTERN_ARM_CEILING, membership // max(1, arm_binds), by_depth))
 
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.

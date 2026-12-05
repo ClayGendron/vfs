@@ -88,6 +88,7 @@ from vfs.pattern_matching import (
     compile_verifier,
 )
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.indexing import (
     GRAM_DRIFT,
@@ -458,7 +459,7 @@ async def grep_rows(
         else:
             detail = f"at the {reason}; {_REFINE_GUIDANCE}"
             errors.append(classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=took))
-    return Result(ops=("grep",), observations=rows, errors=errors)
+    return Result(ops=("grep",), observations=reported_rows(rows, trashed=trashed), errors=errors)
 
 
 # ---------------------------------------------------------------------------

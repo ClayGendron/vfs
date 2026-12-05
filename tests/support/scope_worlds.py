@@ -130,6 +130,8 @@ async def _build_worlds(directory: pathlib.Path) -> None:
     """Every world built and closed, its files left whole under *directory*."""
     for world, mounts in WORLD_MOUNTS.items():
         (directory / world).mkdir()
+        if world == "main":
+            await _seed_meta(directory / world)
         fs = await _mounted(directory / world, mounts)
         try:
             if world == "main":
@@ -154,12 +156,22 @@ def _storage(directory: pathlib.Path, index: int) -> DatabaseStorage:
     return DatabaseStorage(url=f"sqlite+aiosqlite:///{directory}/{index}.sqlite")
 
 
+async def _seed_meta(directory: pathlib.Path) -> None:
+    """The meta directory's rows, stored through the root storage itself, since no face writes beneath ``/.vfs``."""
+    storage = _storage(directory, 0)
+    try:
+        rows = _files((META_DIRECTORY,), ("s.txt",))
+        assert (await storage.write(entries=rows, parents=True, authority=_SYSTEM)).success is True
+    finally:
+        await storage.close()
+
+
 async def _fill_main_world(fs: AsyncVirtualFileSystem) -> None:
     """The main world's rows: the plain, nested-host, metacharacter, trashed and meta directories, the nested mount."""
     rows = [*_files(DIRECTORIES, DIRECTORY_FILES), *_files(METACHAR_DIRECTORIES, METACHAR_FILES)]
     rows += [*_files((NESTED_HOST,), ("a.py", "src/c.py")), *_files(("/m",), ("top.py",))]
     rows += [*_files(TRASHED, TRASHED_FILES), *_files(("/",), ("live.txt",))]
-    rows += [*_files((META_DIRECTORY,), ("s.txt",)), *_files((META_LOOKALIKE,), ("k.txt",))]
+    rows += _files((META_LOOKALIKE,), ("k.txt",))
     rows += _files((NESTED_MOUNT,), NESTED_FILES)
     assert (await fs.write(entries=rows, parents=True, authority=_SYSTEM)).success is True
     gone = [Observation(path=Path(path)) for path in TRASHED]

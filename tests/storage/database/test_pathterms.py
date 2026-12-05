@@ -502,6 +502,23 @@ class TestAllowListSeam:
         assert row.deleted_at is not None
         assert await _allow_list(storage, ("/src/app/main.py",)) == [row.id]
 
+    async def test_a_literal_arm_returns_every_row_at_its_path(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # One live file and two deleted ones share the path: the lookup names no side, so it returns all three.
+        for body in ("one", "two"):
+            assert (await storage.delete(path=Path("/src/app/main.py"))).success is True
+            made = await storage.write(entries=[Entry(path=Path("/src/app/main.py"), content=body)])
+            assert made.success is True
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            query = select(entry.c.id).where(entry.c.path == "/src/app/main.py")
+            stored = sorted((await session.execute(query)).scalars())
+        assert len(stored) == 3
+        ids, shapes = await _recorded(storage, ("/src/app/main.py",), monkeypatch)
+        assert ids is not None and sorted(ids) == stored
+        assert shapes == ["lookup"]
+
     async def test_a_root_beside_its_subtree_admits_the_scope_and_the_root_alone(
         self, storage: DatabaseStorage
     ) -> None:

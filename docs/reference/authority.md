@@ -91,6 +91,35 @@ else:
 | `Authority.on_behalf_of` | `(subjects, *, actor, source_identity=None)` | subjects `frozenset(subjects)`, actor `actor`, provenance `constructed` |
 | `Authority.system` | `()` | subjects empty, actor `Principal("system", kind="system")`, provenance `system` |
 | `Authority.anonymous` | `()` | subjects `{anon}`, actor `anon`, provenance `constructed`, where `anon` is `Principal("anon", kind="anonymous")` |
+| `authority_from_token` | `(claims)` | subjects `{sub}`, actor the outer `act` principal or the subject itself, provenance `edge`, `source_identity` the signed `sub`; or one `vfs.invalid` refusal |
+
+### From a verified token
+
+`authority_from_token(claims)` takes the claims a trusted verifier returned on success, and nothing else. It is the only door that sets provenance `edge`, and it returns a classified refusal rather than raising, because its input comes from a request.
+
+| Claim | Becomes |
+|---|---|
+| `sub` | the one subject, unchanged, and `source_identity` |
+| `kind` | the subject's kind: `user` (also when absent) or `service` |
+| `scope` | the subject's scopes, split on single spaces, duplicates merged |
+| `act` | the actor: its own `sub` and `kind`, with no scopes and no rights of its own; its `iss`, if present, must equal the top-level `iss` |
+| `groups`, `name`, `provenance`, nested `act`, anything else | ignored; group membership comes from the mount's own membership rows |
+
+A `sub` or `act.sub` that is not a nonblank string of at most 255 characters, holds a NUL or an unpaired surrogate, or names `system`, `anon`, `*` or a `group:` name; a `kind` other than `user` or `service`; a `scope` longer than 16 KiB or outside the space-delimited grammar; or an `act` that is not an object: each gives the same `vfs.invalid` refusal, which names no claim value.
+
+```python
+from vfs import Authority, authority_from_token
+from vfs.results import ErrorKind
+
+verified = {"iss": "https://issuer.example", "aud": "https://files.example/mcp", "exp": 4000000000, "sub": "member-7"}
+delegated = authority_from_token({**verified, "act": {"sub": "worker", "kind": "service"}})
+assert isinstance(delegated, Authority)
+assert delegated.subject_names == ("member-7",) and delegated.actor.sub == "worker"
+assert delegated.provenance == "edge"
+assert authority_from_token({**verified, "sub": "system"}).kind == ErrorKind.invalid
+```
+
+The verifier that produces the claims is optional and lives in `vfs.mcp`, behind the `vfs-py[mcp]` extra: `PyJWTVerifier(issuer=..., audience=..., public_key=...)` checks an RS256 signature with one configured RSA key and returns the claims or one `vfs.unauthenticated` refusal.
 
 ### Rules
 

@@ -12,7 +12,9 @@ IMMEDIATE`` do.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import sqlite3
+from contextlib import closing
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import event
 
@@ -21,6 +23,9 @@ if TYPE_CHECKING:
 
 STATISTICS_NAME = "vfs_statistics"
 """The savepoint name, the analysis pass's begin tag and the connection-record key, all one word."""
+
+STEP_BUCKET = 100
+"""The SQLite virtual-machine steps one tick of :func:`sqlite_steps` counts."""
 
 
 def is_statistics_statement(sql: str) -> bool:
@@ -57,3 +62,17 @@ def recorded(storage: DatabaseStorage) -> Recorded:
             statements.append(statement)
 
     return statements
+
+
+def sqlite_steps(database: str, sql: str, parameters: tuple[Any, ...]) -> int:
+    """Hundreds of SQLite virtual-machine steps *sql* takes on *database*: an operation count, never a clock."""
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
+        connection.set_progress_handler(tick, STEP_BUCKET)
+        connection.execute(sql, parameters).fetchall()
+    return ticks[0]

@@ -1,6 +1,7 @@
-"""The authority value: the four construction doors, the invariants they
-enforce, the door token that closes the constructor, the derived owner, the
-reserved names, and the caller a call runs as."""
+"""The authority value: the five construction doors, the invariants they
+enforce, the door token that closes the constructor, the door that turns
+verified token claims into an authority, the derived owner, the reserved
+names, and the caller a call runs as."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import logging
 import pickle
 import sys
 from types import FunctionType
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -18,16 +20,20 @@ from vfs.authority import (
     _DOOR,
     _DOORS,
     ANONYMOUS_NAME,
+    MAX_PRINCIPAL_ID_LENGTH,
     MAX_SUBJECTS,
+    MAX_TOKEN_BYTES,
     SYSTEM_NAME,
     Authority,
     Narrowing,
     Principal,
+    authority_from_token,
     caller_for,
     owner_for,
     owner_refusal,
     warn_if_system_default,
 )
+from vfs.results import ErrorKind, ResultError, classified
 
 RESERVED_OWNERS = ("*", "anon", "system", "group:eng", "", "   ")
 
@@ -363,3 +369,151 @@ def test_any_other_default_warns_nothing(default: Authority | None, caplog: pyte
     with caplog.at_level(logging.DEBUG, logger="vfs"):
         warn_if_system_default(default)
     assert caplog.records == []
+
+
+# ---------------------------------------------------------------------------
+# Verified token claims
+# ---------------------------------------------------------------------------
+
+ISSUER = "https://issuer.test"
+LAWFUL: dict[str, Any] = {"iss": ISSUER, "aud": "https://vfs.test/mcp", "exp": 4_000_000_000, "sub": "member-7"}
+INVALID_IDENTITY = classified(ErrorKind.invalid, detail="invalid token identity")
+MEMBER = Principal("member-7")
+WORKER = Principal("worker", kind="service")
+
+# The direct-claims half of the twelve cases: the change to a lawful mapping, the subject, and the actor (None: itself).
+CLAIM_CASES: dict[str, tuple[dict[str, Any], Principal | None, Principal | None]] = {
+    "1-plain": ({}, MEMBER, None),
+    "2-service-scoped": (
+        {"kind": "service", "scope": "read run read"},
+        Principal("member-7", kind="service", scopes=frozenset({"read", "run"})),
+        None,
+    ),
+    "3-delegated": ({"act": {"sub": "worker", "kind": "service", "act": {"sub": "prior"}}}, MEMBER, WORKER),
+    "4-ignored-claims": ({"groups": ["group:private"], "name": "Display", "provenance": "system"}, MEMBER, None),
+    "5-system": ({"sub": SYSTEM_NAME}, None, None),
+    "6-anon": ({"sub": ANONYMOUS_NAME}, None, None),
+    "7-everyone": ({"sub": "*"}, None, None),
+    "8-group": ({"sub": "group:private"}, None, None),
+    "9-system-actor": ({"act": {"sub": SYSTEM_NAME}}, None, None),
+}
+
+
+def _claims(**changes: Any) -> dict[str, Any]:
+    return {**LAWFUL, **changes}
+
+
+def _without(name: str) -> dict[str, Any]:
+    return {key: value for key, value in LAWFUL.items() if key != name}
+
+
+@pytest.mark.parametrize(("change", "subject", "actor"), CLAIM_CASES.values(), ids=CLAIM_CASES.keys())
+def test_verified_claims_build_the_expected_authority(
+    change: dict[str, Any], subject: Principal | None, actor: Principal | None
+) -> None:
+    built = authority_from_token(_claims(**change))
+    if subject is None:
+        assert built == INVALID_IDENTITY
+        return
+    assert isinstance(built, Authority)
+    assert built.subjects == frozenset({subject})
+    assert built.actor == (subject if actor is None else actor)
+    assert (built.source_identity, built.provenance, built.narrowing) == ("member-7", "edge", Narrowing.NONE)
+    assert built.subject_names == ("member-7",)
+
+
+def test_the_ignored_claims_give_the_very_authority_of_their_absence() -> None:
+    plain = authority_from_token(dict(LAWFUL))
+    noisy = {
+        "groups": ["group:private", {"nested": [None]}],
+        "name": {"given": ["Display"]},
+        "provenance": "system",
+        "sponsor": "boss",
+        "members": [[[]]],
+        "source_identity": "someone-else",
+        "jti": 7,
+    }
+    assert authority_from_token(_claims(**noisy)) == plain
+    assert hash(authority_from_token(_claims(**noisy))) == hash(plain)
+
+
+_OVER_LONG = "x" * (MAX_PRINCIPAL_ID_LENGTH + 1)
+_BAD_IDS: tuple[object, ...] = (None, "", "   ", 7, ["member-7"], "a\x00b", "a\ud800b", _OVER_LONG, "system", "anon")
+_BAD_IDS += ("*", "group:", "group:private")
+_BAD_KINDS: tuple[object, ...] = (None, "admin", "system", "anonymous", "User", 3)
+_BAD_SCOPES: tuple[object, ...] = (5, None, ["read"], "", " read", "read ", "read  run", 'a"b', "a\\b", "caf\u00e9")
+_BAD_SCOPES += ("a\tb", "a" * (MAX_TOKEN_BYTES + 1))
+
+INVALID_CLAIMS: dict[str, object] = {
+    "not-a-mapping": ["sub", "member-7"],
+    "a-string": "member-7",
+    "none": None,
+    "sub-absent": _without("sub"),
+    **{f"sub-{n}": _claims(sub=value) for n, value in enumerate(_BAD_IDS)},
+    **{f"act-sub-{n}": _claims(act={"sub": value}) for n, value in enumerate(_BAD_IDS)},
+    **{f"kind-{n}": _claims(kind=value) for n, value in enumerate(_BAD_KINDS)},
+    **{f"act-kind-{n}": _claims(act={"sub": "worker", "kind": value}) for n, value in enumerate(_BAD_KINDS)},
+    **{f"scope-{n}": _claims(scope=value) for n, value in enumerate(_BAD_SCOPES)},
+    "act-null": _claims(act=None),
+    "act-list": _claims(act=[{"sub": "worker"}]),
+    "act-string": _claims(act="worker"),
+    "act-sub-absent": _claims(act={"kind": "service"}),
+    "act-foreign-issuer": _claims(act={"sub": "worker", "iss": "https://elsewhere.test"}),
+    "act-issuer-without-top-issuer": {**_without("iss"), "act": {"sub": "worker", "iss": ISSUER}},
+    "act-issuer-not-a-string": _claims(act={"sub": "worker", "iss": [ISSUER]}),
+}
+
+
+@pytest.mark.parametrize("claims", INVALID_CLAIMS.values(), ids=INVALID_CLAIMS.keys())
+def test_invalid_principal_claims_return_one_classified_refusal(claims: Any) -> None:
+    # Whole equality: the one refusal carries no claim value, no path and no source.
+    refused = authority_from_token(claims)
+    assert isinstance(refused, ResultError)
+    assert refused == INVALID_IDENTITY
+    assert (refused.path, refused.source, refused.data) == (None, None, None)
+
+
+def test_a_reserved_kind_never_yields_a_system_or_anonymous_actor() -> None:
+    for kind in ("system", "anonymous"):
+        for claims in (_claims(kind=kind), _claims(act={"sub": "worker", "kind": kind})):
+            assert authority_from_token(claims) == INVALID_IDENTITY
+
+
+def test_an_id_at_the_length_limit_is_admitted_in_each_position() -> None:
+    at_limit = "x" * MAX_PRINCIPAL_ID_LENGTH
+    as_subject = authority_from_token(_claims(sub=at_limit))
+    as_actor = authority_from_token(_claims(act={"sub": at_limit}))
+    assert isinstance(as_subject, Authority) and as_subject.subject_names == (at_limit,)
+    assert isinstance(as_actor, Authority) and as_actor.actor == Principal(at_limit)
+
+
+def test_an_actor_issuer_equal_to_the_verified_issuer_is_admitted() -> None:
+    built = authority_from_token(_claims(act={"sub": "worker", "iss": ISSUER}))
+    assert isinstance(built, Authority) and built.actor == Principal("worker")
+
+
+SCOPE_CASES: dict[str, tuple[dict[str, Any], frozenset[str]]] = {
+    "absent": ({}, frozenset()),
+    "one": ({"scope": "read"}, frozenset({"read"})),
+    "duplicates": ({"scope": "read run read run"}, frozenset({"read", "run"})),
+    "case-sensitive": ({"scope": "Read read"}, frozenset({"Read", "read"})),
+    "grammar-edges": ({"scope": "!#[]~ files:read"}, frozenset({"!#[]~", "files:read"})),
+    "at-the-bound": ({"scope": "a" * MAX_TOKEN_BYTES}, frozenset({"a" * MAX_TOKEN_BYTES})),
+}
+
+
+@pytest.mark.parametrize(("change", "scopes"), SCOPE_CASES.values(), ids=SCOPE_CASES.keys())
+def test_only_the_signed_subject_receives_its_scopes(change: dict[str, Any], scopes: frozenset[str]) -> None:
+    built = authority_from_token(_claims(**change, act={"sub": "member-7", "scope": "admin", "kind": "user"}))
+    assert isinstance(built, Authority)
+    (subject,) = built.subjects
+    assert subject.scopes == scopes
+    # The actor repeats the subject's id and asserts its own scope; it still holds none.
+    assert built.actor == Principal("member-7") and built.actor.scopes == frozenset()
+    assert built.actor != subject or not scopes
+
+
+def test_the_token_door_is_named_with_the_doors() -> None:
+    assert "authority_from_token" in _DOORS
+    with pytest.raises(TypeError, match="authority_from_token"):
+        Authority(subjects=frozenset({MEMBER}), actor=MEMBER, provenance="edge")

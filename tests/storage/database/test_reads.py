@@ -26,7 +26,7 @@ from ulid import ULID
 from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, writer_engine
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles import glob as glob_oracle
-from tests.support.plan_store import PATH_INDEXES
+from tests.support.plan_store import PATH_INDEXES, reads_a_root
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
@@ -47,6 +47,7 @@ from vfs.storage.backends.database.likes import folded_like, glob_like
 from vfs.storage.backends.database.pathterms import compile_channel
 from vfs.storage.backends.database.point_reads import render_notes
 from vfs.storage.backends.database.reads import (
+    ARM_FIXED_BINDS,
     CHANNEL_ARM_BINDS,
     ENTRY_OBSERVATION_FIELDS,
     NO_SCOPE_FACTS,
@@ -513,6 +514,25 @@ class TestExtPushdown:
 class TestPatternFan:
     """The batched executor: pure-OR arms, dead-arm drops, one session."""
 
+    async def test_every_pattern_arm_statement_fits_the_budget(self, tmp_path, monkeypatch) -> None:
+        """Guards: an arm's fixed binds charged below what the arm sends (its meta exclusion's
+        subtree pair among them), so a chunk of arms overruns the parameter budget."""
+        budget = 1_000  # tight enough that the chunk stays under the arm ceiling
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: budget))
+        storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+        await _seed(storage, [("/part00042/a.parquet", "file", "x")])
+        statements = _recorded(storage)
+        patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
+        result = await storage.glob(patterns=patterns, kind="file")
+        assert [str(o.path) for o in result.observations] == ["/part00042/a.parquet"]
+        host = storage._host
+        ride = ext_membership(host.tables.entry, frozenset(), host.membership_budget)
+        chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
+        fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+        assert len(fan) == math.ceil(len(patterns) / chunk)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (ARM_FIXED_BINDS + ride.binds)
+        await storage.close()
+
     async def test_a_contradicted_arm_is_dead_before_sql(self, tmp_path) -> None:
         # A derived ext contradicting the caller's set is provably empty:
         # the arm never reaches SQL, and the live arm still serves.
@@ -652,7 +672,8 @@ class TestNamespaceScopes:
         batch = [Observation(path=Path("/")), Observation(path=Path("/.vfs")), Observation(path=Path("/.vfs/trash"))]
         listing = await storage.ls(observations=batch)
         assert listing.success is True
-        assert [str(o.path) for o in listing.observations] == ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/gone.txt"]
+        listed = ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in listing.observations] == listed
 
     async def test_glob_meta_bypass_is_per_pattern_not_query_wide(self, storage: DatabaseStorage) -> None:
         # A broad arm plus a meta-prefixed arm: only the meta-prefixed
@@ -673,15 +694,16 @@ class TestNamespaceScopes:
     async def test_a_deleted_row_serves_through_every_read_verb_under_the_view(self, storage: DatabaseStorage) -> None:
         viewed = Path("/.vfs/trash/gone.txt")
         read = await storage.read(path=viewed)
-        assert read.observations[0].content == "needle in the trash" and str(read.observations[0].path) == "/gone.txt"
+        assert read.observations[0].content == "needle in the trash"
+        assert str(read.observations[0].path) == "/.vfs/trash/gone.txt"
         assert (await storage.stat(path=viewed)).observations[0].kind == "file"
         listing = await storage.ls(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in listing.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in listing.observations] == ["/.vfs/trash/gone.txt"]
         assert all(o.deleted_at is not None for o in listing.observations)
         scoped = await storage.glob(patterns=("/.vfs/trash/**/*",))
-        assert [str(o.path) for o in scoped.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in scoped.observations] == ["/.vfs/trash/gone.txt"]
         found = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",))
-        assert [str(o.path) for o in found.observations] == ["/gone.txt"]
+        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
 
     async def test_descent_through_a_deleted_file_names_it_with_the_hint(self, storage: DatabaseStorage) -> None:
         # A child under a deleted FILE classifies not_found naming the
@@ -804,7 +826,7 @@ class TestUnlandedVerbStubs:
             "rmedge",
             "delete",
             "restore",
-            "sweep",
+            "destroy",
             "move",
             "copy",
             "grant",
@@ -1034,7 +1056,7 @@ class TestGlobWall:
         assert [str(o.path) for o in live.observations] == ["/live.txt"]
         assert len(spy.threads) == 1
         both = await storage.glob(patterns=("/.vfs/trash/*.txt", "*.txt"))
-        assert [str(o.path) for o in both.observations] == ["/gone.txt", "/live.txt"]
+        assert [str(o.path) for o in both.observations] == ["/.vfs/trash/gone.txt", "/live.txt"]
         assert len(spy.threads) == 3
         assert all(name.startswith("vfs-offload") for name in spy.threads), spy.threads
         await storage.close()
@@ -1089,8 +1111,8 @@ def _recorded(storage: DatabaseStorage) -> list[tuple[str, Any]]:
 
 
 def _scope_statements(statements: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
-    """The recorded root-clause fan statements: each strict-descendant LIKE of a scope root."""
-    return [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+    """The recorded root-clause fan statements: each strict-descendant key range of a scope root."""
+    return [(s, p) for s, p in statements if s.startswith("SELECT") and reads_a_root(s)]
 
 
 def _literal(statement: str, parameters: Sequence[Any]) -> str:
@@ -1252,7 +1274,7 @@ class TestScopeChannel:
         assert (await storage.delete(path=Path("/.vfs/state/s.txt"))).success is True
         scope = ScopeChannel(roots=(Path("/.vfs/trash/.vfs"),), arms=("**",))
         result = await storage.glob(patterns=(), scope=scope)
-        assert (_paths(result), result.errors) == (["/.vfs/state/s.txt"], [])
+        assert (_paths(result), result.errors) == (["/.vfs/trash/.vfs/state/s.txt"], [])
         await storage.close()
 
     @pytest.mark.parametrize("limit", [0, 200, 10**9], ids=["fan", "declared", "composed"])
@@ -1296,9 +1318,9 @@ class TestScopeChannel:
         unmarked = "/.vfs/trash/**/*.txt"
         meta_root = Path("/.vfs/trash/.vfs/gone")
         missed = await storage.glob(patterns=(unmarked,), scope=ScopeChannel(roots=(meta_root,), arms=("[z]*",)))
-        assert (_paths(missed), missed.errors) == (["/dead/d.txt"], [])
+        assert (_paths(missed), missed.errors) == (["/.vfs/trash/dead/d.txt"], [])
         rooted = await storage.glob(patterns=(unmarked,), scope=ScopeChannel(roots=(meta_root,), arms=("**",)))
-        assert (_paths(rooted), rooted.errors) == (["/.vfs/gone/g.txt", "/dead/d.txt"], [])
+        assert (_paths(rooted), rooted.errors) == (["/.vfs/trash/.vfs/gone/g.txt", "/.vfs/trash/dead/d.txt"], [])
         await storage.close()
 
     async def test_a_defective_arm_refuses_before_any_statement(self, tmp_path) -> None:
@@ -1532,7 +1554,7 @@ class TestFoldedFan:
             result = await storage.glob(patterns=("/2024/11/report.md",), case_mode="insensitive")
             assert [str(o.path) for o in result.observations] == ["/2024/11/Report.MD"]
             [(_fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
-            assert "/2024/11/%" in params
+            assert {"/2024/11/", "/2024/110"} <= set(params)
         finally:
             await storage.close()
 
@@ -1566,9 +1588,10 @@ class TestFoldedFan:
             scope = ScopeChannel(roots=(Path("/r0"), Path("/r1"), Path("/r2")), arms=("src/*.py", "*.py"))
             result = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
             assert sorted(str(o.path) for o in result.observations) == [f"/r{i}/src/A.PY" for i in range(3)]
-            selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
-            likes = [value for _, params in selects for value in params if isinstance(value, str) and value[:2] == "/r"]
-            assert sorted(likes) == ["/r0/%", "/r1/%", "/r2/%"]
+            selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and reads_a_root(s)]
+            sent = [value for _, params in selects for value in params if isinstance(value, str)]
+            bounds = sorted(value for value in sent if value[:2] == "/r")
+            assert bounds == ["/r0/", "/r00", "/r1/", "/r10", "/r2/", "/r20"]
         finally:
             await storage.close()
 
@@ -1585,7 +1608,8 @@ class TestFoldedFan:
         assert tuned is not None and floor is not None
         compiled = [str(arm.compile(compile_kwargs={"literal_binds": True})) for arm in (tuned, floor)]
         assert ["lower(" in text for text in compiled] == [True, False]
-        assert all("'/2024/%'" in text for text in compiled)
+        assert "'/2024/'" in compiled[0] and "'/20240'" in compiled[0]
+        assert "'/2024/%'" in compiled[1]
 
     @staticmethod
     async def _judged_rows(storage: DatabaseStorage, monkeypatch) -> int:
