@@ -50,6 +50,10 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 24 | The log's tables are named `vfs_calls`, `vfs_call_writers` and `vfs_call_losses`. | The action-log spec, choices 9 and 14 |
 | 25 | A raised call's row holds the exception's class name and none of its text. | The action-log spec, decision 9 and choice 19 |
 | 26 | The subjects are JSON text in one column; a call that changed one entry names its version on its own row; a shell line's text has a column of its own. | The action-log spec, choices 10, 13 and 17 |
+| 27 | Over HTTP a request with no credentials is refused with a 401, unless the host passes `allow_anonymous=True`. | The serve spec, decision 5 |
+| 28 | The `cli` tool's starting directory is `cwd`, as the Python method's is. | The cli-tool spec, decision 1 |
+
+Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Which tools a server offers by default is open: the two uses to serve are a vfs mounted at a path of another, which needs the verbs and not `cli`, and an agent calling the server directly, which needs `cli` alone.
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
