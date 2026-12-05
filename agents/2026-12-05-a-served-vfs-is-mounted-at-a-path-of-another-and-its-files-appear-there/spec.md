@@ -36,7 +36,7 @@ The ruling gives a served vfs a face for a vfs that mounts it, and nothing mount
 
 ## Choices to confirm
 
-1. **In 0.1.0, or after.** Not taken: the build waits for a ruling. The verbs face is built either way.
+1. **In 0.1.0, or after. Ruled on 2026-12-05: after 0.1.0.** The verbs face is built in 0.1.0 either way, so nothing blocks this work later.
 2. **A storage of its own kind, or a use of the connected-server directory.** Taken: a storage, since the outcome is files beneath a path and not tools in a directory.
 3. **Which verbs the mount offers.** Not taken: it follows the facts under Not checked.
 
