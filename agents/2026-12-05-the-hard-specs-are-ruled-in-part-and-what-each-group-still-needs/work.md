@@ -56,6 +56,7 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 29 | A served vfs has two tool lists at two addresses: `cli` alone at `/mcp` for an agent, and the verbs and never `cli` at `/mcp/verbs` for a vfs that mounts it. | The serve spec, decision 6 |
 | 30 | No argument is added to say which list stdio serves: `tools="cli"`, `tools="verbs"` or a collection of names. Requests with no token are let in by `allow_anonymous`. | The serve spec, decisions 5 and 6 |
 | 31 | Mounting a served vfs at a path of another is built after 0.1.0. | Its own spec, choice 1 |
+| 32 | A shell line writes no claim before it runs: its run record is written once, after the line ends. A call to a connected MCP server keeps its claim. | The run-record spec, decision 3 |
 
 Held, and not ruled: the verb `run`, its name and its place, wants a session of its own (the wire-adapter spec, choice 2). Found and not done: no spec makes a storage out of a served vfs, which is the use the verbs list is for; it is drafted as `agents/2026-12-05-a-served-vfs-is-mounted-at-a-path-of-another-and-its-files-appear-there/spec.md`.
 
