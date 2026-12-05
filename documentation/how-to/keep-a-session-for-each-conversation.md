@@ -12,7 +12,7 @@ This guide shows how to give each conversation an agent has a session of its own
 
 You need Python 3.11 or later with `vfs-py` installed, and you should have finished [Give an AI Agent the File System](../tutorials/give-an-ai-agent-the-file-system.md).
 
-The examples use an agent named Scout, a person named Ada who edits the same files, and a conversation whose id is `conv_123`. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`.
+The examples use an agent named Scout, Ada, the person Scout works for, who also edits the same files herself, and a conversation whose id is `conv_123`. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`.
 
 ## Step 1: Name the Session After the Conversation
 
@@ -30,7 +30,10 @@ fs.write(
     authority=system,
 )
 
-scout_is = Authority.of(Principal("scout"))
+ada_is = Principal("ada", name="Ada Lovelace")
+scout_is = Authority.on_behalf_of(
+    {ada_is}, actor=Principal("scout", kind="service")
+)
 scout = fs.session(scout_is, "conv_123")
 scout.id
 ```
@@ -61,7 +64,7 @@ Edited /notes/plan.md
 When the session showed Scout the file, it recorded which file it was and which version. The edit was allowed because the file was still at that version. Now let Ada change the file, and have Scout try to change it again from what it read earlier.
 
 ```python
-ada = Authority.of(Principal("ada", name="Ada Lovelace"))
+ada = Authority.of(ada_is)
 fs.edit(
     "/notes/plan.md", old="Monday", new="Tuesday", authority=ada
 )
