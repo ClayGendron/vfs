@@ -39,7 +39,14 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 13 | The action log writes every row behind, a change's as a read's. It is a record for analytics that may lose rows; nothing resumes from it; a record that must be certain is written by the mount with its change. | The action-log spec, decision 3 and choice 1 |
 | 14 | A row the action log loses is recorded where a reader of its table can see it. The form is not decided. | The action-log spec, decision 16 and choice 6 |
 | 15 | The action log's rows are kept a year by default, against ruling 2's 30 days. A host sets `log_lifetime` for less or more. | The action-log spec, decisions 1 and 19 |
-| 16 | The history of rights changes is kept by the mount, in the transaction of the change. Whether it is built for 0.1.0 is not ruled. | `agents/2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md`, decision 1 |
+| 16 | The history of rights changes is kept by the mount, in the transaction of the change, and it is built for 0.1.0. | `agents/2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md`, decision 1 and choice 1 |
+| 17 | A row of the action log holds the arguments of its call, a shell line's text under a generous bound, and the message of its error, so that the log serves tracing as well as counting. A grant's row holds its principal and level. | The action-log spec, choices 3 and 4, against its decision 12 |
+| 18 | `add_mount`, `remove_mount` and `update_mount` each leave a row in the action log. | The action-log spec, choice 12 |
+| 19 | The action log is read with plain SQL from a documented table, and no `fs.calls` is made. | The action-log spec, choice 2 and decision 20 |
+| 20 | A body is never copied into the action log: a write's or an edit's content is named by its size, and the row names the version the call left. | The action-log spec, decision 12 |
+| 21 | A host may keep the action log and leave the text out, by `log_text=False`. | The action-log spec, decision 17 |
+| 22 | Every text value of a row is cut at 8,192 characters, on a measurement of recorded shell lines; a line's row also holds the first 8,192 characters of each stream it printed. | The action-log spec, decision 12, and `probes/output.md` |
+| 23 | The record of a loss is a row for each writer and a row for each episode of loss, with no column on `vfs_calls`, as the study recommends; many kernels write one table. | The action-log spec, decision 16, and its `research/` memo |
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
@@ -69,7 +76,7 @@ The other choices these seven specs list for the owner, about sixty, were read a
 
 Drafted on 2026-12-05 as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md`, with its probes beside it. It is not reviewed. Three things stand before a review.
 
-- **Ten choices for the owner are not ruled.** Choices 1 and 6 are ruled (rulings 13 and 14), and the form of ruling 14's record is still to decide. The two left that a caller or an operator would notice: patterns, queries and a line's text are left out of the row; and the table is read with plain SQL, with no `fs.calls`.
+- **Six choices for the owner are not ruled**: 5, 7, 8, 9, 10 and 11. Choices 1, 2, 3, 4, 6 and 12 are ruled (rulings 13, 14 and 17 to 19). The spec's decisions are rewritten to rulings 13 to 23, and it lists seven new choices (13 to 19) that the rewrite took a side on. Its SQLite probes ran on the first draft's 26 columns with no text; the table is now 36 columns and most of its bytes are text, so its cost figures want a new probe before a review. The run-record spec carries a second paragraph: its decisions 4, 5 and 7 said a line's text and streams stay out of the log's table, and ruling 22 puts them in.
 - **Ruling 13 is written into four of the five documents it contradicted**: the run-record spec (choice 4, against its decisions 2 and 3), the spec for a connected MCP server (choice 3, against its decision 11), the overview (its line on a change's records, and rulings 24 and 25), and the kernel-store spec (`spec.md:174`). The run-record spec and the connected-server spec each owe a rewrite of the decisions their paragraph names: each writes its own claim and completion in the kernel store, keyed by the log's call id. Roadmap story H0, with decisions D52 and D53, is not changed; the action-log spec lists what it reverses there, and the roadmap's state line is its build's to change.
 - **Found while drafting, and owing specs of their own:** `KernelStore.upsert_rows` holds the event loop about 200 ms for a full flush of a wide kind, which the session and job kinds will meet; `src/vfs/base.py` stands exactly at its line ceiling, so the spec that gives back the lines its records added lands first; and `owner_key` is specified by the session spec and is not on `dev`.
 
@@ -96,4 +103,4 @@ Which ranked items are on `dev` was read from commit subjects. No spec was trued
 
 ## One line
 
-Sixteen rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is drafted with ten choices unruled and the form of its record of a loss undecided; a history of rights changes is drafted as a spec of its own; and four groups have not yet been put to the owner.
+Twenty-three rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is rewritten to its eleven rulings, with thirteen choices standing on the side the spec took and its cost unmeasured for the table as now decided; a history of rights changes is drafted as a spec of its own and ruled into 0.1.0; and four groups have not yet been put to the owner.
