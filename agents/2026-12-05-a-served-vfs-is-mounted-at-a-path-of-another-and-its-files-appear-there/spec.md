@@ -8,7 +8,7 @@ A host mounts a vfs that another process serves over MCP at a path of its own fi
 
 ## Builds on
 
-- **The verbs face, ruled and not built.** A served vfs answers at two addresses: `cli` alone at `/mcp`, and the verbs and never `cli` at `/mcp/verbs` (the serve spec, decision 6, as ruled on 2026-12-05). The second address is the one this work calls. The ruling names this use as the reason for it.
+- **The verbs list, ruled and not built.** A served vfs answers at two addresses: `cli` alone at `/mcp`, and the verbs and never `cli` at `/mcp/verbs` (the serve spec, decision 6, as ruled on 2026-12-05). The second address is the one this work calls. The ruling names this use as the reason for it.
 - **The wire adapter's inverse, specified and not built.** `from_call_tool_result` turns a reply that carries a vfs payload back into a `Result`, with its observations, vids and errors ([the wire adapter's spec](../2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md), decision 10).
 - **The credential for a mounted server, specified and not built.** [A mounted server is called with the credential the host resolves for the caller](../2026-11-25-a-mounted-server-is-called-with-the-credential-the-host-resolves-for-the-caller/spec.md).
 - **The storage protocol, built on `dev`.** A mount is a storage that answers the verbs it declares (`src/vfs/storage/protocol.py`).
@@ -20,11 +20,11 @@ A host mounts a vfs that another process serves over MCP at a path of its own fi
 
 ## The problem
 
-The ruling gives a served vfs a face for a vfs that mounts it, and nothing mounts it. Without this work the verbs face has no caller of its own kind, and two deployments of vfs cannot be joined into one namespace.
+The ruling gives a served vfs a tool list and an address for a vfs that mounts it, and nothing mounts it. Without this work the verbs list has no caller of its own kind, and two deployments of vfs cannot be joined into one namespace.
 
 ## Decisions
 
-1. **Decided 2026-12-05: a vfs that mounts a served vfs calls its verbs face, and never its `cli`.** Reason: the local kernel runs every shell line and routes each verb to the mount that owns the path, so a line sent to the remote shell would run outside the local gate, policy and log.
+1. **Decided 2026-12-05: a vfs that mounts a served vfs calls its verbs list, and never its `cli`.** Reason: the local kernel runs every shell line and routes each verb to the mount that owns the path, so a line sent to the remote shell would run outside the local gate, policy and log.
 
 ## Not checked
 
@@ -36,10 +36,10 @@ The ruling gives a served vfs a face for a vfs that mounts it, and nothing mount
 
 ## Choices to confirm
 
-1. **In 0.1.0, or after. Ruled on 2026-12-05: after 0.1.0.** The verbs face is built in 0.1.0 either way, so nothing blocks this work later.
+1. **In 0.1.0, or after. Ruled on 2026-12-05: after 0.1.0.** The verbs list is built in 0.1.0 either way, so nothing blocks this work later.
 2. **A storage of its own kind, or a use of the connected-server directory.** Taken: a storage, since the outcome is files beneath a path and not tools in a directory.
 3. **Which verbs the mount offers.** Not taken: it follows the facts under Not checked.
 
 ## One line
 
-A served vfs becomes a mount of another by a storage that sends each verb to the server's verbs face under the caller's credential, so that its files appear beneath a path and every shell line still runs in the local kernel.
+A served vfs becomes a mount of another by a storage that sends each verb to the server's verbs list under the caller's credential, so that its files appear beneath a path and every shell line still runs in the local kernel.
