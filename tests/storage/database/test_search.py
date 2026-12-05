@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import event, func, select, true
 from sqlalchemy.dialects import sqlite
 
-from tests.support.database_helpers import AllowListSpy, _url, writer_engine
+from tests.support.database_helpers import AllowListSpy, _url, purge, writer_engine
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
@@ -1259,7 +1259,7 @@ def _kinds(result: Result) -> list[Any]:
 
 
 class TestVanishedChunks:
-    """A chunk row a chunk pass or a sweep removed under a search: its entry answers from its live body, or the
+    """A chunk row a chunk pass or a destroy removed under a search: its entry answers from its live body, or the
     call runs again; it never raises."""
 
     async def test_search_after_a_chunk_generation_bump_answers_as_before(
@@ -1520,7 +1520,7 @@ class TestVanishedChunks:
         assert len(reads) == 1 and reads[0] is not None
         await storage.close()
 
-    async def test_a_sweep_committed_at_the_seam_is_hidden_by_the_read_snapshot(
+    async def test_a_destroy_committed_at_the_seam_is_hidden_by_the_read_snapshot(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Guards: the window before the text read left without its seam, or the seam awaited
@@ -1531,8 +1531,8 @@ class TestVanishedChunks:
         fired: list[tuple[int, bool]] = []
 
         async def rival() -> None:
-            swept = await storage.sweep(path=Path("/notes.txt"))
-            fired.append((len(reads), swept.success))
+            destroyed = await purge(storage, "/notes.txt")
+            fired.append((len(reads), destroyed.success))
 
         with installed("search:before-chunk-texts", rival):
             raced = await storage.search(query="tokens")
@@ -1771,6 +1771,7 @@ class TestLiveSet:
         assert (await storage.delete(path=Path("/b.txt"))).success is True
         assert (await storage.restore(path=Path("/b.txt"))).success is True
         assert (await storage.delete(path=Path("/c.txt"))).success is True
+        assert (await storage.restore(path=Path("/c.txt"))).success is True
         await _refreshed(storage, {"/c.txt": "cloudberry body\n"})
         entry = storage._host.tables.entry
         async with storage._host.engine.connect() as conn:

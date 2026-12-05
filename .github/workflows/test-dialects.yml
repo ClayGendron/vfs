@@ -77,13 +77,13 @@ jobs:
       - name: Start Postgres ${{ matrix.version }}
         run: docker compose -f docker/compose.test.yml up -d --wait --wait-timeout 300 ${{ matrix.service }}
 
-      # The conformance contract renders real documents, so the document
-      # libraries install beside the driver.
+      # The conformance contract renders real documents, and the rights tests
+      # verify real tokens, so both libraries install beside the driver.
       - name: The shell module's target, which the extension's build compiles for
         run: rustup target add wasm32-unknown-unknown
 
       - name: Install dependencies
-        run: uv sync --extra postgres --extra documents --group dev
+        run: uv sync --extra postgres --extra documents --extra mcp --group dev
 
       # Container-healthy can precede login-ready; probe with the real driver
       # before handing pytest a server that refuses its first connection.

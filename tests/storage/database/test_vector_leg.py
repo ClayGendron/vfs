@@ -309,7 +309,11 @@ class TestTiers:
         assert scoped is not None and scoped.tier == "native_ann"  # pgvector filters inside the index scan
         storage._host.vector_version = (0, 7, 4)
         older, _ = await storage._vector_leg_for("alpha", scoped=False)
-        assert older is not None and (older.tier, older.prelude) == ("native_ann", None)
+        assert older is not None and (older.tier, older.prelude) == ("native_exact", None)  # no window past ef_search
+        storage._host.vector_version = (0, 8)
+        floor, _ = await storage._vector_leg_for("alpha", scoped=False)
+        assert floor is not None and (floor.tier, floor.prelude) == (leg.tier, leg.prelude)
+        storage._host.vector_version = (0, 8, 1)
         monkeypatch.setattr(storage._host, "_profile", replace(POSTGRESQL, ann_honours_scope=False))
         dropped, _ = await storage._vector_leg_for("alpha", scoped=True)
         assert dropped is not None and dropped.tier == "native_exact"

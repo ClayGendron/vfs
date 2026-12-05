@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import pytest
 import yaml
 
-from tests.lint.allowlist import MODULE_LINE_BASELINE, UPWARD_IMPORT_ALLOWANCE
+from tests.lint.allowlist import MODULE_LINE_BASELINE, PATH_STATEMENT_SIDES, UPWARD_IMPORT_ALLOWANCE
 from tests.lint.shapes import REPO
 
 if TYPE_CHECKING:
@@ -58,7 +58,9 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.authority", "vfs.paths", "vfs.vid"),
+    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid"),
+    ("vfs.result_errors",),
+    ("vfs.authority",),
     ("vfs.models",),
     ("vfs.results",),
     ("vfs.pattern_matching",),
@@ -80,6 +82,7 @@ LAYERS: Ladder = (
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
     ("vfs.sync",),
+    ("vfs.mcp",),
     ("vfs",),
 )
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.
@@ -96,6 +99,12 @@ SQLALCHEMY_FREE = ("base.py", "session.py", "sync.py", "sync_session.py")
 CLOCK_READERS = frozenset(
     {"deadline.py", *(f"rendering/{name}.py" for name in ("docx", "markdown", "pdf", "pptx", "xlsx"))}
 )
+
+
+# The database backend, whose statements that name a path outside the descent module each say their side.
+DATABASE = SRC / "storage" / "backends" / "database"
+# The calls that test a column for membership: the plain one and the one that locks what it finds.
+MEMBERSHIP_CALLS = frozenset({"membership", "locked_lookup"})
 
 
 def folder_sha256(root: Path) -> str:
@@ -240,6 +249,68 @@ def no_vfs_import_faults(edges: Iterable[ImportEdge], declared: Iterable[str] = 
         for edge in edges
         if any(_within(edge.importer, name) for name in names)
     ]
+
+
+class PathSite(NamedTuple):
+    """One statement of the database backend that tests ``path``, or ``parent_id`` with ``name``, for equality.
+
+    ``marked`` is the side its function names, ``live`` or ``deleted``, ``mixed`` for both, ``None`` for neither.
+    """
+
+    module: str
+    function: str
+    line: int
+    marked: str | None
+
+
+def path_sites(root: Path = DATABASE) -> list[PathSite]:
+    """Every site of a module under *root*, the descent module aside, in source order.
+
+    A site is a comparison for equality, or a membership, on a column named ``path``, or one call whose
+    arguments test both ``parent_id`` and ``name`` so. A site inside an ``on_conflict_do_update`` names the
+    live side, since the key the conflict lands on holds a live row alone.
+    """
+    sites: list[PathSite] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "descent.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            own = list(_own_nodes(function))
+            marked = _side_marked(own)
+            for node in own:
+                if _names_a_path(node) or _names_a_parent_and_name(node):
+                    side = "live" if _inside_conflict(node, own) else marked
+                    sites.append(PathSite(path.name, function.name, getattr(node, "lineno", 0), side))
+    return sorted(sites, key=lambda site: (site.module, site.line))
+
+
+def path_side_faults(sites: list[PathSite], listed: dict[str, dict[str, tuple[str, ...]]]) -> list[str]:
+    """Each way *sites* and *listed* disagree: a site off the list, a listed site gone, a word its statement denies.
+
+    A site worded ``live`` or ``deleted`` sits in a function that names that side, and one worded ``both``
+    in a function that names neither.
+    """
+    found: dict[str, dict[str, list[PathSite]]] = {}
+    for site in sites:
+        found.setdefault(site.module, {}).setdefault(site.function, []).append(site)
+    faults: list[str] = []
+    for module in sorted(found.keys() | listed.keys()):
+        functions = found.get(module, {})
+        words = listed.get(module, {})
+        for function in sorted(functions.keys() | words.keys()):
+            here, said = functions.get(function, []), words.get(function, ())
+            if len(here) != len(said):
+                faults.append(f"{module}:{function}: {len(here)} statements name a path, and {len(said)} are listed")
+                continue
+            faults += [
+                f"{module}:{site.line}: listed {word}, and its function names {site.marked or 'no side'}"
+                for site, word in zip(here, said, strict=True)
+                if word not in ("live", "deleted", "both") or (site.marked or "both") != word
+            ]
+    return faults
 
 
 def size_faults(
@@ -517,6 +588,43 @@ def test_the_ladder_names_a_stale_entry_and_an_unplaced_module() -> None:
     assert no_vfs_import_faults([_row("vfs.deadline2", "vfs.paths")]) == []
 
 
+def test_a_statement_that_names_a_path_names_its_side() -> None:
+    """Each statement of the database backend outside ``descent.py`` that names a path is listed with its side.
+
+    Two keep both sides: the literal lookup of a scope path and the relabel by path of a posture change.
+    """
+    faults = path_side_faults(path_sites(), PATH_STATEMENT_SIDES)
+    assert not faults, "\n".join(faults)
+    both = [
+        (module, function)
+        for module, functions in PATH_STATEMENT_SIDES.items()
+        for function, words in functions.items()
+        for word in words
+        if word == "both"
+    ]
+    assert sorted(both) == [("labels.py", "relabel_spans"), ("pathterms.py", "_path_ids")]
+
+
+def test_the_side_lint_names_an_unlisted_site_a_stale_entry_and_a_wrong_word() -> None:
+    """Guards: a site passed over because it is off the list, a stale entry kept, and a word its function denies."""
+    sites = [PathSite("m.py", "f", 3, "live"), PathSite("m.py", "g", 9, None)]
+    assert path_side_faults(sites, {"m.py": {"f": ("live",), "g": ("both",)}}) == []
+    [unlisted] = path_side_faults(sites, {"m.py": {"f": ("live",)}})
+    assert unlisted.startswith("m.py:g: 1 statements")
+    [stale] = path_side_faults(sites, {"m.py": {"f": ("live",), "g": ("both",), "h": ("live",)}})
+    assert stale.startswith("m.py:h: 0 statements")
+    [wrong] = path_side_faults(sites, {"m.py": {"f": ("deleted",), "g": ("both",)}})
+    assert wrong.startswith("m.py:3: listed deleted")
+    assert len(path_side_faults(sites, {"m.py": {"f": ("live",), "g": ("live",)}})) == 1
+
+
+def test_the_side_lint_sees_a_column_through_a_cast(tmp_path: Path) -> None:
+    """Guards a column the lint passes over because ``cast(...)`` wraps it for the type checker."""
+    module = tmp_path / "m.py"
+    module.write_text('def f(t, chunk, p):\n    return membership(cast("Column[Any]", t.c.path), chunk, p)\n')
+    assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, None)]
+
+
 def test_a_listed_module_never_grows_and_an_unlisted_one_stays_under_the_ceiling() -> None:
     """Each module over the ceiling is held at its exact line count, and no other module crosses the ceiling."""
     faults = size_faults(line_counts())
@@ -590,6 +698,15 @@ def test_the_kernel_store_reads_the_system_clock_once_and_no_other_clock() -> No
     other = _line_hits(sources, r"\bmonotonic\b|\.time\(\)|perf_counter", "src/vfs/kernel_store", "reads a clock")
     assert (len(system), other) == (1, [])
     assert "def system_clock" in sources["store.py"]
+
+
+def test_the_kernel_store_holds_no_name_with_sweep() -> None:
+    """The kernel store's permanent act is the destroy pass: no file under it holds the word, in any case."""
+    files = sorted(SRC.glob("kernel_store/**/*.py"))
+    named = [str(path.relative_to(SRC)) for path in files if "sweep" in str(path.relative_to(SRC)).lower()]
+    sources = {str(path.relative_to(SRC / "kernel_store")): path.read_text() for path in files}
+    hits = _line_hits(sources, r"(?i)sweep", "src/vfs/kernel_store", "holds the word sweep")
+    assert (named, hits) == ([], [])
 
 
 def test_the_kernel_and_its_faces_import_no_sqlalchemy() -> None:
@@ -774,3 +891,92 @@ def _line_hits(sources: dict[str, str], pattern: str, folder: str, fault: str) -
         for number, line in enumerate(text.splitlines(), 1)
         if re.search(pattern, line)
     ]
+
+
+def _own_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+    """The nodes of *function*'s body, a function nested inside it left to its own walk."""
+    stack: list[ast.AST] = list(function.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        stack += [
+            child
+            for child in ast.iter_child_nodes(node)
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        ]
+
+
+def _column(node: ast.AST, *names: str) -> bool:
+    """Whether *node* is ``<table>.c.<name>`` for one of *names*, or that column inside ``cast(type, column)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cast":
+        return len(node.args) == 2 and _column(node.args[1], *names)
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in names
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "c"
+    )
+
+
+def _tests_for_equality(node: ast.AST, *names: str) -> bool:
+    """Whether *node* compares one of the columns *names* for equality, or tests it for membership."""
+    if isinstance(node, ast.Compare):
+        sides = [node.left, *node.comparators]
+        return any(isinstance(op, ast.Eq) for op in node.ops) and any(_column(side, *names) for side in sides)
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in MEMBERSHIP_CALLS and node.args:
+            return _column(node.args[0], *names)
+        return isinstance(func, ast.Attribute) and func.attr == "in_" and _column(func.value, *names)
+    return False
+
+
+def _names_a_path(node: ast.AST) -> bool:
+    return _tests_for_equality(node, "path")
+
+
+def _names_a_parent_and_name(node: ast.AST) -> bool:
+    """Whether *node* is one call whose arguments test ``parent_id`` and ``name`` for equality."""
+    if not isinstance(node, ast.Call):
+        return False
+    arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+    return any(_tests_for_equality(a, "parent_id") for a in arguments) and any(
+        _tests_for_equality(a, "name") for a in arguments
+    )
+
+
+def _side_marked(nodes: list[ast.AST]) -> str | None:
+    """The side of the tombstone the term or the argument in *nodes* names: ``live``, ``deleted`` or ``mixed``."""
+    sides = {side for node in nodes if (side := _side_of(node)) is not None}
+    return None if not sides else sides.pop() if len(sides) == 1 else "mixed"
+
+
+def _side_of(node: ast.AST) -> str | None:
+    """``live`` or ``deleted`` where *node* names that side, ``None`` where it names none."""
+    if isinstance(node, ast.keyword) and node.arg == "side" and isinstance(node.value, ast.Constant):
+        return {"live": "live", "newest_deleted": "deleted"}.get(str(node.value.value))
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    none = bool(node.args) and isinstance(node.args[0], ast.Constant) and node.args[0].value is None
+    if isinstance(func, ast.Attribute) and _column(func.value, "deleted_at") and none:
+        return {"is_": "live", "is_not": "deleted", "isnot": "deleted"}.get(func.attr)
+    if isinstance(func, ast.Name) and func.id in ("tombstone_side", "liveness_filters"):
+        trashed = next((k.value for k in node.keywords if k.arg == "trashed"), None)
+        if trashed is None:
+            return "live"
+        if isinstance(trashed, ast.Constant):
+            return "deleted" if trashed.value else "live"
+    return None
+
+
+def _inside_conflict(node: ast.AST, nodes: list[ast.AST]) -> bool:
+    """Whether *node* lies inside the arguments of an ``on_conflict_do_update`` call among *nodes*."""
+    conflicts = [
+        call
+        for call in nodes
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "on_conflict_do_update"
+    ]
+    return any(node is inner for call in conflicts for inner in ast.walk(call))

@@ -164,6 +164,59 @@ fn the_loop_budget_admits_its_count_and_refuses_one_more() {
 }
 
 #[test]
+fn the_verb_call_budget_admits_its_count_and_refuses_one_more() {
+    let limits = Limits {
+        verb_calls: 50,
+        ..Limits::default()
+    };
+    let touches = |n: u32| {
+        format!("i=0; while (( i < {n} )); do i=$((i+1)); touch /work/f$i; done; echo done")
+    };
+    let exactly = run(&touches(50), limits, |_| {});
+    assert_eq!(exactly.status, 0);
+    assert_eq!(String::from_utf8_lossy(&exactly.stdout), "done\n");
+    assert_eq!(exactly.requests.len(), 50);
+    let over = run(&touches(1000), limits, |_| {});
+    assert_eq!(over.status, 137);
+    assert_eq!(over.requests.len(), 50, "the line sends exactly its budget");
+    assert_eq!(over.stdout, b"");
+    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 50)"));
+}
+
+#[test]
+fn a_value_is_no_verb_call() {
+    let limits = Limits {
+        verb_calls: 0,
+        ..Limits::default()
+    };
+    let values = run(
+        "for i in 1 2 3; do printf '%(%s)T' -1 > /dev/null; done; echo $i",
+        limits,
+        |_| {},
+    );
+    assert_eq!(values.status, 0);
+    assert_eq!(values.requests.len(), 3);
+    assert!(values.requests.iter().all(|r| r.contains("Value")));
+    let refused = run("cat a.txt", limits, |_| {});
+    assert_eq!(refused.status, 137);
+    assert!(refused.requests.is_empty());
+}
+
+#[test]
+fn a_spent_verb_budget_ends_every_job_of_the_line() {
+    let limits = Limits {
+        verb_calls: 5,
+        ..Limits::default()
+    };
+    let line = "{ for i in 1 2 3 4 5 6 7 8; do touch /work/b$i; done; } & wait; echo done";
+    let over = run(line, limits, |_| {});
+    assert_eq!(over.status, 137);
+    assert_eq!(over.requests.len(), 5);
+    assert_eq!(over.stdout, b"");
+    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 5)"));
+}
+
+#[test]
 fn the_function_budget_admits_its_count_and_refuses_one_more() {
     let limits = Limits {
         function_depth: 50,

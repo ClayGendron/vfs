@@ -13,7 +13,9 @@ import asyncio
 import pathlib
 import random
 import shutil
+import sqlite3
 import threading
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -23,22 +25,26 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import and_, delete, event, insert, select, update
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.support.database_helpers import begin_as_writer
+from tests.support.commit_worlds import land
+from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles import derived
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
+from tests.support.server_schemas import server_storage
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import is_statistics_statement
+from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
-from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal
+from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Result, ResultError
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import addressing as addressing_module
@@ -400,7 +406,7 @@ async def test_every_row_carries_the_oracles_everyone_level_after_every_mutation
 async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the_oracle(layout: Layout) -> None:
     # A directory is deleted as the system actor. For every subject set the
     # trash view must name exactly the rows the oracle admits at their own
-    # paths (plus the directories on the road to one), and restore and sweep
+    # paths (plus the directories on the road to one), and restore and destroy
     # must be allowed exactly when the oracle writes every row of the subtree.
     rng = random.Random(63)
     for _ in range(WORLDS // 3):
@@ -414,7 +420,7 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                 authority = _authority(subjects)
                 globbed = await storage.glob(patterns=("/.vfs/trash/**",), authority=authority)
                 assert globbed.success is True, (subjects, globbed.errors)
-                named = {str(o.path) for o in globbed.observations}
+                named = {address_of(str(o.path)).stored for o in globbed.observations}
                 shown = _expected_trash(world, subjects, subtree, layout)
                 assert named == shown, (world.grants, subjects, root)
                 writable = all(set_rank(world, subjects, t) >= LEVEL_RANK["read_write"] for t in subtree)
@@ -425,8 +431,11 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                     # A deleted root the caller sees, or walks through to a row it sees, is denied; else absent.
                     kind = ErrorKind.permission_denied if root in shown else ErrorKind.not_found
                     assert _kind(restored) == kind, (world.grants, subjects, root)
-                    swept = await storage.sweep(path=Path(root), authority=authority)
-                    assert _kind(swept) == kind, (world.grants, subjects, root, shown, swept.errors)
+                    # A trash path names the row, so a root shown only on the road is absent there.
+                    seen = set_rank(world, subjects, root) >= LEVEL_RANK["list"]
+                    destroyed = await storage.destroy(path=Path(f"/.vfs/trash{root}"), authority=authority)
+                    expected = ErrorKind.permission_denied if seen else ErrorKind.not_found
+                    assert _kind(destroyed) == expected, (world.grants, subjects, root, shown, destroyed.errors)
                     assert (await storage.stat(path=Path(f"/.vfs/trash{root}"), authority=SYSTEM)).success is True
                     assert (await storage.restore(path=Path(root), authority=SYSTEM)).success is True
                 await _assert_labels(storage, world)
@@ -1212,3 +1221,176 @@ class TestPostureGate:
         assert chunks is not None and [len(chunk) for chunk in chunks] == [50, 50, 31]
         chain = [path for chunk in chunks for path in chunk]
         assert chain == sorted({"/", *paths, *(path.removesuffix("/src") for path in paths)})
+
+
+# ---------------------------------------------------------------------------
+# A hidden directory's road costs what it returns
+# ---------------------------------------------------------------------------
+
+_ANN = Authority.of(Principal("ann"))
+_DELETED = 2_000
+
+
+class TestHiddenRoadCost:
+    """A named caller's listing beside a hidden directory reads no deleted row at that directory's path."""
+
+    @pytest.mark.parametrize(
+        "engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"]
+    )
+    @pytest.mark.parametrize("verb", ["ls", "glob", "tree"])
+    async def test_a_listing_beside_a_hidden_directory_reads_none_of_its_deleted_rows(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, engine: str, verb: str
+    ) -> None:
+        """2,000 deleted rows at the hidden ``/p`` cost the listing no statement, no row returned and no row read.
+
+        Guards a road check that selects the rows at each hidden directory's
+        path with no side, which reads each deleted row at that path: about
+        four SQLite steps a row, where the pages that hold them add a few.
+        """
+        costs = []
+        for deleted in (0, _DELETED):
+            async with _engine_storage(engine, tmp_path / str(deleted)) as storage:
+                await _hidden_world(storage, deleted)
+                costs.append(await _listing_cost(storage, monkeypatch, verb))
+        (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
+        assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
+        assert steps_after - steps < _DELETED // 10
+
+
+@asynccontextmanager
+async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncIterator[DatabaseStorage]:
+    if engine == "postgres":
+        async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            yield storage
+        return
+    directory.mkdir()
+    storage = DatabaseStorage(url=_url(directory))
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
+async def _hidden_world(storage: DatabaseStorage, deleted: int) -> None:
+    """*deleted* deleted rows at ``/p``, then a file in ``/p``, ``/p/pub`` and ``/q``; ``/p`` alone is hidden."""
+    tables = storage._host.tables
+    assert (await storage.mkdir(path=Path("/q"), authority=SYSTEM)).success is True
+    if deleted:
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            for _ in range(deleted):
+                await land(session, tables, "/p", "alice", "none", deleted=True)
+            await session.commit()
+    files = ("/p/f.txt", "/p/pub/h.txt", "/q/g.txt")
+    entries = [Entry(path=Path(path), content=path) for path in files]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    for path, level in (("/", "list"), ("/p", "none"), ("/p/pub", "list")):
+        assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
+
+
+async def _listing_cost(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, verb: str) -> tuple[Any, ...]:
+    """ann's *verb* of ``/``: what it answers, its statements, the rows they return, and their SQLite steps in all."""
+    statements: list[tuple[str, Any]] = []
+    returned: list[int] = []
+    engine = storage._host.engine.sync_engine
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        if not is_statistics_statement(statement):
+            statements.append((statement, parameters))
+
+    execute = AsyncSession.execute
+
+    async def counted(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        result = await execute(self, *args, **kwargs)
+        if not getattr(result, "returns_rows", False):
+            return result
+        frozen = result.freeze()
+        returned.append(len(frozen.data))
+        return frozen()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AsyncSession, "execute", counted)
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            if verb == "ls":
+                result = await storage.ls(path=Path("/"), authority=_ANN)
+            elif verb == "glob":
+                result = await storage.glob(patterns=("/*",), authority=_ANN)
+            else:
+                result = await storage.tree(path=Path("/"), authority=_ANN)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+    answered = sorted(str(row.path) for row in result.observations)
+    selects = [(sql, tuple(parameters)) for sql, parameters in statements if sql.lstrip().startswith("SELECT")]
+    return answered, len(statements), returned, sum(_steps(storage, selects))
+
+
+def _steps(storage: DatabaseStorage, selects: list[tuple[str, tuple[Any, ...]]]) -> list[int]:
+    """The SQLite steps each of *selects* takes on *storage*'s file; empty on a server engine."""
+    database = storage._host.engine.url.database
+    if storage._host.engine.dialect.name != "sqlite" or database is None:
+        return []
+    # One connection, its schema and statistics loaded first, so no step counted is the connection's own.
+    with closing(sqlite3.connect(database, timeout=30)) as connection:
+        connection.execute("SELECT count(*) FROM sqlite_master").fetchall()
+        return [_ticks(connection, sql, parameters) for sql, parameters in selects]
+
+
+def _ticks(connection: sqlite3.Connection, sql: str, parameters: tuple[Any, ...]) -> int:
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    connection.set_progress_handler(tick, 1)
+    connection.execute(sql, parameters).fetchall()
+    connection.set_progress_handler(None, 0)
+    return ticks[0]
+
+
+# ---------------------------------------------------------------------------
+# A verified token's unconsumed claims
+# ---------------------------------------------------------------------------
+
+
+async def _token_authority(token: str) -> Authority:
+    verified = await verifier().verify_token(token)
+    assert not isinstance(verified, ResultError)
+    authority = authority_from_token(verified)
+    assert isinstance(authority, Authority)
+    return authority
+
+
+async def _seen(storage: DatabaseStorage, authority: Authority) -> tuple[set[str], list[Any], list[Any], bool]:
+    """The rows a listing names, the refusal kinds of the hidden read and of the absent one, and any body seen."""
+    listed = {str(o.path) for o in (await storage.glob(patterns=("/**",), authority=authority)).observations}
+    hidden = await storage.read(path=Path("/hidden/a.md"), authority=authority)
+    absent = await storage.read(path=Path("/hidden/absent.md"), authority=authority)
+    bodies = any(o.content is not None for o in (*hidden.observations, *absent.observations))
+    return listed, [e.kind for e in hidden.errors], [e.kind for e in absent.errors], bodies
+
+
+async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp_path: pathlib.Path) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    files = [Entry(path=Path("/hidden/a.md"), content="secret"), Entry(path=Path("/open.md"), content="open")]
+    assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for principal in ("group:private", "worker"):
+        granted = await storage.grant(path=Path("/hidden"), principal=principal, level="read", authority=SYSTEM)
+        assert granted.success is True
+    plain = await _token_authority(sign(lawful_claims()))
+    claimed = await _token_authority(
+        sign(lawful_claims(groups=["group:private"], act={"sub": "worker", "kind": "service"}))
+    )
+    assert claimed.actor == Principal("worker", kind="service") and claimed.subject_names == ("member-7",)
+    without, with_claims = await _seen(storage, plain), await _seen(storage, claimed)
+    listed, hidden_kinds, absent_kinds, bodies = with_claims
+    assert with_claims == without
+    assert not any(path.startswith("/hidden/") for path in listed) and bodies is False
+    assert hidden_kinds == absent_kinds and hidden_kinds != []
+    added = await storage.add_member(group="group:private", member="member-7", authority=SYSTEM)
+    assert added.success is True
+    admitted = await storage.read(path=Path("/hidden/a.md"), authority=claimed)
+    assert admitted.success is True and admitted.observations[0].content == "secret"
+    await storage.close()

@@ -1034,11 +1034,15 @@ async def test_a_view_ancestor_root_leaks_nothing_under_either_posture_order(ver
     refused = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated} - {_VIEW_ROOT}
     assert refused == refusals
     reference = await _ask_the_view(fs, verb, system)
-    readable = [str(o.path) for o in reference.observations if not _private(world, str(o.path))]
+    stored = [address_of(str(o.path)).stored for o in reference.observations]
+    readable = [
+        str(o.path) for o, path in zip(reference.observations, stored, strict=True) if not _private(world, path)
+    ]
     served = [str(o.path) for o in result.observations]
     assert served == ([] if refusals else readable)
-    assert not any(_private(world, path) for path in served)
-    assert (judged, served) == ({"/t/src"}, ["/t/src/c.py"] if order == "private-roots" else [])
+    assert not any(_private(world, address_of(path).stored) for path in served)
+    shown = ["/.vfs/trash/t/src/c.py"] if order == "private-roots" else []
+    assert (judged, served) == ({"/t/src"}, shown)
     await fs.close()
 
 
@@ -1047,9 +1051,12 @@ async def test_a_wildcard_headed_pattern_hides_the_meta_root_at_every_size() -> 
     call names enough roots to change storage's prefilter, where the same call
     with two roots hides it; a root that names the meta subtree still serves it."""
     system = Authority.system()
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
     others = tuple(f"/o{index:03}" for index in range(201))
-    rows = [Entry(path=Path("/.vfs/state/s.txt"), content="x"), Entry(path=Path("/.vfx/k.txt"), content="x")]
+    meta = [Entry(path=Path("/.vfs/state/s.txt"), content="x")]
+    assert (await storage.write(entries=meta, parents=True, authority=system)).success is True
+    rows = [Entry(path=Path("/.vfx/k.txt"), content="x")]
     rows += [Entry(path=Path(f"{other}/k.txt"), content="x") for other in others]
     assert (await fs.write(entries=rows, parents=True, authority=system)).success is True
     for paths in (("/", "/.vfs/state"), ("/", "/.vfs/state", *others)):
@@ -1072,8 +1079,8 @@ async def test_a_view_ancestor_root_reads_its_joined_text_at_every_size() -> Non
     assert (await fs.delete(observations=[Observation(path=Path("/x"))], authority=system)).success is True
     alone = await fs.glob("trash/x/**", paths=(_VIEW_ROOT,), authority=system)
     crowded = await fs.glob("trash/x/**", paths=(_VIEW_ROOT, *others), authority=system)
-    assert sorted(alone.paths) == ["/x/a.py", "/x/b.py"]
-    assert sorted(crowded.paths) == ["/x/a.py", "/x/b.py"]
+    assert sorted(alone.paths) == ["/.vfs/trash/x/a.py", "/.vfs/trash/x/b.py"]
+    assert sorted(crowded.paths) == ["/.vfs/trash/x/a.py", "/.vfs/trash/x/b.py"]
     # No row is stored at /.vfs, and the root's own probe says so at every size.
     probe = [(ErrorKind.not_found, _VIEW_ROOT)]
     assert [(error.kind, error.path) for error in alone.errors] == probe

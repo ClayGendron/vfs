@@ -1,7 +1,7 @@
 from importlib.metadata import version
 
 from vfs import embedding, permissions, rendering, rerank
-from vfs.authority import Authority, Narrowing, Principal, PrincipalKind, Provenance
+from vfs.authority import Authority, Narrowing, Principal, PrincipalKind, Provenance, authority_from_token
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import (
     MountError,
@@ -90,6 +90,7 @@ __all__ = [
     "VidMint",
     "VirtualFileSystem",
     "WriteConflictError",
+    "authority_from_token",
     "embedding",
     "permissions",
     "ranking",

@@ -436,9 +436,11 @@ class Observation(BaseModel):
     nowhere, and is compared and never taken apart. Query fields are
     facts about
     *(entry, operation)* — a score, the matched regions, a walk's depth,
-    a write status, the byte interval a ranged read served
-    (``range_start`` and ``range_length``, in bytes of the served body's
-    UTF-8 or raw form) — and are never persisted. ``name`` / ``ext`` / ``parent_dir`` need no
+    a write status, where ``destroyed`` is a deleted row a destroy removed
+    for good and ``deleted`` one a restore can bring back, the byte
+    interval a ranged read served (``range_start`` and ``range_length``,
+    in bytes of the served body's UTF-8 or raw form) — and are never
+    persisted. ``name`` / ``ext`` / ``parent_dir`` need no
     mirrors:
     ``path`` is a :class:`Path`, so they come free (``obs.path.name``).
 
@@ -482,7 +484,7 @@ class Observation(BaseModel):
     in_degree: int | None = None
     out_degree: int | None = None
     depth: int | None = None
-    status: Literal["created", "updated", "unchanged", "deleted"] | None = None
+    status: Literal["created", "updated", "unchanged", "deleted", "destroyed"] | None = None
     range_start: int | None = None
     range_length: int | None = None
 

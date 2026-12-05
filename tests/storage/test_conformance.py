@@ -39,6 +39,7 @@ from tests.ranking.driver import load_corpus
 from tests.ranking.pins import EXACT_VECTOR_SCAN, assert_top10_pin
 from tests.support.commit_worlds import attempts, row_at
 from tests.support.cursor_contract import CursorContract
+from tests.support.database_helpers import purge
 from tests.support.derived_contract import DerivedContract
 from tests.support.grants_contract import GrantsContract
 from tests.support.integrity_contract import IntegrityContract
@@ -526,17 +527,17 @@ class TestPostgresConcurrentFileWrites(ConcurrentFileWrites):
             assert (granted, written) == ({"REPEATABLE READ"}, {"READ COMMITTED"})
 
 
-async def _purge_sweeps_a_mid_purge_rival(env_var: str) -> None:
-    """A rival write landing inside the purge window is swept, not orphaned.
+async def _purge_leaves_no_row_beside_a_mid_purge_rival(env_var: str) -> None:
+    """A rival write landing inside the purge window leaves no row in the destroyed set's place.
 
-    Writes are not serialized with topology, so a rival can commit a new
-    child between the purge's id collection and its deletes. The purge's
-    re-collection must sweep it with the subtree — the stale-id-list
-    alternative left a permanent orphan row on every real engine.
+    Writes are not serialized with topology, so a rival can commit
+    between the purge's id collection and its deletes. Beneath a deleted
+    directory the write is refused, and the purge leaves nothing behind.
     """
     async with _server_storage(env_var) as storage:
         assert (await storage.mkdir(path=Path("/d"))).success
         assert (await storage.write(entries=[Entry(path=Path("/d/base.txt"), content="x")])).success
+        assert (await storage.delete(path=Path("/d"))).success is True
         rival_results: list[Result] = []
 
         async def rival() -> None:
@@ -544,9 +545,9 @@ async def _purge_sweeps_a_mid_purge_rival(env_var: str) -> None:
             rival_results.append(await storage.write(entries=[Entry(path=Path("/d/fresh.txt"), content="rival")]))
 
         with seams.installed("purge:post-collect", rival):
-            victim = await storage.sweep(path=Path("/d"))
+            victim = await storage.destroy(path=Path("/.vfs/trash/d"))
         assert victim.success is True, victim.errors
-        assert rival_results and rival_results[0].success is True
+        assert rival_results and rival_results[0].success is False
         assert (await storage.stat(path=Path("/d/fresh.txt"))).success is False
         assert (await storage.stat(path=Path("/d"))).success is False
         entry = storage._host.tables.entry
@@ -608,8 +609,8 @@ async def _waits_on_a_lock_or_ends(storage: DatabaseStorage, backends: list[int]
 
 @pytest.mark.postgres
 class TestPostgresTopologyRivals:
-    async def test_purge_sweeps_a_mid_purge_rival_write(self) -> None:
-        await _purge_sweeps_a_mid_purge_rival("VFS_TEST_POSTGRES_URL")
+    async def test_a_purge_leaves_no_row_beside_a_mid_purge_rival_write(self) -> None:
+        await _purge_leaves_no_row_beside_a_mid_purge_rival("VFS_TEST_POSTGRES_URL")
 
     async def test_the_serialization_point_blocks_a_rival_topology_verb(self) -> None:
         await _serialization_point_blocks_a_rival_topology_verb("VFS_TEST_POSTGRES_URL")
@@ -654,7 +655,7 @@ async def _segment_cascades_hold_the_mirror(env_var: str) -> None:
         await _segment_postings_mirror(storage)
         assert (await storage.restore(observations=targets)).success is True
         await _segment_postings_mirror(storage)
-        assert (await storage.sweep(path=Path("/c"))).success is True
+        assert (await purge(storage, "/c")).success is True
         await _segment_postings_mirror(storage)
         rebuilt = await storage.rebuild()
         assert rebuilt.success is True

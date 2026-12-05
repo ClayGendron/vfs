@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import sqlite3
 from contextlib import closing
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -36,9 +38,12 @@ from tests.support.commit_worlds import (
     stamp,
 )
 from tests.support.database_helpers import _url, _waits_out_every_lock
-from tests.support.statements import is_statistics_statement
+from tests.support.plan_store import PATH_KEYS
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import is_statistics_statement, sqlite_steps
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
+from vfs.models.rows import LIVE_PATH_INDEX
 from vfs.ops import MUTATING_OPS
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -47,6 +52,8 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import writes as writes_module
+from vfs.storage.backends.database.authorized import left_nothing_live
+from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
@@ -88,7 +95,7 @@ def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaita
         "restore": ("restore:post-resolve", lambda: storage.restore(path=Path("/g/old.txt"), authority=BOB)),
         "move": ("transfer:post-collect", lambda: storage.move(operations=moved, authority=BOB)),
         "copy": ("transfer:post-collect", lambda: storage.copy(operations=copied, authority=BOB)),
-        "sweep": ("purge:post-collect", lambda: storage.sweep(path=Path("/g/d"), authority=BOB)),
+        "destroy": ("purge:post-collect", lambda: storage.destroy(path=Path("/.vfs/trash/g/d"), authority=BOB)),
     }
 
 
@@ -105,8 +112,14 @@ async def _effect(storage: DatabaseStorage, verb: str) -> bool:
         return row is not None and row["deleted_at"] is not None
     if verb == "copy":
         return await paths_under(storage, "/g/c") == {"/g/c", "/g/c/f.txt", "/g/c/sub", "/g/c/sub/g.txt"}
-    moved = verb == "sweep" or await row_at(storage, "/g/e/f.txt") is not None
+    moved = verb == "destroy" or await row_at(storage, "/g/e/f.txt") is not None
     return await paths_under(storage, "/g/d") == set() and moved
+
+
+async def _open_set(storage: DatabaseStorage, path: str) -> None:
+    """Open *path* to everyone and delete it as the system actor: a deleted set a named caller may destroy."""
+    assert (await storage.set_posture(path=Path(path), posture="read_write", authority=SYSTEM)).success is True
+    assert (await storage.delete(path=Path(path), authority=SYSTEM)).success is True
 
 
 async def _authored(storage: DatabaseStorage) -> set[tuple[str, str]]:
@@ -176,6 +189,8 @@ class TestRightsFence:
         """
         storage = InMemoryStorage()
         await grant_world(storage)
+        if verb == "destroy":
+            await _open_set(storage, "/g/d")
         sessions = attempts(monkeypatch, storage)
         seam_name, call = _verbs(storage)[verb]
         with installed(seam_name, clearing(seam_name, lambda: stamp(sessions[-1], storage._host.tables, "bob"))):
@@ -336,7 +351,7 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [],
             lambda: s.write(entries=[Entry(path=Path("/drop/e/x/y/z.txt"), content="z")], parents=True, authority=EVE),
         ),
-        "write-revive": (
+        "write-at-a-deleted-path": (
             [lambda: s.delete(path=f, authority=EVE)],
             lambda: s.write(entries=[Entry(path=f, content="back")], authority=EVE),
         ),
@@ -371,9 +386,13 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
             lambda: s.copy(operations=[ResolvedPair(src=Path("/drop/e"), dest=Path("/drop/c"))], authority=EVE),
         ),
-        "sweep-with-a-deleted-descendant": (
-            [lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE)],
-            lambda: s.sweep(path=Path("/drop/e"), authority=EVE),
+        "destroy-with-a-deleted-descendant": (
+            [
+                lambda: s.set_posture(path=Path("/drop/e"), posture="read_write", authority=SYSTEM),
+                lambda: s.delete(path=Path("/drop/e/sub/g.txt"), authority=EVE),
+                lambda: s.delete(path=Path("/drop/e"), authority=EVE),
+            ],
+            lambda: s.destroy(path=Path("/.vfs/trash/drop/e"), authority=EVE),
         ),
     }
     return cases[case]
@@ -383,7 +402,7 @@ _AGREEMENT_CASES = [
     "write-overwrite",
     "write-new-no-overwrite",
     "write-parents",
-    "write-revive",
+    "write-at-a-deleted-path",
     "edit",
     "mkdir-parents",
     "mkdir-exist-ok",
@@ -395,7 +414,7 @@ _AGREEMENT_CASES = [
     "restore",
     "move-with-a-deleted-descendant",
     "copy-with-a-deleted-descendant",
-    "sweep-with-a-deleted-descendant",
+    "destroy-with-a-deleted-descendant",
 ]
 
 
@@ -484,7 +503,8 @@ class TestCost:
         with installed("write:before-apply", rival):
             assert (await drop.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob")], authority=BOB)).success
         assert (landed[1], staged[1]) == (1, 0)
-        for store, who, path, expected in ((labels, EVE, "/p/d", 2), (storage, BOB, "/g/d", 0)):
+        # Each count holds one seek more: the cascade's, for a live row left beneath its stamp.
+        for store, who, path, expected in ((labels, EVE, "/p/d", 3), (storage, BOB, "/g/d", 1)):
             recorded = _statements(store)
             assert (await store.delete(path=Path(path), authority=who)).success is True
             paged = [sql for sql in recorded if "FROM vfs_entries" in sql and "ORDER BY vfs_entries.path" in sql]
@@ -586,9 +606,12 @@ class TestCost:
                 for verb, (sql, parameters) in probes.items():
                     plan = await asyncio.to_thread(_plan, database, sql, parameters)
                     seeks = [line for line in plan if line.startswith("SEARCH vfs_entries USING")]
-                    assert sum(1 for line in seeks if "ix_vfs_entries_path" in line) == 200, (state, verb)
+                    assert sum(1 for line in seeks if any(f"INDEX {key} " in line for key in PATH_KEYS)) == 200, (
+                        state,
+                        verb,
+                    )
                     assert not any(line.startswith("SCAN vfs_entries") for line in plan)
-                    measured[verb] = await asyncio.to_thread(_steps, database, sql, parameters)
+                    measured[verb] = await asyncio.to_thread(sqlite_steps, database, sql, parameters)
                 steps[state].append(measured)
             more = [Entry(path=Path(f"/src/e{n % 10}/f{n}.txt"), content="f") for n in range(10_000)]
             assert (await storage.write(entries=more, parents=True, authority=SYSTEM)).success is True
@@ -596,6 +619,110 @@ class TestCost:
         assert steps["analysed"][0] == steps["analysed"][1]
         assert steps["none"][0] == steps["none"][1]
         await storage.close()
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    @pytest.mark.parametrize("verb", ["delete", "move"])
+    async def test_the_seek_after_a_cascade_reads_the_live_rows_alone_on_postgres(
+        self, env_var: str, verb: str
+    ) -> None:
+        """The seek beneath a deleted or moved ``/a`` over 2,000 deleted rows reads the live path index, none filtered.
+
+        Guards the seek's served liveness term: a term no index serves plans
+        on the path key and filters every deleted row stored beneath ``/a``.
+        """
+        async with server_storage(env_var) as storage:
+            await _tombstone_history(storage)
+            async with storage._host.engine.begin() as connection:
+                await connection.exec_driver_sql(f"ANALYZE {storage._host.tables.entry.fullname}")
+            sql, parameters = await _seek_of(storage, verb)
+            async with storage._host.engine.connect() as connection:
+                explained = await connection.exec_driver_sql(
+                    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, parameters
+                )
+                document = explained.scalar_one()
+            nodes = _plan_nodes(json.loads(document) if isinstance(document, str) else document)
+            assert LIVE_PATH_INDEX in {node.get("Index Name") for node in nodes}
+            assert sum(node.get("Rows Removed by Filter", 0) for node in nodes) == 0
+
+    @pytest.mark.parametrize("verb", ["delete", "move"])
+    async def test_the_seek_after_a_cascade_reads_the_live_path_index_on_sqlite(self, tmp_path, verb: str) -> None:
+        """The same seek on SQLite searches the live path index alone, with planner statistics and with none.
+
+        Guards the served term against the planner without statistics, as
+        in memory or on an old SQLite: the seek must not pass to another index.
+        """
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tombstone_history(storage)
+        database = storage._host.engine.url.database
+        assert database is not None
+        sql, parameters = await _seek_of(storage, verb)
+        for statistics in ("ANALYZE", "DROP TABLE IF EXISTS sqlite_stat1"):
+            await asyncio.to_thread(_on_file, database, statistics)
+            plan = await asyncio.to_thread(_plan, database, sql, parameters)
+            searches = [line for line in plan if "vfs_entries" in line]
+            assert searches, plan
+            assert all(f"INDEX {LIVE_PATH_INDEX} " in line for line in searches), (statistics, plan)
+        await storage.close()
+
+    async def test_the_seek_redrives_naming_the_least_live_row_it_finds(self, tmp_path) -> None:
+        """A live row beneath any directory raises :class:`StaleSnapshot` naming it; none beneath, no raise.
+
+        Guards the seek's finding, which on SQLite no concurrent create can
+        reach: dropped, a cascade answers ``ok`` over a live row it missed.
+        """
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tombstone_history(storage)
+        host = storage._host
+        async with host.session_factory() as session:
+            seek = partial(left_nothing_live, session, host.tables.entry, host.profile, host.parameter_budget)
+            await seek(["/0", "/z"], "delete's stamp")
+            with pytest.raises(StaleSnapshot, match=r"^a rival create committed /a/b beneath the move's rewrite$"):
+                await seek(["/0", "/a"], "move's rewrite")
+        await storage.close()
+
+
+async def _tombstone_history(storage: DatabaseStorage) -> None:
+    """``/a/b`` holds 2,000 deleted files and 10 live ones."""
+    gone = [Entry(path=Path(f"/a/b/t{n}.md"), content="t") for n in range(2_000)]
+    assert (await storage.write(entries=gone, parents=True)).success is True
+    assert (await storage.delete(observations=[Observation(path=entry.path) for entry in gone])).success is True
+    live = [Entry(path=Path(f"/a/b/f{n}.md"), content="f") for n in range(10)]
+    assert (await storage.write(entries=live)).success is True
+
+
+async def _seek_of(storage: DatabaseStorage, verb: str) -> tuple[str, tuple[Any, ...]]:
+    """The one seek beneath ``/a`` that a cascade delete or a move of ``/a`` issues, as the driver received it.
+
+    The stamp and the rewrite bind the same range, so the seek is told from them by its limit.
+    """
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany) -> None:
+        if not executemany and " LIMIT " in statement and "/a0" in tuple(parameters or ()):
+            seen.append((statement, tuple(parameters)))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+    try:
+        if verb == "delete":
+            result = await storage.delete(path=Path("/a"))
+        else:
+            result = await storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/z"))])
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+    assert result.success is True, result.errors
+    [seek] = seen
+    return seek
+
+
+def _plan_nodes(document: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every node of a Postgres JSON plan, depth first."""
+    nodes: list[dict[str, Any]] = []
+    pending = [document[0]["Plan"]]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        pending.extend(node.get("Plans", []))
+    return nodes
 
 
 async def _gate_world(size: int, *, url: str | None = None) -> DatabaseStorage:
@@ -645,20 +772,6 @@ def _on_file(database: str, sql: str) -> None:
 def _plan(database: str, sql: str, parameters: tuple[Any, ...]) -> list[str]:
     with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
         return [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
-
-
-def _steps(database: str, sql: str, parameters: tuple[Any, ...]) -> int:
-    """Hundreds of SQLite virtual-machine steps the statement takes: an operation count, never a clock."""
-    ticks = [0]
-
-    def tick() -> int:
-        ticks[0] += 1
-        return 0
-
-    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
-        connection.set_progress_handler(tick, 100)
-        connection.execute(sql, parameters).fetchall()
-    return ticks[0]
 
 
 # ---------------------------------------------------------------------------

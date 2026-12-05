@@ -5,13 +5,13 @@ Every caller-supplied path enters through the gate — :class:`Path` (or
 it into a canonical form safe to route and store. The namespace holds authored
 content only — files and directories; derived per-file metadata (chunks,
 versions, edges) is entry-scoped and addressed by owning file + discriminator,
-never by a path. ``/.vfs`` is the reserved meta scope (trash, mount metadata) and
-``/.agents`` the capability tree — both ordinary directories structurally.
+never by a path. ``/.vfs`` is the tree vfs keeps for what it serves, the
+trash view now, and no verb writes beneath it; ``/.agents`` is the capability
+tree, an ordinary directory structurally.
 
 Examples:
 
     /src/auth.py                     file
-    /.vfs/mounts/data.json           file (meta scope)
     /.vfs/trash/src/auth.py          the trash view of a deleted /src/auth.py
     /.agents/tools/clone-repo        directory (a tool's unit)
     /.agents/skills/pdf-processing   directory (a skill's unit)
@@ -46,6 +46,10 @@ METADATA_ROOT = "/.vfs"
 # The trash view's address: a deleted row stays at its own path with a
 # tombstone, and this head addresses the tombstoned rows beneath ``<rest>``.
 TRASH_ROOT = f"{METADATA_ROOT}/trash"
+# The mutations that name a deleted row by its trash path; every other refuses a path beneath the head.
+TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore", "destroy"})
+# Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
+DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
 
 # Reserved user-space capability root. Unlike METADATA_ROOT (derived, no indexable
 # content), /.agents holds real files, so a tool's/skill's manifest indexes normally.
@@ -273,8 +277,8 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and the paths beneath the trash view are
-        never mutable; every other path is a lawful write target. Use the
+        ``/``, the ``/.vfs`` root and every path beneath it are never
+        mutable; every other path is a lawful write target. Use the
         function ``check_mutable_path`` when the rejection *reason* is needed.
         """
         ok, _ = check_mutable_path(self)
@@ -393,13 +397,16 @@ class ResolvedPath(NamedTuple):
     error: str | None
 
 
-def resolve_path(path: str, *, mutation: bool = False) -> ResolvedPath:
+def resolve_path(path: str, *, mutation: bool = False, verb: str | None = None) -> ResolvedPath:
     """Turn a caller-supplied path into a canonical internal path.
 
     The single gate every caller-supplied path passes before it reaches
     routing or storage. Normalizes once, then validates the canonical form;
-    ``mutation=True`` additionally authorizes the write (rejecting the root
-    and reserved metadata space). Returns the canonical path, or an error
+    ``mutation=True`` additionally authorizes the write (rejecting the root,
+    the ``/.vfs`` meta root and every path beneath it outside the trash
+    view) for *verb*, the mutation the path serves:
+    only a verb of :data:`TRASH_TARGET_VERBS` may name a path beneath the
+    trash view's head, and with no verb none may. Returns the canonical path, or an error
     reason with ``path=None``. Never raises — non-``str`` input is reported as
     a rejection, not a ``TypeError``.
 
@@ -409,7 +416,7 @@ def resolve_path(path: str, *, mutation: bool = False) -> ResolvedPath:
     """
     if isinstance(path, Path):
         if mutation:
-            ok, reason = check_mutable_path(path)
+            ok, reason = check_mutable_path(path, verb=verb)
             if not ok:
                 return ResolvedPath(None, reason)
         return ResolvedPath(path, None)
@@ -422,7 +429,7 @@ def resolve_path(path: str, *, mutation: bool = False) -> ResolvedPath:
     # Stamp the validated string; Path(canonical) would re-enter the gate.
     branded = Path._brand(canonical)
     if mutation:
-        ok, reason = check_mutable_path(branded)
+        ok, reason = check_mutable_path(branded, verb=verb)
         if not ok:
             return ResolvedPath(None, reason)
     return ResolvedPath(branded, None)
@@ -821,6 +828,11 @@ def strip_trash_head(value: str) -> str | None:
     return None
 
 
+def trash_path_of(stored: str) -> str:
+    """The trash path a deleted row stored at *stored* reports: ``/d/f.md`` reports ``/.vfs/trash/d/f.md``."""
+    return TRASH_ROOT if stored == "/" else TRASH_ROOT + stored
+
+
 class Address(NamedTuple):
     """Where a path or pattern's row sits, and which side of the tombstone it addresses.
 
@@ -858,37 +870,61 @@ def address_of(value: str) -> Address:
     return Address(value, False) if rest is None else Address(rest, True)
 
 
-def check_mutable_path(path: Path) -> tuple[bool, str]:
+def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, str]:
     """Check that *path* is a mutable target, returning ``(ok, reason)``.
 
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
-    apply. Every other path, the meta scope included, is a lawful write
-    target. Whether the caller *may* mutate is the principal-permission
-    layer's concern, not this check's.
+    apply, so nothing beneath ``/.vfs`` is a target outside the trash
+    view. Every other path is a lawful write target. Whether the caller
+    *may* mutate is the principal-permission layer's concern, not this
+    check's.
     """
     if path == "/":
         return False, "Cannot mutate root path"
-    return check_reserved_path(path)
+    return check_reserved_path(path, verb=verb)
 
 
-def check_reserved_path(path: Path, *, head_ok: bool = True) -> tuple[bool, str]:
+def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = None) -> tuple[bool, str]:
     """The reserved-space half of the mutation grammar, returning ``(ok, reason)``.
 
     The ``/.vfs`` meta root itself is refused, and so is every path
-    beneath the trash view's head, which is a view over tombstoned rows
-    and never a place a write lands. The head itself passes only while
-    *head_ok* holds — ``sweep`` addresses it, nothing else may. The
-    rules hold in every mount's own coordinates, so the router runs them
-    on the mount-local path as well as the global one.
+    beneath it outside the trash view: vfs keeps that tree for what it
+    serves, and no verb writes there. Every path beneath the trash
+    view's head, a view over deleted rows and never a place a write
+    lands, is refused unless *verb* is one of :data:`TRASH_TARGET_VERBS`,
+    which name a deleted row by its trash path. A ``restore`` writes a
+    live row at the path its trash path names, so one that names a row
+    at or beneath ``/.vfs`` is refused as a write there is; a
+    ``destroy`` of the same row writes nothing live and passes. The
+    head itself passes only while *head_ok* holds — ``destroy``
+    addresses it, nothing else may. The rules hold in every mount's own
+    coordinates, so the router runs them on the mount-local path as
+    well as the global one.
     """
     if path == METADATA_ROOT:
         return False, "Cannot mutate reserved metadata root '/.vfs'"
     if path == TRASH_ROOT and not head_ok:
         return False, f"Cannot mutate the trash view's head '{TRASH_ROOT}'"
-    if path.startswith(TRASH_ROOT + "/"):
+    if path.startswith(TRASH_ROOT + "/") and verb not in TRASH_TARGET_VERBS:
         return False, f"Cannot mutate the trash view beneath '{TRASH_ROOT}'"
+    stored = strip_trash_head(path)
+    restores_beneath = verb == "restore" and stored is not None and _under_meta_root(stored)
+    if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
+        return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
     return True, ""
+
+
+def check_target_path(path: Path, *, verb: str) -> tuple[bool, str]:
+    """The reserved-space rules for *verb*'s target in a mount's own coordinates, returning ``(ok, reason)``.
+
+    :func:`check_reserved_path`, the head passing for ``destroy`` alone,
+    and ``destroy``'s own address: the trash view's head or a trash path
+    beneath it, and nothing else, so no address of a live row reaches it.
+    """
+    if verb == "destroy" and not is_trash_path(path):
+        return False, DESTROY_ADDRESS
+    return check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
 
 
 # ---------------------------------------------------------------------------
