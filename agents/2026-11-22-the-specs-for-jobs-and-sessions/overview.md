@@ -70,7 +70,9 @@ Eight more were made on 2026-12-05, and each is written into the spec that owns 
 20. A rewind that puts files back is all or nothing: one entry that cannot go back stops every entry and the memory, and the call reports why. Spec 5 owns it.
 21. A session is carried over when its set of people changes, by a fork to the new owner that the host calls, and the two owners share at least one subject. Specs 2 and 4 own it.
 22. A cancelled line returns the output it had printed before its stop. Spec 8 owns it.
-23. The action log is one row for every verb call, reads included, on by default and kept 30 days. Its spec is drafted from that ruling as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-thirty-days/spec.md`.
+23. The action log is one row for every verb call, reads included, on by default and kept a year (first ruled as 30 days, and ruled again the same day). Its spec is drafted from that ruling as `agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md`.
+24. The action log writes every row behind, a change's as a read's. It is a record for analytics that may lose rows, and nothing resumes from it: a stopped call resumes from the records of specs 7 and 8. A record that must be certain is written with its change, by the mount.
+25. A row the action log loses is recorded where a reader of its table can see it, and not in the process's log alone.
 
 ## Shared decisions
 
@@ -98,7 +100,7 @@ An order is a counter, never a clock. Turn numbers, session revisions and journa
 
 ### Reads never write synchronously
 
-A read verb adds no synchronous statement for any record on this page. What a read leaves behind (a stamp) goes through spec 0's write-behind writer. A change writes its records with the change. This is the bar the log cost study set and met for the action log, and spec 3 must show it holds for stamps by a counted test.
+A read verb adds no synchronous statement for any record on this page. What a read leaves behind (a stamp) goes through spec 0's write-behind writer. A change writes its records with the change; the action log is the one exception, by ruling 24, and writes a change's row behind as it does a read's. This is the bar the log cost study set and met for the action log, and spec 3 must show it holds for stamps by a counted test.
 
 ### The public names
 
