@@ -47,6 +47,9 @@ About eighty ranked items remain. Most are small or medium. The difficulty sits 
 | 21 | A host may keep the action log and leave the text out, by `log_text=False`. | The action-log spec, decision 17 |
 | 22 | Every text value of a row is cut at 8,192 characters, on a measurement of recorded shell lines; a line's row also holds the first 8,192 characters of each stream it printed. | The action-log spec, decision 12, and `probes/output.md` |
 | 23 | The record of a loss is a row for each writer and a row for each episode of loss, with no column on `vfs_calls`, as the study recommends; many kernels write one table. | The action-log spec, decision 16, and its `research/` memo |
+| 24 | The log's tables are named `vfs_calls`, `vfs_call_writers` and `vfs_call_losses`. | The action-log spec, choices 9 and 14 |
+| 25 | A raised call's row holds the exception's class name and none of its text. | The action-log spec, decision 9 and choice 19 |
+| 26 | The subjects are JSON text in one column; a call that changed one entry names its version on its own row; a shell line's text has a column of its own. | The action-log spec, choices 10, 13 and 17 |
 
 The overview, `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md`, lists them after its fifteen earlier rulings. The two guides under `documentation/how-to/` and the two pages under `documentation/reference/planned-api/` were changed to say what rulings 3 to 9, 11 and 12 say.
 
@@ -103,4 +106,4 @@ Which ranked items are on `dev` was read from commit subjects. No spec was trued
 
 ## One line
 
-Twenty-three rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is rewritten to its eleven rulings, with thirteen choices standing on the side the spec took and its cost unmeasured for the table as now decided; a history of rights changes is drafted as a spec of its own and ruled into 0.1.0; and four groups have not yet been put to the owner.
+Twenty-six rulings are written into their specs; the seven jobs-and-sessions specs and the three replay specs owe a rewrite to them, a truing against `dev` and a review each; the action log is rewritten to its rulings, with seven choices (5, 7, 8, 11, 15, 16 and 18) standing on the side the spec took and its cost unmeasured for the table as now decided; a history of rights changes is drafted as a spec of its own and ruled into 0.1.0; and four groups have not yet been put to the owner.
