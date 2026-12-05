@@ -14,7 +14,7 @@ Two things can interrupt a job: a *policy* you write, which looks at each step b
 
 You need Python 3.11 or later with `vfs-py` installed, and you should have finished [Control Who Can Access Files](../tutorials/control-who-can-access-files.md), because a policy works on top of the access rules that tutorial sets up.
 
-The examples use one contract, an agent named Scout, and a person named Ada who approves Scout's work. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`, which is the one a notebook uses. The policies and tools you write are `async` functions either way, for the reason given in [Why Policies and Tools Are Async](#why-policies-and-tools-are-async).
+The examples use one contract, an agent named Scout, and Ada, the person Scout works for, who approves its work. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`, which is the one a notebook uses. The policies and tools you write are `async` functions either way, for the reason given in [Why Policies and Tools Are Async](#why-policies-and-tools-are-async).
 
 ## Step 1: Write a Policy
 
@@ -82,10 +82,15 @@ The `system` authority stands for your own application code. No policy is applie
 
 ## Step 3: Make a Call That Is Interrupted
 
-Ask for a session for Scout, and have Scout read the contract and change it. Scout reads first because a session refuses to change a file its agent has not read, as [Keep a Session for Each Conversation](keep-a-session-for-each-conversation.md) explains.
+Scout works for Ada, so its authority names Ada as the person its calls are made for and Scout as the one doing the work. Ask for a session with that authority, and have Scout read the contract and change it. Scout reads first because a session refuses to change a file its agent has not read, as [Keep a Session for Each Conversation](keep-a-session-for-each-conversation.md) explains.
 
 ```python
-scout = fs.session(Authority.of(Principal("scout")), "conv_123")
+ada_is = Principal("ada", name="Ada Lovelace")
+scout_for_ada = Authority.on_behalf_of(
+    {ada_is}, actor=Principal("scout", kind="service")
+)
+
+scout = fs.session(scout_for_ada, "conv_123")
 scout.read("/contracts/acme.md")
 
 result = scout.edit(
@@ -170,7 +175,7 @@ waiting.schema
 Your application now asks the person: a button in a chat window, a message, an approval queue, whatever suits it. When Ada says yes, resume the job with her answer.
 
 ```python
-ada = Authority.of(Principal("ada", name="Ada Lovelace"))
+ada = Authority.of(ada_is)
 
 fs.resume(job.id, True, authority=ada)
 ```
@@ -189,7 +194,7 @@ The answer must fit the interrupt's schema. One that does not is refused with th
 
 Resuming does not make a new call. **It carries out the step that was saved, exactly as it was when Ada saw it.** Four rules keep that safe.
 
-- **It runs as Scout.** Ada's answer lets Scout's step through. It does not lend Scout any of Ada's access, and if Scout lost access to the contract while the job waited, the step is refused.
+- **It runs as the call that was saved.** Ada's answer lets the step through and adds no access. If the call lost access to the contract while the job waited, the step is refused.
 - **It changes the file Ada saw.** If the contract changed between the preview and the resume, the step is refused as a conflict and nothing is written.
 - **Your policies are asked again.** Each policy runs again with the answers the job has been given, so `require_approval` returns Ada's decision rather than interrupting a second time. A policy that now denies the step still denies it. So write a policy to reach the same point when it is asked twice about the same step.
 - **One resume wins.** If two processes resume the same job at once, one carries it on and the other is refused with the job's state. Resuming a job that has already finished returns its result again, and records nothing. A result larger than 1 MiB comes back as its verdict and its errors, without its rows.
@@ -477,7 +482,7 @@ A session can carry policies of its own, which is how one application runs a car
 
 ```python
 careful = fs.session(
-    Authority.of(Principal("scout")),
+    scout_for_ada,
     "conv_124",
     policies=[policies.review(paths=["/"])],
 )
@@ -511,7 +516,9 @@ A file system whose root storage is in memory keeps its jobs in memory too, even
 
 ## Who May Resume, and for How Long
 
-A person may resume a job interrupted before a change when they have `read_write` access to every path the step names. A person may resume a job a tool interrupted when they may run that tool. Anyone else is refused, and nothing is recorded. The `system` authority may resume any job.
+**A question belongs to the people the call was made for.** Scout works for Ada, so Ada may resume Scout's job, as herself or through an application that passes her answer on. When an agent works for several people at once, any one of them may answer, and the first answer decides. A person who makes a call as themselves answers their own question. Nobody else may answer: not the agent, which does the work and is not a person, and not a person outside the call, whatever access they hold. Anyone else is refused, and nothing is recorded. The `system` authority may cancel any job, and it approves none.
+
+An interrupt puts a person in the loop, so a call made for no person has nobody to ask. When a service acts for itself, or the caller has no name, a step that needs a person is refused at once, and no job is saved.
 
 A job that waits lapses 7 days after it stopped, so a question asked before a weekend is still there after it. Change the time when you create the file system, with `VirtualFileSystem(job_lifetime=timedelta(days=30))`. To give up on a job before then, resume it with `Cancel`, as [Cancel a Job](#cancel-a-job) shows; your application can do that as the `system` authority when nobody is going to answer. The agent then reads "Cancelled by the system". Give the system principal a name, with `Authority.system(name="Nightly cleanup")`, and it reads "Cancelled by Nightly cleanup". A lapsed or cancelled job cannot be resumed, and nothing it was waiting to do is done.
 

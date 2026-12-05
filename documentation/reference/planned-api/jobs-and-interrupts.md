@@ -116,7 +116,7 @@ session.resume(answer, *, job=None, authority) -> Result
 
 ### Who May Resume
 
-The system authority may resume any job. Any other authority must hold `read_write` on every path the step names. A caller may answer its own job when it holds that level. **So the rule that an agent cannot approve its own work rests on your application. Never offer `resume` to an agent as a tool.** It is not a shell command, and a session handed to a tool does not carry it.
+A job is answered by the people its call was made for: any one subject of the job's authority whose kind is `user`, as itself or with a service as its actor. The first answer decides. The job's own actor is refused when it is not one of those people, so an agent never answers its own job, and so is every authority that names none of them, whatever it holds on the paths. The system authority sees and cancels every job and gives no approving answer. A call whose authority names no person is never interrupted: its step fails, and no job is stored. **Never offer `resume` to an agent as a tool.** It is not a shell command, and a session handed to a tool does not carry it.
 
 A job that a session's own policies judged is resumed with `session.resume`, on a handle given the same policies.
 
@@ -167,7 +167,7 @@ For a step made by a shell line, the text says that this command was not run and
 |---|---|
 | `vfs.invalid` | The answer does not fit the schema; `resume` is called with no authority; several jobs wait in a session and no `job=` is given; something would interrupt a job of the system authority |
 | `vfs.not_found` | No job has that id, the job has lapsed, or the caller may not see it |
-| `vfs.permission_denied` | The caller lacks `read_write` on a path the step names |
+| `vfs.permission_denied` | The caller started the job and is not one of the people it was made for |
 | `vfs.unavailable` | Another `resume` is carrying the job on. Try again. |
 | `vfs.conflict` | The file changed after the preview, or the policy no longer asks the question the job was waiting on |
 
@@ -193,7 +193,7 @@ Each of these is decided in the spec for now, and is the project owner's to conf
 
 | Choice | Decided for now |
 |---|---|
-| The level that lets a principal resume | `read_write` on every path the step names |
+| Who may resume | The people the call was made for, and no level on the paths. Ruled on 2026-12-05. |
 | May a caller answer its own job | Yes, when it holds that level |
 | A parent kind for `vfs.interrupt.denied` and `vfs.interrupt.cancelled` | None. They are matched by prefix. |
 | What a lapsed job answers | `vfs.not_found`, with no notice to anyone |
