@@ -54,7 +54,7 @@ Out: the action log's own row for a rights call, which stays as its spec has it.
 
 ## Choices to confirm
 
-1. **In 0.1.0, or after.** Not taken: the build waits for a ruling. The table adds a mount table, so adding it after a release is a change to the mount's format.
+1. **In 0.1.0, or after. Ruled on 2026-12-05: in 0.1.0.** The table adds a mount table, so adding it after a release would be a change to the mount's format.
 2. **Who deleted a file: here, or a spec of its own.** Taken: a spec of its own, after the facts under Not checked are read. A delete is not a rights change, and at 5,000 deletes a day it rides a different multiplier.
 3. **Kept forever, or for a lifetime the host sets.** Taken: forever. At a few rows a day the table never needs a destroy pass, and a history that expires is not one an audit can rest on.
 4. **Read with plain SQL from a documented table, or through a verb.** Taken: plain SQL, as the action log is read. A verb is additive later.

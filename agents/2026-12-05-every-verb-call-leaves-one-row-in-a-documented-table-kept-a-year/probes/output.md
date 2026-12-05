@@ -62,3 +62,57 @@ one row a statement, executemany      64         3.6            0.9
 one row a statement, executemany     256         6.4            1.6
 one row a statement, executemany    1024        19.1           11.1
 ```
+
+## `probe_line_lengths.py`
+
+Run on 2026-12-05 over a directory of recorded sessions, 4.4 GB. The lines ran in an ordinary shell and not in vfs's. The recorder kept at most about 30,000 characters of an output and joined the two streams, so the outputs' tail is cut short and their figures are a floor. It prints lengths alone.
+
+```text
+files read: 1,333; lines read: 709,592; stopped early: False
+== shell lines: 119,656 measured
+   p50: 260 chars
+   p90: 960 chars
+   p95: 1,800 chars
+   p99: 5,640 chars
+   p99.9: 15,486 chars
+   max: 60,144 chars
+   mean: 546 chars
+   mean when cut at 4,096: 482 chars
+   mean when cut at 8,192: 520 chars
+   mean when cut at 16,384: 539 chars
+   over  1,024:  11,159  (9.328%)
+   over  2,048:   5,198  (4.345%)
+   over  4,096:   2,019  (1.688%)
+   over  8,192:     581  (0.486%)
+   over 16,384:     101  (0.084%)
+   over 32,768:      16  (0.013%)
+   over 65,536:       0  (0.000%)
+== shell lines holding a here-document: 13,627 measured
+   p50: 1,546 chars
+   p90: 5,241 chars
+   p95: 7,714 chars
+   p99: 14,957 chars
+   p99.9: 32,910 chars
+   max: 60,144 chars
+   mean: 2,510 chars
+   mean when cut at 8,192: 2,282 chars
+   over  4,096:   2,008  (14.735%)
+   over  8,192:     581  (4.264%)
+   over 16,384:     101  (0.741%)
+== outputs of shell lines (as the recorder kept them): 86,688 measured
+   p50: 1,219 chars
+   p90: 7,318 chars
+   p95: 11,288 chars
+   p99: 21,450 chars
+   p99.9: 28,889 chars
+   max: 29,984 chars
+   mean: 2,806 chars
+   mean when cut at 4,096: 1,763 chars
+   mean when cut at 8,192: 2,313 chars
+   mean when cut at 16,384: 2,690 chars
+   over  4,096:  18,117  (20.903%)
+   over  8,192:   7,319  (8.445%)
+   over 16,384:   1,984  (2.289%)
+```
+
+The counts over each bound are of the first run, of 119,630 lines and 86,671 outputs; the means are of a second run minutes later, which read 26 more lines.
