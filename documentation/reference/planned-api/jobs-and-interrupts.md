@@ -175,7 +175,7 @@ For a step made by a shell line, the text says that this command was not run and
 
 | What | Value |
 |---|---|
-| `job_lifetime`, how long a job waits and how long a finished job is kept | 24 hours. Set with `VirtualFileSystem(job_lifetime=...)`. |
+| `job_lifetime`, how long a job waits and how long a finished job is kept | 7 days. Set with `VirtualFileSystem(job_lifetime=...)`. |
 | A message, and a reason | 2,000 characters |
 | A schema, `details`, and an answer, as JSON | 65,536 bytes each |
 | The stored result of a finished job | 1 MiB. A larger one comes back without its rows. |

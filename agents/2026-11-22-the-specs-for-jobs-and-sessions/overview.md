@@ -30,7 +30,7 @@ Three things are kept apart on purpose, because the history of sessions shows de
 | 0 | `2026-11-22-the-kernel-keeps-records-of-its-own` | Where the kernel's own records live on each engine, how their tables are made, the write-behind writer and the synchronous path, the sweep that removes expired records, and what `close` does to them | the log cost study |
 | 1 | `2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it` | `vid` on every row with a version, and `if_vid=` on `write`, `edit`, `delete` and `move` | the write preconditions |
 | 2 | `2026-11-22-a-session-is-stored-named-and-forked` | The session's identity and life: `fs.session`, the owner, the id, the handle, `exists`, `sessions`, `delete`, the lifetime, and the end of `open_session`, `close` and the context manager | 0 |
-| 3 | `2026-11-22-the-session-remembers-what-it-read` | Stamps: what is stamped, where stamps are stored, how a session fills in `if_vid`, strict, the two refusals and their words, the bound, and the session a bare shell line gets. It rewrites the spec merged from pull request 42 | 0, 1, 2 |
+| 3 | `2026-11-22-the-session-remembers-what-it-read` | Stamps: what is stamped, where stamps are stored, how a session fills in `if_vid`, `write_guard`, the two refusals and their words, the bound, and the session a bare shell line gets. It rewrites the spec merged from pull request 42 | 0, 1, 2 |
 | 4 | `2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one` | `start_turn`, the turn record, shell state kept per turn, `rewind(before=)`, `fork(id, before=)`, lineage, and what each does to stamps and jobs | 2, 3 |
 | 5 | `2026-11-22-a-rewind-puts-a-sessions-files-back` | The record of what a session changed in each turn, and `rewind(before=, files=True)` | 1, 3, 4 |
 | 6 | `2026-11-22-a-policy-judges-each-step` | The typed `Step` classes, `@policy`, `Decision`, how policies combine, the session's own policies, failing closed, and the system authority's exemption | the parameter table |
@@ -60,6 +60,13 @@ Each was made on 2026-11-21 or 2026-11-22.
 13. A rewind restores what earlier turns saw: a file read in an earlier turn and again in a removed one is still read.
 14. A rewind may also put back the files the session changed, as a separate feature wanted for 0.1.0.
 15. The design is pre-release. No name or record of today's code is kept for compatibility.
+
+Four more were made on 2026-12-05, and each is written into the spec that owns it.
+
+16. Only a session is guarded, by one argument, `write_guard`, that is `True` for both refusals or `False` for neither. Every session defaults to `True`, and a bare `fs.cli` line is not guarded. Spec 3 owns it.
+17. A waiting job lapses after 7 days by default, not 24 hours. Spec 7 owns it.
+18. The name `fs.session` is kept, and the naming page gains the one exception. Spec 2 owns it.
+19. The action log is one row for every verb call, reads included, on by default and kept 30 days. Its spec is drafted from that ruling in a work directory of its own.
 
 ## Shared decisions
 
@@ -92,7 +99,7 @@ A read verb adds no synchronous statement for any record on this page. What a re
 ### The public names
 
 ```python
-fs.session(authority=None, id=None, *, strict=True, policies=())   # a handle; no I/O
+fs.session(authority=None, id=None, *, write_guard=True, policies=())   # a handle; no I/O
 session.id      session.turn      session.parent      session.exists()
 fs.sessions(authority=None, *, after=None, limit=None)
 fs.remove_session(authority, id)
@@ -133,7 +140,7 @@ Each new kind takes a row in `KIND_CONTRACTS` with its phrase, its retry class a
 |---|---|---|
 | The longest session id and turn id | 255 characters | 2, 4 |
 | `session_lifetime` | none: a session never expires unless a developer sets a lifetime (ruled on 2026-11-23) | 2 |
-| `job_lifetime` | 24 hours | 7 |
+| `job_lifetime` | 7 days (ruled on 2026-12-05, against the 24 hours first taken) | 7 |
 | The bound on what one session remembers | set by spec 3, in bytes, never in entries | 3 |
 
 ### The constitution

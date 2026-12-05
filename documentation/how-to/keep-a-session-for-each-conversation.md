@@ -94,7 +94,7 @@ delete errors:
   ERROR /notes/budget.md: Not read yet — This file has not been read in this conversation, so nothing was changed. Read it first, then make the change. (retry: refresh)
 ```
 
-Reading the file, or listing the directory it is in, is enough. A listing of more than about a thousand rows counts for the first of them. Making a new file needs no read, and neither does adding to the end of one, because neither destroys anything. A session you ask for with `fs.session(scout_is, "conv_123", strict=False)` keeps the first rule and drops the second: it still refuses to write over a file that changed, and it lets a change to an unread file through. It protects only what the session still remembers: a file the session has forgotten counts as unread.
+Reading the file, or listing the directory it is in, is enough. A listing of more than about a thousand rows counts for the first of them. Making a new file needs no read, and neither does adding to the end of one, because neither destroys anything. The two rules are one guard, and it is on unless you turn it off. A session you ask for with `fs.session(scout_is, "conv_123", write_guard=False)` drops both: it writes over a file that changed, and it changes a file it was never shown. The guard protects only what the session still remembers: a file the session has forgotten counts as unread.
 
 ## Step 3: Carry On in Another Request
 
@@ -241,7 +241,7 @@ result = scout.resume(True, authority=ada)
 
 A session does not expire. It is part of the conversation, so a conversation taken up again months later still has what it had read. To remove sessions that have not been used for some time, set `VirtualFileSystem(session_lifetime=...)`, for example to 90 days. An expired session is deleted with what it had seen, and its waiting jobs are cancelled. If its id is used again, a new and empty session starts under that id, and the agent reads files again before it changes them. `fs.remove_session(scout_is, "conv_123")` does the same at once. On a session, `delete` is the file verb and removes a path, never the session.
 
-A session also has a limit on how much it remembers. When a long conversation passes it, the session forgets what it was shown in its earliest turns first. In a strict session, forgetting never lets a write through that would have been refused. It can only cause a "Not read yet" refusal, which one read clears.
+A session also has a limit on how much it remembers. When a long conversation passes it, the session forgets what it was shown in its earliest turns first. In a guarded session, forgetting never lets a write through that would have been refused. It can only cause a "Not read yet" refusal, which one read clears.
 
 ## Who Owns a Session
 
@@ -274,7 +274,7 @@ To rewind a whole stack to one point, use the turn's id in each layer: cut your 
 
 ## Work Without a Session
 
-A session is never required. A call made on the file system with `authority=` works as it always has: it remembers nothing, and it guards a change only when you pass the vid you expect, as `if_vid=`. A shell line run with `fs.cli(...)` and no session guards itself for the length of the line, so a command that reads a file and writes it back is still protected. It also refuses to remove, move or overwrite a file the line has not read or listed.
+A session is never required. A call made on the file system with `authority=` works as it always has: it remembers nothing, and it guards a change only when you pass the vid you expect, as `if_vid=`. A shell line run with `fs.cli(...)` and no session is not guarded either: only a session is. Run the line through a session, with `scout.cli(...)`, when it should be held to what the agent has read.
 
 ## What to Remember
 

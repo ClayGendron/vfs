@@ -587,7 +587,7 @@ A kind of decision 40 says which of the two it is, by its `again`.
 
 The lease is judged by `store.now()`, which is the one clock a test replaces.
 
-Reason: a claim with no lease leaves a job `running` for 24 hours after one crash. A claim that any resume may take at once is no claim. The four ledger systems studied either refuse a step whose start was recorded and whose end was not, and ask the host, or run it again (`research/tools-that-interrupt.md`, B1). A step guarded by a vid can be run again without harm, which a line and a tool call cannot, so VFS runs the first again and says when it cannot tell, and ends the second.
+Reason: a claim with no lease leaves a job `running` for its whole lifetime after one crash. A claim that any resume may take at once is no claim. The four ledger systems studied either refuse a step whose start was recorded and whose end was not, and ask the host, or run it again (`research/tools-that-interrupt.md`, B1). A step guarded by a vid can be run again without harm, which a line and a tool call cannot, so VFS runs the first again and says when it cannot tell, and ends the second.
 
 ### 24. A finished or cancelled job answers `resume` with its result again until it lapses, and the stored result is bounded
 
@@ -807,9 +807,9 @@ A job that is `running` at that moment is not touched, and finishes. If it stops
 
 Reason: ACP cancels every pending permission request when a session closes, and copies no live work into a fork (`wire-protocol-sessions.md`, sections 4 and 6). LangGraph's whole-thread copy carries a waiting interrupt into the copy, where two threads can then answer one question (`langgraph-threads.md`, lesson 8). A question was put to a person once, and a fork must not put it twice.
 
-### 36. A waiting job lapses `job_lifetime` after it stopped, 24 hours by default, and the sweep removes it
+### 36. A waiting job lapses `job_lifetime` after it stopped, 7 days by default, and the sweep removes it
 
-`job_lifetime` is an argument of `AsyncVirtualFileSystem` and `VirtualFileSystem`, a `timedelta`, `JOB_LIFETIME` (24 hours) when not given. A value that is not a `timedelta` greater than zero is a `ValueError` when the file system is made.
+`job_lifetime` is an argument of `AsyncVirtualFileSystem` and `VirtualFileSystem`, a `timedelta`, `JOB_LIFETIME` (7 days) when not given. The 7 days were ruled on 2026-12-05, against the 24 hours first taken: a question asked before a weekend is still waiting after it, and a late answer is safe, since decision 22 lands the step only on the vids the preview saw. A value that is not a `timedelta` greater than zero is a `ValueError` when the file system is made.
 
 `expires_at` is set to the moment plus `job_lifetime` each time a job stops, when it is claimed, and when it finishes or is cancelled. So a waiting job lapses that long after it last stopped, and a finished or cancelled job is kept that long for replays.
 
@@ -1128,7 +1128,7 @@ Roadmap domain B, read at `context/standards/roadmap.md:239-390` and `1220-1276`
 | H4, the durable run | Settles the record, the claim, whose authority a resume runs under, and the lifetime. Leaves the line to spec 8. Drops the `/.vfs/jobs` view (criterion 9) and `cancel(run_id)` (criterion 11), which is `resume` with `Cancel`. Replaces the in-doubt ask (criterion 7) with the lease and the guard of decision 23. |
 | H5, every tool kind | Leaves it, with the rules of decisions 38 and 41. |
 | D9 | Settled as leaned: VFS carries the stop and never asks. |
-| D10 | Amended. The kind is `vfs.interrupted`, with the retry class `never` and no new class `resume`. The record is in the kernel store. The lifetime is 24 hours. |
+| D10 | Amended. The kind is `vfs.interrupted`, with the retry class `never` and no new class `resume`. The record is in the kernel store. The lifetime is 7 days. |
 | D41, what a run records | Left to spec 8. |
 | D42, how a tool resumes | Amended for host tools by rules 1 and 2 of decision 38: no record of a tool's earlier calls is kept. Guests are left. |
 | D43, where the ledger lives | Settled: the kernel store. `RUN_LEDGER_BYTES` is not adopted; a saved part is paged and has no budget. |
