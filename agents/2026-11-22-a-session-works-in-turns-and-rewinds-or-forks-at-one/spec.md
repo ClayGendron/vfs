@@ -827,6 +827,8 @@ Pages, each changed: the session guide's steps 4, 5 and 6 and its table of chat 
 
 Each is decided above and stands until it is ruled on.
 
+Ruled on 2026-12-05, in spec 2's choice 3: `fork` takes `authority=`, and a fork to another owner is how a session is carried over when its set of people changes. The new owner must share at least one subject with the old. With no `authority=`, a fork is as decided above. The decisions on `fork` and the tests of lineage are rewritten to this before the spec is reviewed.
+
 1. **No history is kept.** Decision 9. The other choice is the roadmap's 1,000 entries, at one write of the line's text for every line.
 2. **The shell keeps the directory and the exported variables only.** Decision 9. The other choice keeps every variable and every function, which is what one long-lived bash would do and not what a new process does.
 3. **`SHELL_ENV_BYTES` is 32,768.** Decision 11.
