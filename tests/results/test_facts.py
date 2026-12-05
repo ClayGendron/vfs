@@ -151,7 +151,9 @@ def test_no_producer_outside_the_envelope_builds_a_result_error_directly() -> No
     offenders = [
         str(file.relative_to(SRC))
         for file in SRC.rglob("*.py")
-        if "results" not in file.relative_to(SRC).parts and re.search(r"\bResultError\(", file.read_text())
+        if "results" not in file.relative_to(SRC).parts
+        and file.relative_to(SRC).as_posix() != "result_errors.py"
+        and re.search(r"\bResultError\(", file.read_text())
     ]
     assert offenders == []
 

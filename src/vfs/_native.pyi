@@ -13,6 +13,7 @@ SHELL_PROGRAMS: list[str]
 GRAM_FOLD_LARGEST_ORBIT: int
 GRAM_MAX_CLASS_MEMBERS: int
 GRAM_MAX_VARIANT_WIDTH: int
+SHELL_BUDGETS: list[tuple[str, int]]
 
 def distinct_gram_count(data: bytes, cap: int) -> int: ...
 def gram_fold(data: bytes) -> bytes: ...

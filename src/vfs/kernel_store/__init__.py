@@ -8,20 +8,20 @@ kernel, its sessions and its synchronous face import no SQLAlchemy.
 from __future__ import annotations
 
 from vfs.kernel_store.behind import BEHIND_CAPACITY, FLUSH_ROWS, BehindKind
+from vfs.kernel_store.destroy import DESTROY_CHUNK, Destroyer, expiry_destroyer
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, Transaction
-from vfs.kernel_store.sweep import SWEEP_CHUNK, Sweeper, expiry_sweeper
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES
 
 __all__ = [
     "BEHIND_CAPACITY",
+    "DESTROY_CHUNK",
     "FLUSH_ROWS",
     "KERNEL_FORMAT_VERSION",
     "KERNEL_TABLE_PREFIXES",
-    "SWEEP_CHUNK",
     "BehindKind",
+    "Destroyer",
     "KernelStore",
     "KernelStoreUnavailable",
-    "Sweeper",
     "Transaction",
-    "expiry_sweeper",
+    "expiry_destroyer",
 ]

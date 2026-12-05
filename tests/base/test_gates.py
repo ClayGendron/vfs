@@ -16,6 +16,7 @@ from tests.support.base_doubles import (
     _mutate,
     _mutate_at_root,
 )
+from tests.support.statements import Recorded, recorded
 from vfs import InMemoryStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -29,7 +30,7 @@ from vfs.exceptions import (
     raise_if_failed,
 )
 from vfs.models import Entry, Observation
-from vfs.ops import ALL_OPS, MUTATING_OPS
+from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
 from vfs.results import ErrorKind, Result, ResultError, Severity
@@ -398,19 +399,128 @@ async def test_root_and_reserved_targets_rejected(op: str, target: str) -> None:
     assert fs.calls == []
 
 
-async def test_meta_root_is_not_a_write_target_but_the_scope_is() -> None:
+META_TARGETS = ("/.vfs/bin/x", "/.vfs/sessions/x", "/.vfs/other", "/m/.vfs/bin/x")
+BENEATH = "Cannot mutate beneath the reserved tree '/.vfs'"
+
+
+def _attempts(fs: AsyncVirtualFileSystem, target: str) -> dict[str, Any]:
+    """Ten mutations with *target* as their path: the eight verbs, then a transfer each way."""
+    partner = "/m/ok/y.txt" if target.startswith("/m/") else "/ok/y.txt"
+    return {
+        "write": lambda: fs.write(path=target, content="x"),
+        "edit": lambda: fs.edit(path=target, old="a", new="b"),
+        "delete": lambda: fs.delete(path=target),
+        "restore": lambda: fs.restore(path=target),
+        "destroy": lambda: fs.destroy(target),
+        "mkdir": lambda: fs.mkdir(target),
+        "move from": lambda: fs.move(src=target, dest=partner),
+        "move to": lambda: fs.move(src=partner, dest=target),
+        "copy from": lambda: fs.copy(src=target, dest=partner),
+        "copy to": lambda: fs.copy(src=partner, dest=target),
+    }
+
+
+async def _recorded_root() -> tuple[AsyncVirtualFileSystem, Recorded, RecorderStorage]:
+    """A root over SQLite whose statements are recorded, and a recording double mounted at ``/m``."""
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    assert (await fs.mkdir("/m")).success is True
+    child = RecorderStorage()
+    await fs.add_mount(child, "/m")
+    child.calls.clear()
+    return fs, recorded(store), child
+
+
+@pytest.mark.parametrize("target", META_TARGETS)
+async def test_nothing_beneath_the_meta_root_is_a_write_target(target: str) -> None:
+    fs, statements, child = await _recorded_root()
+    attempts = _attempts(fs, target)
+    assert len(attempts) == 10
+    for name, attempt in attempts.items():
+        result = await attempt()
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(target))], (name, result)
+    assert statements == [] and child.calls == []
+
+
+@pytest.mark.parametrize("target", ["/.vfs/x.txt", "/m/.vfs/x.txt"])
+async def test_every_batch_form_is_refused_beneath_the_meta_root(target: str) -> None:
+    fs, statements, child = await _recorded_root()
+    plain = "/m/a.txt" if target.startswith("/m/") else "/a.txt"
+    pairs = [TwoPathOperation(plain, plain + ".bak"), TwoPathOperation(target, plain + ".2")]
+    forms = {
+        "observations": lambda: fs.delete(observations=[Observation(path=Path(plain)), Observation(path=Path(target))]),
+        "entries": lambda: fs.write(
+            entries=[Entry(path=Path(plain), content="a"), Entry(path=Path(target), content="b")]
+        ),
+        "move pairs": lambda: fs.move(moves=pairs),
+        "copy pairs": lambda: fs.copy(copies=pairs),
+    }
+    for name, form in forms.items():
+        result = await form()
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(target))], (name, result)
+    assert statements == [] and child.calls == []
+
+
+@pytest.mark.parametrize("prefix", ["", "/m"])
+async def test_a_trash_path_whose_row_lies_beneath_the_meta_root_is_not_restored(prefix: str) -> None:
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage() if prefix else store)
+    if prefix:
+        assert (await fs.mkdir(prefix)).success is True
+        await fs.add_mount(store, prefix)
+    stored, system = Path("/.vfs/bin/x"), Authority.system()
+    seeded = await store.write(entries=[Entry(path=stored, content="legacy")], parents=True, authority=system)
+    assert seeded.success is True
+    assert (await store.delete(path=stored, authority=system)).success is True
+    sent = f"{prefix}/.vfs/trash/.vfs/bin/x"
+    statements = recorded(store)
+    for authority in (system, BOB):
+        result = await fs.restore(sent, authority=authority)
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, Path(sent))]
+        assert BENEATH in result.errors[0].message
+    assert statements == []
+    assert [e.kind for e in (await store.stat(path=stored, authority=system)).errors] == [ErrorKind.not_found]
+
+
+async def test_a_grammar_refusal_names_the_path_it_refused() -> None:
     fs = RecorderFS()
-    result = await fs.write(path="/.vfs", content="x")
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.invalid
+    for sent, reason in (
+        ("/", "Cannot mutate root path"),
+        ("/.vfs", "Cannot mutate reserved metadata root '/.vfs'"),
+        ("/.vfs/trash/x", "Cannot mutate the trash view beneath '/.vfs/trash'"),
+        ("/.vfs/bin/x", BENEATH),
+        ("/.vfs/bin/../bin/x", BENEATH),
+    ):
+        error = (await fs.write(path=sent, content="x")).errors[0]
+        assert (error.kind, error.path, error.data) == (ErrorKind.invalid, Path(sent), {"raw": sent}), sent
+        assert reason in error.message
+    unresolved = (await fs.write(path="/a\x00b", content="x")).errors[0]
+    assert (unresolved.kind, unresolved.path, unresolved.data) == (ErrorKind.invalid, None, {"raw": "/a\x00b"})
     assert fs.calls == []
-    admitted = await fs.write(path="/.vfs/docs/x.txt", content="x")
-    assert admitted.success is True
-    assert fs.calls and fs.calls[0][0] == "write"
-    # The trash view is read-only grammar: nothing beneath its head is a write target.
-    refused = await fs.write(path="/.vfs/trash/x.txt", content="x")
-    assert refused.success is False and refused.errors[0].kind is ErrorKind.invalid
-    assert len(fs.calls) == 1
+
+
+async def test_the_meta_root_refusal_is_the_same_for_every_caller() -> None:
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    assert (await fs.set_posture("/", "none", authority=Authority.system())).success is True
+    statements = recorded(store)
+    answers = set()
+    for authority in (Authority.system(), BOB, Authority.anonymous()):
+        error = (await fs.write(path="/.vfs/q.txt", content="x", authority=authority)).errors[0]
+        answers.add((error.kind, error.path, error.message))
+    assert answers == {(ErrorKind.invalid, Path("/.vfs/q.txt"), f"Invalid: {BENEATH}")}
+    assert statements == []
+
+
+async def test_run_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
+    root = AsyncVirtualFileSystem()
+    for path in ("/.vfs/bin/paint", "/.vfs", "/.vfs/trash/x"):
+        result = await root.run(path)
+        assert [e.kind for e in result.errors] == [ErrorKind.unsupported], path
+    catalog = RunnerStorage()
+    await root.add_mount(catalog, "/legacy")
+    assert (await root.run("/legacy/.vfs/bin/paint")).success is True
+    assert catalog.calls == [("run", {"path": "/.vfs/bin/paint", "arguments": None})]
 
 
 # ----------------------------------------------------------------------
@@ -559,7 +669,6 @@ async def test_subtree_verbs_honour_a_read_rule_beneath() -> None:
     fs, plain = await _ruled_faces("/proj/locked", "/proj2/locked")
     calls = [
         ("/proj", lambda: fs.delete("/proj", authority=BOB)),
-        ("/proj", lambda: fs.sweep("/proj", authority=BOB)),
         ("/proj", lambda: fs.move("/proj", "/x", authority=BOB)),
     ]
     for sent, call in calls:
@@ -568,6 +677,7 @@ async def test_subtree_verbs_honour_a_read_rule_beneath() -> None:
         assert result.errors[0].kind == ErrorKind.read_only
         assert result.errors[0].path == Path(sent)
         assert await _content(plain, LOCKED) == "ORIGINAL"
+    assert (await fs.destroy("/proj", authority=BOB)).errors[0].kind == ErrorKind.invalid
     copied = await fs.copy("/stage", "/proj2", authority=BOB)
     assert copied.errors[0].kind == ErrorKind.read_only
     assert copied.errors[0].data == {"rule_prefix": "/proj2/locked"}
@@ -612,11 +722,48 @@ async def test_an_observation_delete_honours_a_read_rule_beneath() -> None:
     assert strict.success is True
 
 
-async def test_a_trash_view_sweep_keeps_the_point_gate() -> None:
-    for rule in ("/trash/x", "/proj/locked"):
+async def test_a_trash_view_destroy_keeps_the_point_gate() -> None:
+    for rule in ("/trash", "/trash/x", "/proj/locked"):
         fs, _ = await _ruled_faces(rule)
-        swept = await fs.sweep("/.vfs/trash", authority=BOB)
-        assert swept.success is True, rule
+        destroyed = await fs.destroy("/.vfs/trash", authority=BOB)
+        assert destroyed.success is True, rule
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(InMemoryStorage(), "/m", permissions=read_write(read=["/trash/x"]))
-    assert (await fs.sweep("/m/.vfs/trash", authority=BOB)).success is True
+    assert (await fs.destroy("/m/.vfs/trash", authority=BOB)).success is True
+
+
+class _CountedRestores(InMemoryStorage):
+    """An in-memory storage that counts the restores and the destroys it is asked for."""
+
+    restores = 0
+
+    async def restore(self, *args: Any, **kwargs: Any) -> Result:
+        type(self).restores += 1
+        return await super().restore(*args, **kwargs)
+
+    async def destroy(self, *args: Any, **kwargs: Any) -> Result:
+        type(self).restores += 1
+        return await super().destroy(*args, **kwargs)
+
+
+async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
+    for mount in ("/", "/m"):
+        store = _CountedRestores()
+        _CountedRestores.restores = 0
+        plain = AsyncVirtualFileSystem(storage=store)
+        assert (await plain.write(path="/ro/f.txt", content="body", parents=True)).success is True
+        assert (await plain.delete("/ro/f.txt")).success is True
+        if mount == "/":
+            fs = AsyncVirtualFileSystem(storage=store, permissions=read_write(read=["/ro"]))
+        else:
+            fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+            await fs.add_mount(store, "/m", permissions=read_write(read=["/ro"]))
+        prefix = "" if mount == "/" else mount
+        for target in (f"{prefix}/ro/f.txt", f"{prefix}/.vfs/trash/ro/f.txt"):
+            refused = await fs.restore(target, authority=BOB)
+            assert refused.errors[0].kind == ErrorKind.read_only, (mount, target, refused)
+        destroyed = await fs.destroy(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        assert destroyed.errors[0].kind == ErrorKind.read_only, (mount, destroyed)
+        assert _CountedRestores.restores == 0, mount
+        read = await fs.read(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
+        assert read.one().content == "body", mount

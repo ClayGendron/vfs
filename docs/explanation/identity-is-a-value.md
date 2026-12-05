@@ -22,7 +22,7 @@ So the string became a value with four parts.
 
 **The actor** is the one identity doing the work. When Alice reads a file, Alice is the actor. When an agent works for Alice and Bob, the agent is the actor. The actor and the subjects are kept apart on purpose. Merging them would either hide the agent, by saying Alice did it, or hide the people, by saying the agent did it. A record that names only one of them is a lie by omission.
 
-**Provenance** says how the identity was proven. `edge` means a verified token at the network boundary. `constructed` means trusted code in your process built it. `system` means the one actor that bypasses grants. Provenance is a claim, and the only claim a shape check can confirm is that `system` goes with the system actor.
+**Provenance** says how the identity was proven. `edge` means a verified token at the network boundary, and only `authority_from_token` sets it. `constructed` means trusted code in your process built it. `system` means the one actor that bypasses grants. Provenance is a claim, and the only claim a shape check can confirm is that `system` goes with the system actor.
 
 **Narrowing** is what the caller has voluntarily given up. Grants are what other people gave you; narrowing is what you chose not to use. Today the type exists with one value, nothing narrowed. It sits on the authority so that the slot is already on every call when narrowing arrives.
 
@@ -40,13 +40,13 @@ The alternative is a session object that resolves rights once and remembers them
 
 A frozen value also makes the authority safe to thread. The router passes it to storage on every call, and two calls with two authorities reach storage as two different values. Nothing is stored on the filesystem object between calls.
 
-## Why four doors instead of a constructor
+## Why five doors instead of a constructor
 
-You never call the `Authority` constructor. You call one of four class methods: `of` for one identity acting as itself, `on_behalf_of` for an actor working for a set, `system` for the batch actor, and `anonymous` for nobody in particular. The reference page lists them: [Authority and Principal](../reference/authority.md).
+You never call the `Authority` constructor. You call one of four class methods: `of` for one identity acting as itself, `on_behalf_of` for an actor working for a set, `system` for the batch actor, and `anonymous` for nobody in particular. A serving front uses the fifth, `authority_from_token`, which turns the claims of a verified bearer token into an authority with provenance `edge`. The reference page lists them: [Authority and Principal](../reference/authority.md).
 
 The doors exist so that the rules run in one place. Every authority passes through the same construction hook, and that hook checks six rules: the system principal is never a subject, the set is non-empty unless the actor is system, the system actor acts for nobody, the set is bounded, the system provenance belongs to the system actor alone, and the anonymous principal has exactly one shape. A violation raises a `ValueError` rather than returning a structured error, because a violation can only come from a bug in the code that builds authorities, never from a request.
 
-The constructor refuses every call but the doors'. It demands a token private to the module that defines it, and only the doors pass that token. A test in the repository still scans every source file for a bare `Authority(` call outside that module, so a fifth door added quietly fails before its line ever runs.
+The constructor refuses every call but the doors'. It demands a token private to the module that defines it, and only the doors pass that token. A test in the repository still scans every source file for a bare `Authority(` call outside that module, so a sixth door added quietly fails before its line ever runs.
 
 ## Where the trust boundary is
 
@@ -54,7 +54,7 @@ A bare call of `Authority(...)` raises `TypeError` naming the doors, and so does
 
 That is fine, because the class is not the security boundary. The process is. Code in your process already holds the database credentials. It can already call `Authority.system()` and bypass every grant. It can already open the database and edit rows. Forging a provenance gains it nothing it does not have, and the only damage is a false line in an audit trail that the same code owns.
 
-The boundary that matters is the network. There, no tool ever accepts an authority as data. The server verifies a token, builds the authority itself, and holds it server-side. A remote client never has a constructor to call. The same rule applies between mounts: a remote mount receives verified names, never a forwarded token or a forwarded authority, and maps those names into its own principal table.
+The boundary that matters is the network. There, no tool ever accepts an authority as data. The server verifies a token, builds the authority itself through `authority_from_token`, and holds it server-side. The token's `sub` is the one subject; an `act` claim names the actor, which confers no rights of its own; a `groups` claim is ignored, because membership comes from the mount's own rows, so a stale or forged group list in a token grants nothing. A failed proof and a token meant for another resource give the same `vfs.unauthenticated` refusal, and a correctly signed token naming a reserved principal gives `vfs.invalid`. A remote client never has a constructor to call. The same rule applies between mounts: a remote mount receives verified names, never a forwarded token or a forwarded authority, and maps those names into its own principal table.
 
 ## What identity is not
 

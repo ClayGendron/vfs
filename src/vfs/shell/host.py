@@ -27,8 +27,9 @@ from __future__ import annotations
 import asyncio
 import random
 import time
+from collections.abc import Mapping
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from pydantic import Field
 
@@ -42,7 +43,7 @@ from vfs.results.render import render_errors
 from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from vfs.authority import Authority
     from vfs.shell.programs import Router
@@ -72,9 +73,25 @@ LIMITS: Final = frozenset(
         "tokens",
         "depth",
         "pipeline_stages",
+        "verb_calls",
     }
 )
 """The budgets ``run_line`` takes by name in ``limits``."""
+
+BUDGETS: Final = LIMITS | {"fuel"}
+"""The budgets a host sets for every line on its router, by name: :data:`LIMITS` and ``fuel``. One left
+unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
+request a line sends but a clock reading and a program's next output, and every verb a program the host
+runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
+
+LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
+"""The budgets a ``cli`` call may lower: a module too small to start fails as a fault, not as a budget."""
+
+BUDGET_STATUS: Final = 137
+"""The status of a line a budget ended, as the machine's own budgets end one."""
+
+RAISED: Final = "a line may lower a budget, never raise it: "
+"""How the refusal of a ``cli`` call that names a budget above its host's begins."""
 
 DEADLINE_SECONDS: Final = 30.0
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
@@ -216,9 +233,9 @@ async def run_line(
     ends within one tick of the runtime's clock.
     """
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
-    refused = sorted(name for name, value in (limits or {}).items() if name not in LIMITS or not _a_budget(value))
-    if refused:
-        detail = f"no such budget, or no count: {', '.join(refused)}; the budgets are {', '.join(sorted(LIMITS))}"
+    limits = {} if limits is None else limits
+    detail = _unbudgeted(limits, LIMITS)
+    if detail is not None:
         return refused_line(classified(ErrorKind.invalid, detail=detail))
     if authority.actor.is_system:
         detail = "a line never runs as the system actor; name the caller's authority"
@@ -234,7 +251,7 @@ async def run_line(
         programs=library_programs(),
         host_programs=list(PROGRAMS),
         pid=PID,
-        limits=dict(limits) if limits is not None else None,
+        limits=dict(limits),
         fuel=fuel,
         deadline=deadline.remaining(),
     )
@@ -250,7 +267,8 @@ async def run_line(
         return LineResult(
             errors=[fact], stdout="", stderr=f"{SHELL_NAME}: line {line_number}: {message}\n", exit_code=2
         )
-    host = _Host(fs, authority)
+    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
+    host = _Host(fs, authority, verb_calls)
     stdout = bytearray()
     stderr = bytearray()
     statuses: list[list[int]] = []
@@ -269,6 +287,9 @@ async def run_line(
     except asyncio.CancelledError:
         machine.cancel()
         raise
+    except _BudgetSpentError:
+        machine.cancel()
+        state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
     errors = list(host.evidence)
     if state == "ended":
         errors.append(_ended(reason or ""))
@@ -283,13 +304,72 @@ async def run_line(
 
 
 # ---------------------------------------------------------------------------
+# A host's budgets, and a call that lowers them
+# ---------------------------------------------------------------------------
+
+
+def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
+    """Every budget of :data:`BUDGETS` for the lines of one router: ``given`` where it names one, else its default.
+
+    A host may set a budget above or below its default. A name outside :data:`BUDGETS`, or a value that
+    is no integer from 0 to 2**64 (a bool is none), raises ``ValueError`` naming it.
+    """
+    given = {} if given is None else given
+    detail = _unbudgeted(given, BUDGETS)
+    if detail is not None:
+        raise ValueError(detail)
+    return {**dict(extension().SHELL_BUDGETS), **given}
+
+
+async def run_cli(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    budgets: Mapping[str, int],
+    *,
+    limits: Mapping[str, int] | None = None,
+    cwd: str = "/",
+    stdin: bytes = b"",
+) -> LineResult:
+    """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
+
+    ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, a value
+    that is no count, a ``limits`` that is no mapping, or a value above the host's fails the call as
+    ``invalid`` with exit status 2, before the line starts or asks anything.
+    """
+    limits = {} if limits is None else limits
+    detail = _unbudgeted(limits, LOWERABLE)
+    if detail is not None:
+        return refused_line(classified(ErrorKind.invalid, detail=detail))
+    asked = dict(limits)
+    raised = sorted(name for name, value in asked.items() if value > budgets[name])
+    if raised:
+        detail = RAISED + ", ".join(f"{name} {asked[name]} is above {budgets[name]}" for name in raised)
+        return refused_line(classified(ErrorKind.invalid, detail=detail))
+    chosen = {**budgets, **asked}
+    fuel = chosen.pop("fuel")
+    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel)
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 
 def _a_budget(value: object) -> bool:
-    """Whether ``value`` is a count the machine can hold: an integer, not a bool, from 0 to 2**64."""
-    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 64
+    """Whether ``value`` is a count the machine can hold: a plain integer (no bool, no subclass) under 2**64."""
+    return type(value) is int and 0 <= value < 1 << 64
+
+
+def _unbudgeted(given: object, names: frozenset[str]) -> str | None:
+    """What is wrong with ``given``: no mapping, or each name not in ``names`` or whose value is no count;
+    ``None`` when nothing is."""
+    if not isinstance(given, Mapping):
+        return f"the budgets are a mapping of names to counts, not {type(given).__name__}"
+    refused = sorted((name for name, value in given.items() if name not in names or not _a_budget(value)), key=str)
+    if not refused:
+        return None
+    return f"no such budget, or no count: {', '.join(map(str, refused))}; the budgets are {', '.join(sorted(names))}"
 
 
 def _ended(reason: str) -> ResultError:
@@ -303,6 +383,27 @@ def _ended(reason: str) -> ResultError:
     return classified(ErrorKind.internal, detail=reason)
 
 
+_UNCOUNTED: Final = frozenset({"value", "feed"})
+"""The requests the machine does not count as verb calls, so neither does the host."""
+
+
+class _Metered:
+    """A router whose every verb draws on a line's budget before it is called."""
+
+    def __init__(self, fs: Router, draw: Callable[[], None]) -> None:
+        self._fs = fs
+        self._draw = draw
+
+    def __getattr__(self, name: str) -> Any:
+        verb = getattr(self._fs, name)
+
+        async def drawn(*args: Any, **kwargs: Any) -> Any:
+            self._draw()
+            return await verb(*args, **kwargs)
+
+        return drawn
+
+
 class _Seen(NamedTuple):
     """The body an open saw at its first read: its path, its version and the hash of its bytes.
     A version alone does not name a file, since a file moved in, copied in or written new can
@@ -313,12 +414,18 @@ class _Seen(NamedTuple):
     content_hash: str | None
 
 
+class _BudgetSpentError(Exception):
+    """The line's verb calls, its programs' included, have reached its budget."""
+
+
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
-    def __init__(self, fs: Router, authority: Authority) -> None:
+    def __init__(self, fs: Router, authority: Authority, verb_calls: int) -> None:
         self._fs = fs
         self._authority = authority
+        self._verb_budget = verb_calls
+        self._verb_calls = 0
         self._bodies: dict[_Seen, bytes] = {}
         self._held = 0
         self._opens: dict[str, _Seen] = {}
@@ -329,8 +436,14 @@ class _Host:
 
     @property
     def fs(self) -> Router:
-        """The router every request and program of the line calls."""
-        return self._fs
+        """The router as a program of the line sees it: each verb it calls draws on the line's budget first."""
+        return cast("Router", _Metered(self._fs, self.draw))
+
+    def draw(self) -> None:
+        """Count one verb call of the line, or end the line when its budget is spent."""
+        if self._verb_calls >= self._verb_budget:
+            raise _BudgetSpentError
+        self._verb_calls += 1
 
     @property
     def authority(self) -> Authority:
@@ -359,6 +472,8 @@ class _Host:
 
     async def answer(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
         """The reply to one request, as the machine reads it."""
+        if op not in _UNCOUNTED:
+            self.draw()
         if op == "read":
             return await self._read(args["path"], args["open"], args["offset"], args["length"])
         if op == "stat":

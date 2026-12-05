@@ -22,7 +22,7 @@ from vfs.results import ErrorKind, Result, classified
 from vfs.shell import LineResult, refused_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from types import TracebackType
 
     from vfs.authority import Authority
@@ -208,10 +208,10 @@ class AsyncSession:
             return refusal
         return await self._fs.restore(path, observations, authority=self._authority)
 
-    async def sweep(self, path: str = "/.vfs/trash") -> Result:
-        if (refusal := self._refuse_closed("sweep")) is not None:
+    async def destroy(self, path: str = "/.vfs/trash") -> Result:
+        if (refusal := self._refuse_closed("destroy")) is not None:
             return refusal
-        return await self._fs.sweep(path, authority=self._authority)
+        return await self._fs.destroy(path, authority=self._authority)
 
     async def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
         if (refusal := self._refuse_closed("mkdir")) is not None:
@@ -410,10 +410,12 @@ class AsyncSession:
             authority=self._authority,
         )
 
-    async def cli(self, line: str, *, cwd: str = "/", stdin: bytes = b"") -> LineResult:
+    async def cli(
+        self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
+    ) -> LineResult:
         if (refusal := self._refuse_closed("cli")) is not None:
             return refused_line(refusal.errors[0])
-        return await self._fs.cli(line, cwd=cwd, stdin=stdin, authority=self._authority)
+        return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
 
     async def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
         if (refusal := self._refuse_closed("run")) is not None:

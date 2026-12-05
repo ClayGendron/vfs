@@ -123,6 +123,7 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
                 .unwrap_or(u32::MAX),
             slice: limits.u64_or("slice", defaults.slice),
             output_bytes: limits.u64_or("output_bytes", defaults.output_bytes),
+            verb_calls: limits.u64_or("verb_calls", defaults.verb_calls),
             parse: shell::syntax::ParseLimits {
                 source_bytes: usize::try_from(
                     limits.u64_or("source_bytes", defaults.parse.source_bytes as u64),
@@ -416,7 +417,7 @@ pub fn encode_start(source: &str, config: &Config) -> String {
     let host_programs = named(ProgramKind::Host);
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -432,6 +433,7 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         l.nesting,
         l.slice,
         l.output_bytes,
+        l.verb_calls,
         l.parse.source_bytes,
         l.parse.tokens,
         l.parse.depth,

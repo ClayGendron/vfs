@@ -64,6 +64,7 @@ from sqlalchemy import (
 )
 from ulid import ULID
 
+from vfs.authority import MAX_PRINCIPAL_ID_LENGTH
 from vfs.models.lexical import MAX_TERM_BYTES
 from vfs.models.links import MAX_LINK_CONTEXT_LENGTH
 from vfs.models.media import MAX_RENDER_DETAIL_LENGTH, MAX_RENDER_GENERATION_LENGTH
@@ -79,10 +80,10 @@ if TYPE_CHECKING:
 
 # Entries-table columns with no counterpart field on the domain model: the id
 # backbone, the tombstone's root (the row a delete named, which restore and
-# sweep act on as a set), and the per-entry version — minted and guarded
+# destroy act on as a set) and its generation, and the per-entry version — minted and guarded
 # storage-side, reported on observations, never authored on an Entry.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"id", "entry_id", "parent_id", "trash_root_id", "version"}
+    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version"}
     | {"chunked", "encoded", "indexable", "indexed_epoch", "chunk_source_hash", "chunk_generation"}
     | {"link_source_hash", "link_generation", "everyone_level"}
     | {"render_source_hash", "render_generation", "render_detail", "render_units", "media_width", "media_height"},
@@ -134,14 +135,11 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 28
+SCHEMA_FORMAT_VERSION: Final = 29
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
-
-# The widest principal id a grant, membership, or owner column stores.
-MAX_PRINCIPAL_ID_LENGTH: Final = 255
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -151,7 +149,7 @@ MAX_SIGNAL_NAME_LENGTH: Final = 32
 
 # The widest ``embedding_model`` the meta row stores (``provider/model@dim``).
 MAX_MODEL_ID_LENGTH: Final = 255
-# pgvector's HNSW and IVFFlat indexes accept at most this many components.
+# pgvector's HNSW index accepts at most this many components.
 PGVECTOR_INDEX_MAX_DIMENSION: Final = 2_000
 
 # Auto-named indexes take the bare table name: SQLAlchemy's default folds
@@ -394,7 +392,6 @@ def build_vfs_tables(
             dimension=native_embedding.dimension,
             model_name=native_embedding.model_name,
             native=True,
-            postgres_index_method=native_embedding.index_method,
             postgres_operator_class=native_embedding.operator_class,
         )
         if native_embedding is not None
@@ -403,8 +400,8 @@ def build_vfs_tables(
 
     # The narrow entries row: identity, kind, metadata, restore metadata —
     # never bodies, so a metadata write never rewrites content. The
-    # UNIQUE(parent_id, name) index arbitrates concurrent creates and serves
-    # keyset pagination; ``path`` is the regenerable cache nothing references.
+    # UNIQUE(parent_id, name_generation, name) key arbitrates concurrent creates;
+    # ``path`` is the regenerable cache nothing references.
     entry = Table(
         "vfs_entries",
         metadata,
@@ -414,7 +411,7 @@ def build_vfs_tables(
         Column("entry_id", ULIDKey(), nullable=False, unique=True, index=True),
         Column("parent_id", ULIDKey()),
         Column("external_id", String(1024)),
-        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False, unique=True, index=True),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False),
         Column("kind", String(32), nullable=False, index=True),
         Column("version", BigInteger),
@@ -457,7 +454,7 @@ def build_vfs_tables(
         Column("render_units", _body_text()),
         Column("media_width", Integer),
         Column("media_height", Integer),
-        Column("owner_id", String(255), index=True),
+        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH), index=True),
         # The everyone level at this path, the rank of the deepest covering
         # posture row's rung (0 none … 5 read_write), stamped with the row.
         # No default on purpose — a mint site that forgets it fails loudly.
@@ -468,7 +465,15 @@ def build_vfs_tables(
         # was deleted and the root the delete named (its own id for a root).
         Column("deleted_at", _timestamp()),
         Column("trash_root_id", ULIDKey()),
-        UniqueConstraint("parent_id", "name", name="uq_vfs_entries_parent_name"),
+        # 0 on a live row and the row's own id on a deleted one, so the name keys hold a name for the
+        # live row alone, as two plain constraints that every dialect builds as declared.
+        Column("name_generation", BigInteger, nullable=False, server_default="0"),
+        UniqueConstraint("path", "name_generation", name="uq_vfs_entries_path_generation"),
+        UniqueConstraint("parent_id", "name_generation", "name", name="uq_vfs_entries_parent_generation_name"),
+        CheckConstraint(
+            "(deleted_at IS NULL AND name_generation = 0) OR (deleted_at IS NOT NULL AND name_generation <> 0)",
+            name="ck_vfs_entries_generation_agrees",
+        ),
         Index("ix_vfs_entries_ext_kind", "ext", "kind"),
         # Serves grep's overlay probe: the encoded=0 seek set is the pending
         # content rows, and kind in the key answers the kind term beside it.
@@ -479,12 +484,23 @@ def build_vfs_tables(
         # The everyone leg of a partial read: "rows under /p everyone may
         # see" is one seek here; the leading column alone serves the rest.
         Index("ix_vfs_entries_everyone_path", "everyone_level", "path"),
-        # The trash view and the retention sweep seek the tombstoned rows here, and it holds them alone,
+        # The trash view and the retention pass seek the tombstoned rows here, and it holds them alone,
         # so no live listing is planned onto its seek of the live rows on a table that is mostly tombstones.
         Index("ix_vfs_entries_deleted_at", "deleted_at", **_on_side(trashed=True)),
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
+        # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
+        # and the second index leads to the newest one caller owns there.
+        Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
+        Index(
+            "ix_vfs_entries_trashed_owner_path",
+            "path",
+            "owner_id",
+            "deleted_at",
+            "name_generation",
+            **_on_side(trashed=True),
+        ),
         Index("ix_vfs_entries_trash_root", "trash_root_id"),
         # The twin lookups: a body hash shared by many rows is found by index, never a scan.
         Index("ix_vfs_entries_content_hash", "content_hash"),
@@ -502,7 +518,7 @@ def build_vfs_tables(
         metadata,
         Column("entry_id", ULIDKey(), primary_key=True),
         # Write time of this body row (every overwrite re-mints it) — the
-        # age sweep's orphan-reclaim fence is measured against.
+        # retention pass's orphan-reclaim fence is measured against.
         Column("created_at", _timestamp(), nullable=False),
         Column("content", _body_text(), nullable=False),
         schema=schema,
@@ -536,9 +552,9 @@ def build_vfs_tables(
         Column("content_hash", String(64), nullable=False),
         Column("lines", Integer, nullable=False, default=0),
         Column("size_bytes", Integer, nullable=False, default=0),
-        Column("actor", String(255)),
+        Column("actor", String(MAX_PRINCIPAL_ID_LENGTH)),
         Column("provenance", String(16)),
-        Column("source_identity", String(255)),
+        Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH)),
         # The grant revision in force when the version was written: which
         # grants allowed it, answerable without replaying history.
         Column("grant_revision", BigInteger),
@@ -558,7 +574,7 @@ def build_vfs_tables(
         metadata,
         Column("entry_id", ULIDKey(), primary_key=True),
         Column("version_number", Integer, primary_key=True, autoincrement=False),
-        Column("principal_id", String(255), primary_key=True),
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         schema=schema,
     )
 
@@ -928,6 +944,6 @@ def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbedd
         return
     index = DDL(
         f"CREATE INDEX IF NOT EXISTS ix_vfs_chunks_embedding ON {chunks.fullname} "
-        f"USING {config.index_method} (embedding {config.operator_class})"
+        f"USING hnsw (embedding {config.operator_class})"
     ).execute_if(dialect="postgresql")
     event.listen(chunks, "after_create", index)

@@ -26,8 +26,8 @@ To resolve a path:
 2. If one matches, use that override's permission.
 3. Otherwise, use the default.
 4. Then apply the :data:`~vfs.ops.WRITE_GATED_OPS` check.
-5. For a verb that reaches beneath its path (a cascading delete, a sweep
-   outside the trash view, a move or a copy), a path that resolves
+5. For a verb that reaches beneath its path (a cascading delete, a move
+   or a copy), a path that resolves
    ``read_write`` is still refused when a ``read`` override lies
    strictly beneath it.
 
@@ -91,7 +91,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from vfs.ops import WRITE_GATED_OPS
-from vfs.paths import ROOT, Path, is_trash_path, normalize_path
+from vfs.paths import ROOT, Path, normalize_path
 from vfs.results import ErrorKind, Result, classified
 
 if TYPE_CHECKING:
@@ -278,15 +278,13 @@ def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtr
 def reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
     """Return whether ``op`` at ``rel`` acts on every path beneath it.
 
-    A delete that cascades does, and so do a move, a copy and a sweep outside a trash view. A delete
-    that does not cascade, a restore and a sweep of a trash view only finish or undo an earlier
-    delete, so a permission map judges them at their own path alone.
+    A delete that cascades does, and so do a move and a copy. A delete that does not cascade, a
+    restore and a destroy only finish or undo an earlier delete, so a permission map judges them at
+    their own path alone.
     """
     if op in ("move", "copy"):
         return True
-    if op == "delete":
-        return bool(kwargs.get("cascade", True))
-    return op == "sweep" and not is_trash_path(str(rel))
+    return op == "delete" and bool(kwargs.get("cascade", True))
 
 
 def check_writable(
@@ -322,17 +320,10 @@ def check_writable(
     """
     if op not in WRITE_GATED_OPS:
         return None
-    first, *rest = _permission_candidates(rel)
-    resolved = permission_map._resolve(first)
-    for candidate in rest:
-        alternate = permission_map._resolve(candidate)
-        if alternate.rule_prefix is None:
-            continue
-        if resolved.rule_prefix is None or len(alternate.rule_prefix) > len(resolved.rule_prefix):
-            resolved = alternate
+    resolved = permission_map._resolve(normalize_path(rel))
     full = rel.with_mount(mount_prefix)
     if resolved.permission == "read_write":
-        beneath = _read_rule_beneath(permission_map, (first, *rest)) if subtree else None
+        beneath = _read_rule_beneath(permission_map, normalize_path(rel)) if subtree else None
         if beneath is None:
             return None
         return Result(
@@ -355,27 +346,10 @@ def check_writable(
     )
 
 
-def _permission_candidates(rel: str) -> tuple[str, ...]:
-    """Return the rule-coordinate candidates for *rel*.
-
-    Projected metadata lives under ``/.vfs`` but should still inherit
-    rules declared on the logical source path (for example a writable
-    hole at ``/synthesis`` must also allow writes under
-    ``/.vfs/synthesis/...``). Keep the canonical metadata path first so
-    explicit rules on ``/.vfs/...`` still win by longest-prefix match.
-    """
-    normalized = normalize_path(rel)
-    if normalized.startswith("/.vfs/"):
-        alias = normalized[len("/.vfs") :]
-        return (normalized, alias or "/")
-    return (normalized,)
-
-
-def _read_rule_beneath(permission_map: PermissionMap, candidates: tuple[str, ...]) -> str | None:
-    """The first ``read`` override lying strictly beneath any of *candidates*, or ``None``."""
-    for candidate in candidates:
-        base = "" if candidate == "/" else candidate
-        for prefix, permission in permission_map.overrides:
-            if permission == "read" and prefix.startswith(base + "/"):
-                return prefix
+def _read_rule_beneath(permission_map: PermissionMap, path: str) -> str | None:
+    """The first ``read`` override lying strictly beneath *path*, or ``None``."""
+    base = "" if path == "/" else path
+    for prefix, permission in permission_map.overrides:
+        if permission == "read" and prefix.startswith(base + "/"):
+            return prefix
     return None
