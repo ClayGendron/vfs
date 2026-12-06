@@ -1269,6 +1269,8 @@ async def test_a_claim_on_postgres_is_bounded_proven_by_its_row_and_puts_the_set
     assert claim.endswith("RETURNING vfs_replays.request_id")
     assert ("ON CONFLICT (request_id) DO NOTHING" in claim) is (seen is None)
     assert restore.startswith("SELECT set_config('lock_timeout', ") and session.parameters[3] == {"prior": "5s"}
+    # Put back for the transaction alone: a session-wide write would outlive the claim on a pooled connection.
+    assert restore.endswith(", true)")
     lost = _PostgresSession(claimed=0)
     with pytest.raises(StaleSnapshot):
         await _on_postgres(lost).claim(cast("Any", lost), replays_module._Miss(_CALL, _NOW, seen))

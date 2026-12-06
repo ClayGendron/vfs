@@ -414,8 +414,8 @@ class ReplayStore:
     async def _claimed(self, session: AsyncSession, statement: Executable) -> int:
         """The rows the claim returned: one, or none when another send holds the key.
 
-        Counted from the rows the statement returns, never a driver's rowcount, which psycopg reports as -1
-        for an insert whatever it did.
+        Counted from the rows returned, never a rowcount, which no driver reports alike here: SQLite gives
+        -1 under ``RETURNING``, psycopg -1 for an insert without it.
         """
         return len((await session.execute(statement)).all())
 
