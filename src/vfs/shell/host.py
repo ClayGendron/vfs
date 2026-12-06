@@ -18,8 +18,9 @@ one open comes from the version that open saw.
 
 A program name the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is
 asked of the host at each start: ``grep -r`` and ``find`` are served from the
-indexed verbs where their answer is GNU's, and handed back to the shell's
-library otherwise; the verbs with no Unix name run as programs of their own.
+indexed verbs where their answer is GNU's (:mod:`vfs.shell.served`), and
+handed back to the shell's library otherwise; the verbs with no Unix name run
+as programs of their own. Each is called as :mod:`vfs.shell.invocation` says.
 A program reads its standard input only when it asks to, and a program that
 did not ask leaves that input for the line's next reader.
 """
@@ -42,14 +43,15 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors
-from vfs.shell import programs
-from vfs.shell.programs import PROGRAMS, Invocation, Ran, Reads
+from vfs.shell import invocation
+from vfs.shell.invocation import Invocation, Ran, Reads
+from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.authority import Authority
-    from vfs.shell.programs import Caller, Router
+    from vfs.shell.invocation import Caller, Router
 
 SHELL_NAME: Final = "bash"
 """``$0`` of every line, so its errors read as bash's do."""
@@ -603,9 +605,9 @@ class _Host:
         key = args["program"]
         reading = self._reading.get(key)
         if reading is not None:
-            room = programs.FILES_FROM_BYTES + 1 - len(reading.gathered)
+            room = invocation.FILES_FROM_BYTES + 1 - len(reading.gathered)
             reading.gathered.extend(args["data"][:room])
-            if not args["eof"] and len(reading.gathered) <= programs.FILES_FROM_BYTES:
+            if not args["eof"] and len(reading.gathered) <= invocation.FILES_FROM_BYTES:
                 return "output", (b"", b"", None)
             del self._reading[key]
             ran = await reading.program(self, reading.asked._replace(stdin=bytes(reading.gathered)))

@@ -87,10 +87,13 @@ A form GNU's program knows and the shell does not serve prints `option '-X' is n
 
 vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large tree costs one call, not one call per file.
 
-- `grep -r` is one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` adds one call of `glob`, to print the files that hold no match.
+- `grep -r` is one `stat` of the paths it names and one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-L`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` and `-L` over a directory add one call of `glob`, to list the files that hold no match.
+- `grep` with `--files-from=FILE` reads more paths from a list, by the rules under [Steps](#steps). The option implies `-r`, for the listed paths and for the paths typed beside them. It is read only in the served forms, and only written with `=`.
 - `find` is one `stat` and one call of `glob` for each place it starts from. It is served with `-name`, `-iname`, `-path`, `-ipath`, `-wholename`, `-type f`, `-type d`, `-maxdepth`, `-mindepth`, `-true` and `-print`, joined by `-a`.
 
 Any other form runs as the shell's own program, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own program prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+
+The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory.
 
 A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
 
@@ -107,15 +110,55 @@ vfs runs these programs itself. Each is one call of its verb, as the caller. Eac
 
 | Program | What it prints |
 |---|---|
-| `glob [-t f\|d] [-n MAX] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
-| `search [-n LIMIT] QUERY [PATH...]` | The paths `search` ranks first, best first. |
-| `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] METHOD PATH...` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
+| `glob [-t f\|d] [-n MAX] [--files-from=FILE] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
+| `search [-n LIMIT] [--files-from=FILE] QUERY [PATH...]` | The paths `search` ranks first, best first. |
+| `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] [--files-from=FILE] METHOD [START...]` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
 | `grants PATH` | `PATH`, `PRINCIPAL` and `LEVEL` for each grant that decides access at `PATH`, separated by tabs. |
 | `grant PATH PRINCIPAL LEVEL`, `revoke PATH PRINCIPAL` | Nothing, when the grant is given or removed. |
 | `edit [-a] PATH OLD NEW` | Nothing, when the edit applies. `-a` replaces every `OLD`. |
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+### Steps
+
+A line finds things in steps. Each step prints paths, one a line, and the next step reads them when it is told to, with `--files-from=-`. A step never reads a list it was not told to read.
+
+```bash
+grep -rlF 'TODO(security)' /repo |
+  search 'token expiry' --files-from=-
+search -n 5 'session design' /docs |
+  traverse inbound --files-from=-
+search 'refund policy' /docs |
+  grep -n '30 days' --files-from=-
+glob -t d migrations |
+  grep -l 'DROP TABLE' --files-from=-
+```
+
+`glob`, `search`, `traverse` and `grep` take the option. `--files-from=-` reads the list from standard input, and `--files-from=FILE` reads it from a file of the file system, as the caller. These rules hold for all four:
+
+| Rule | What it means |
+|---|---|
+| A list is lines | Each line is one path. Text after the first tab of a line is ignored, an empty line is skipped, and a path named twice counts once. A relative path is read from the directory the program runs in. |
+| A listed path counts as a typed one | For `glob`, `search` and `grep` it is a place to look: a file is that file, and a directory is everything beneath it. For `traverse` it is a start. Paths typed on the line come first, then the list. |
+| An empty list finds nothing | The program calls no verb, prints nothing and exits 1. A step never looks at every mount because the step before it found nothing. |
+| A path that is not there is reported | The program prints `name: path: No such file or directory` on standard error, answers for the other paths, and exits 2. A path the file system cannot hold, such as one with a control character, is reported the same way with its reason. This holds for a typed path too. |
+| A pipe nobody asked for is refused | `glob`, `search` and `traverse` refuse a pipe or a redirected input they were not told to read. They print `name: standard input was not read; add --files-from=- to read paths from it`, call no verb and exit 2. |
+| A list is at most 16 MiB | A longer list ends the program with `name: the list of paths is larger than 16 MiB; narrow the step before it` and status 2. That is about 280,000 paths of 60 bytes. |
+
+`grep` prints in the order of its list, so a ranking survives a `grep` step. `glob` prints its paths sorted, `search` best first and `traverse` nearest first, with or without a list.
+
+The refusal of a pipe is for a program that is itself a stage of a pipeline after the first, or that carries its own redirection of standard input. A finding program inside `{ }`, `( )`, a loop or a function is not told that its input is a pipe. It is never refused, and it reads that input only when it is given `--files-from=-`. So a loop that reads lines keeps every line:
+
+```bash
+grep -rl refund /docs | while read f; do
+  search -n 1 policy "$f"
+done
+```
+
+An input from `/dev/null`, a closed input and an input opened only for writing are not pipes. `grep` is never refused, since its standard input is text to search.
+
+**A list is read whole, and a step with a list is one call of its verb.** One ranking and one walk need every path at once, so a list is never split into several runs. A program that splits a long list, as `xargs` does on other systems, would rank each part alone. A served `grep` adds its one `stat`, and a `traverse` adds one `stat` when a start is not among the nodes it reached. On a database the verb reads the listed paths 200 to a statement, so a list of 10,000 paths costs about 50 statements for each table the verb reads, never one for each path.
 
 ### `rm` and `sed`
 

@@ -34,7 +34,7 @@ const ERE_SPECIAL: &str = "\\.[]()*+?{}|^$";
 /// What this grep answers to `--files-from`, which GNU's has not: the forms a host serves.
 const FILES_FROM_UNSERVED: &str = "--files-from is read only by the forms the index serves \
     (-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); \
-    write it as --files-from=FILE, and give other forms their files with xargs";
+    write it as --files-from=FILE, and give other forms their files as operands";
 
 fn escape_fixed(text: &str) -> String {
     let mut out = String::new();

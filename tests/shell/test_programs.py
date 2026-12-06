@@ -13,6 +13,7 @@ from vfs.authority import Authority, Principal
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
+from vfs.shell import invocation as invocation_module
 from vfs.shell import programs as programs_module
 from vfs.shell import run_line
 from vfs.shell.host import ENVIRONMENT
@@ -26,7 +27,7 @@ SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
 
 
-async def _hand_back(caller: Any, asked: programs_module.Invocation) -> None:
+async def _hand_back(caller: Any, asked: invocation_module.Invocation) -> None:
     return None
 
 
@@ -77,6 +78,7 @@ SERVED_GREP = (
     "grep -r TODO .",
     "grep -rn 'def ' src",
     "grep -rl alpha .",
+    "grep -rnealpha docs",
     "grep -rc alpha docs",
     "grep -rc alpha docs/a.md docs",
     "grep -r return src/lib",
@@ -707,13 +709,13 @@ async def test_a_list_is_read_as_operands(listed: str, typed: str) -> None:
 
 def test_a_list_is_lines_and_a_tab_ends_a_path() -> None:
     data = b"\n/d/a.md\n\nsub/c.md\tcites\t/d/b.md\n/d/a.md\n./x/../a.md\n\t/skipped\n/d/\xff.md\n/last"
-    assert programs_module.listed(data, "/d") == [
+    assert invocation_module.listed(data, "/d") == [
         ("/d/a.md", "/d/a.md"),
         ("/d/sub/c.md", "sub/c.md"),
         ("/d/�.md", "/d/�.md"),
         ("/last", "/last"),
     ]
-    assert programs_module.listed(b"", "/") == []
+    assert invocation_module.listed(b"", "/") == []
 
 
 async def test_the_option_is_read_by_the_programs_own_reader(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -783,6 +785,45 @@ async def test_a_path_that_is_not_there_is_reported_and_the_rest_answer(line: st
     out, err, status = await _ran(fs, f"printf '/d/a.md\\nnope\\n' | {line}" if "from" in line else line, cwd="/d")
     await fs.close()
     assert (out, err, status) == (stdout, f"{name}: nope: No such file or directory\n", 2)
+
+
+GATED = "$'/d/\\x01x'"
+"""A path the path gate refuses, as a line spells it: a control character in a segment."""
+
+
+@pytest.mark.parametrize(
+    ("line", "stdout", "verbs"),
+    [
+        (f"glob '*.md' /d/sub {GATED}", "/d/sub/c.md\n", ["glob"]),
+        (f"search zeta /e {GATED}", "/e/z.md\n", ["search"]),
+        (f"traverse inbound /d/a.md {GATED}", "/d/a.md\n", ["traverse"]),
+        (f"grep -rl zeta /e {GATED}", "/e/z.md\n", ["stat", "grep"]),
+        (f"glob '*.md' {GATED}", "", []),
+        (f"search zeta {GATED}", "", []),
+        (f"traverse inbound {GATED}", "", []),
+        (f"grep -rl zeta {GATED}", "", []),
+    ],
+)
+async def test_a_path_the_path_gate_refuses_is_reported_and_reaches_no_verb(
+    monkeypatch: pytest.MonkeyPatch, line: str, stdout: str, verbs: list[str]
+) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, (*FINDING, "stat"))
+    out, err, status = await _ran(fs, line)
+    await fs.close()
+    assert (out, status) == (stdout, 2)
+    assert err.startswith(f"{line.split()[0]}: /d/\x01x: ")
+    assert err.count("\n") == 1
+    assert calls == verbs
+
+
+async def test_a_grep_whose_paths_are_all_absent_calls_no_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, ("grep", "stat"))
+    assert await _ran(fs, "grep -rl refund nope", cwd="/d") == ("", "grep: nope: No such file or directory\n", 2)
+    assert await _ran(fs, "grep -rsl refund nope", cwd="/d") == ("", "", 2)
+    await fs.close()
+    assert calls == ["stat", "stat"]
 
 
 async def test_a_traverse_whose_starts_are_all_there_makes_no_stat(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -934,7 +975,7 @@ async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     assert err == (
         "grep: --files-from is read only by the forms the index serves "
         "(-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); "
-        "write it as --files-from=FILE, and give other forms their files with xargs\n"
+        "write it as --files-from=FILE, and give other forms their files as operands\n"
     )
     assert calls == []
 
@@ -993,7 +1034,7 @@ async def test_a_list_from_a_file_is_one_read_of_the_bound(monkeypatch: pytest.M
     monkeypatch.setattr(fs, "read", spy)
     assert await _ran(fs, "cd /l && search zeta --files-from=list") == ("/e/z.md\n", "", 0)
     assert [(read["path"], read["range"], read["authority"]) for read in reads] == [
-        ("/l/list", (0, programs_module.FILES_FROM_BYTES + 1), AGENT)
+        ("/l/list", (0, invocation_module.FILES_FROM_BYTES + 1), AGENT)
     ]
     calls = _spy(monkeypatch, fs, FINDING)
     for name in FINDING:
@@ -1012,7 +1053,7 @@ async def test_a_list_from_a_file_is_one_read_of_the_bound(monkeypatch: pytest.M
 @pytest.mark.parametrize("name", FINDING)
 async def test_a_list_past_its_bound_ends_the_program(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     fs = await _steps()
-    monkeypatch.setattr(programs_module, "FILES_FROM_BYTES", 64)
+    monkeypatch.setattr(invocation_module, "FILES_FROM_BYTES", 64)
     ok(await fs.write(path="/long", content="/d/a.md\n" * 9, authority=SYSTEM))
     ok(await fs.write(path="/fits", content="/d/a.md\n" * 8, authority=SYSTEM))
     line = {"glob": "glob '*'", "grep": "grep -l refund", "search": "search refund", "traverse": "traverse inbound"}[
@@ -1022,7 +1063,7 @@ async def test_a_list_past_its_bound_ends_the_program(monkeypatch: pytest.Monkey
     gathered: list[int] = []
     program = programs_module.PROGRAMS[name]
 
-    async def seen(caller: Any, asked: programs_module.Invocation) -> Any:
+    async def seen(caller: Any, asked: invocation_module.Invocation) -> Any:
         if asked.stdin is not None:
             gathered.append(len(asked.stdin))
         return await program(caller, asked)
