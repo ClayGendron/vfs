@@ -1,5 +1,7 @@
 # `jq` is built into the shell as a filter every line can use
 
+Held on 2026-12-06, the day it was written: later that day a project outside this repository, wasiverse, was accepted as a core dependency of vfs (ruling 73 of [the write-up](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md)). It is one harness that runs WebAssembly programs and a set of command-line programs compiled to WebAssembly, the real `jq` among the candidates. Whether `jq` is built into the shell, as the ruling below has it, or comes from wasiverse and is run by `exec`, is ruled again when the list of programs is in. Nothing here is built until then.
+
 A draft, written on 2026-12-06 from a ruling of that day. It is not reviewed, nothing is built, and no implementation was read. The facts were probed on the branch `the-rulings-of-2026-12-05-are-written-into-their-specs`, built on `dev` at `64179203`. It is short on purpose: it states the ruling, the facts that show the work, and the choices it leaves, the first of which is a measurement.
 
 ## The outcome wanted
