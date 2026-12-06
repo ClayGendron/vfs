@@ -1,6 +1,6 @@
 # The shell's code calls a builtin a builtin
 
-A draft, written on 2026-12-06 from [the spec for the shell's builtins](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md), whose decision 17 changes the words of the documentation and leaves the identifiers. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the work and the choices it leaves.
+A draft, written on 2026-12-06 from [the spec that names a command word a builtin](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md), whose decision 7 changes the words of the documentation and leaves the identifiers. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the work and the choices it leaves.
 
 ## The outcome wanted
 
@@ -8,7 +8,7 @@ The code names a command word the shell runs itself a builtin, as the documentat
 
 ## Builds on
 
-- **The first spec, specified and not built.** It rules the word (its choice 4, taken) and changes the docstrings it touches.
+- **The first spec, specified and not built.** It rules the word (its choice 2, taken) and changes the docstrings it touches.
 - **`exec`, specified and not built** ([its spec](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md), decision 8). It adds the `PATH` search, and with it the first real programs the shell starts. The rename is cheapest beside that build, when the two kinds first meet in the same code.
 
 ## What the code does today

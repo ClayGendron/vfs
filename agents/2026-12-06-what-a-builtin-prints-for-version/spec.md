@@ -1,6 +1,6 @@
 # A builtin of the shell answers `--version` in its own words
 
-A draft, written on 2026-12-06 from the review of [the spec for a builtin's own manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md) (its finding M3), which leaves `--version` as it is. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the facts and the choices it leaves.
+A draft, written on 2026-12-06 from [the first review](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/reviews/2026-12-06-spec-review.md) (its finding M3) of the spec for a builtin's own manual, which was cut the same day and whose manuals are now [a spec of their own](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), which leaves `--version` as it is. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the facts and the choices it leaves.
 
 ## The outcome wanted
 
@@ -8,7 +8,7 @@ Every builtin of vfs answers `--version` one way, with text written for vfs, and
 
 ## Builds on
 
-- **The spec for a builtin's own manual, specified and not built.** It makes every command word of the shell a builtin with a manual, keeps `--version` out of every manual's `Not served` paragraph, and draws the line between interface, which follows GNU's spelling, and prose, which is vfs's own (its decision 6). This spec lands after it or beside it.
+- **The spec for a builtin's own manual, specified and not built.** It makes every command word of the shell a builtin with a manual, keeps `--version` out of every manual's `Not served` paragraph, and draws the line between interface, which follows GNU's spelling, and prose, which is vfs's own (its decision 1). This spec lands after it or beside it.
 
 ## What the code does today
 

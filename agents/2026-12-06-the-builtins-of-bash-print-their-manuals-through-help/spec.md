@@ -1,19 +1,19 @@
 # The builtins of bash print their manuals through `help` and `--help`
 
-A draft, written on 2026-12-06 when [the spec for the shell's builtins](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md) was cut to one pull request. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the work that spec leaves, the facts that show it, and the choices it leaves.
+A draft, written on 2026-12-06 when [the spec for the shell's builtins](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md) was cut to one pull request. That spec was cut again the same day into a spec that names a command word a builtin and [a spec that prints a builtin's manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md); "the first spec" below is the second of those, and its decision numbers are cited. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the work that spec leaves, the facts that show it, and the choices it leaves.
 
 ## The outcome wanted
 
-`help cd` prints a manual for `cd` in the layout of decision 6 of the first spec, and `cd --help` prints the same manual with status 2, as bash's builtins answer `--help`. `help` lists every builtin of the shell with the first line of its description, and its second list, the builtins of bash with no manual here, is empty.
+`help cd` prints a manual for `cd` in the layout of decision 1 of the first spec, and `cd --help` prints the same manual with status 2, as bash's builtins answer `--help`. `help` lists every builtin of the shell with the first line of its description, and its second list, the builtins of bash with no manual here, is empty.
 
 ## Builds on
 
-- **The first spec, specified and not built.** It holds the layout (its decision 6), the lookup `programs::manual_of` (its decision 9), `help` and its listing (its decisions 12 and 13), the manuals of `help`, `type` and `command` (its decision 17), and the line between interface and prose that keeps bash's text out of a manual (its decision 6). This spec lands after it.
+- **The first spec, specified and not built.** It holds the layout (its decision 1), the lookup `programs::manual_of` (its decision 4), `help` and its listing (its decisions 7 and 8), the manuals of `help`, `type` and `command` (its decision 11), and the line between interface and prose that keeps bash's text out of a manual (its decision 1). This spec lands after it.
 - **The shell machine, built on `dev`.** `BUILTINS` holds 61 names (`crates/vfs-shell/src/machine/builtins.rs:21`, READ). After the first spec, 58 of them have no manual.
 
 ## What the code does today
 
-- `cd --help` prints `cd: --help: No such file or directory` with status 1, and `type --help` prints `type: --help: not found` (run on 2026-12-06 by the first spec's probe, EXECUTED).
+- `cd --help` prints `cd: --help: No such file or directory` with status 1, and `type --help` prints `type: --help: not found` (run on 2026-12-06 by [the probe](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/probes/what_the_shell_answers_today.py) both specs share, EXECUTED).
 - Twelve of the 58 are refused when the line is parsed, each with a reason (`crates/vfs-shell/src/syntax/parser.rs:19`, READ): `eval`, `source`, `.`, `exec`, `trap`, `jobs`, `fg`, `bg`, `disown`, `suspend`, `alias` and `unalias`. Nine more answer `not supported in this shell` (`builtins.rs:338`, READ): `enable`, `bind`, `complete`, `compgen`, `compopt`, `history`, `fc`, `ulimit` and `logout`, as `help` does until the first spec lands; `kill` answers that signals are not supported (`builtins.rs:258`).
 - Bash's own help texts are under bash's license and are not copied; the bash-refusals spec's decision 10 already says `help` prints the shell's own text for that reason.
 
