@@ -22,7 +22,7 @@ The interpreter does no input or output of its own. It asks for every effect as 
 | tests or lists (`[ -f f ]`, `cd d`, `*.md`, `ls`) | `stat`, `ls` |
 | writes (`> f`, `>> f`, `touch f`) | `write`, with `append` or `if_absent` |
 | `mkdir`, `rm`, `cp`, `mv` | `mkdir`, `delete`, `copy`, `move` |
-| `grep -r`, `find` | `grep`, `glob`, as described under *The Programs* |
+| `grep -r`, `find` | `grep`, `glob`, as described under *The Builtins* |
 
 A line never runs as the system actor.
 
@@ -75,11 +75,18 @@ These words are refused, because they have no meaning inside one call:
 | `jobs`, `fg`, `bg`, `disown`, `suspend`, `coproc` | Job control does not reach past the call. |
 | `alias`, `unalias` | Aliases are not expanded in a non-interactive shell. |
 
-## The Programs
+## The Builtins
 
-These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself, at no path. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`. None is a file. So the shell answers for `grep` as bash answers for `cd`:
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command. `which` names `/usr/bin/NAME` for each program the shell runs.
+- `type grep` prints `grep is a shell builtin`, and `type -t grep` prints `builtin`.
+- `command -v grep` prints `grep`.
+- `which grep` prints nothing and exits 1, since no file holds `grep`.
+- `builtin grep` runs `grep`, even past a function named `grep`.
+
+These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+
+A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
 
 `ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet.
 
@@ -103,9 +110,9 @@ A file the shell writes is stored as text when it is UTF-8. So the second case m
 
 ### The verbs with no Unix name
 
-vfs runs these programs itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
+vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
 
-| Program | What it prints |
+| Builtin | What it prints |
 |---|---|
 | `glob [-t f\|d] [-n MAX] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
 | `search [-n LIMIT] QUERY [PATH...]` | The paths `search` ranks first, best first. |
@@ -171,4 +178,4 @@ The instruction count is a function of the line and its replies, and the result 
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,339 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,218 of the 3,339 pass; the other 121 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,369 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,249 of the 3,369 pass; the other 120 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
