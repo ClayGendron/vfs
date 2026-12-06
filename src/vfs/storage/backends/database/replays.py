@@ -482,7 +482,7 @@ def _feed(hasher: Any, value: object) -> None:
         hasher.update(b"[")
         for index, item in enumerate(value):
             hasher.update(b"," if index else b"")
-            hasher.update(_json(item).encode())
+            _feed(hasher, item)
         hasher.update(b"]")
     elif isinstance(value, dict):
         hasher.update(b"{")
