@@ -45,7 +45,7 @@ These rule against the recommendation of [the research memo of 2026-12-05](resea
 ## Choices to confirm
 
 1. **The name of the actor of a call made over MCP.** Not taken: it follows the facts under Not checked.
-2. **A session on `cli`. Ruled on 2026-12-05: `cli` over MCP uses a session by default** ([the spec for clipped output](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), ruling 7). How the id reaches the server is not designed. The text first written here: MCP carries no identity for a conversation (the memo, section 1.8), so a session can only be an argument of the tool; the memo's section 4 lays out the options. Without one, a `cli` call over MCP has no guard that carries from one call to the next.
+2. **A session on `cli`. Ruled on 2026-12-05: `cli` over MCP uses a session by default** ([the spec for clipped output](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), ruling 7), and the session is chosen in code and never passed by the model (its ruling 9). What that code is given and what it does by default are not designed. The text first written here: MCP carries no identity for a conversation (the memo, section 1.8), so a session can only be an argument of the tool; the memo's section 4 lays out the options. Without one, a `cli` call over MCP has no guard that carries from one call to the next.
 3. **A switch by which a host refuses answers that come through the client.** Not taken, and additive: a host that builds its own approval step may want the client's answer refused.
 
 ## One line

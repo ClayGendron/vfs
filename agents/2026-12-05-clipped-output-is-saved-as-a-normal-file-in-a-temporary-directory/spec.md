@@ -18,6 +18,7 @@ All of 2026-12-05.
 6. **A session id may hold anything a vfs path allows.** The portable filename set, and that set with five more characters, were offered and ruled against. An agent quotes a path whose id holds a character its shell reads.
 7. **`cli` over MCP uses a session by default.** This rules choice 2 of [the spec for an approval over MCP](../2026-12-05-an-approval-is-asked-and-answered-over-mcp/spec.md).
 8. **How long a file there lives is decided later. For now they are normal files.**
+9. **The session of a served call is chosen in code, and never by the model.** The `cli` tool takes no session argument, no result asks the model to carry an id, and the model learns only the path of its folder. A session argument the model passes back, which the approvals memo's section 4 recommended, was offered and ruled against.
 
 ## Builds on
 
@@ -44,7 +45,7 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 
 - **The run-record spec.** Its decision 1 kept a private record projected as two files for every completed line. No private record of output is kept, and a file is made only where output was cut. Its decision 3, that a line writes no claim, stands. What becomes of its status document, which named the program behind each stage of a pipeline, is choice 7.
 - **The session spec, in four places.** Its title and decision 6 store a session under its owner key and its id together, so that "a caller with another authority who says the same id reaches a session of its own"; under ruling 5 the id alone names the session, its owner is recorded with it, and another authority that says a taken id is refused. Its decision 9 gives a changed set of people a new and empty session under the same id; under ruling 5 that call is refused, and the carry its choice 3 ruled is a fork to a new id. Its decision 10 allows any visible ASCII and says an id "is never joined into a path"; under rulings 3 and 6 the id is a path segment, so `/`, `.` and `..` are refused. Its choice 4 on the alphabet is ruled again by ruling 6.
-- **The approvals spec.** Its choice 2, a session on `cli`, is ruled by ruling 7. How the id reaches the server is not designed.
+- **The approvals spec.** Its choice 2, a session on `cli`, is ruled by rulings 7 and 9: a served call has a session, and code names it. What that code is given and what it does by default are not designed.
 - **The reference deployment's count of rights changes.** `AGENTS.md` assumes a rights change is a person's act a few times a day. Decision 4 makes a grant for each session that runs a shell line, which at two to five sessions a person a day is 2,000 to 5,000 a day, each with its row of rights history.
 
 ## Cost
@@ -58,7 +59,7 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 - What `fs.session(authority, id)` answers for an id another owner holds, and when: the handle does no I/O, so the refusal can only come at first use. A refusal tells a caller that the id exists.
 - What a grant made thousands of times a day costs the calls beside it on each engine.
 - How rights are judged for an authority whose actor is an MCP client.
-- How a session id reaches a served `cli` call. MCP carries none, and its own guidance is a handle the server makes and the client passes back as a tool argument.
+- Which code names the session of a served call, and from what. MCP carries no conversation, so a request holds only what its client put there: a header, a `_meta` key or the address a host's own client sets, and the token's claims. A client the host did not write sends nothing that names a conversation (the approvals memo, section 4), so for such a client code can tell apart only the caller and, over stdio, the process. Since ruling 5 ties an id to its authority, an id a client sends for another owner's session is refused.
 - Whether any id a path allows is read as another path by normalisation, and whether a segment such as `.vfs` is reserved beneath `/tmp`.
 - Whether a fork copies its parent's temporary files.
 - Nothing was run.
