@@ -31,6 +31,11 @@ struct Options {
 /// Characters an extended expression treats specially.
 const ERE_SPECIAL: &str = "\\.[]()*+?{}|^$";
 
+/// What this grep answers to `--files-from`, which GNU's has not: the forms a host serves.
+const FILES_FROM_UNSERVED: &str = "--files-from is read only by the forms the index serves \
+    (-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); \
+    write it as --files-from=FILE, and give other forms their files with xargs";
+
 fn escape_fixed(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
@@ -88,6 +93,11 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 }
                 "max-count" => options.max = value.and_then(|v| v.parse().ok()),
                 "color" | "colour" | "line-buffered" => {}
+                // Only a host's indexed grep reads a list of paths; this one says which forms do.
+                "files-from" => {
+                    prog.err(FILES_FROM_UNSERVED).await?;
+                    return Ok(2);
+                }
                 _ => {
                     prog.err(&format!("unrecognized option '{arg}'")).await?;
                     prog.sh.error_text("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n").await?;

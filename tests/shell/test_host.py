@@ -320,7 +320,7 @@ async def test_a_host_program_in_a_loop_leaves_the_loops_input(program: str) -> 
 
 async def test_a_host_program_takes_none_of_a_pipe_it_does_not_read() -> None:
     fs = await _seeded(seed=True)
-    line = "printf 'a\\nb\\n' | { grep -rl alpha docs >/dev/null; cat; }; seq 1 200000 | glob '*.md' docs >/dev/null"
+    line = "printf 'a\\nb\\n' | { glob '*.md' docs >/dev/null; cat; }; seq 1 200000 | grep -rl alpha docs >/dev/null"
     result = await fs.cli(f"{line}; echo ${{PIPESTATUS[@]}}", cwd="/work", authority=AGENT)
     await fs.close()
     assert result.stdout == "a\nb\n141 0\n"

@@ -20,6 +20,8 @@ A program name the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is
 asked of the host at each start: ``grep -r`` and ``find`` are served from the
 indexed verbs where their answer is GNU's, and handed back to the shell's
 library otherwise; the verbs with no Unix name run as programs of their own.
+A program reads its standard input only when it asks to, and a program that
+did not ask leaves that input for the line's next reader.
 """
 
 from __future__ import annotations
@@ -40,13 +42,14 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors
-from vfs.shell.programs import PROGRAMS
+from vfs.shell import programs
+from vfs.shell.programs import PROGRAMS, Invocation, Ran, Reads
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.authority import Authority
-    from vfs.shell.programs import Router
+    from vfs.shell.programs import Caller, Router
 
 SHELL_NAME: Final = "bash"
 """``$0`` of every line, so its errors read as bash's do."""
@@ -418,6 +421,14 @@ class _BudgetSpentError(Exception):
     """The line's verb calls, its programs' included, have reached its budget."""
 
 
+class _Reading(NamedTuple):
+    """A program that asked for its standard input: the program, its start, and the bytes fed so far."""
+
+    program: Callable[[Caller, Invocation], Awaitable[Ran | Reads | None]]
+    asked: Invocation
+    gathered: bytearray
+
+
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
@@ -431,6 +442,7 @@ class _Host:
         self._opens: dict[str, _Seen] = {}
         self._sharers: dict[_Seen, int] = {}
         self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
+        self._reading: dict[str, _Reading] = {}
         self._facts: dict[tuple[str, str | None, str], ResultError] = {}
         self._unkept = 0
 
@@ -569,26 +581,41 @@ class _Host:
         program = PROGRAMS.get(name)
         if program is None:
             return "error", "not_found"
-        ran = await program(self, list(args["args"]), args["cwd"])
+        asked = Invocation(list(args["args"]), args["cwd"], bool(args["piped"]), None)
+        ran = await program(self, asked)
         if ran is None:
             return "library", None
-        replies: list[tuple[bytes, bytes, int | None]] = [
-            (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
-        ]
-        if replies:
-            replies[-1] = (*replies[-1][:2], ran.status)
-        else:
-            replies.append((b"", b"", ran.status))
-        self._running[args["key"]] = replies
-        # No program of vfs reads its input: the machine leaves it for the line's next reader.
+        if isinstance(ran, Reads):
+            # The program asked for its input: the machine feeds it, and the feeds are gathered.
+            self._reading[args["key"]] = _Reading(program, asked, bytearray())
+            return "started", True
+        self._running[args["key"]] = _replies(ran)
+        # A program that did not ask reads nothing: its input stays for the line's next reader.
         return "started", False
 
     async def _feed(self, args: dict[str, Any]) -> tuple[str, object]:
-        """The next of a program's writes, in the order it made them, its status on the last."""
-        replies = self._running[args["program"]]
+        """The next of a program's writes, in the order it made them, its status on the last.
+
+        A program that asked for its input is fed first: each feed's bytes are gathered, up to the
+        bound of a list and one byte, and the program is called again with them at the input's end
+        or past the bound. Its first write then ends the feeding, so the machine reads no more.
+        """
+        key = args["program"]
+        reading = self._reading.get(key)
+        if reading is not None:
+            room = programs.FILES_FROM_BYTES + 1 - len(reading.gathered)
+            reading.gathered.extend(args["data"][:room])
+            if not args["eof"] and len(reading.gathered) <= programs.FILES_FROM_BYTES:
+                return "output", (b"", b"", None)
+            del self._reading[key]
+            ran = await reading.program(self, reading.asked._replace(stdin=bytes(reading.gathered)))
+            # A program handed its input has what it asked for, and answers with what it ran.
+            assert isinstance(ran, Ran)
+            self._running[key] = _replies(ran)
+        replies = self._running[key]
         reply = replies.pop(0)
         if not replies:
-            del self._running[args["program"]]
+            del self._running[key]
         return "output", reply
 
     async def _mutate(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
@@ -634,6 +661,18 @@ def _body(data: bytes) -> dict[str, Any]:
         return {"content": data.decode()}
     except UnicodeDecodeError:
         return {"data": data}
+
+
+def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
+    """A program's writes as the replies to its feeds, in order, its status on the last."""
+    replies: list[tuple[bytes, bytes, int | None]] = [
+        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
+    ]
+    if replies:
+        replies[-1] = (*replies[-1][:2], ran.status)
+    else:
+        replies.append((b"", b"", ran.status))
+    return replies
 
 
 def _value(name: str) -> tuple[str, object]:
