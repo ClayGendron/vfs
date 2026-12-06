@@ -537,8 +537,6 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             .await;
             (finished.unwrap_or_default(), done)
         };
-        // A stage that ended before it took the mark leaves none for the line's next command.
-        sh.stage_input = false;
         match saved {
             Some(fd) => {
                 sh.fds.insert(0, fd);
@@ -2158,7 +2156,7 @@ pub struct Saved {
     previous: Vec<(u32, Option<Fd>)>,
     opened: Vec<Fd>,
     /// What the redirections made of descriptor 0, when they touched it: true for something
-    /// to read, false for nothing, which is `/dev/null` or a closed descriptor.
+    /// to read, false for `/dev/null`, a closed descriptor, or one that can only be written.
     input: Option<bool>,
 }
 
@@ -2385,7 +2383,9 @@ fn replace_fd(sh: &mut Shell, saved: &mut Saved, fd: u32, value: Option<Fd>, var
         return;
     }
     if fd == 0 {
-        saved.input = Some(value.is_some());
+        // What descriptor 0 now is decides, whichever operator put it there: `0>&3` copies a reader.
+        let readable = matches!(value, Some(Fd::PipeIn(_) | Fd::Buffer(_) | Fd::FileIn(_)));
+        saved.input = Some(readable);
     }
     let previous = match value {
         Some(value) => sh.fds.insert(fd, value),
