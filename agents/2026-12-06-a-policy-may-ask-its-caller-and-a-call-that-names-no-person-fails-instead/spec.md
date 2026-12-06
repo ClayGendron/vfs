@@ -42,7 +42,7 @@ Reason: the ruling. A nightly load made as a service would otherwise stop and wa
 
 ### 5. `policies.review(paths=...)` asks its caller before a change under its paths
 
-The draft's decision 20 stands, with its words rewritten to ruling 34. It is typed `Mutation | RunStep` (or `ExecStep`, once the `exec` spec has renamed it). For a `Mutation` that touches one of its paths it returns `await require_approval(f"A change under {path} needs approval.")`; for a run, `await require_approval(f"A run of {step.tool} needs approval.")`. `paths` is required and has no default. Its name is `review(` then its paths joined by `, ` then `)`. No other ready-made policy ships, and no string such as `policies="review"`.
+The draft's decision 20 stands, with its words rewritten to ruling 34. It is typed `Mutation | ExecStep`. For a `Mutation` that touches one of its paths it returns `await require_approval(f"A change under {path} needs approval.")`; for a run, `await require_approval(f"A run of {step.tool} needs approval.")`. `paths` is required and has no default. Its name is `review(` then its paths joined by `, ` then `)`. No other ready-made policy ships, and no string such as `policies="review"`.
 
 ### 6. A step turns into JSON and back, and has one canonical form
 
