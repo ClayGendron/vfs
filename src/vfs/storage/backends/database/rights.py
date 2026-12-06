@@ -96,6 +96,7 @@ from vfs.storage.backends.database.descent import (
     tombstone_side,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
+from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.labels import (
     inflight_marks,
     inflight_postures,
@@ -1479,7 +1480,7 @@ async def _upsert_grant(
         "principal_id": principal,
         "path_prefix": str(path),
         "level": level,
-        "granted_by": str.__str__(authority.actor.sub),  # plain: the answer echoes it, never a caller's own object
+        "granted_by": plain(authority.actor.sub),  # the answer echoes it, never a caller's own object
         "granted_at": datetime.now(UTC),
         "revision": revision,
     }

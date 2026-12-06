@@ -53,6 +53,7 @@ from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
@@ -61,7 +62,7 @@ from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
-from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours, plain
+from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -763,7 +764,7 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Result:
         host = self._host
-        if request_key is not None and (unkeyed := self._replays.refusal("write", request_key, authority)):
+        if request_key is not None and (unkeyed := self._replays.refusal("write", request_key, authority)) is not None:
             return unkeyed
         entries, refused = await measured_entries(entries, offload_pool())
         if refused:
@@ -782,8 +783,8 @@ class DatabaseStorage:
         marked = [required.get(e.path) == ABSENT for e in entries if e.kind != "directory"]
         needs = ADDITIVE_WRITE if if_absent or append or (marked and all(marked)) else VERB_RUNGS["write"]
         call = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
-        if isinstance(keyed := await self._keyed("write", request_key, authority, call), Result):
-            return keyed
+        keyed = await self._keyed("write", request_key, authority, call)
+        assert not isinstance(keyed, Result), "a write's key was refused before its entries were measured"
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, needs)

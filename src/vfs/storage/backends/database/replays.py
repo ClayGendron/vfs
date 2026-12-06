@@ -48,6 +48,7 @@ from vfs.storage.backends.database.dialects import (
     sqlstate_attribute,
     upsert_constructor,
 )
+from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import ResolvedPair
 from vfs.storage.replace import EditOperation
@@ -158,11 +159,6 @@ def checked_replay_hours(value: object) -> int:
         msg = f"replay_hours must keep an expiry a datetime can hold, got {value}"
         raise ValueError(msg) from None
     return value
-
-
-def plain(value: str) -> str:
-    """*value* as an exact ``str``: an echoed caller string is never the caller's own subclass."""
-    return str.__str__(value) if isinstance(value, str) else value
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +309,7 @@ class ReplayStore:
     async def claim(self, session: AsyncSession, miss: _Miss) -> Result | None:
         """Claim the request id as the writer's first statement, or answer a send of the key still running.
 
-        A claim that touches no row lost to another send, which committed first: the attempt restarts at its
+        A claim that returns no row lost to another send, which committed first: the attempt restarts at its
         lookup. On an engine that bounds the claim's wait, a wait that runs out answers a retryable conflict.
         """
         call, heads = miss.call, self._host.tables.replays
@@ -327,14 +323,16 @@ class ReplayStore:
         }
         if miss.seen is None:
             insert_head = upsert_constructor(self._host.profile)(heads)
-            statement: Executable = insert_head.values(request_id=call.request_id, **written).on_conflict_do_nothing(
-                index_elements=[heads.c.request_id]
+            statement: Executable = (
+                insert_head.values(request_id=call.request_id, **written)
+                .on_conflict_do_nothing(index_elements=[heads.c.request_id])
+                .returning(heads.c.request_id)
             )
         else:
             expired = and_(
                 heads.c.request_id == call.request_id, heads.c.answer_id == miss.seen, heads.c.expires_at <= miss.now
             )
-            statement = update(heads).where(expired).values(**written)
+            statement = update(heads).where(expired).values(**written).returning(heads.c.request_id)
         await seam("replay:before-claim")
         wait = self._host.profile.claim_lock_wait_ms
         prior = None
@@ -414,8 +412,12 @@ class ReplayStore:
         return outcome
 
     async def _claimed(self, session: AsyncSession, statement: Executable) -> int:
-        """The rows the claim touched: one, or none when another send holds the key."""
-        return cast("CursorResult[Any]", await session.execute(statement)).rowcount
+        """The rows the claim returned: one, or none when another send holds the key.
+
+        Counted from the rows the statement returns, never a driver's rowcount, which psycopg reports as -1
+        for an insert whatever it did.
+        """
+        return len((await session.execute(statement)).all())
 
     def _expired_heads(self, cutoff: datetime) -> Executable:
         """One chunk of expired heads, skipping a head a renewal holds; a head renewed meanwhile is kept."""
