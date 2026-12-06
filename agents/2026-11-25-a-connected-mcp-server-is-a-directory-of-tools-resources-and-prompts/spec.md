@@ -1,5 +1,7 @@
 # A connected MCP server is a directory of tools, resources and prompts
 
+Ruled on 2026-12-06, in [the spec for `exec`](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md): the verb that runs a server's tool is named `exec`, it takes words that are bound to the tool's schema behind the verb, and calling a tool needs `contribute` at the tool's own path, where the text below rests on the catalogue-posture spec's `read`. The text below is not rewritten, and that spec wins where the two differ.
+
 A draft, written on 2026-11-25. It is not reviewed, and nothing of the MCP client view is built. Checked against `dev` at `27f3d24d`, it serves [story T4](../../context/standards/roadmap.md), gate b, and converts [spec 170 §§3–4 and 7](../../context/specifications/archive/170-tools-and-mcp-servers-as-views/spec.md). It rests on the catalogue's rights, the public tool call, the inbound wire adapter and the root binding's run store. The job contract governs a server's request for input when that contract lands.
 
 ## The outcome wanted
