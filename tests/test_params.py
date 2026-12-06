@@ -4,14 +4,23 @@ matrix (invalid, parameter named, zero dispatch), and the precedence pins."""
 from __future__ import annotations
 
 import inspect
-from typing import get_args
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 
+from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Observation
-from vfs.ops import ALL_OPS, RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.models import Entry, Observation
+from vfs.ops import (
+    ALL_OPS,
+    DEVELOPER_OPS,
+    KEYED_OPS,
+    RUNGS,
+    TRAVERSE_DEPTH_DEFAULT,
+    TRAVERSE_LIMIT_DEFAULT,
+    WRITE_GATED_OPS,
+)
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -19,6 +28,11 @@ from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
 from vfs.vid import ABSENT
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from vfs.ops import Op
 
 # ----------------------------------------------------------------------
 # drift — the table and the public surface may never diverge
@@ -48,6 +62,47 @@ def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> N
             if verb is not None:
                 assert gone.isdisjoint(inspect.signature(verb).parameters), (face.__name__, op)
     assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
+
+
+_THE_ELEVEN = frozenset(
+    {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
+)
+_ROUTER_FACES = (AsyncVirtualFileSystem, VirtualFileSystem)
+_SESSION_FACES = (AsyncSession, Session)
+
+
+def test_request_key_matches_the_keyed_set_on_every_face() -> None:
+    """Breaks if one face, one verb or the table drops ``request_key`` or adds it where it does not belong."""
+    assert KEYED_OPS == _THE_ELEVEN
+    assert {"set_posture", "run", "exec"}.isdisjoint(KEYED_OPS)
+    assert KEYED_OPS <= WRITE_GATED_OPS
+    assert KEYED_OPS.isdisjoint(DEVELOPER_OPS)
+    with_key = without_key = 0
+    for face in (*_ROUTER_FACES, *_SESSION_FACES):
+        assert "request_key" not in inspect.signature(face.cli).parameters, face.__name__
+        for op in ALL_OPS:
+            names = list(inspect.signature(getattr(face, op)).parameters)
+            if op not in KEYED_OPS:
+                assert "request_key" not in names, (face.__name__, op)
+                without_key += 1
+                continue
+            with_key += 1
+            param = inspect.signature(getattr(face, op)).parameters["request_key"]
+            assert param.kind is inspect.Parameter.KEYWORD_ONLY, (face.__name__, op)
+            assert param.default is None and param.annotation == "str | None", (face.__name__, op)
+            follower = "authority" if face in _ROUTER_FACES else None
+            at = names.index("request_key")
+            assert (names[at + 1] if at + 1 < len(names) else None) == follower, (face.__name__, op)
+    assert with_key == 44
+    assert without_key == 4 * len(ALL_OPS) - 44 == 56
+    for op, specs in PARAMS.items():
+        names = [spec.name for spec in specs]
+        if op not in KEYED_OPS:
+            assert "request_key" not in names, op
+            continue
+        spec = specs[names.index("request_key")]
+        assert (spec.kind, spec.nullable, spec.required, spec.default) == ("request_key", True, False, None), op
+        assert names[names.index("request_key") + 1] == "authority", op
 
 
 def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:
@@ -303,6 +358,44 @@ async def test_param_gate_beats_busy() -> None:
     await root.add_mount(RecorderStorage(), "/m/inner", parents=True)
     result = await root.delete("/m", cascade="x")  # ty: ignore[invalid-argument-type]
     assert result.errors[0].kind is ErrorKind.invalid
+
+
+# Every value the key's rule refuses but None, which the router takes as a keyless call.
+_BAD_KEYS: tuple[object, ...] = ("", "!" * 256, "a b", "k\n", "\x7f", "é", b"k", 7, True)
+_KEY_TEXTS = (
+    "must be a string, got ",
+    "must be 1 to 255 characters, got ",
+    "must hold only the ASCII characters ! through ~",
+)
+
+
+def _raising_entries() -> Iterator[Entry]:
+    msg = "the entries were consumed"
+    raise AssertionError(msg)
+    yield  # pragma: no cover
+
+
+@pytest.mark.parametrize("op", sorted(KEYED_OPS))
+async def test_request_key_is_validated_before_routing(op: Op) -> None:
+    """Breaks if the params row is dropped from a keyed verb, or the verb stops handing the key to the gate."""
+    storage = RecorderStorage(replay=True)
+    fs = RecorderFS(storage)
+    for bad in _BAD_KEYS:
+        result = await getattr(fs, op)(**CALLS[op], request_key=bad, authority=ALICE)
+        assert result.success is False and len(result.errors) == 1, (op, bad)
+        error = result.errors[0]
+        assert error.kind is ErrorKind.invalid and error.path is None, (op, bad)
+        detail = error.message.split(": ", 1)[1]
+        assert detail.startswith(f"{op} request_key "), (op, bad)
+        assert any(detail.removeprefix(f"{op} request_key ").startswith(text) for text in _KEY_TEXTS), detail
+        assert storage.calls == [] and storage.trait_reads == 0, (op, bad)
+    generator = await fs.write(_raising_entries(), request_key="", authority=ALICE)
+    assert generator.errors[0].kind is ErrorKind.invalid
+    for good in ("!", "~", "!" * 255):
+        storage.calls.clear()
+        result = await fs.write(path="/f.txt", content="x", request_key=good, authority=ALICE)
+        assert result.success is True, good
+        assert [kwargs["request_key"] for _op, kwargs in storage.calls] == [good]
 
 
 # ----------------------------------------------------------------------

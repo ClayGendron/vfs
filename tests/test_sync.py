@@ -878,6 +878,21 @@ def test_a_closed_sync_session_refuses_and_dispatches_nothing(op: Op) -> None:
     assert result == asyncio.run(the_async_refusal())
 
 
+def test_the_sync_faces_forward_a_request_key() -> None:
+    """Breaks if a sync twin, or the sync session, drops ``request_key`` on its way to the router."""
+    storage = RecorderStorage(replay=True)
+    with VirtualFileSystem(storage=storage) as fs, fs.open_session(ALICE) as s:
+        for face in (fs, s):
+            extra = {"authority": ALICE} if face is fs else {}
+            for key in ("K-1", None):
+                storage.calls.clear()
+                assert face.write(path="/f.txt", content="x", request_key=key, **extra).success is True
+                assert face.move("/a", "/c", request_key=key, **extra).success is True
+                keys = [kwargs.get("request_key") for _op, kwargs in storage.calls]
+                assert keys == [key, key], (face, key)
+                assert all("request_key" in kwargs for _op, kwargs in storage.calls) is (key is not None)
+
+
 def test_the_sync_face_and_a_session_filter_rows_in_hand() -> None:
     # Mutant: a face that drops ext on its way to the router.
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:

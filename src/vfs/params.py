@@ -4,9 +4,10 @@ One :class:`ParamSpec` row per public-verb parameter and one
 :class:`ShapeRule` set per op. Three consumers read the table: the router's
 ingress gate (``AsyncVirtualFileSystem._gate_params``), the signature drift test,
 and the wire dialect's schema projection. The module is a leaf — stdlib plus
-the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants`` and
-``vfs.storage.slicing`` value modules, and the one refusal text ``vfs.results.paging`` shares with
-the storage — so schema consumers never import the router.
+the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants``,
+``vfs.storage.request_keys`` and ``vfs.storage.slicing`` value modules, and the one
+refusal text ``vfs.results.paging`` shares with the storage — so schema consumers
+never import the router.
 
     param_violation("tree", {"max_depth": "2"})
     # → "tree max_depth must be an integer >= 1 and <= 2147483647, got '2'"
@@ -22,6 +23,7 @@ from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_MET
 from vfs.paths import ObjectKind, validate_segment
 from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
+from vfs.storage.request_keys import request_key_violation
 from vfs.storage.slicing import one_body_violation, range_violation
 from vfs.vid import ABSENT, is_vid
 
@@ -52,6 +54,7 @@ ParamKind = Literal[
     "edges",
     "authority",  # the verified Authority value; never on the wire
     "range",  # a pair of integers (offset, length), each inside the int domain
+    "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
 ]
 
 _MODEL_KINDS: Final[frozenset[str]] = frozenset({"observations", "entries", "edits", "pairs", "edges"})
@@ -157,6 +160,11 @@ ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody
 
 
 _AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified authority behind the call; never on the wire")
+_REQUEST_KEY: Final = ParamSpec(
+    "request_key",
+    "request_key",
+    doc="a name for this call, so that the same call sent again gets its first answer back",
+)
 _EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge models")
 _EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")
 _EDGE_TARGET: Final = ParamSpec("target", "path", doc="sugar form: edge head endpoint")
@@ -217,6 +225,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("if_absent", "bool", nullable=False, default=False, doc="create only: refuse a path that is held"),
         ParamSpec("append", "bool", nullable=False, default=False, doc="single form: add the body to the file's end"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors, mkdir -p style"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "edit": (
@@ -228,6 +237,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("replace_all", "bool", nullable=False, default=False, doc="replace every match of old"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the file the edit changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "delete": (
@@ -236,6 +246,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("cascade", "bool", nullable=False, default=True, doc="delete the subtree beneath a directory"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the entry the delete changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "restore": (
@@ -243,6 +254,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _OBSERVATIONS,
         ParamSpec("if_vid", "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "destroy": (
@@ -259,6 +271,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("path", "path", required=True, doc="the directory to create"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors"),
         ParamSpec("exist_ok", "bool", nullable=False, default=False, doc="forgive an existing directory"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "mkedge": (
@@ -274,6 +287,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             choices=frozenset({"user", "agent", "system"}),
             doc="author class stamped on every edge in the call; 'extracted' is reserved to rebuild",
         ),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "rmedge": (
@@ -281,6 +295,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _EDGE_SOURCE,
         _EDGE_TARGET,
         _EDGE_TYPE,
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "move": (
@@ -289,12 +304,14 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("moves", "pairs", doc="batch form: (src, dest) pairs"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the source the move changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "copy": (
         ParamSpec("src", "path", doc="single form: source path"),
         ParamSpec("dest", "path", doc="single form: destination path"),
         ParamSpec("copies", "pairs", doc="batch form: (src, dest) pairs"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "glob": (
@@ -423,11 +440,13 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("path", "path", required=True, doc="the prefix the grant covers, itself and below"),
         _PRINCIPAL,
         ParamSpec("level", "str", required=True, choices=GRANTABLE, doc="what the principal may do there"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "revoke": (
         ParamSpec("path", "path", required=True, doc="the prefix whose grant is removed"),
         _PRINCIPAL,
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "grants": (
@@ -669,6 +688,9 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
         return None
     if kind == "range":
         problem = range_violation(value, INT_CEILING)
+        return None if problem is None else f"{op} {spec.name} {problem}"
+    if kind == "request_key":
+        problem = request_key_violation(value)
         return None if problem is None else f"{op} {spec.name} {problem}"
     if kind == "bool":
         if not isinstance(value, bool):

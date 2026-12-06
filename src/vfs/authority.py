@@ -353,6 +353,16 @@ def caller_for(authority: Authority | None, default: Authority | None, *, op: st
     return _ANONYMOUS_AUTHORITY
 
 
+def runs_anonymous(authority: Authority | None, default: Authority | None) -> bool:
+    """Whether a call naming ``authority``, on a kernel whose ``default_authority`` is ``default``, runs anonymous.
+
+    It is true when the call names the anonymous caller, or names none and the default is the
+    anonymous caller or absent: the caller :func:`caller_for` would return. Unlike it, this logs nothing.
+    """
+    caller = authority if authority is not None else default
+    return caller is None or caller.is_anonymous
+
+
 def warn_if_system_default(default: Authority | None) -> None:
     """Log one ``WARNING`` on the ``vfs.authority`` logger when ``default`` is the system actor.
 

@@ -39,7 +39,8 @@ class Session:
     Wraps a :class:`~vfs.session.AsyncSession` over the facade's kernel, so the
     closed fact and everything a session comes to hold live in one place;
     the twin forwards each verb through the facade's loop. Open it with
-    ``with`` or call :meth:`close`; closed is final.
+    ``with`` or call :meth:`close`; closed is final. A session's keyed verbs
+    take ``request_key`` and send it with the session's authority.
     """
 
     __slots__ = ("_facade", "_session")
@@ -132,6 +133,7 @@ class Session:
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        request_key: str | None = None,
     ) -> Result:
         return self._result(
             "write",
@@ -143,6 +145,7 @@ class Session:
             if_absent=if_absent,
             append=append,
             parents=parents,
+            request_key=request_key,
         )
 
     def edit(
@@ -153,8 +156,12 @@ class Session:
         edits: list[EditOperation] | None = None,
         observations: list[Observation] | None = None,
         replace_all: bool = False,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("edit", self._session.edit, path, old, new, edits, observations, replace_all)
+        return self._result(
+            "edit", self._session.edit, path, old, new, edits, observations, replace_all, request_key=request_key
+        )
 
     def delete(
         self,
@@ -162,21 +169,30 @@ class Session:
         observations: list[Observation] | None = None,
         *,
         cascade: bool = True,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("delete", self._session.delete, path, observations, cascade=cascade)
+        return self._result(
+            "delete", self._session.delete, path, observations, cascade=cascade, request_key=request_key
+        )
 
     def restore(
         self,
         path: str | None = None,
         observations: list[Observation] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("restore", self._session.restore, path, observations)
+        return self._result("restore", self._session.restore, path, observations, request_key=request_key)
 
     def destroy(self, path: str = "/.vfs/trash") -> Result:
         return self._result("destroy", self._session.destroy, path)
 
-    def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
-        return self._result("mkdir", self._session.mkdir, path, parents=parents, exist_ok=exist_ok)
+    def mkdir(
+        self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
+    ) -> Result:
+        return self._result(
+            "mkdir", self._session.mkdir, path, parents=parents, exist_ok=exist_ok, request_key=request_key
+        )
 
     def mkedge(
         self,
@@ -186,6 +202,7 @@ class Session:
         target: str | None = None,
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
+        request_key: str | None = None,
     ) -> Result:
         return self._result(
             "mkedge",
@@ -195,6 +212,7 @@ class Session:
             target=target,
             edge_type=edge_type,
             provenance=provenance,
+            request_key=request_key,
         )
 
     def rmedge(
@@ -204,24 +222,37 @@ class Session:
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("rmedge", self._session.rmedge, edges, source=source, target=target, edge_type=edge_type)
+        return self._result(
+            "rmedge",
+            self._session.rmedge,
+            edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            request_key=request_key,
+        )
 
     def move(
         self,
         src: str | None = None,
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("move", self._session.move, src, dest, moves)
+        return self._result("move", self._session.move, src, dest, moves, request_key=request_key)
 
     def copy(
         self,
         src: str | None = None,
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return self._result("copy", self._session.copy, src, dest, copies)
+        return self._result("copy", self._session.copy, src, dest, copies, request_key=request_key)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -371,11 +402,11 @@ class Session:
     # grants
     # -------------------------------------------------------------------
 
-    def grant(self, path: str, principal: str, level: GrantLevel) -> Result:
-        return self._result("grant", self._session.grant, path, principal, level)
+    def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Result:
+        return self._result("grant", self._session.grant, path, principal, level, request_key=request_key)
 
-    def revoke(self, path: str, principal: str) -> Result:
-        return self._result("revoke", self._session.revoke, path, principal)
+    def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Result:
+        return self._result("revoke", self._session.revoke, path, principal, request_key=request_key)
 
     def grants(self, path: str) -> Result:
         return self._result("grants", self._session.grants, path)

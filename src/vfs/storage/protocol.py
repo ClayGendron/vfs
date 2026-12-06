@@ -106,6 +106,7 @@ TraitKey = Literal[
     "read_check",
     "read_range",
     "atomic_unit",
+    "replay",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -122,6 +123,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
+    "replay": frozenset({"keyed"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -639,6 +641,16 @@ class SupportsTraits(Protocol):
     that serves a whole body with a recorded hash checks it, and refuses
     one that fails as ``integrity`` once a second read agrees. A backend
     that does not declare it serves its bodies unchecked.
+
+    ``replay``, declared as ``keyed``, promises that the backend takes a
+    keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,
+    and that a call sent again with the same key, by the same caller, with
+    the same arguments, within the time the backend keeps answers, gets its
+    first answer back and changes nothing. A mount whose storage does not
+    declare it refuses a keyed call with ``unsupported`` before the storage
+    is called. A backend that declares it does so from construction, never
+    only after its first touch as ``durability`` is, because the kernel
+    reads it before the backend is first called.
     """
 
     def traits(self) -> Mapping[str, str]: ...
