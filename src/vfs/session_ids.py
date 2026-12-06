@@ -52,7 +52,7 @@ def check_session_id(id: object) -> str:
     the same session as ``"123"``. It raises :class:`~vfs.exceptions.ValidationError` for any other
     unlawful id. The error carries a ``Result`` whose one error is of the kind ``vfs.invalid`` and
     names the rule the id breaks. The length is checked first, so no later rule reads more than
-    :data:`SESSION_ID_MAX_BYTES` bytes, and no refusal repeats more of an id than that.
+    :data:`SESSION_ID_MAX_BYTES` bytes, and a refusal that repeats an id is bounded by that length.
     """
     if not isinstance(id, str):
         msg = f"a session id is a str, got {type(id).__name__}"
