@@ -321,8 +321,7 @@ ADA = Authority.of(Principal("ada"))
 
 
 async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
-    async with fs.open_session(ADA) as session:
-        return await session.write(path="/mine/../course/x.md", content="x")
+    return await fs.session(ADA).write(path="/mine/../course/x.md", content="x")
 
 
 @pytest.mark.parametrize(

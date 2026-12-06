@@ -1,0 +1,82 @@
+"""A session id: one lawful segment of a vfs path, kept exactly as given, and the id vfs makes when given none."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import PurePosixPath
+
+import pytest
+
+from vfs.exceptions import ValidationError
+from vfs.paths import normalize_path
+from vfs.results import ErrorKind
+from vfs.session_ids import SESSION_ID_MAX_BYTES, check_session_id, new_session_id
+
+LAWFUL = {
+    "plain": "conv_123",
+    "uuid": "0b0e7c1e-3c55-4b8f-9d0e-2f1a6b9a7c11",
+    "colon": "user:42",
+    "inner space": "a b",
+    "nfc": "café",
+    "cjk": "会話",
+    "emoji": "\U0001f600",
+    "dotfile": ".x",
+    "star": "*",
+    "quote": "it's",
+    "255 ascii": "a" * SESSION_ID_MAX_BYTES,
+}
+
+UNLAWFUL = {
+    "slash": "user:42/conv:7",
+    "empty": "",
+    "leading space": " a",
+    "trailing space": "a ",
+    "newline": "a\nb",
+    "nul": "a\x00b",
+    "zero width": "a​b",
+    "nfd": "café",
+    "dot": ".",
+    "dotdot": "..",
+    "metadata root": ".vfs",
+    "agents root": ".agents",
+    "256 ascii": "a" * (SESSION_ID_MAX_BYTES + 1),
+    "128 e acute": "é" * 128,
+}
+
+
+@pytest.mark.parametrize("value", LAWFUL.values(), ids=LAWFUL.keys())
+def test_a_lawful_id_comes_back_unchanged(value: str) -> None:
+    assert check_session_id(value) == value
+
+
+@pytest.mark.parametrize("value", UNLAWFUL.values(), ids=UNLAWFUL.keys())
+def test_an_unlawful_id_is_refused(value: str) -> None:
+    """Mutant: drop one clause of the rule, and the id it guards comes back unchanged."""
+    with pytest.raises(ValidationError) as refused:
+        check_session_id(value)
+    assert refused.value.result is not None
+    [error] = refused.value.result.errors
+    assert error.kind is ErrorKind.invalid
+
+
+@pytest.mark.parametrize("value", [123, uuid.UUID(int=7), b"conv"], ids=["int", "uuid", "bytes"])
+def test_an_id_that_is_no_str_is_a_type_error(value: object) -> None:
+    """Mutant: coerce with ``str()``, and ``123`` and ``"123"`` become one session."""
+    with pytest.raises(TypeError, match="a session id is a str"):
+        check_session_id(value)
+
+
+@pytest.mark.parametrize("value", LAWFUL.values(), ids=LAWFUL.keys())
+def test_an_id_names_its_own_folder(value: str) -> None:
+    folder = "/tmp/" + value
+    assert check_session_id(value) == value
+    assert normalize_path(folder) == folder
+    assert PurePosixPath(folder).name == value
+
+
+def test_a_made_id_is_thirty_lawful_characters() -> None:
+    made = {new_session_id() for _ in range(1_000)}
+    assert len(made) == 1_000
+    for value in made:
+        assert len(value) == 30 and value.startswith("ses_")
+        assert check_session_id(value) == value

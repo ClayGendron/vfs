@@ -2155,8 +2155,8 @@ def test_all_read_faces_serve_the_same_range() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         assert fs.write(path="/a.txt", content="a😀z").success
         assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
-        with fs.open_session(Authority.system()) as session:
-            assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
 
 
 async def test_both_async_read_faces_serve_the_same_range() -> None:
@@ -2164,8 +2164,8 @@ async def test_both_async_read_faces_serve_the_same_range() -> None:
     try:
         assert (await fs.write(path="/a.txt", content="a😀z")).success
         assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
-        async with fs.open_session(Authority.system()) as session:
-            assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
     finally:
         await fs.close()
 

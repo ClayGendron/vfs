@@ -262,9 +262,14 @@ class VirtualFileSystem(Kernel):
     ) -> EdgeLocation:
         return self._await("locate_edge", self._fs.locate_edge, source, target, exists=exists, authority=authority)
 
-    def open_session(self, authority: Authority) -> Session:
-        """Open an authority-scoped twin of the router's session: the verbs without the identity argument."""
-        return Session(self, authority)
+    def session(self, authority: Authority | None = None, id: str | None = None) -> Session:
+        """Return a handle to the session named ``id``, whose calls are made as ``authority``, with no hop.
+
+        It takes the arguments and raises the errors of the kernel's own ``session``, and its verbs
+        are the facade's verbs with the identity argument filled in.
+        """
+        handle = self._fs.session(authority, id)
+        return Session(self, handle.authority, handle.id)
 
     def capabilities(self) -> frozenset[str]:
         return self._fs.capabilities()

@@ -387,6 +387,8 @@ In, the docs: every page under "What the docs must say".
 
 Out: everything under "Left as it is".
 
+As built, three small departures. `src/vfs/session_ids.py` holds a fourth name, `session_refusal(detail)`, the one builder of the `ValidationError` a session raises, which the anonymous refusal in `src/vfs/session.py` uses too, so the refusal's shape has one owner; it is not in `vfs.__all__`. `VirtualFileSystem.session` asks the kernel's `session` for the handle and wraps its authority and id, so the default and the made id are resolved in one place, at the cost of one more handle object and no I/O. `tests/shell/test_host.py::test_a_closed_facade_answers_a_line_with_a_classified_refusal` keeps the session's line and asserts it equals the closed facade's, which pins decision 13 for `cli` on the synchronous face.
+
 ## What the docs must say
 
 - **A session is vfs's side of one conversation, and the object is a handle.** Asking for one costs nothing and stores nothing.

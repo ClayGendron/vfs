@@ -419,7 +419,7 @@ def test_every_face_takes_after_and_limit(face: type, op: str) -> None:
 async def test_a_session_and_the_synchronous_face_page_alike() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.write(files("/d", 5), parents=True, authority=SYSTEM))
-    session = fs.open_session(SYSTEM)
+    session = fs.session(SYSTEM)
     page = ok(await session.ls("/d", limit=2))
     assert page.paths == ("/d/f00000.txt", "/d/f00001.txt")
     rest = ok(await session.tree("/d", after=page.next_after))
