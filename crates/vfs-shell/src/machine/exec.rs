@@ -2156,7 +2156,7 @@ pub struct Saved {
     previous: Vec<(u32, Option<Fd>)>,
     opened: Vec<Fd>,
     /// What the redirections made of descriptor 0, when they touched it: true for something
-    /// to read, false for nothing, which is `/dev/null` or a closed descriptor.
+    /// to read, false for `/dev/null`, a closed descriptor, or one that can only be written.
     input: Option<bool>,
 }
 
@@ -2173,8 +2173,6 @@ pub async fn apply_redirects(
     };
     for redirect in redirects {
         match apply_one(ctx, sh, redirect, &mut saved).await {
-            // Descriptor 0 opened for writing hands a program nothing to read.
-            Ok(Ok(())) if opens_input_for_writing(redirect) => saved.input = Some(false),
             Ok(Ok(())) => {}
             Ok(Err(message)) => {
                 sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
@@ -2193,19 +2191,6 @@ pub async fn apply_redirects(
         }
     }
     Ok(Ok(saved))
-}
-
-/// Whether a redirection names descriptor 0 with an operator that writes, as `0>file` does.
-fn opens_input_for_writing(redirect: &Redirect) -> bool {
-    matches!(redirect.fd, RedirFd::Number(0))
-        && !matches!(
-            redirect.op,
-            RedirOp::Read
-                | RedirOp::ReadWrite
-                | RedirOp::DupIn
-                | RedirOp::HereDoc
-                | RedirOp::HereString
-        )
 }
 
 async fn apply_one(
@@ -2398,7 +2383,9 @@ fn replace_fd(sh: &mut Shell, saved: &mut Saved, fd: u32, value: Option<Fd>, var
         return;
     }
     if fd == 0 {
-        saved.input = Some(value.is_some());
+        // What descriptor 0 now is decides, whichever operator put it there: `0>&3` copies a reader.
+        let readable = matches!(value, Some(Fd::PipeIn(_) | Fd::Buffer(_) | Fd::FileIn(_)));
+        saved.input = Some(readable);
     }
     let previous = match value {
         Some(value) => sh.fds.insert(fd, value),
