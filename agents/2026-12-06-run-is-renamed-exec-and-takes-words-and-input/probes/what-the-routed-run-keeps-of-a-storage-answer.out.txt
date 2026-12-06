@@ -1,0 +1,8 @@
+default root '/tool' Result [('vfs.unsupported', '/')]
+default root 'tool' Result [('vfs.unsupported', '/')]
+default root '/.vfs/bin/x' Result [('vfs.unsupported', '/')]
+with_mount('/m'): Result extras: {}
+with_mount('/'): Result
+model_copy: Streams
+routed: Result ('/tools/x',) stdout kept: None
+relative path: True ('/tools/x',)
