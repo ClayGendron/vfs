@@ -1,6 +1,6 @@
 # A session is a handle asked for by authority and id, and nothing is opened or closed
 
-A draft, first written on 2026-11-22 and rewritten on 2026-12-06 to the rulings of 2026-12-05 and cut to one pull request. It is not reviewed, and nothing is built. It was checked against the worktree at `a8861e6e`, whose `src/`, `tests/`, `crates/` and `pyproject.toml` equal `dev` at `57c61c88`. It serves roadmap story K10 at gate b, as rank 52 of [the ranked backlog](../2026-11-26-the-backlog-ranked-on-a-path-to-0-1-0/ranked-list.md), which notes that it removes and renames public names and so precedes the beta freeze. It is spec 2 of the nine that [the overview](../2026-11-22-the-specs-for-jobs-and-sessions/overview.md) maps, and its first cut: the handle, its id and its owner key. The stored row, `exists`, `fs.sessions`, `fs.remove_session`, the expiry and the row a fork makes are the second cut, [a session's row is kept under an id unique across the file system](../2026-12-06-a-sessions-row-is-kept-under-an-id-unique-across-the-file-system/spec.md), which rests on this one. The text of every decision before the cut is at `git show a8861e6e:agents/2026-11-22-a-session-is-stored-named-and-forked/spec.md`, and the second cut cites it by number. This cut rests on the rulings tabled in [the write-up of 2026-12-05](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md): 3, 5, 11, 40, 41, 44 and 45. It rests on the seven studies under `research/` in this directory, and on one probe of 2026-12-06, `probes/probe_session_ids.py`, whose output is quoted beside each claim it supports.
+A draft, first written on 2026-11-22 and rewritten on 2026-12-06 to the rulings of 2026-12-05 and cut to one pull request. It was reviewed fit to build on 2026-12-06 (`reviews/2026-12-06-spec-review.md`), and the review's ten Lows are written in. It was checked against the worktree at `a8861e6e`, whose `src/`, `tests/`, `crates/` and `pyproject.toml` equal `dev` at `57c61c88`. It serves roadmap story K10 at gate b, as rank 52 of [the ranked backlog](../2026-11-26-the-backlog-ranked-on-a-path-to-0-1-0/ranked-list.md), which notes that it removes and renames public names and so precedes the beta freeze. It is spec 2 of the nine that [the overview](../2026-11-22-the-specs-for-jobs-and-sessions/overview.md) maps, and its first cut: the handle, its id and its owner key. The stored row, `exists`, `fs.sessions`, `fs.remove_session`, the expiry and the row a fork makes are the second cut, [a session's row is kept under an id unique across the file system](../2026-12-06-a-sessions-row-is-kept-under-an-id-unique-across-the-file-system/spec.md), which rests on this one. The text of every decision before the cut is at `git show a8861e6e:agents/2026-11-22-a-session-is-stored-named-and-forked/spec.md`, and the second cut cites it by number. Other specs cite this spec's decisions by their numbers at `a8861e6e`. Before the cut 6 is decision 7 here (`owner_key`), 7 is 5, 8 is 6, 9 is 11 as rewritten, 10 is 8 as rewritten by ruling 41, 11 is 9, 12 is 10, 23 is 12, 24 is 13 and 25 is 14; 13 to 22 and 27 to 28 are the second cut's, and 4 is specs 3 and 6's. This cut rests on the rulings tabled in [the write-up of 2026-12-05](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md): 3, 5, 11, 40, 41, 44 and 45. It rests on the seven studies under `research/` in this directory, and on one probe of 2026-12-06, `probes/probe_session_ids.py`, whose output is quoted beside each claim it supports.
 
 ## The outcome wanted
 
@@ -48,7 +48,7 @@ Read at `a8861e6e`. "Run" means the probe of 2026-12-06.
 | The anonymous authority's subject names are `('anon',)` and its actor `anon`. The system authority's are `()` and `system`. | Run. |
 | `owner_subject` is `None` for the anonymous authority, "else every anonymous caller would own every anonymous row". | Read, `src/vfs/authority.py:259-270`. |
 | A `Principal` accepts a `sub` that holds a lone surrogate. | Run: `Principal("ada\ud800")` is built. |
-| `normalize_path` folds a path to NFC and strips the space around each segment. `validate_segment` refuses an empty or blank value, `/`, `.` and `..`, a NUL, a control character, a lone surrogate and nine format characters. | Read, `src/vfs/paths.py:530-552`, `:611-631`, `:168-172`, `:952-967`. |
+| `normalize_path` folds a path to NFC and strips the space around each segment. `validate_segment` refuses an empty or blank value, `/`, `.` and `..`, a NUL, a control character, a lone surrogate and seventeen format and bidi characters. | Read, `src/vfs/paths.py:530-552`, `:611-631`, `:168-172`, `:952-967`. |
 | A storage mounted at `/tmp` would see `/tmp/.vfs` as its own `/.vfs`, which `check_target_path` refuses for `mkdir`: "Cannot mutate reserved metadata root '/.vfs'". `/tmp/.agents` passes. | Run. |
 | The unauthenticated refusal hints "open a session with an authority, or configure a default". | Read, `src/vfs/result_errors.py:218-223`. |
 | The naming page forbids a noun as a method name, with `session()` as its example, and lists `open_session()` under `open` and `close`. | Read, `documentation/maintainers/how-we-name.md:12`, `:35`. |
@@ -164,7 +164,7 @@ It lives in `src/vfs/authority.py`, in the "Ownership" group beside `owner_for`,
 
 Reason: the overview's ownership rule, written once. A separator character joined between names would let two owners meet, and one studied project has an open bug from exactly that (`research/framework-session-stores.md`, section 1).
 
-### 8. An id is one lawful segment of a vfs path, unchanged by normalisation, of at most 255 bytes, and not `.vfs`
+### 8. An id is one lawful segment of a vfs path, unchanged by normalisation, of at most 255 bytes, and not `.vfs` or `.agents`
 
 Ruling 41: a session id may hold anything a vfs path allows. The rule is the path's own rule for one segment, applied so that `/tmp/<id>` is exactly the folder of that id.
 
@@ -181,8 +181,9 @@ def check_session_id(id: object) -> str: ...
 - **`ValidationError`, `vfs.invalid`,** for an id that `normalize_path("/tmp/" + id)` would change: one not in NFC, or with space at either end. The detail is "a session id must be written as a path keeps it: <repr of id> becomes <repr of the normalised segment>". It is refused and not normalised, because a host compares the id it passed with `session.id`, and the two must be the same text.
 - **`ValidationError`, `vfs.invalid`,** for an id longer than 255 UTF-8 bytes, `MAX_SEGMENT_LENGTH`: "a session id is at most 255 bytes in UTF-8, and this one is <n>".
 - **`ValidationError`, `vfs.invalid`,** for the id `.vfs`: "a session id may not be '.vfs', the name of a mount's reserved tree". A host may mount a storage at `/tmp` (the clipped-output spec, choice 1), and that storage refuses its own `/.vfs` as a folder. Run.
+- **`ValidationError`, `vfs.invalid`,** for the id `.agents`: "a session id may not be '.agents', the name of a mount's tools and skills". A storage mounted at `/tmp` reads `/tmp/.agents` as its own `/.agents` (`src/vfs/paths.py:56`, `:728-741`). Refusing it is the side that can be lifted later (choice 8).
 
-What passes, run: `conv_123`, a UUID, `user:42`, `a b`, `café` in NFC, `会話`, an emoji, `.x`, `.agents`, `*`, `it's`, and 255 ASCII characters. What is refused, run: `user:42/conv:7`, the empty string, ` a`, `a `, a newline, a NUL, a zero-width space, `café` in NFD, `.`, `..`, `.vfs`, 256 ASCII characters, and 128 `é` (256 bytes).
+What passes, run: `conv_123`, a UUID, `user:42`, `a b`, `café` in NFC, `会話`, an emoji, `.x`, `*`, `it's`, and 255 ASCII characters: 11. What is refused, run: `user:42/conv:7`, the empty string, ` a`, `a `, a newline, a NUL, a zero-width space, `café` in NFD, `.`, `..`, `.vfs`, `.agents`, 256 ASCII characters, and 128 `é` (256 bytes): 14.
 
 - **Compared byte for byte.** Nothing is trimmed, folded or coerced after the check. `Conv_1` and `conv_1` are two sessions.
 - **One session per id.** By ruling 40 an id names at most one session in the file system, whoever asks. Nothing is stored in this cut, so two handles of two authorities with one id are both made; the second cut refuses the second at its first stored record.
@@ -202,7 +203,7 @@ def new_session_id() -> str:
 
 The prefix reserves nothing: a host may pass an id that begins `ses_`. Spec 4's `fork` with no id takes its id from this function.
 
-Reason: by ruling 40 an id is a name other callers can take, so an id vfs makes is one no caller can guess. Three studied projects had defects from a time inside an id (`research/framework-session-stores.md`, lesson 3).
+Reason: by ruling 40 an id is a name other callers can take, so an id vfs makes is one no caller can guess. Two studied projects had four defects from a time inside an id (`research/framework-session-stores.md`, lesson 3).
 
 ### 10. The same call returns the same session whether or not it exists, and no call asks to create one
 
@@ -304,10 +305,10 @@ Each is written and seen failing before the code. None reads a clock. "Statement
 
 The id, in `tests/test_session_ids.py`:
 
-- `test_a_lawful_id_comes_back_unchanged`: the 12 ids decision 8 lists as passing each return unchanged from `check_session_id`.
-- `test_an_unlawful_id_is_refused`, one case for each of the 13 refused ids decision 8 lists: each raises `ValidationError` whose `result.errors` holds 1 error of the kind `vfs.invalid`.
+- `test_a_lawful_id_comes_back_unchanged`: the 11 ids decision 8 lists as passing each return unchanged from `check_session_id`.
+- `test_an_unlawful_id_is_refused`, one case for each of the 14 refused ids decision 8 lists: each raises `ValidationError` whose `result.errors` holds 1 error of the kind `vfs.invalid`.
 - `test_an_id_that_is_no_str_is_a_type_error`: `123`, a `uuid.UUID` and `b"conv"` each raise `TypeError`. 3 cases.
-- `test_an_id_names_its_own_folder`: for each lawful id, `normalize_path("/tmp/" + id) == "/tmp/" + id` and `Path("/tmp/" + id).name == id`. 12 cases.
+- `test_an_id_names_its_own_folder`: for each lawful id, `check_session_id(id) == id`, `normalize_path("/tmp/" + id) == "/tmp/" + id` and `Path("/tmp/" + id).name == id`. 11 cases; it fails today on the import of `vfs.session_ids`.
 - `test_a_made_id_is_thirty_lawful_characters`: 1,000 calls of `new_session_id` give 1,000 distinct ids, each 30 characters, each beginning `ses_`, each passing `check_session_id`.
 
 The owner key, in `tests/test_authority.py`:
@@ -344,7 +345,7 @@ Changed tests:
 - `tests/test_sync.py::test_a_sync_session_verb_is_the_facade_call_with_the_authority_filled_in` (`:841-856`): `s = routed.session(ALICE, "c")`; asserts `s.authority == ALICE and s.id == "c"`.
 - `tests/test_sync.py::test_a_closed_sync_session_refuses_and_dispatches_nothing` (`:858-879`) becomes `test_a_sync_handle_on_a_closed_facade_answers_as_the_facade`, per op: after `fs.close()`, the handle's verb equals the facade's own verb on the closed facade, and the storage records 0 calls.
 - `tests/test_sync.py::test_sync_closed_is_final` (`:892-898`) is deleted.
-- `tests/test_package.py::test_the_session_lifecycle_is_gone`: neither file system class has `open_session`, and `vfs.session` has neither `CLOSED_SESSION_DETAIL` nor `closed_refusal`. 4 names looked for, 0 found.
+- `tests/test_package.py::test_the_session_lifecycle_is_gone`: neither file system class has `open_session`, and `vfs.session` has neither `CLOSED_SESSION_DETAIL` nor `closed_refusal`, and `KIND_CONTRACTS[ErrorKind.unauthenticated].hint` holds no "open a session": 5 things looked for, 0 found.
 - `tests/lint/test_code_shape.py`: the ladder holds `("vfs.session_ids",)` on its own rung between those of `vfs.exceptions` and `vfs.kernel_store`, and the existing ladder test passes with the new module's imports.
 - Every other caller under "Scope" is rewritten to `fs.session(...)` with no `with` and keeps what it asserts.
 
@@ -376,7 +377,7 @@ In, the tests: the new and changed tests under "Tests", and each caller, file by
 | `tests/base/test_listing_cursor.py:422` | `fs.session(SYSTEM)` |
 | `tests/base/test_mounts.py:471` | `fs.session(Authority.system())`, with no `async with` |
 | `tests/shell/test_budgets.py:112`, `:223`, `:243` | `fs.session(ADA)` |
-| `tests/shell/test_host.py:935` | `fs.session(ADA)` |
+| `tests/shell/test_host.py:933-945` | the session's `close` goes, and the fifth result is `await fs.session(ADA).cli("if")`, a line the parser refuses, so the successes `[True, False, False, False, False]` and the exit codes of 2 stay as they are |
 | `tests/shell/test_host.py:979-984` | renamed `test_a_session_runs_a_line_as_its_authority`; the two lines from the close on go |
 | `tests/shell/test_host.py:990` | `session = fs.session(ADA)`, with no `with` |
 | `tests/shell/test_host.py:994-1002` | `fs.session(ADA)`; the closed session's line and its assertion go, and the closed facade's stay |
@@ -390,7 +391,7 @@ Out: everything under "Left as it is".
 
 - **A session is vfs's side of one conversation, and the object is a handle.** Asking for one costs nothing and stores nothing.
 - **There is nothing to close.** No `with`, no `close()`.
-- **The id is a name, unique across the file system, and safe as a folder name.** It may hold anything one segment of a vfs path may hold, written as a path keeps it, up to 255 bytes; it may not be `.`, `..` or `.vfs`. It is kept exactly as given. With no id, vfs makes one that no one can guess.
+- **The id is a name, unique across the file system, and safe as a folder name.** It may hold anything one segment of a vfs path may hold, written as a path keeps it, up to 255 bytes; it may not be `.`, `..`, `.vfs` or `.agents`. It is kept exactly as given. With no id, vfs makes one that no one can guess.
 - **A session is tied to the authority it was made for.** Another authority that uses its id is refused and reaches nothing. So an id is not a secret, and it is also not free for anyone to take: let vfs make the id, or make it from something the caller cannot choose, such as the conversation's own server-side id. A host that passes an id straight from a browser lets one caller take the id another will use.
 - **When the people a session acts for change, fork it to a new id with the new authority.** The two must share at least one person.
 - **An anonymous caller owns no session.**
@@ -401,13 +402,16 @@ Pages, each changed:
 
 | Page | Change |
 |---|---|
-| docstrings of `AsyncVirtualFileSystem.session`, `VirtualFileSystem.session`, `AsyncSession`, `Session`, their `id` and `authority`, `check_session_id`, `new_session_id`, `owner_key` | the content of the reference pages |
+| docstrings of `AsyncVirtualFileSystem.session`, `VirtualFileSystem.session`, `AsyncSession`, `Session`, their `id` and `authority` | the content of the reference pages |
+| docstrings of `check_session_id`, `new_session_id`, `SESSION_ID_MAX_BYTES`, `owner_key` and `OWNER_KEY_DOMAIN` | `check_session_id`, `new_session_id`, `SESSION_ID_MAX_BYTES`, `owner_key` and `OWNER_KEY_DOMAIN` are not added to `vfs.__all__`, and no API page pulls them; their docstrings are read in the source. The docs export reads `vfs.__all__` alone (`scripts/docs_export.py:159-166`), so the new module adds no name it must place, and `AsyncVirtualFileSystem.session`, `VirtualFileSystem.session` and the two handles' `id` reach the reference through `::: vfs.AsyncVirtualFileSystem`, `::: vfs.VirtualFileSystem`, `::: vfs.AsyncSession` and `::: vfs.Session`. |
 | `documentation/reference/python-api/sessions.md` | opens: "A session is vfs's side of one conversation. `fs.session(authority, id)` returns a handle to it, and the handle has every call the file system has, made as that authority. `AsyncSession` has calls you `await`, and `Session` has the same calls as plain ones. There is nothing to open and nothing to close." |
 | `documentation/reference/glossary.md:145-157`, `glossary.json:52-56` | the paragraph at `:151` becomes: "A session belongs to the caller it was made for. Its id is unique across the file system, so another caller who passes the same id is refused and reaches nothing of it." The summary in `glossary.json` gains `"types": ["AsyncSession", "Session"]`. |
 | `documentation/maintainers/how-we-name.md` | decision 14 |
 | `documentation/tutorials/control-who-can-access-files.md:71`, `:78`, `:83-84`, `:87`, `:203` | the new hint; "Ask for a session for each of two people"; `fs.session(...)` twice; the summary line names `fs.session` |
 | `documentation/how-to/keep-a-session-for-each-conversation.md:45`, `:47`, `:251`, `:272`, `:274` | the id rule of decision 8 in place of visible ASCII; ":47" says a session belongs to the authority it was made for and another caller with the same id is refused; ":251" says the same of two owners; ":272" forks to a new id, `earlier.fork(new_id, authority=new_authority)`; ":274" says why a browser's id is not safe as it comes, as above |
 | `documentation/reference/planned-api/sessions-and-turns.md:3`, `:18`, `:37`, `:41-46`, `:204`, `:234` | the same rules; the row at `:204` is split into a session id (decision 8) and a turn id (spec 4's rule, unchanged); the row at `:234` says "Anything one segment of a path may hold. Ruled on 2026-12-05." |
+| `documentation/explanation/how-jobs-sessions-and-turns-fit-together.md:43-47` | the heading becomes "Why an Id Is Unique and Tied to Its Caller"; the session is stored under its id, which is unique across the file system, and tied to the authority it was made for; a caller who passes another's id is refused and reaches nothing; ids from a browser are chosen by the host, as the guide says |
+| `documentation/reference/planned-api/sessions-and-turns.md:92` | a turn id follows spec 4's rule, which is unchanged; the sentence no longer says it is the session id's rule |
 | `documentation/reference/planned-api/index.md:50` | unchanged: it already maps `open_session` to `fs.session(authority, id)` |
 | `docs/how-to/run-calls-as-a-principal.md:31-48` | "Or ask for a session", `s = fs.session(alice)` with two awaited calls; the paragraph and fence about a closed session go |
 | `docs/reference/session.md` | construction by `fs.session`; the attributes `authority` and `id`; no lifecycle section; no closed refusal; its first heading `# \`AsyncSession\`` kept, which `tests/test_sync.py:939` reads |
@@ -434,12 +438,13 @@ Pages, each changed:
 ## Choices to confirm
 
 1. **The cut.** Taken: two pull requests, this handle first and the stored row second, as the first draft's two landings were. The other side is one pull request for both, which would put about thirty statement tests on two engines into the same review as twenty files of callers.
-2. **Ruling 41 read as written.** Taken: an id is any lawful segment of a vfs path, Unicode and inner spaces included. The clipped-output spec's choice 8 read it as visible ASCII less `/`, `.` and `..`. The narrower reading can be widened later and the wider cannot be narrowed without breaking ids in use, so the reading taken is the one the ruling's words give, and a ruling may narrow it before the build.
+2. **Ruling 41 read as written. Ruled on 2026-12-05** (ruling 41; the clipped-output spec's ruling 6, which ruled the portable filename set and that set with five more characters against): an id is any lawful segment of a vfs path, Unicode and inner spaces included. The clipped-output spec's choice 8, which read the ruling as visible ASCII less `/`, `.` and `..`, is that spec's older text and owes a line saying so.
 3. **An id that normalisation would change is refused, not normalised.** Taken: refused, so `session.id` is always the text the host passed. Normalising it is the other side, and can be added later.
 4. **`write_guard` and `policies` arrive with specs 3 and 6.** Taken: neither is an argument in this cut, so no argument promises a guard or a review that is not built. The other side is both arguments now, refusing a non-default value until their specs land.
 5. **The system authority and a carry.** Taken: by the shared-subject rule as written, a session of the system authority is never forked to another owner, and no session is forked to the system authority. Allowing either can be added later.
 6. **An anonymous caller.** Taken, as in the first draft: an anonymous authority owns no session, and asking raises. The other side is one owner shared by every anonymous caller.
 7. **A handle refuses pickling by its own `TypeError`.** Taken, so the message names what to send instead. The other side is whatever error pickling the kernel happens to raise.
+8. **The id `.agents` is refused, as `.vfs` is.** Taken: refused, because a storage mounted at `/tmp` reads `/tmp/.agents` as its own `/.agents`, the root of its tools and skills, and a session's folder there would let its caller write a tool's or a skill's unit into that storage. Refusing is the side that can be widened later: an id refused today can be allowed without breaking an id in use, and an id allowed today cannot be refused without breaking one.
 
 ## One line
 
