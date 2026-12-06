@@ -108,6 +108,7 @@ _SUBTREE_COLUMNS: Final[tuple[str, ...]] = (
     "render_units",
     "media_width",
     "media_height",
+    "executable",
 )
 # The copied material beyond the snapshot: every column a copy carries verbatim.
 _COPIED_COLUMNS: Final[tuple[str, ...]] = _SUBTREE_COLUMNS[len(SNAPSHOT_COLUMNS) :]

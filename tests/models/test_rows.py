@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     DateTime,
     Double,
@@ -30,6 +31,7 @@ from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.dialects.mysql import mariadb
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
+from sqlalchemy.sql import ClauseElement
 from ulid import ULID
 
 import vfs.authority
@@ -43,6 +45,7 @@ from vfs.models.rows import (
     ENTRY_BODY_HOMES,
     ENTRY_CONTENT_FIELDS,
     ENTRY_ROW_ONLY_COLUMNS,
+    ENTRY_UNSTATED_FIELDS,
     MAX_PRINCIPAL_ID_LENGTH,
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
@@ -129,9 +132,31 @@ class TestEntryRowDrift:
             if name in ENTRY_CONTENT_FIELDS:
                 continue
             column = tables.entry.c[name]
-            assert column.nullable == _allows_none(field.annotation), (
+            # An unstated field admits None on the Entry, where None states nothing, while its column holds a value.
+            expected = False if name in ENTRY_UNSTATED_FIELDS else _allows_none(field.annotation)
+            assert column.nullable == expected, (
                 f"nullability drift on {name!r}: column nullable={column.nullable}, Entry annotation {field.annotation}"
             )
+
+    def test_every_unstated_field_is_a_column_that_is_never_null(self, tables: VFSTables) -> None:
+        assert {"executable"} == ENTRY_UNSTATED_FIELDS
+        for name in ENTRY_UNSTATED_FIELDS:
+            assert _allows_none(Entry.model_fields[name].annotation)
+            assert tables.entry.c[name].nullable is False
+
+
+def test_the_executable_column_is_a_boolean_that_is_never_null_and_defaults_false(tables: VFSTables) -> None:
+    column = tables.entry.c.executable
+    assert isinstance(column.type, Boolean)
+    assert column.nullable is False
+    assert isinstance(column.default, ColumnDefault)
+    assert column.default.arg is False
+    assert isinstance(column.server_default, DefaultClause)
+    stored = column.server_default.arg
+    assert isinstance(stored, ClauseElement)
+    assert str(stored.compile(dialect=sqlite.dialect())) == "0"
+    assert str(stored.compile(dialect=postgresql.dialect())) == "false"
+    assert not any("executable" in {c.name for c in index.columns} for index in tables.entry.indexes)
 
 
 class TestMetadataModelRowDrift:
@@ -219,9 +244,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_29(self) -> None:
-        # The name keys carry the generation, so a database made before them is refused and provisioned again.
-        assert SCHEMA_FORMAT_VERSION == 29
+    def test_the_schema_format_is_30(self) -> None:
+        # The entries row carries the executable bit, so a database made before it is refused and provisioned again.
+        assert SCHEMA_FORMAT_VERSION == 30
 
     def test_mounts_in_different_schemas_never_share_schema_objects(self, tables: VFSTables) -> None:
         other = build_vfs_tables(schema="tenant")
@@ -512,6 +537,8 @@ def _entries_row(entry: Entry, *, entry_id: str, parent_id: str | None) -> dict[
     helper stamps a fresh row's 1 the way the write path would.
     """
     resident = entry.model_dump(exclude=set(ENTRY_CONTENT_FIELDS) | set(Entry.model_computed_fields))
+    # A field the entry leaves unstated is left to the column's default, as the write path stores it.
+    resident = {k: v for k, v in resident.items() if not (k in ENTRY_UNSTATED_FIELDS and v is None)}
     stamped = {"entry_id": entry_id, "parent_id": parent_id, "version": 1, "everyone_level": 2}
     return {**resident, **stamped}
 

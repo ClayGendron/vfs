@@ -71,6 +71,7 @@ class StagedEntry:
     lines: int = 0
     ext: str | None = field(init=False, default=None)
     mime_type: str | None = None
+    executable: bool | None = None  # the bit the entry states; None keeps the stored bit, or stores False
     owner_id: str | None = None  # the payload's declared owner; only the system actor honours it
     base_version: int | None = None  # the version the guarded arm compares against
     base_size_bytes: int | None = None  # the replaced body's size at snapshot; the mint pages its reads by it
@@ -95,6 +96,7 @@ class StagedEntry:
         owner_id: str | None = None,
         data: bytes | None = None,
         source: Source = "text",
+        executable: bool | None = None,
     ) -> None:
         """Replace material state, preserving identity and persistence bookkeeping."""
         self.kind = kind
@@ -106,6 +108,7 @@ class StagedEntry:
         self.lines = lines
         self.mime_type = mime_type
         self.owner_id = owner_id
+        self.executable = executable
 
     def absorb(self, entry_id: str) -> None:
         """Lose insert arbitration to the rival row *entry_id* and clobber it.
@@ -253,11 +256,13 @@ class WritePlan:
         data: bytes | None = None,
         source: Source = "text",
         expected: VidOrAbsent | None = None,
+        executable: bool | None = None,
     ) -> Status | None:
         """Gate and stage one content-bearing row; ``None`` means an error was appended.
 
         Deleted rows at the site hold no name: the write stages a create
-        beside them.
+        beside them. *executable* is the bit the entry states, or ``None``,
+        which keeps the stored bit, and stores ``False`` on a create.
 
         *expected* is the vid the caller requires at the path, or the mark
         ``ABSENT``. A row that is required exists, so nothing is made for
@@ -302,6 +307,7 @@ class WritePlan:
             owner_id=owner_id,
             data=data,
             source=source,
+            executable=executable,
         )
         self.staged[target].expected = expected if required else None
         self.staged[target].exclusive = expected == ABSENT or not overwrite
@@ -363,6 +369,7 @@ class WritePlan:
         owner_id: str | None = None,
         data: bytes | None = None,
         source: Source = "text",
+        executable: bool | None = None,
     ) -> None:
         prior = self.staged.get(path)
         if prior is not None:  # a repeat target folds into the one staged row
@@ -376,6 +383,7 @@ class WritePlan:
                 owner_id=owner_id,
                 data=data,
                 source=source,
+                executable=executable,
             )
             return
         self.staged[path] = StagedEntry(
@@ -391,6 +399,7 @@ class WritePlan:
             size_bytes=size_bytes,
             lines=lines,
             mime_type=mime_type,
+            executable=executable,
             owner_id=owner_id,
         )
 
@@ -407,6 +416,7 @@ class WritePlan:
         owner_id: str | None = None,
         data: bytes | None = None,
         source: Source = "text",
+        executable: bool | None = None,
     ) -> None:
         prior = self.staged.get(path)
         if prior is not None:
@@ -420,6 +430,7 @@ class WritePlan:
                 owner_id=owner_id,
                 data=data,
                 source=source,
+                executable=executable,
             )
             return
         row = self.committed[str(path)]
@@ -436,6 +447,7 @@ class WritePlan:
             size_bytes=size_bytes,
             lines=lines,
             mime_type=mime_type,
+            executable=executable,
             owner_id=owner_id,
             base_version=row["version"],
             base_size_bytes=row["size_bytes"],
@@ -535,12 +547,13 @@ def occupant_exists(path: Path, version: int, content_hash: str | None, vid: Vid
 
 
 def _same_material(staged: StagedEntry, row: RowMapping) -> bool:
-    """Whether *staged* would store what *row* already holds: the same kind, source, body hash and type.
+    """Whether *staged* would store what *row* already holds: the same kind, source, body hash and type, and bit.
 
     Every other column a write sets is worked out from these four, or is
     a stamp that stays true while the body does. Text and bytes of the
     same body hash alike, which is why the source is compared. A body
-    with no hash equals nothing.
+    with no hash equals nothing. The executable bit is compared only
+    where the entry states it, since one that states none keeps it.
     """
     return (
         staged.content_hash is not None
@@ -548,4 +561,5 @@ def _same_material(staged: StagedEntry, row: RowMapping) -> bool:
         and staged.kind == row["kind"]
         and staged.source == row["source"]
         and staged.mime_type == row["mime_type"]
+        and (staged.executable is None or staged.executable == row["executable"])
     )

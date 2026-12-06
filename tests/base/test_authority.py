@@ -48,6 +48,7 @@ CALLS: dict[Op, dict[str, Any]] = {
     "rmedge": {"source": "/a.py", "target": "/b.py", "edge_type": "ref"},
     "move": {"src": "/a", "dest": "/b"},
     "copy": {"src": "/a", "dest": "/b"},
+    "chmod": {"path": "/f.txt", "executable": True},
     "glob": {"pattern": "*"},
     "grep": {"pattern": "x"},
     "search": {"query": "x"},

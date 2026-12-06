@@ -161,6 +161,7 @@ class AsyncSession:
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        executable: bool | None = None,
     ) -> Result:
         if (refusal := self._refuse_closed("write")) is not None:
             return refusal
@@ -172,6 +173,7 @@ class AsyncSession:
             if_absent=if_absent,
             append=append,
             parents=parents,
+            executable=executable,
             authority=self._authority,
         )
 
@@ -271,6 +273,22 @@ class AsyncSession:
         if (refusal := self._refuse_closed("copy")) is not None:
             return refusal
         return await self._fs.copy(src, dest, copies, authority=self._authority)
+
+    async def chmod(
+        self,
+        path: str | None = None,
+        observations: list[Observation] | None = None,
+        *,
+        executable: bool,
+    ) -> Result:
+        """Set or clear the executable bit of a file, or of each file in ``observations``, as the session's caller.
+
+        The same as the router's ``chmod``: the rung of an edit, or the file's owner; one more version when the
+        bit changes, ``unchanged`` when it does not; ``unsupported`` where the storage keeps no bit.
+        """
+        if (refusal := self._refuse_closed("chmod")) is not None:
+            return refusal
+        return await self._fs.chmod(path, observations, executable=executable, authority=self._authority)
 
     # -------------------------------------------------------------------
     # find, execution

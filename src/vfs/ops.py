@@ -48,6 +48,7 @@ Op = Literal[
     "rmedge",
     "move",
     "copy",
+    "chmod",
     "ls",
     "tree",
     "glob",
@@ -66,9 +67,12 @@ Op = Literal[
 plain strings."""
 
 MUTATING_OPS: Final[frozenset[Op]] = frozenset(
-    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy"},
+    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy", "chmod"},
 )
 """Ops that mutate the backing store — write-gated at every chokepoint."""
+
+MODE_OPS: Final[frozenset[Op]] = frozenset({"chmod"})
+"""The mutations a storage serves only if it keeps a file's executable bit. A subset of ``MUTATING_OPS``."""
 
 TWO_PATH_OPS: Final[frozenset[Op]] = frozenset({"move", "copy"})
 """Mutations addressing a source and a target, routed as a pair."""
@@ -170,6 +174,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "traverse": Needs("read", passing="list"),
     "write": Needs("contribute", create="add"),
     "edit": Needs("contribute"),
+    "chmod": Needs("contribute"),
     "mkdir": Needs("contribute", create="add"),
     "delete": Needs("read_write"),
     "restore": Needs("read_write"),

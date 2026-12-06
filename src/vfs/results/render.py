@@ -865,6 +865,8 @@ def _verb_for(operation: str | None) -> str:
             return "Moved"
         case "copy":
             return "Copied"
+        case "chmod":
+            return "Changed the mode of"
         case "mkdir":
             return "Created"
         case "mkedge":

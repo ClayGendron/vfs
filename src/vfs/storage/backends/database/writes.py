@@ -42,7 +42,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import Boolean, DateTime, Integer, bindparam, column, delete, insert, select, update, values
+from sqlalchemy import Boolean, DateTime, Integer, bindparam, column, delete, func, insert, select, update, values
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import IntegrityError
 
@@ -221,6 +221,7 @@ async def write_rows(
                 data=entry.data,
                 source=entry.source,
                 expected=expected.get(entry.path),
+                executable=entry.executable,
             )
         if status is not None:
             plan.pending.append((entry.path, status))
@@ -443,6 +444,7 @@ async def _fetch_committed(
         entry.c.source,
         entry.c.size_bytes,
         entry.c.content_hash,
+        entry.c.executable,
     ]
     source: FromClause | None = None
     if with_data:
@@ -608,8 +610,10 @@ async def _upsert_layer(
     """``ON CONFLICT`` arbitration on the ``(parent_id, name_generation, name)`` key, a new row at generation 0.
 
     Directory creates never clobber (``DO NOTHING``), and neither does a
-    file that only creates, under ``if_absent`` or the mark ``ABSENT``;
-    the files of a depth are inserted in at most those two groups. Every
+    file that only creates, under ``if_absent`` or the mark ``ABSENT``.
+    A clobbering file that states its executable bit lands it on the
+    rival; one that states none keeps the rival's, so the two go in
+    statements of their own. Every
     other file create clobbers a non-directory rival under ``overwrite`` — and only a rival whose
     stored path equals the requested path: an incoherent row (a legacy
     torn ghost squatting the address) is never adopted. RETURNING
@@ -627,15 +631,24 @@ async def _upsert_layer(
     directories = [(s, r) for s, r in pairs if s.kind == "directory"]
     files = [(s, r) for s, r in pairs if s.kind != "directory"]
     exclusive = [(s, r) for s, r in files if s.exclusive]
-    plain = [(s, r) for s, r in files if not s.exclusive]
+    # The SET is shared by a statement's rows, so a file that states its bit and one that keeps the rival's go apart.
+    stating = [(s, r) for s, r in files if not s.exclusive and s.executable is not None]
+    keeping = [(s, r) for s, r in files if not s.exclusive and s.executable is None]
     errors: list[ResultError] = []
-    for group, clobber in ((directories, False), (exclusive, False), (plain, overwrite)):
+    groups: tuple[tuple[list[tuple[StagedEntry, dict[str, object]]], bool, tuple[str, ...]], ...] = (
+        (directories, False, ()),
+        (exclusive, False, ()),
+        (stating, overwrite, ("executable",)),
+        (keeping, overwrite, ()),
+    )
+    for group, clobber, extra in groups:
         for chunk in chunked(group, per_statement):
             stmt = constructor(entry).values([r for _, r in chunk])
             if clobber:
                 # A clobbered rival's version increments off the target row,
                 # not the excluded value, keeping its history monotone.
-                set_: dict[str, ColumnElement[Any]] = {column: stmt.excluded[column] for column in _CLOBBER_COLUMNS}
+                columns = (*_CLOBBER_COLUMNS, *extra)
+                set_: dict[str, ColumnElement[Any]] = {column: stmt.excluded[column] for column in columns}
                 set_["version"] = entry.c.version + 1
                 stmt = stmt.on_conflict_do_update(
                     index_elements=["parent_id", "name_generation", "name"],
@@ -896,7 +909,7 @@ async def _update_materials(
                     entry.c.path == bindparam("b_path"),
                     tombstone_side(entry, trashed=False),
                 )
-                .values(**material, version=entry.c.version + 1)
+                .values(**material, executable=_stated_bit(entry), version=entry.c.version + 1)
             )
             params = [_update_params(s, now) | {"b_path": str(s.path)} for s in unguarded]
             await session.execute(stmt, params)
@@ -941,7 +954,8 @@ async def _values_update(
     for entry_row in staged:
         material = _material_values(entry_row, now)
         ordered = tuple(material[name] for name in _CLOBBER_COLUMNS)
-        rows.append((entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path), *ordered))
+        address = (entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path))
+        rows.append((*address, entry_row.executable, *ordered))
     per_statement = statement_budget(
         lambda probe: _values_update_stmt(entry, probe, guard=guard),
         rows[0],
@@ -969,10 +983,13 @@ def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, gua
         column("v_base", entry.c.version.type),
         column("v_ver", entry.c.version.type),
         column("v_path", entry.c.path.type),
+        column("v_executable", entry.c.executable.type),
         *(column(f"v_{name}", entry.c[name].type) for name in _CLOBBER_COLUMNS),
         name="incoming",
     ).data(list(rows))
     set_: dict[str, Any] = {name: _typed_cell(incoming.c[f"v_{name}"], entry.c[name]) for name in _CLOBBER_COLUMNS}
+    # A row that states no bit carries NULL here and keeps the stored one; the NOT NULL column is never offered NULL.
+    set_["executable"] = func.coalesce(_typed_cell(incoming.c.v_executable, entry.c.executable), entry.c.executable)
     where = [
         entry.c.entry_id == incoming.c.v_id,
         entry.c.path == incoming.c.v_path,
@@ -1100,8 +1117,13 @@ def _guarded_stmt(entry: Table) -> Update:
             entry.c.path == bindparam("b_path"),
             tombstone_side(entry, trashed=False),
         )
-        .values(**material, version=bindparam("b_ver"))
+        .values(**material, executable=_stated_bit(entry), version=bindparam("b_ver"))
     )
+
+
+def _stated_bit(entry: Table) -> ColumnElement[Any]:
+    """The executable bit an update stores: the one its entry states, or the row's own where it states none."""
+    return func.coalesce(bindparam("b_executable", type_=Boolean), entry.c.executable)
 
 
 def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
@@ -1351,12 +1373,14 @@ def _entry_values(
         "everyone_level": everyone_level,
         "created_at": now,
         "owner_id": owner_for(authority, staged.owner_id),
+        "executable": bool(staged.executable),
     } | _material_values(staged, now)
 
 
 def _update_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
     material = _material_values(staged, now)
-    return {"b_id": staged.entry_id} | {f"b_{column}": material[column] for column in _CLOBBER_COLUMNS}
+    stated = {"b_id": staged.entry_id, "b_executable": staged.executable}
+    return stated | {f"b_{column}": material[column] for column in _CLOBBER_COLUMNS}
 
 
 def _body(entry: Entry) -> str | bytes | None:

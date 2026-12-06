@@ -169,6 +169,31 @@ def test_violation_messages_name_the_parameter() -> None:
     assert param_violation("write", {"path": "/f", "content": "x", "if_absent": True}) is None
 
 
+def test_chmod_requires_a_boolean_executable() -> None:
+    assert param_violation("chmod", {"path": "/f", "executable": True}) is None
+    assert param_violation("chmod", {"path": "/f", "executable": False}) is None
+    assert param_violation("chmod", {"path": "/f", "executable": None}) == "chmod executable is required"
+    assert param_violation("chmod", {"path": "/f", "executable": 1}) == "chmod executable must be a boolean, got int"
+    assert param_violation("chmod", {"executable": True}) == "Exactly one of path or observations must be provided"
+
+
+def test_write_refuses_executable_with_entries() -> None:
+    assert param_violation("write", {"path": "/f", "content": "x", "executable": True}) is None
+    assert param_violation("write", {"entries": [], "executable": False}) == (
+        "write takes executable with path; an entry states its own"
+    )
+    assert param_violation("write", {"path": "/f", "content": "x", "executable": "yes"}) == (
+        "write executable must be a boolean, got str"
+    )
+
+
+def test_write_refuses_executable_with_append() -> None:
+    words = "an append keeps the file's executable bit; chmod sets it"
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": True}) == words
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": False}) == words
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": None}) is None
+
+
 # ----------------------------------------------------------------------
 # the garbage matrix — wrong type, bounds, bogus enum, truthy non-bool
 # ----------------------------------------------------------------------

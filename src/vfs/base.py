@@ -130,6 +130,7 @@ from vfs.storage import (
     SupportsClose,
     SupportsGrants,
     SupportsInstallExtensions,
+    SupportsModes,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -165,6 +166,9 @@ _ADMIN_AUTHORITY: Final = Authority.system()
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
+
+# A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
+_KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
 
 class ResolvedTerminal(NamedTuple):
@@ -974,6 +978,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        executable: bool | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Write one file, or a batch of entries.
@@ -1023,6 +1028,15 @@ class AsyncVirtualFileSystem(Kernel):
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
         every entry in the call.
 
+        ``executable`` sets the file's executable bit when ``True`` and clears it when ``False``; in a batch,
+        each :class:`Entry` states its own, and ``executable`` with ``entries`` is ``invalid``. A write that
+        states nothing keeps the bit the file holds, and a new file starts without it, a first line of ``#!``
+        included. A write of the body the file holds that states a bit it does not hold is ``updated`` at the
+        next version and keeps no version row. An append states no bit: it keeps the file's, and ``executable``
+        with ``append`` is ``invalid``. A write that states the bit, ``True`` or ``False``, to a :term:`mount`
+        whose storage keeps no bit, or that masks ``chmod``, is refused with ``unsupported`` before any
+        storage is called.
+
         The call returns a :class:`Result`. Every entry passes the gate before any storage is called,
         so a path that is not valid, or a mount that is read-only there, refuses the whole call. So does
         an ``owner_id`` that names no one: ``*``, ``anon``, ``system``, a ``group:`` name or a blank. Each
@@ -1041,6 +1055,7 @@ class AsyncVirtualFileSystem(Kernel):
             if_absent=if_absent,
             append=append,
             parents=parents,
+            executable=executable,
             authority=authority,
         )
         if refusal is not None:
@@ -1057,7 +1072,7 @@ class AsyncVirtualFileSystem(Kernel):
         if resolved.path is None:
             return self._invalid_path(resolved, path, "write")
         try:
-            entry = await measured_entry(resolved.path, content, data)
+            entry = await measured_entry(resolved.path, content, data, executable=executable)
         except ValidationError as exc:
             return self._error(ErrorKind.invalid, op="write", detail=validation_message(exc))
         required = single_or_batch(path, if_vid, None)
@@ -1369,6 +1384,7 @@ class AsyncVirtualFileSystem(Kernel):
         or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
         pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
         another fails. A moved file's row carries its recorded ``content_hash``, never checked: a damaged body keeps it.
+        It keeps its executable bit too.
 
         ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
         its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
@@ -1399,12 +1415,51 @@ class AsyncVirtualFileSystem(Kernel):
         only read, so the gate must allow a write at ``dest`` alone.
 
         The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
-        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash.
+        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash and its
+        executable bit.
         """
         refusal = self._gate_params("copy", src=src, dest=dest, copies=copies, authority=authority)
         if refusal is not None:
             return refusal
         return await self._route_pairs("copy", src, dest, copies, authority=authority)
+
+    async def chmod(
+        self,
+        path: str | None = None,
+        observations: list[Observation] | None = None,
+        *,
+        executable: bool,
+        authority: Authority | None = None,
+    ) -> Result:
+        """Set or clear the executable bit of the file at ``path``, or of each file in ``observations``.
+
+        The bit is the one mode bit a file stores: set, the file is marked as meant to be run by naming
+        it; cleared, it is not. It is not a right. Who may read or write a file is decided by grants, and a
+        script runs as its caller. ``executable`` is ``True`` to set the bit and ``False`` to clear it, the
+        same for every target; a batch whose files want different values is two calls, or a ``write`` of
+        entries that each state their own.
+
+        Changing the bit needs the rung of an edit, ``contribute``, and a file's owner may change its own at
+        any rung. A ``chmod`` that changes the bit adds one to the file's version and sets ``updated_at``, so
+        a vid names the file with its bit, and a write guarded by an older vid is refused with ``conflict``.
+        It keeps no version row, since it replaces no body, and the file's body and index state are left as
+        they were. A ``chmod`` to the bit the file holds writes nothing: its row comes back ``unchanged`` at
+        the version it had, so the call may be sent again and changes nothing the second time.
+
+        The call returns a :class:`Result` whose rows carry ``path``, ``kind``, ``executable``, ``version``
+        and ``vid``, with ``status`` ``updated`` or ``unchanged``. A path that holds no live file the caller
+        may see is ``not_found``, with the ``vfs.trashed`` hint where a deleted row stands; a caller below
+        the rung is ``permission_denied``; a directory is ``wrong_kind``, since whoever may list a directory
+        may enter it; a path beneath ``/.vfs`` or in the trash is ``invalid``; a read-only :term:`mount` is
+        ``read_only``; and a mount whose storage keeps no bit, or masks ``chmod``, is ``unsupported``. One
+        call on one mount changes every target or none: one refused target refuses the mount's batch.
+        """
+        refusal = self._gate_params(
+            "chmod", path=path, observations=observations, executable=executable, authority=authority
+        )
+        if refusal is not None:
+            return refusal
+        return await self._route_single("chmod", path, observations, executable=executable, authority=authority)
 
     # -------------------------------------------------------------------
     # public methods — find
@@ -2644,6 +2699,8 @@ class AsyncVirtualFileSystem(Kernel):
             err = self._gate_entry(terminal.mount, "write", write_rels=(terminal.rel,))
             if err is not None:
                 return err
+            if entry.executable is not None and "chmod" not in terminal.mount.caps:
+                return self._error(ErrorKind.unsupported, op="write", path=terminal.mount.path, detail=_KEEPS_NO_BIT)
             _b, entry_group = groups.setdefault(terminal.mount.path, (terminal.mount, []))
             local = entry.without_mount(terminal.mount.path)
             entry_group.append(local)
@@ -3073,6 +3130,10 @@ class AsyncVirtualFileSystem(Kernel):
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
                     return await storage.copy(authority=authority, **kwargs)
+                case "chmod":
+                    if not isinstance(storage, SupportsModes):
+                        return self._backend_unsupported(op)
+                    return await storage.chmod(authority=authority, **kwargs)
                 case "traverse":
                     if not isinstance(storage, SupportsTraversal):
                         return self._backend_unsupported(op)

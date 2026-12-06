@@ -24,7 +24,7 @@ from sqlalchemy import event
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
 from vfs.authority import Authority
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
 from vfs.storage.backends.database.dialects import rows_per_statement
 from vfs.storage.backends.database.engine import EngineHost
@@ -66,6 +66,9 @@ SCENARIOS: dict[str, Scenario] = {
     "mkdir": Scenario(_nothing, lambda s: s.mkdir(path=Path("/f"))),
     "move": Scenario(_nothing, lambda s: s.move(operations=[ResolvedPair(src=A, dest=Path("/e/a.txt"))])),
     "copy": Scenario(_nothing, lambda s: s.copy(operations=[ResolvedPair(src=A, dest=Path("/e/a.txt"))])),
+    "chmod": Scenario(
+        _nothing, lambda s: s.chmod(observations=[Observation(path=A), Observation(path=B)], executable=True)
+    ),
     "mkedge": Scenario(_nothing, lambda s: s.mkedge(edges=[EDGE])),
     "rmedge": Scenario(lambda s: s.mkedge(edges=[EDGE]), lambda s: s.rmedge(edges=[EDGE])),
     "delete": Scenario(_nothing, lambda s: s.delete(path=A)),

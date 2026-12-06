@@ -618,6 +618,23 @@ class TestRequiredVidRivals:
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_create_that_lands_on_a_rival_keeps_the_rivals_bit_unless_it_states_one(self, env_var: str) -> None:
+        """Guards the arbitration insert's two groups: a create that states no bit never clears a rival's."""
+        async with server_storage(env_var) as storage:
+            assert (await storage.mkdir(path=Path("/r"))).success is True
+            for stated, expected in ((None, True), (False, False)):
+                target = Path(f"/r/{stated}.sh")
+                rival = partial(storage.write, entries=[Entry(path=target, content="rival", executable=True)])
+                handler, rivals = _self_clearing("write:before-apply", rival)
+                with seams.installed("write:before-apply", handler):
+                    victim = await storage.write(entries=[Entry(path=target, content="mine", executable=stated)])
+                assert rivals and rivals[0].success is True
+                assert victim.success is True, victim.errors
+                landed = (await storage.read(path=target)).one()
+                assert (landed.content, landed.executable) == ("mine", expected), stated
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_an_overwrite_beaten_by_a_rival_redrives_and_applies_over_it(self, env_var: str, monkeypatch) -> None:
         """Guards: a missed guard answered ``conflict`` to a caller who pinned no vid."""
         async with server_storage(env_var) as storage:
@@ -2152,6 +2169,26 @@ class TestRightsAtCommit:
             assert row is not None and (row["owner_id"], row["version"], row["content"]) == ("alice", 1, "alice")
             assert await version_count(storage, row["entry_id"]) == 0
             assert (await storage.read(path=Path("/drop/x.txt"), authority=BOB)).one().content == "alice"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_a_create_at_add_that_lands_on_a_rivals_file_is_refused_and_leaves_its_bit(
+        self, env_var: str
+    ) -> None:
+        """A create at ``add`` that states the bit never lands it on a file another owner made under it."""
+        async with server_storage(env_var, posture="none") as storage:
+            await drop_world(storage)
+            x = Path("/drop/x.sh")
+            alices = [Entry(path=x, content="alice", executable=True)]
+            rival = partial(storage.write, entries=alices, authority=ALICE)
+            handler, rivals = _self_clearing("write:before-apply", rival)
+            with seams.installed("write:before-apply", handler):
+                result = await storage.write(entries=[Entry(path=x, content="bob", executable=False)], authority=BOB)
+            assert rivals and rivals[0].success is True
+            assert _kinds_and_paths(result) == [(ErrorKind.permission_denied, "/drop/x.sh")]
+            row = await row_at(storage, "/drop/x.sh")
+            assert row is not None
+            assert (row["owner_id"], row["version"], row["content"], row["executable"]) == ("alice", 1, "alice", True)
             await _audit(storage)
 
     @pytest.mark.parametrize("verb", ["write", "edit", "edit-matching"])

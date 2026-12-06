@@ -42,6 +42,7 @@ def test_capabilities_pin_the_landed_set() -> None:
             "destroy",
             "move",
             "copy",
+            "chmod",
             "grant",
             "revoke",
             "grants",

@@ -340,6 +340,7 @@ class VirtualFileSystem(Kernel):
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        executable: bool | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -354,6 +355,7 @@ class VirtualFileSystem(Kernel):
             if_absent=if_absent,
             append=append,
             parents=parents,
+            executable=executable,
             authority=authority,
         )
 
@@ -488,6 +490,22 @@ class VirtualFileSystem(Kernel):
         authority: Authority | None = None,
     ) -> Result:
         return self._result("copy", self._fs.copy, src, dest, copies, authority=authority)
+
+    def chmod(
+        self,
+        path: str | None = None,
+        observations: list[Observation] | None = None,
+        *,
+        executable: bool,
+        authority: Authority | None = None,
+    ) -> Result:
+        """Set or clear the executable bit of a file, or of each file in ``observations``, blocking until it is done.
+
+        The router's ``chmod``: ``True`` sets the bit and ``False`` clears it; the rung of an edit, or the file's
+        owner; one more version when the bit changes and ``unchanged`` when it does not; ``unsupported`` where
+        the storage keeps no bit.
+        """
+        return self._result("chmod", self._fs.chmod, path, observations, executable=executable, authority=authority)
 
     # -------------------------------------------------------------------
     # find, execution
