@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import BaseModel
 from sqlalchemy import delete, event, insert, select, text, update
+from sqlalchemy.exc import DBAPIError
 from ulid import ULID
 
 from tests.support.database_helpers import _url, begin_as_writer
@@ -404,6 +405,14 @@ async def test_every_keyed_method_fingerprints_every_argument(monkeypatch: pytes
         assert seen[op] == parameters, op
 
 
+def test_a_fingerprint_spells_an_int_apart_and_refuses_an_argument_it_cannot_spell() -> None:
+    """Breaks if an int and its float share a digest, or an argument with no canonical form is hashed anyway."""
+    assert fingerprint_of("write", {"n": Kind.ONE}) == fingerprint_of("write", {"n": 1})
+    assert fingerprint_of("write", {"n": 1}) != fingerprint_of("write", {"n": 1.0})
+    with pytest.raises(TypeError, match="a keyed call's argument has no canonical form: object"):
+        fingerprint_of("write", {"n": object()})
+
+
 # ---------------------------------------------------------------------------
 # The codec
 # ---------------------------------------------------------------------------
@@ -501,7 +510,7 @@ async def _lawful_answers() -> list[tuple[str, Result]]:
 
 
 def _built_answers() -> list[tuple[str, Result]]:
-    """Answers built for the test: every non-finite float, a datetime in a list, and the subclasses kept plain."""
+    """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain."""
     when = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
     nan_row = Observation(path=Path("/a"), score=math.nan, matches=[Match(start=1, end=2, score=math.nan)])
     warning = classified(ErrorKind.not_found, severity=Severity.warning, data={"x": math.inf, "y": -0.0})
@@ -511,6 +520,14 @@ def _built_answers() -> list[tuple[str, Result]]:
         ("free-form floats", Result(ops=("write",), floats=[math.inf, -math.inf, math.nan, -0.0])),
         ("error data float", Result(ops=("write",), errors=[warning])),
         ("datetime in a list", Result(ops=("write",), times=[{"at": [when, "x"]}])),
+        (
+            "datetime in an extra and in error data",
+            Result(
+                ops=("write",),
+                stamp=when,
+                errors=[classified(ErrorKind.not_found, severity=Severity.warning, data={"at": [when]})],
+            ),
+        ),
         (
             "subclasses",
             Result(
@@ -536,7 +553,12 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
     floats = (back.model_extra or {})["floats"]
     assert floats[:2] == [math.inf, -math.inf] and math.isnan(floats[2])
     assert math.copysign(1.0, floats[3]) == -1.0
-    _label, kept = _built_answers()[4]
+    _label, stamped = _built_answers()[4]
+    back = decode_answer("write", [(0, encode_answer(stamped))])
+    assert back is not None
+    assert type((back.model_extra or {})["stamp"]) is datetime
+    assert [type(value) for value in (back.errors[0].data or {})["at"]] == [datetime]
+    _label, kept = _built_answers()[5]
     back = decode_answer("write", [(0, encode_answer(kept))])
     assert back is not None
     plain = (back.model_extra or {})["kept"]
@@ -544,7 +566,25 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
     assert [type(value) for value in (back.errors[0].data or {}).values()] == [str, str, str, int]
 
 
+class Special(Observation):
+    """A row of a model the codec has no plan for."""
+
+
+def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
+    """Breaks if the tests' equality calls two answers equal across a model, a float's type, a key or a length."""
+    unequal = [
+        (Result(ops=("write",)), Observation(path=Path("/a"))),
+        (1.0, 1),
+        ({"a": 1}, {"b": 1}),
+        ([1, 2], [1]),
+        ((1,), [1]),
+    ]
+    assert [same_answer(first, second) for first, second in unequal] == [False] * len(unequal)
+    assert same_answer({"n": [math.nan, -0.0]}, {"n": [math.nan, -0.0]})
+
+
 _REFUSED: list[tuple[str, Result, str, list[Any]]] = [
+    ("model subclass", Result(ops=("write",), observations=[Special(path=Path("/a"))]), "Special", ["observations", 0]),
     ("tuple in an extra", Result(ops=("write",), bad=("x",)), "tuple", ["bad"]),
     (
         "tuple in error data",
@@ -658,11 +698,20 @@ class _Complex(BaseModel):
     ratio: complex
 
 
+class _TwoRules(BaseModel):
+    either: int | str
+
+
+class _Numbers(BaseModel):
+    counts: list[int]
+
+
 def test_the_codec_has_a_rule_for_every_field_an_answer_can_carry() -> None:
     """Breaks for a field added to an answer's models, or retyped, until the codec is read for it."""
     assert answer_rules(Result) == _RULES
-    with pytest.raises(TypeError, match=r"_Complex\.ratio"):
-        answer_rules(_Complex)
+    for model, field in ((_Complex, "ratio"), (_TwoRules, "either"), (_Numbers, "counts")):
+        with pytest.raises(TypeError, match=rf"{model.__name__}\.{field}"):
+            answer_rules(model)
 
 
 # ---------------------------------------------------------------------------
@@ -729,6 +778,32 @@ def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
             answer_id=answer_id, page=0, expires_at=rows[0].expires_at, payload=zlib.compress(packed, 1)
         ),
     ]
+
+
+_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
+_NO_PLACES = '{"datetimes":[],"floats":[]}'
+_BAD_RECORDS = {
+    "no result": f'{{"format":1,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
+    "a float spelled as a number": (
+        f'{{"format":1,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
+    ),
+    "a datetime in a declared field": (
+        f'{{"format":1,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
+    ),
+    "another op": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
+    "a failure": (
+        f'{{"format":1,"places":{_NO_PLACES},"result":'
+        '{"ops":["write"],"errors":[{"kind":"vfs.internal","message":"m","severity":"error"}]}}'
+    ),
+}
+
+
+@pytest.mark.parametrize("record", _BAD_RECORDS.values(), ids=_BAD_RECORDS)
+def test_a_record_out_of_the_codecs_layout_decodes_to_nothing(record: str) -> None:
+    """Breaks if a record the encoder cannot have written is served as an answer of the op that asks for it."""
+    assert decode_answer("write", [(0, zlib.compress(record.encode(), 1))]) is None
+    good = f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}'
+    assert decode_answer("write", [(0, zlib.compress(good.encode(), 1))]) is not None
 
 
 _DAMAGES = [
@@ -911,7 +986,39 @@ async def test_a_second_send_waits_its_bound_then_answers_conflict(
         assert [e.kind for e in (await _append(storage)).errors] == [ErrorKind.replayed]
 
 
-_SETTING = text("SELECT current_setting('lock_timeout')")
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_claim_that_fails_otherwise_is_not_answered_as_a_running_send(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if an engine error from the claim other than a lock wait is answered as another send running."""
+
+    async def failing(session: Any, statement: Any) -> int:
+        raise DBAPIError("claim", {}, OSError("the disk went away"))
+
+    async with _storage(env_var, tmp_path) as storage:
+        monkeypatch.setattr(storage._replays, "_claimed", failing)
+        result = await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)
+        [error] = result.errors
+        assert (error.kind, error.retryable) == (ErrorKind.unavailable, True)
+        assert error.message.endswith("write failed: the disk went away")
+        assert await answer_rows(storage) == (0, 0)
+
+
+async def test_a_malformed_key_sent_to_the_storage_is_refused_before_any_statement(tmp_path: pathlib.Path) -> None:
+    """Breaks if a storage called past the router takes a key the router would refuse."""
+    async with _storage(None, tmp_path) as storage:
+        statements = recorded(storage)
+        written = await storage.write(entries=[_file("/a.txt", "a")], request_key="a b", authority=ALICE)
+        made = await storage.mkdir(path=Path("/m"), request_key="", authority=ALICE)
+        for op, result in (("write", written), ("mkdir", made)):
+            [error] = result.errors
+            assert (error.kind, error.path) == (ErrorKind.invalid, None)
+            assert f"{op} request_key " in error.message
+        assert counted(statements) == []
+
+
+# The probe's own spelling differs from the claim's, so counting the claim's statements never counts a probe.
+_SETTING = text("SHOW lock_timeout")
 _AROUND_THE_CLAIM = ("current_setting('lock_timeout')", "SET LOCAL lock_timeout", "set_config('lock_timeout'")
 
 
@@ -929,7 +1036,9 @@ async def test_the_claims_lock_wait_ends_with_the_claim(
                 cursor = dbapi_connection.cursor()
                 cursor.execute(f"SET lock_timeout = '{host_value}'")
                 cursor.close()
+                dbapi_connection.commit()  # the pool's rollback would undo a SET left in the driver's transaction
 
+            await storage._host.engine.dispose()  # a connection opened before the listener never set it
         assert (await storage.first_touch()).success
 
         async def setting_now() -> str:
