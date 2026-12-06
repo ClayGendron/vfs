@@ -54,7 +54,7 @@ Op = Literal[
     "grep",
     "search",
     "traverse",
-    "run",
+    "exec",
     "grant",
     "revoke",
     "grants",
@@ -97,7 +97,7 @@ READ_OPS: Final[frozenset[Op]] = frozenset(
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
-EXEC_OPS: Final[frozenset[Op]] = frozenset({"run"})
+EXEC_OPS: Final[frozenset[Op]] = frozenset({"exec"})
 """Ops that execute a capability — not a namespace mutation, not a read."""
 
 GRANT_OPS: Final[frozenset[Op]] = frozenset({"grant", "revoke", "grants", "set_posture", "add_member", "remove_member"})
@@ -181,7 +181,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "revoke": Needs("read_write"),
     "set_posture": Needs("read_write"),
     "grants": Needs("read"),
-    "run": Needs("read"),
+    "exec": Needs("read"),
     "destroy": Needs("read_write"),
     "add_member": Needs("read_write"),
     "remove_member": Needs("read_write"),
@@ -194,8 +194,9 @@ the caller reads; a walk passes nodes at ``list`` and returns contents
 at ``read``. A mutation judges a fresh name at ``create`` and an
 occupied row at ``primary`` or by the owner floor; a name that holds
 only deleted rows is a fresh name. ``grants`` lists at ``read``; the
-developer-plane verbs sit at ``read_write``; ``run`` waits for its own
-axis.
+developer-plane verbs sit at ``read_write``. ``exec`` sits at ``read``,
+the floor every kind of thing that runs shares: a storage that serves
+``exec`` judges its caller itself, and a tool's rung is its server's.
 """
 
 ADDITIVE_WRITE: Final[Needs] = Needs("add", create="add")
