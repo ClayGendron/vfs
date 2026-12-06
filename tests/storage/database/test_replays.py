@@ -20,14 +20,16 @@ import os
 import subprocess
 import sys
 import zlib
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, IntEnum
-from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import BaseModel
 from sqlalchemy import delete, event, insert, select, text, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
 from ulid import ULID
 
@@ -45,10 +47,11 @@ from tests.support.replay_contract import (
     replayed_apart,
     same_answer,
 )
-from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
+from tests.support.server_schemas import DRIVER_LEGS, server_storage, sibling
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, Match, Observation
+from vfs.models.rows import build_vfs_tables
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.storage import ResolvedPair
@@ -56,8 +59,10 @@ from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import replays as replays_module
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP
-from vfs.storage.backends.database.dialects import POSTGRESQL
+from vfs.storage.backends.database.dialects import POSTGRESQL, StaleSnapshot
 from vfs.storage.backends.database.replays import (
+    KeyedCall,
+    ReplayStore,
     UnkeptAnswerError,
     answer_rules,
     checked_replay_hours,
@@ -78,7 +83,7 @@ if TYPE_CHECKING:
 
 KEY = "job-7/step-1"
 TRASH = Path(TRASH_ROOT)
-LEGS = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+LEGS = [pytest.param(None, id="sqlite"), *DRIVER_LEGS]
 DEADLINE = 30
 
 
@@ -118,9 +123,25 @@ class Seam:
             await self.release.wait()
 
 
-def _installed(stack: ExitStack, *handlers: Seam) -> None:
+def _installed(stack: AsyncExitStack, *handlers: Seam) -> None:
     for handler in handlers:
         stack.enter_context(seams.installed(handler.name, handler))
+
+
+def _started(stack: AsyncExitStack, call: Awaitable[Result], *holds: Seam) -> asyncio.Future[Result]:
+    """*call* as a task that, however the test ends, has *holds* released and is ended under the deadline."""
+    task = asyncio.ensure_future(call)
+    stack.push_async_callback(_ended, task, holds)
+    return task
+
+
+async def _ended(task: asyncio.Future[Result], holds: tuple[Seam, ...]) -> None:
+    """Release *holds*, then wait for *task* under the deadline and cancel it past that, so teardown never waits."""
+    for held in holds:
+        held.release.set()
+    await asyncio.wait({task}, timeout=DEADLINE)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 async def _until(condition: Callable[[], bool]) -> None:
@@ -928,12 +949,12 @@ async def test_two_sends_of_one_key_at_once_apply_once(
         claimed = Seam("replay:after-claim", hold=(1,))
         body = Seam("write:before-apply", raising={1: OSError("the body failed")} if case == "first-fails" else None)
         begins = _begins(storage)
-        with ExitStack() as stack:
+        async with AsyncExitStack() as stack:
             _installed(stack, writer, claim, claimed, body)
-            first = asyncio.ensure_future(_append(storage))
+            first = _started(stack, _append(storage), claimed)
             await asyncio.wait_for(claimed.reached.wait(), DEADLINE)
             seen = len(begins)
-            second = asyncio.ensure_future(_append(storage))
+            second = _started(stack, _append(storage), claimed)
             await _until_the_second_waits(storage, second, writer, claim, begins, seen)
             claimed.release.set()
             one, two = await asyncio.wait_for(asyncio.gather(first, second), DEADLINE)
@@ -959,9 +980,9 @@ async def test_a_second_send_waits_its_bound_then_answers_conflict(
         if env_var:
             _profile_with(storage, monkeypatch, claim_lock_wait_ms=50)
         claimed = Seam("replay:after-claim", hold=(1,))
-        with ExitStack() as stack:
+        async with AsyncExitStack() as stack:
             _installed(stack, claimed)
-            first = asyncio.ensure_future(_append(storage))
+            first = _started(stack, _append(storage), claimed)
             await asyncio.wait_for(claimed.reached.wait(), DEADLINE)
             if not env_var:
                 options = backend_module.topology_execution_options
@@ -1017,13 +1038,38 @@ async def test_a_malformed_key_sent_to_the_storage_is_refused_before_any_stateme
         assert counted(statements) == []
 
 
+async def test_a_write_whose_key_is_refused_measures_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a write measures its entries, a whole batch's work, before refusing its key."""
+    measured: list[int] = []
+    measure = backend_module.measured_entries
+
+    async def counting(entries: list[Entry], pool: Any) -> Any:
+        measured.append(len(entries))
+        return await measure(entries, pool)
+
+    monkeypatch.setattr(backend_module, "measured_entries", counting)
+    keeps_none = tmp_path / "keeps-none"
+    keeps_none.mkdir()
+    async with _storage(None, tmp_path) as storage, _storage(None, keeps_none, replay_hours=0) as unkept:
+        for target, request_key, authority, kind in (
+            (storage, "a b", ALICE, ErrorKind.invalid),
+            (storage, KEY, Authority.anonymous(), ErrorKind.invalid),
+            (unkept, KEY, ALICE, ErrorKind.unsupported),
+        ):
+            refused = await target.write(entries=[_file("/a.txt", "a")], request_key=request_key, authority=authority)
+            assert [e.kind for e in refused.errors] == [kind]
+        assert measured == []
+
+
 # The probe's own spelling differs from the claim's, so counting the claim's statements never counts a probe.
 _SETTING = text("SHOW lock_timeout")
 _AROUND_THE_CLAIM = ("current_setting('lock_timeout')", "SET LOCAL lock_timeout", "set_config('lock_timeout'")
 
 
 @pytest.mark.parametrize("host_value", [None, "7s"])
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
 async def test_the_claims_lock_wait_ends_with_the_claim(
     env_var: str, host_value: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1068,9 +1114,10 @@ async def test_the_claims_lock_wait_ends_with_the_claim(
         held = Seam("replay:after-claim", hold=(1,))
         try:
             _profile_with(storage, monkeypatch, claim_lock_wait_ms=50)
-            with seams.installed(held.name, held):
-                first = asyncio.ensure_future(
-                    rival.write(entries=[_file("/d.txt", "d")], request_key="d", authority=ALICE)
+            async with AsyncExitStack() as stack:
+                _installed(stack, held)
+                first = _started(
+                    stack, rival.write(entries=[_file("/d.txt", "d")], request_key="d", authority=ALICE), held
                 )
                 await asyncio.wait_for(held.reached.wait(), DEADLINE)
                 refused = await storage.write(entries=[_file("/d.txt", "d")], request_key="d", authority=ALICE)
@@ -1107,8 +1154,9 @@ async def test_a_hit_reads_beside_a_held_writer(env_var: str | None, tmp_path: p
     async with _storage(env_var, tmp_path) as storage:
         assert (await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)).success
         held = Seam("mutate:before-commit", hold=(1,))
-        with seams.installed(held.name, held):
-            writer = asyncio.ensure_future(storage.write(entries=[_file("/b.txt", "b")], authority=BOB))
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
+            writer = _started(stack, storage.write(entries=[_file("/b.txt", "b")], authority=BOB), held)
             await asyncio.wait_for(held.reached.wait(), DEADLINE)
             statements = recorded(storage)
             hit = await asyncio.wait_for(
@@ -1121,15 +1169,16 @@ async def test_a_hit_reads_beside_a_held_writer(env_var: str | None, tmp_path: p
             assert (await asyncio.wait_for(writer, DEADLINE)).success
 
 
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
 async def test_a_claim_holds_only_its_own_key(env_var: str) -> None:
     """Breaks if a claim takes a lock any call but a send of its own key needs."""
     async with server_storage(env_var) as storage:
         assert (await storage.write(entries=[_file("/other.txt", "o")])).success
         held = Seam("replay:after-claim", hold=(1,))
-        with seams.installed(held.name, held):
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
             batch = [_file(f"/batch/f{i:04}.txt", f"{i}") for i in range(1_000)]
-            first = asyncio.ensure_future(storage.write(entries=batch, parents=True, request_key=KEY, authority=ALICE))
+            first = _started(stack, storage.write(entries=batch, parents=True, request_key=KEY, authority=ALICE), held)
             await asyncio.wait_for(held.reached.wait(), DEADLINE)
             beside = [
                 storage.read(path=Path("/other.txt")),
@@ -1141,6 +1190,129 @@ async def test_a_claim_holds_only_its_own_key(env_var: str) -> None:
             assert not first.done()
             held.release.set()
             assert (await asyncio.wait_for(first, DEADLINE)).success
+
+
+# ---------------------------------------------------------------------------
+# The claim and the lookup on the Postgres profile, through a session double
+# ---------------------------------------------------------------------------
+
+
+class _LockNotAvailableError(Exception):
+    sqlstate = "55P03"
+
+
+class _Answer:
+    """A statement's answer as the double scripts it."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalar_one(self) -> Any:
+        return self._rows[0]
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class _PostgresSession:
+    """A session on the Postgres profile: each statement compiled for Postgres and kept, each answer scripted.
+
+    *claimed* is the rows the claim returns, or the error it raises; the setting read answers ``5s``.
+    """
+
+    def __init__(self, claimed: int | BaseException = 1) -> None:
+        self.statements: list[str] = []
+        self.parameters: list[Any] = []
+        self.options: list[dict[str, Any]] = []
+        self.info: dict[str, Any] = {}
+        self._claimed = claimed
+
+    async def __aenter__(self) -> _PostgresSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def connection(self, execution_options: dict[str, Any]) -> None:
+        self.options.append(execution_options)
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _Answer:
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        self.statements.append(sql)
+        self.parameters.append(parameters)
+        if sql.startswith("SELECT current_setting"):
+            return _Answer(["5s"])
+        if sql.startswith(("INSERT INTO vfs_replays ", "UPDATE vfs_replays ")):
+            if isinstance(self._claimed, BaseException):
+                raise self._claimed
+            return _Answer([("id",)] * self._claimed)
+        return _Answer([])
+
+
+def _on_postgres(session: _PostgresSession) -> ReplayStore:
+    host = SimpleNamespace(tables=build_vfs_tables(), profile=POSTGRESQL, tuned=True, session_factory=lambda: session)
+    return ReplayStore(cast("Any", host), 24)
+
+
+_CALL = KeyedCall("write", "r" * 64, "f" * 64)
+_NOW = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("seen", [None, "an-expired-answer"], ids=["insert", "renewal"])
+async def test_a_claim_on_postgres_is_bounded_proven_by_its_row_and_puts_the_setting_back(seen: str | None) -> None:
+    """Breaks if the claim drops its bound, trusts a driver's rowcount, or leaves the host's setting changed."""
+    session = _PostgresSession()
+    assert await _on_postgres(session).claim(cast("Any", session), replays_module._Miss(_CALL, _NOW, seen)) is None
+    reading, bound, claim, restore = session.statements
+    assert (reading, bound) == ("SELECT current_setting('lock_timeout')", "SET LOCAL lock_timeout = '1000ms'")
+    assert claim.startswith("INSERT INTO vfs_replays " if seen is None else "UPDATE vfs_replays ")
+    assert claim.endswith("RETURNING vfs_replays.request_id")
+    assert ("ON CONFLICT (request_id) DO NOTHING" in claim) is (seen is None)
+    assert restore.startswith("SELECT set_config('lock_timeout', ") and session.parameters[3] == {"prior": "5s"}
+    lost = _PostgresSession(claimed=0)
+    with pytest.raises(StaleSnapshot):
+        await _on_postgres(lost).claim(cast("Any", lost), replays_module._Miss(_CALL, _NOW, seen))
+
+
+async def test_a_claim_on_postgres_that_waits_out_its_bound_answers_a_retryable_conflict() -> None:
+    """Breaks if a claim's ``55P03`` is raised, retried, or answered as anything but a send still running."""
+    session = _PostgresSession(claimed=DBAPIError("claim", {}, _LockNotAvailableError()))
+    answer = await _on_postgres(session).claim(cast("Any", session), replays_module._Miss(_CALL, _NOW, None))
+    assert answer is not None
+    [error] = answer.errors
+    assert (error.kind, error.retryable, error.path) == (ErrorKind.conflict, True, None)
+    assert error.message.endswith("write request_key: another send of this request_key is still running")
+    assert len(session.statements) == 3 and replays_module._CLAIM_KEY not in session.info
+
+
+async def test_a_lookup_on_postgres_reads_at_the_profiles_isolation() -> None:
+    """Breaks if the lookup reads outside the snapshot level every Postgres op connection is pinned to."""
+    session = _PostgresSession()
+    missed = await _on_postgres(session).lookup(_CALL)
+    assert isinstance(missed, replays_module._Miss) and missed.seen is None
+    assert session.options == [{"isolation_level": "REPEATABLE READ"}]
+    [lookup] = session.statements
+    assert lookup.startswith("SELECT vfs_replays.answer_id")
+
+
+async def test_a_claim_that_answers_ends_the_call_with_its_answer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a claim's answer, another send still running, is dropped and the body runs anyway."""
+    detail = "write request_key: another send of this request_key is still running"
+    running = Result(ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
+
+    async def answering(session: Any, miss: Any) -> Result:
+        return running
+
+    async with _storage(None, tmp_path) as storage:
+        monkeypatch.setattr(storage._replays, "claim", answering)
+        body = Seam("write:before-apply")
+        with seams.installed(body.name, body):
+            answered = await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)
+        assert answered.errors == running.errors and body.calls == 0
+        assert await answer_rows(storage) == (0, 0)
+        assert [e.kind for e in (await storage.stat(path=Path("/a.txt"))).errors] == [ErrorKind.not_found]
 
 
 # ---------------------------------------------------------------------------
@@ -1239,7 +1411,7 @@ async def test_the_retention_pass_removes_expired_answers_in_chunks(
         assert await answer_rows(storage) == (4, 4 + 1_000)
 
 
-@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
 async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Breaks on a pass without ``SKIP LOCKED``: it waits on the renewal's row, and runs into the deadline."""
     monkeypatch.setattr(replays_module, "REPLAY_RECLAIM_ROWS", 1_000)
@@ -1261,8 +1433,10 @@ async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, mon
             waiters.append(await lock_waiters(storage))
 
         deletes = _deletes(storage)
-        with seams.installed(held.name, held), seams.installed("replay:reclaim-chunk", counted_chunk):
-            renewal = asyncio.ensure_future(storage.write(**held_key))
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
+            stack.enter_context(seams.installed("replay:reclaim-chunk", counted_chunk))
+            renewal = _started(stack, storage.write(**held_key), held)
             await asyncio.wait_for(held.reached.wait(), DEADLINE)
             passed = await asyncio.wait_for(storage.destroy(path=TRASH, authority=SYSTEM), DEADLINE)
             assert passed.success and not passed.errors
@@ -1284,8 +1458,9 @@ async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, mon
         assert (await storage.write(**late)).success
         replays._clock = now
         paused = Seam("replay:reclaim-chunk", hold=(2,))
-        with seams.installed(paused.name, paused):
-            reclaim = asyncio.ensure_future(storage.destroy(path=TRASH, authority=SYSTEM))
+        async with AsyncExitStack() as stack:
+            _installed(stack, paused)
+            reclaim = _started(stack, storage.destroy(path=TRASH, authority=SYSTEM), paused)
             await asyncio.wait_for(paused.reached.wait(), DEADLINE)
             assert (await asyncio.wait_for(storage.write(**late), DEADLINE)).success
             paused.release.set()

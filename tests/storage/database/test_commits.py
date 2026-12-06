@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from tests.support.commit_worlds import attempts, row_at, version_count
 from tests.support.database_helpers import _SqliteError, _url, backend_pid, end_backend, end_connection
 from tests.support.replay_contract import answer_rows, counted
-from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from tests.support.statistics_store import CROSSING_ROOTS, fail_analyze, plan_shaped_entries
 from vfs.authority import Authority, Principal
@@ -310,7 +310,7 @@ async def test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_st
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
 async def test_a_key_settles_a_commit_in_doubt(env_var: str | None, guard: CommitSeams, tmp_path: pathlib.Path) -> None:
     """Breaks if a keyed call in doubt is classified otherwise, or its claim, change and answer part company."""
     alice = Authority.of(Principal("alice"))

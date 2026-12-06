@@ -26,6 +26,7 @@ from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Edge, Entry
+from vfs.ops import KEYED_OPS
 from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity
 from vfs.storage import ResolvedPair
@@ -415,7 +416,7 @@ class ReplayContract:
         assert (await answer_rows(storage))[1] == pages + 1
 
     async def test_a_storage_that_keeps_no_answers_refuses_a_key(self, storage: DatabaseStorage) -> None:
-        """Breaks if ``replay_hours=0`` still declares the trait, or a direct keyed call reaches a statement."""
+        """Breaks if ``replay_hours=0`` still declares the trait, or a direct keyed call of a verb runs a statement."""
         host = storage._host
         keeps_none = DatabaseStorage(
             url=host.engine.url,
@@ -426,12 +427,14 @@ class ReplayContract:
         try:
             assert (await keeps_none.first_touch()).success
             assert "replay" not in keeps_none.traits()
-            statements = recorded(keeps_none)
-            refused = await keeps_none.write(entries=[_file("/a.txt", "a\n")], request_key=KEY, authority=ALICE)
-            [error] = refused.errors
-            assert (error.kind, error.path) == (ErrorKind.unsupported, None)
-            assert error.message.endswith("this storage keeps no answers, so a call to it cannot carry a request_key")
-            assert counted(statements) == []
+            for op in sorted(KEYED_OPS):
+                statements = recorded(keeps_none)
+                [error] = (await CASES[op][1](keeps_none, KEY)).errors
+                assert (error.kind, error.path) == (ErrorKind.unsupported, None), op
+                assert error.message.endswith(
+                    "this storage keeps no answers, so a call to it cannot carry a request_key"
+                )
+                assert counted(statements) == [], op
             assert (await keeps_none.write(entries=[_file("/a.txt", "a\n")], authority=ALICE)).success
             fs = AsyncVirtualFileSystem(storage=keeps_none)
             routed = await fs.write(path="/a.txt", content="a\n", request_key=KEY, authority=ALICE)
