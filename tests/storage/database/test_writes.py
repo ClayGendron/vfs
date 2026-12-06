@@ -1329,7 +1329,7 @@ class TestGuardedAttribution:
         # batch size.
         tables = build_vfs_tables()
         staged = [_staged_material(f"/f{i}.txt", str(ULID())) for i in range(3)]
-        width = len(_CLOBBER_COLUMNS) + 4
+        width = len(_CLOBBER_COLUMNS) + 5
         double = _ReturningSession([{"entry_id": s.entry_id, "version": 2} for s in staged])
         errors = await _update_materials(
             cast("AsyncSession", double),

@@ -454,7 +454,7 @@ mod tests {
     fn a_word_in_neither_form_is_no_mode() {
         for mode in [
             "", "abc", "8", "755x", "17777", "u", "u+x,", ",", "+z", "x", "u+x;", "u+gw", "10000",
-            "u+7", "+7x", "+8", "+17777",
+            "u+7", "+7x", "+8", "+17777", "+7+x", "+7=", "-0700+x",
         ] {
             assert_eq!(effect(mode), None, "{mode:?}");
         }
