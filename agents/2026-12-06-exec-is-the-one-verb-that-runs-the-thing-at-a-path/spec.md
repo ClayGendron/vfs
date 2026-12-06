@@ -31,6 +31,8 @@ All of 2026-12-06.
 10. **A call of `exec` sent twice runs twice, for now.** `exec` takes no request key in 0.1.0, as `cli` takes none, and the documentation says so. A call to an MCP server keeps its claim (ruling 32 of the write-up), so a call whose outcome is unknown is recorded as in doubt. An optional key whose repeat returns the first result, and a key handed through to the tool, were offered and not taken; a key is additive.
 11. **`exec` is listed with the verbs served over MCP.** It is a verb, and the list at `/mcp/verbs` holds it where the served file system can run something (ruling 29 of the write-up).
 12. **No mark lets `read` admit a tool's call.** A tool that only reads is called at `contribute` like any other. A mark by which a host lowers one tool's rung to `read` was offered and not taken.
+13. **The executable bit is asked for only when the file itself is the command.** `./s.py` and `exec("/work/s.py")` need `read` and the bit. `python3 s.py` and `bash s.sh` need `read` alone, as on Linux, where a script with no executable bit ran as `sh s.sh` and was refused as `./s.sh` (run on 2026-12-06, the first study). The reason given: an agent writes a file and then types `python3 script.py` with no `chmod` between, and the bit is a mark that a file is meant to be run, not a wall, since a script runs as the caller.
+14. **`/.vfs/run` is retired, and of the run record only the claim stays.** The blocks a tool call returns follow the rule for a line's clipped output: with a session they are normal files in `/tmp/<session id>/output/`, and with no session the caller has them in the reply and nothing is saved. No second place for saved output is kept, with tables, a quota and an expiry of its own. What stays is the claim written before a call to a connected MCP server, so that a call whose outcome is unknown is recorded as in doubt (ruling 32 of the write-up).
 
 ## Builds on
 
@@ -75,6 +77,7 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 - **The executable-bit spec.** Its decision 5 ends "Running a script as bash text inside the line is not the `run` verb, which runs a tool". Under ruling 3 a script in command position is a call of `exec`.
 - **The roadmap's table of kinds.** Domain G gates a host tool and an MCP tool by `read` and lists "verb builtin" and "text program" among the kinds of tool. Rulings 1 and 6 change both.
 - **D64, in part, and the program-directory spec.** D64 made `/.vfs/bin` one directory for the shipped programs and the host's tools, and [the program-directory spec](../2026-11-25-the-router-serves-the-program-and-skill-views-and-resolves-a-name-by-the-index/spec.md) has `cat /.vfs/bin/grep` read a shipped manual and `command -v grep` print `/.vfs/bin/grep`. Under ruling 7 the directory holds only what `exec` runs, `grep` is a builtin, and its manual is printed by the builtin.
+- **The run record and its path.** [The MCP directory spec](../2026-11-25-a-connected-mcp-server-is-a-directory-of-tools-resources-and-prompts/spec.md) saves the blocks a tool call returns at `/.vfs/run/<id>/<i>`, owned by the caller, with a quota and an expiry; [the run-record spec](../2026-11-25-every-shell-call-leaves-a-run-record-as-rows-in-the-root-bindings-storage/spec.md) and roadmap story T2 design the store behind it; and [the meta-root spec](../2026-11-25-the-meta-root-is-synthesized-and-refuses-every-write-beneath-it/spec.md) reserves the head `run` under `/.vfs`. Under ruling 14 the path and the store are retired and saved blocks are normal files in the session's folder. Eighteen specs name the run record or its path, and each is read again when it is next opened.
 - **D34 and T6, for `jq`.** They leave `jq` out of 0.1.0 and plan it for 0.2 as a stored program. Ruling 8 builds it into the shell for 0.1.0.
 - **The words "program" in the shell reference.** `documentation/reference/shell.md` lists `grep`, `find` and the verbs with no Unix name under "The Programs". Under ruling 1 they are spellings of verbs.
 
@@ -99,10 +102,11 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 2. **A filter every vfs wants is built into the shell, and `jq` is one.** Ruled on 2026-12-06, as ruling 8.
 3. **A storage may serve `exec` itself.** Ruled on 2026-12-06, as ruling 9.
 4. **A call of `exec` sent twice.** Ruled on 2026-12-06, as ruling 10: it runs twice, for now.
-5. **The executable bit is asked for by `exec` alone, or also by a guest that is handed a file.** Taken: `exec` alone, since a script runs as the caller and reading it lends nothing. Linux added a check so that `./s.sh` and `sh s.sh` answer alike; whether `python3 s.py` asks it is left to the guests' specs.
+5. **The executable bit is asked for by `exec` alone, or also by a guest that is handed a file.** Ruled on 2026-12-06, as ruling 13: by `exec` alone. Linux added a check so that `./s.sh` and `sh s.sh` can answer alike; it is not taken.
 6. **Whether `exec` is listed at `/mcp/verbs`.** Ruled on 2026-12-06, as ruling 11: it is.
 7. **A tool that only reads.** Ruled on 2026-12-06, as ruling 12: no mark.
-8. **The rename's reach.** Not taken: whether the run record's names and the path `/.vfs/run` change with the verb. The run record's output half is already replaced by the temporary folder (rulings 37 to 46).
+8. **What is left of the run record.** Ruled on 2026-12-06, as ruling 14: the claim alone, and `/.vfs/run` is retired. Read from that ruling and to confirm: the status document that named the program behind each stage of a pipeline is not kept, since the line's row in the action log holds its text and each `exec` a line makes leaves a row whose parent is the line's.
+9. **Where a tool call's blocks go when no session's folder can take them and the reply cannot hold them.** Not taken. Ruling 14 leaves them in the reply; the wire-adapter's budgets then decide what is cut, and the marker says that nothing was saved, as a line's does (ruling 46).
 
 ## One line
 
