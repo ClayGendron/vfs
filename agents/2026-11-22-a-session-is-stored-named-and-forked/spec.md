@@ -1,5 +1,7 @@
 # A session is stored under its owner and its id
 
+Ruled on 2026-12-05, and not yet written into the text below: a session id is unique across the whole vfs, a session is tied to the authority it was made for, and an id may hold anything a vfs path allows, since each session has a folder at `/tmp/<id>`. The rulings and what they reverse here (the title, decisions 6, 9 and 10, and choices 3 and 4) are in [the spec for clipped output](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), rulings 3 to 6. Until this spec is rewritten, that one wins where the two differ.
+
 A draft, written on 2026-11-22. It is not reviewed and nothing is built. It is spec 2 of the nine that `agents/2026-11-22-the-specs-for-jobs-and-sessions/overview.md` maps, and it rests on that overview, on the guide `documentation/how-to/keep-a-session-for-each-conversation.md`, on the seven studies under `research/` in this directory, and on the code as read at commit `6dae6a1d`. Four probes were run that day against that tree, `spec2_probe1.py` to `spec2_probe4.py` under the session scratchpad's `specs/` directory. What each showed is written beside the claim it supports, because a scratchpad does not last. It was then revised twice, the same day, against the other eight drafts and the rulings of the two rounds that reconciled them. A name another spec owns is written as that spec has it at commit `7c383f32`, where every name was frozen, and is cited by its number and heading.
 
 ## The outcome wanted

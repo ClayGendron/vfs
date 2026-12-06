@@ -1,5 +1,7 @@
 # The `cli` tool runs one shell line per call at the wire
 
+Ruled on 2026-12-05, and not yet written into the text below: `cli` over MCP uses a session by default, and a line run through a session has a folder at `/tmp/<session id>` where its clipped output is saved ([the spec for clipped output](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), rulings 3 and 7). How a session id reaches a served call is not designed.
+
 A draft, written on 2026-11-25 and checked against `dev` at `27f3d24d`. It is not reviewed. The shell is built and its MCP tool is unbuilt. This is [roadmap story M1](../../context/standards/roadmap.md), gate b, converted from [spec 171 §§1.4 and 3, criteria 3 and 8 and the appendix](../../context/specifications/archive/171-the-mcp-adapter-and-the-cli-tool/spec.md). It rests on the [171-3 reassessment](../2026-11-25-the-backlog-converted/reassessment/mcp-guests-and-identity.md), the shell, the serving front and its bounded result projection.
 
 ## The outcome wanted
