@@ -1219,7 +1219,7 @@ def _edges() -> list[Edge]:
 
 
 # Each of the nineteen forms of the eleven keyed verbs, with the number of mounts it reaches at / and /b.
-KEYED_FORMS: list[tuple[str, int, Callable[..., Awaitable[Result]]]] = [
+KEYED_FORMS: list[tuple[str, int, Callable[..., Any]]] = [
     ("write-path", 1, lambda fs, **kw: fs.write(path="/b/f.txt", content="x", **kw)),
     ("write-entries", 2, lambda fs, **kw: fs.write([Entry(path=p, content="x") for p in _rows_paths()], **kw)),
     ("edit-path", 1, lambda fs, **kw: fs.edit("/f.txt", "a", "b", **kw)),
@@ -1246,35 +1246,63 @@ def _rows_paths() -> list[Path]:
     return [row.path for row in _rows()]
 
 
-async def _two_replaying_mounts() -> tuple[AsyncVirtualFileSystem, BindableStorage, BindableStorage]:
+FACES = ("AsyncVirtualFileSystem", "AsyncSession", "VirtualFileSystem", "Session")
+
+
+def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> list[RecorderStorage]:
+    """Run *call* on *face* over replaying doubles at ``/`` and ``/b``, as ALICE, and return the two doubles.
+
+    A router face names ALICE on the call and a session holds her; a sync face runs outside any event loop.
+    """
     root, child = BindableStorage(replay=True), BindableStorage(replay=True)
-    fs = AsyncVirtualFileSystem(storage=root)
-    await fs.add_mount(child, "/b")
-    for storage in (root, child):
-        storage.calls.clear()
-        storage.authorities.clear()
-    return fs, root, child
+
+    def reset() -> None:
+        for storage in (root, child):
+            storage.calls.clear()
+            storage.authorities.clear()
+
+    async def on_the_async_faces() -> Result:
+        fs = AsyncVirtualFileSystem(storage=root)
+        await fs.add_mount(child, "/b")
+        reset()
+        if face == "AsyncVirtualFileSystem":
+            return await call(fs, authority=ALICE, **kw)
+        async with fs.open_session(ALICE) as session:
+            return await call(session, **kw)
+
+    if face.startswith("Async"):
+        result = asyncio.run(on_the_async_faces())
+    else:
+        with VirtualFileSystem(storage=root) as sync_fs:
+            sync_fs.add_mount(child, "/b")
+            reset()
+            if face == "VirtualFileSystem":
+                result = call(sync_fs, authority=ALICE, **kw)
+            else:
+                with sync_fs.open_session(ALICE) as sync_session:
+                    result = call(sync_session, **kw)
+    assert result.success is True, (face, result)
+    return [root, child]
 
 
+@pytest.mark.parametrize("face", FACES)
 @pytest.mark.parametrize(("label", "mounts", "call"), KEYED_FORMS, ids=[label for label, _, _ in KEYED_FORMS])
-async def test_each_key_reaches_only_its_mutating_storage_call(
-    label: str, mounts: int, call: Callable[..., Awaitable[Result]]
+def test_each_key_reaches_only_its_mutating_storage_call(
+    label: str, mounts: int, call: Callable[..., Any], face: str
 ) -> None:
-    """Breaks if a route drops the key from one slice, sends it to another storage call, or sends a None key."""
+    """Breaks if a face, a session or a route drops the key from one slice, sends it elsewhere, or sends a None key."""
     assert len(KEYED_FORMS) == 19
     op = label.split("-")[0]
-    fs, root, child = await _two_replaying_mounts()
-    assert (await call(fs, request_key="K-1", authority=ALICE)).success is True, label
-    keyed = [(op_, kwargs) for storage in (root, child) for op_, kwargs in storage.calls]
-    authorities = [a for storage in (root, child) for a in storage.authorities]
+    doubles = _on_two_replaying_mounts(face, call, request_key="K-1")
+    keyed = [(op_, kwargs) for storage in doubles for op_, kwargs in storage.calls]
+    authorities = [a for storage in doubles for a in storage.authorities]
     carrying = [kwargs for op_, kwargs in keyed if "request_key" in kwargs]
-    assert len(carrying) == mounts, label
+    assert len(carrying) == mounts, (face, label)
     assert all(op_ == op and kwargs["request_key"] == "K-1" for op_, kwargs in keyed if "request_key" in kwargs)
-    assert set(authorities) == {ALICE}, label
+    assert set(authorities) == {ALICE}, (face, label)
     for extra in ({"request_key": None}, {}):
-        bare, bare_root, bare_child = await _two_replaying_mounts()
-        assert (await call(bare, authority=ALICE, **extra)).success is True, label
-        keyless = [(op_, kwargs) for storage in (bare_root, bare_child) for op_, kwargs in storage.calls]
+        bare = _on_two_replaying_mounts(face, call, **extra)
+        keyless = [(op_, kwargs) for storage in bare for op_, kwargs in storage.calls]
         assert not any("request_key" in kwargs for _op, kwargs in keyless), label
         # The key rides beside the slice's own local paths and arguments, and changes none of them.
         stripped = [(op_, _timeless(kwargs, drop="request_key")) for op_, kwargs in keyed]
