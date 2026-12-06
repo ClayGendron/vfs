@@ -537,8 +537,6 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             .await;
             (finished.unwrap_or_default(), done)
         };
-        // A stage that ended before it took the mark leaves none for the line's next command.
-        sh.stage_input = false;
         match saved {
             Some(fd) => {
                 sh.fds.insert(0, fd);
@@ -2175,6 +2173,8 @@ pub async fn apply_redirects(
     };
     for redirect in redirects {
         match apply_one(ctx, sh, redirect, &mut saved).await {
+            // Descriptor 0 opened for writing hands a program nothing to read.
+            Ok(Ok(())) if opens_input_for_writing(redirect) => saved.input = Some(false),
             Ok(Ok(())) => {}
             Ok(Err(message)) => {
                 sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
@@ -2193,6 +2193,19 @@ pub async fn apply_redirects(
         }
     }
     Ok(Ok(saved))
+}
+
+/// Whether a redirection names descriptor 0 with an operator that writes, as `0>file` does.
+fn opens_input_for_writing(redirect: &Redirect) -> bool {
+    matches!(redirect.fd, RedirFd::Number(0))
+        && !matches!(
+            redirect.op,
+            RedirOp::Read
+                | RedirOp::ReadWrite
+                | RedirOp::DupIn
+                | RedirOp::HereDoc
+                | RedirOp::HereString
+        )
 }
 
 async fn apply_one(
