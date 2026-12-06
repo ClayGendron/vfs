@@ -123,7 +123,7 @@ Counts to keep in view, 2026-11-22: 38 active specs under `context/specification
 | `read(range=)` | missing |
 | `write(if_vid=, if_vids=, if_absent=, append=)` | built, 2026-11-20 (K2), with `if_vid` in place of `if_version` on 2026-11-24; probe 1 closed |
 | verify `content_hash` on read | missing (probe 2 live) |
-| replay table, `request_key` | `request_key` argument built, 2026-12-06 (K5 gate b): the eleven keyed verbs take it on all four faces, and the router refuses a bad key, an anonymous keyed caller and a mount whose storage lacks the `replay` trait; the stored answer is missing (probe 3 live) |
+| replay table, `request_key` | `request_key` argument built, 2026-12-06 (K5 gate b): the eleven keyed verbs take it on all four faces, and the router refuses a bad key, an anonymous keyed caller and a mount whose storage lacks the `replay` trait; the stored answer is built on SQLite and Postgres: the database storages declare the trait, keep each committed keyed call's answer with its change and give it back to a resend |
 | `move`/`copy(replace=)` | missing; the flag is `replace=` and the moved file keeps its identity (K1), by the design of the deletes spec |
 | `versions(path)`, `read(version=)` | missing |
 | `entry_id` on `stat`/`ls`, `OpGroup` | missing |
@@ -180,7 +180,7 @@ Counts to keep in view, 2026-11-22: 38 active specs under `context/specification
 2. Every mutating verb sent twice matches a pinned replay table, one row per verb, on the memory and SQLite legs.
 3. `write(..., request_key=k)` sent twice issues, the second time, exactly one replay-store select and zero mutation statements, and returns a `Result` equal to the first with a `vfs.replayed` info record.
 4. A keyed call to a mount without the `replay` trait is `vfs.unsupported`.
-5. A 10,000-row keyed `write` stores its answer paged by `BLOB_PAGE_BYTES`; `sweep` deletes replay rows older than the TTL (rows counted) with the two whole statements spec 177 §4 names until spec 180's bounded sweep lands; it does not page.
+5. A 10,000-row keyed `write` stores its answer paged by `BLOB_PAGE_BYTES`; expired kept answers are removed by the retention pass in chunks of 5,000 rows, each its own transaction (rows counted).
 6. A fault at the `mutate:after-commit` seam answers `vfs.unavailable.in_doubt` (retry class `refresh`); one inside the statement answers `vfs.unavailable.backend` (retryable).
 
 #### K6 — The ranged read · spec 178 · S · gate b
