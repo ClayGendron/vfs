@@ -85,7 +85,7 @@ LIMITS: Final = frozenset(
 BUDGETS: Final = LIMITS | {"fuel"}
 """The budgets a host sets for every line on its router, by name: :data:`LIMITS` and ``fuel``. One left
 unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
-request a line sends but a clock reading and a program's next output, and every verb a program the host
+request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
 runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
 
 LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}

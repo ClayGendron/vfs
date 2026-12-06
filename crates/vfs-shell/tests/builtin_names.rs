@@ -96,10 +96,13 @@ fn type_with_p_or_cap_p_finds_no_file_and_says_nothing() {
 
 #[test]
 fn the_last_of_t_p_and_cap_p_decides_how_type_answers_and_cap_p_holds() {
-    let outcome = run("type -p -t cd; type -t -p cd; echo $?; f() { :; }; type -P -t f; echo $?");
+    let outcome = run(
+        "type -p -t cd; type -t -p cd; echo $?; f() { :; }; type -P -t f; echo $?; \
+         type -P -p f; echo $?",
+    );
     assert_eq!(
         texts(outcome),
-        ("builtin\n0\n1\n".to_owned(), String::new(), 0)
+        ("builtin\n0\n1\n1\n".to_owned(), String::new(), 0)
     );
 }
 
