@@ -1,6 +1,6 @@
 # A step that is no verb is judged once, and a rights proof can be asked alone
 
-A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds decisions 23 and 24 of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec), which that spec's decision 22 cut out because their one caller is the rewind. It rests on the policy spec being built, and is built in one pull request with `agents/2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md` (the rewind spec, decisions 9 and 13). The full text of both decisions was written in the policy spec's draft of 2026-11-22, which git holds at `2a3aacfa` under the same path.
+A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds decisions 23 and 24 of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec) as numbered before that spec's cut of 2026-12-06, which its decision 22, now 17, cut out because their one caller is the rewind. It rests on the policy spec being built, and is built in one pull request with `agents/2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md` (the rewind spec, decisions 9 and 13). The full text of both decisions was written in the policy spec's draft of 2026-11-22, which git holds at `2a3aacfa` under the same path.
 
 ## The outcome wanted
 

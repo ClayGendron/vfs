@@ -1,6 +1,6 @@
 # A policy may ask its caller, and a call that names no person fails instead
 
-A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds the part of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec) that only a stored job reads: that spec's decisions 16, 20 and 21, the stop outcome of its decision 13, and the swallowed stop of its decision 15, as its decision 22 cut them out. It rests on the policy spec being built, and it is built in one pull request with the third landing of `agents/2026-11-22-a-job-is-interrupted-and-resumed/spec.md` (the job spec, decision 39, "Interrupting and resuming a step"), because its code reads the job spec's signals `Interrupted` and `AnswerRefused` and sets its asking context. The text of each part was written in the policy spec's draft of 2026-11-22, which git holds at `2a3aacfa` under the same path; it is rewritten here to the rulings of 2026-12-05.
+A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds the part of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec) that only a stored job reads: that spec's decisions 16, 20 and 21, the stop outcome of its decision 13, and the swallowed stop of its decision 15, as its decision 22 cut them out (numbers of the policy spec before its cut of 2026-12-06; there they are now its decision 17's table, its decision 12 and its decision 14, and its table "Old numbers" maps the rest). It rests on the policy spec being built, and it is built in one pull request with the third landing of `agents/2026-11-22-a-job-is-interrupted-and-resumed/spec.md` (the job spec, decision 39, "Interrupting and resuming a step"), because its code reads the job spec's signals `Interrupted` and `AnswerRefused` and sets its asking context. The text of each part was written in the policy spec's draft of 2026-11-22, which git holds at `2a3aacfa` under the same path; it is rewritten here to the rulings of 2026-12-05.
 
 ## The outcome wanted
 
@@ -22,7 +22,7 @@ A policy that needs an answer before it decides awaits `interrupt` or `require_a
 
 Around each policy `judge` enters the job spec's `asking(run, step, policy.name)`. After the last policy: if any denied or failed, the step is refused, every signal is dropped and no job is stored; else, on a resume, if nobody asked for the answer the resume carried, the step is not run (decision 3); else, if any was stopped, the verdict's `stopped` is the first in order; else the verb runs. An `AnswerRefused` ends the asking at once, and the job spec answers `vfs.invalid` and leaves the job as it was.
 
-Reason: the policy spec's decision 13 fixed the order and the rule that every policy is asked in every pass; this adds the one outcome it could not have without the job spec.
+Reason: the policy spec's decision 12 fixed the order and the rule that every policy is asked in every pass; this adds the one outcome it could not have without the job spec.
 
 ### 2. A policy that catches its stop and goes on fails closed
 
@@ -34,7 +34,7 @@ The rule of the draft's decision 16 stands as written there: every policy is ask
 
 ### 4. A call whose authority names no person is never stopped, and its step fails (ruling 7)
 
-"Names no person" means the authority holds no subject of kind `user` (`src/vfs/authority.py`, `PrincipalKind`). The system authority is never shown to a policy (the policy spec, decision 18). The other such callers are the anonymous caller, a service acting for itself, and a call on behalf of subjects none of which is a user.
+"Names no person" means the authority holds no subject of kind `user` (`src/vfs/authority.py`, `PrincipalKind`). The system authority is never shown to a policy (the policy spec, decision 15). The other such callers are the anonymous caller, a service acting for itself, and a call on behalf of subjects none of which is a user.
 
 The `Run` the kernel makes for such a call is marked as one that may not be interrupted, as the job spec's decision 30 marks the system authority's. A policy that awaits `interrupt` in it is stopped with a refusal, not an `Interrupted`. The remaining policies are still asked. After the last: a denial or a failure refuses the step under `vfs.permission_denied.policy`, as always; otherwise the step fails with `vfs.invalid` and the detail of the job spec's decision 30, "the system authority is never interrupted; make this call with the authority of the person or agent the work is for", generalised to "a call that names no person is never interrupted; make this call with the authority of the person or agent the work is for". No job is stored.
 

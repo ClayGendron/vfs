@@ -1,6 +1,6 @@
 # A session's own policies are asked after the file system's, and can only add
 
-A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds decision 17 of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec), which that spec's decision 22 cut out because no session handle exists on `dev`. It rests on the policy spec being built, and is built with the handle of `agents/2026-11-22-a-session-is-stored-named-and-forked/spec.md` (the session spec), in whichever of the two pull requests lands second. It is written to ruling 3 of `agents/2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md`: only a session is guarded, by `write_guard`; `strict=` is gone.
+A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewed. It holds decision 17 of `agents/2026-11-22-a-policy-judges-each-step/spec.md` (the policy spec) as numbered before that spec's cut of 2026-12-06, which its decision 22, now 17, cut out because no session handle exists on `dev`. It rests on the policy spec being built, and is built with the handle of `agents/2026-11-22-a-session-is-stored-named-and-forked/spec.md` (the session spec), in whichever of the two pull requests lands second. It is written to ruling 3 of `agents/2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md`: only a session is guarded, by `write_guard`; `strict=` is gone.
 
 ## The outcome wanted
 
@@ -8,7 +8,7 @@ A short spec, written on 2026-12-06 against `dev` at `57c61c88`, and not reviewe
 
 ## Builds on
 
-- The policy spec: `Policy`, `PolicySet`, `judge`, `Verdict`, the call context of its decision 6, and `_admit`.
+- The policy spec: `Policy`, `PolicySet`, `judge`, `Verdict`, the call context of its decision 4, and `_admit`.
 - The session spec's decisions 2 to 4: the handle, its slot `_policies`, and the refusal "policies are not served yet" that this spec removes. That spec still writes `strict=True` in its signature; ruling 3 replaces it with `write_guard=True`, and this spec uses that name.
 - `agents/2026-12-06-a-policy-may-ask-its-caller-and-a-call-that-names-no-person-fails-instead/spec.md`, for `fs._chosen` and `decisions.guarded`, which this spec extends to the context's policies.
 
