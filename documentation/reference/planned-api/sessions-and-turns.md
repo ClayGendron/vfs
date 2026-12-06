@@ -34,7 +34,7 @@ It returns a handle, an `AsyncSession` or a `Session`. **Making a handle stores 
 
 ### The Id
 
-An id is anything one segment of a VFS path may hold, written as a path keeps it: not empty, no `/`, no control or format character, nothing that normalisation would change, and at most 255 bytes in UTF-8. It may not be `.`, `..`, `.vfs` or `.agents`. So it is always safe as the name of a folder, `/tmp/<id>`. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is `ses_` followed by 26 characters, from 128 random bits.
+An id is anything one segment of a VFS path may hold, written as a path keeps it: not empty, no `/`, no control character, none of the format characters a path refuses, nothing that normalisation would change, and at most 255 bytes in UTF-8. It may not be `.`, `..`, `.vfs` or `.agents`. So it is always safe as the name of a folder, `/tmp/<id>`. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is `ses_` followed by 26 characters, from 128 random bits.
 
 ### The Owner
 
