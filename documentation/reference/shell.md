@@ -97,7 +97,7 @@ vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large t
 - `grep -r` is one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` adds one call of `glob`, to print the files that hold no match.
 - `find` is one `stat` and one call of `glob` for each place it starts from. It is served with `-name`, `-iname`, `-path`, `-ipath`, `-wholename`, `-type f`, `-type d`, `-maxdepth`, `-mindepth`, `-true` and `-print`, joined by `-a`.
 
-Any other form runs as the shell's own program, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own program prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
 
 A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
 
@@ -146,7 +146,7 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | 0 | The last command succeeded. |
 | 1 to 125 | The last command's own status. |
 | 2 | The line did not parse, or it holds a refused word. |
-| 126 | vfs knows the program and will not run it. |
+| 126 | vfs knows the name and will not run it. |
 | 127 | A command was not found. |
 | 124 | The line's deadline passed. |
 | 130 | The line was cancelled. |
@@ -167,12 +167,12 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Compound commands and substitutions open inside one another | 1,000 |
 | Bytes the shell holds at once | 64 MiB |
 | Bytes written to standard output and error | 16 MiB |
-| Verb calls: every request the line sends its host but a clock reading and a program's next output, and every verb a program the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
+| Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Seconds from the line's start to its end, its verbs included | 30 |
 
-Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own program. A form the shell's own program runs reads every entry beneath its root, which bounds it to thousands of files a line.
+Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.
 
 The instruction count is a function of the line and its replies, and the result reports it as `fuel_used`. An arithmetic expression or a `[[ ]]` condition counts each link of a long chain, such as `1+1+1`, against the parse depth, so a chain thousands of links long is an error rather than a crash. A regular expression that cannot be matched within its own budget fails with status 2 and says so; it never answers "no match".
 

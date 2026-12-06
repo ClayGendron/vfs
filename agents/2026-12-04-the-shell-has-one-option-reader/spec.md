@@ -19,6 +19,8 @@ The five readers in `crates/vfs-shell/src/programs/`, at the branch `the-shell-r
 
 One difference from GNU stands in `seq` and belongs to this port: `seq` keeps reading options after its first operand, where GNU's `seq` stops at it. `seq 1 -s, 3` prints `1,2,3` where GNU answers `invalid floating point argument: ‘-s,’`, and `seq 1 -nan` and `seq 1 -inf` print `invalid option -- 'n'` and `invalid option -- 'i'` where GNU answers `invalid ‘not-a-number’ argument: ‘-nan’` and counts down without end. The one reader takes a per-program flag for programs whose options end at the first operand, and `seq` sets it.
 
+A builtin of bash reads its options by hand too: `type` (`crates/vfs-shell/src/machine/builtins.rs`, `type_builtin`) reads one flag to a word, so a cluster such as `type -ap cd` is read as a name and answers `type: -ap: not found` with status 1, where bash reads it flag by flag (EXECUTED, 2026-12-06, in the code review of the builtin naming).
+
 ## Decisions
 
 ### 1. `pure.rs`'s `getopt` moves to `programs/mod.rs` and every program is ported to it.

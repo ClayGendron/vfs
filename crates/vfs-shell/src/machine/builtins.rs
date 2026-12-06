@@ -96,6 +96,12 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name)
 }
 
+/// A builtin of the shell: one of bash's own, or a name the line's table runs.
+/// Either is a command word the shell runs itself, at no path.
+fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
+    is_builtin(name) || sh.programs.contains_key(name)
+}
+
 pub fn is_special(name: &str) -> bool {
     SPECIAL.contains(&name)
 }
@@ -246,12 +252,12 @@ pub async fn run(
             let Some(target) = rest.first().cloned() else {
                 return Ok(0);
             };
-            if sh.programs.contains_key(&target) && !is_builtin(&target) {
-                return run_program(ctx, sh, &target, rest.clone()).await;
-            }
-            if !is_builtin(&target) {
+            if !is_shell_builtin(sh, &target) {
                 err(sh, "builtin", &format!("{target}: not a shell builtin")).await?;
                 return Ok(1);
+            }
+            if !is_builtin(&target) {
+                return run_program(ctx, sh, &target, rest.clone()).await;
             }
             let words: Vec<String> = rest.clone();
             let args = words.iter().map(|w| Expanded::Field(w.clone())).collect();
@@ -1938,24 +1944,24 @@ async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
 
 /// `type`: a keyword, a function or a builtin, and a builtin is either bash's
 /// own or a name the line's table runs, at no path. `-p` prints only a file
-/// and `-P` counts only a file, and no command word of the shell is one.
+/// and `-P` counts only a file, and no command word of the shell is one. As in
+/// bash, the last of `-t`, `-p` and `-P` decides what is printed, and `-P` holds.
 async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut terse = false;
     let mut all = false;
-    let mut files_only = false;
+    let mut quiet = false;
     let mut path_forced = false;
     let mut names = Vec::new();
     for arg in args {
         match arg.as_str() {
-            "-t" => terse = true,
+            "-t" => (terse, quiet) = (true, false),
             "-a" => all = true,
-            "-p" => files_only = true,
-            "-P" => path_forced = true,
+            "-p" => (terse, quiet) = (false, true),
+            "-P" => (terse, quiet, path_forced) = (false, true, true),
             "-f" => {}
             other => names.push(other.to_owned()),
         }
     }
-    let quiet = files_only || path_forced;
     let mut status = 0;
     for name in names {
         let mut found = false;
@@ -1995,7 +2001,7 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
                 continue;
             }
         }
-        if (is_builtin(&name) || sh.programs.contains_key(&name)) && !path_forced {
+        if is_shell_builtin(sh, &name) && !path_forced {
             if !quiet {
                 out(
                     sh,
@@ -2058,7 +2064,7 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
                 } else {
                     format!("{name}\n")
                 }
-            } else if is_builtin(name) || sh.programs.contains_key(name) {
+            } else if is_shell_builtin(sh, name) {
                 if verbose {
                     format!("{name} is a shell builtin\n")
                 } else {

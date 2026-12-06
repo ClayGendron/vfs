@@ -1,6 +1,6 @@
-"""The programs vfs runs itself: ``grep -r`` and ``find`` print what the shell's library prints for the
+"""The builtins vfs runs itself: ``grep -r`` and ``find`` print what the shell's library prints for the
 same line at one indexed verb call, a form the verbs cannot serve exactly is the library's, and each
-verb with no Unix name is a program that is one call of its verb as the caller."""
+verb with no Unix name is a builtin that is one call of its verb as the caller."""
 
 from __future__ import annotations
 
