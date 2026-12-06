@@ -77,11 +77,19 @@ These words are refused, because they have no meaning inside one call:
 
 ## The Programs
 
-These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
 
 A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command. `which` names `/usr/bin/NAME` for each program the shell runs.
 
-`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet.
+`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+
+### `chmod` and `test -x`
+
+A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one call of the verb `chmod` for each operand, as the caller. It takes every form GNU's `chmod` takes: an octal mode such as `755`, and symbolic modes such as `+x`, `-x`, `u+x`, `a=rx`, `go+x`, `u=g`, `+X` and comma lists of them. The new bit is the owner's execute bit of the mode GNU would compute from `755` when the file has the bit and from `644` when it does not, with the umask at `022`. A mode that changes only read, write, group, other, setuid, setgid or sticky bits leaves the bit as it was, succeeds, and asks one `stat` instead. Who may read or write a file is decided by grants, not by bits, so `chmod 000 f` leaves `f` readable to whoever could read it.
+
+`chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
+
+`test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
 
 ### `grep -r` and `find`
 

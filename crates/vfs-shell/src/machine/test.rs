@@ -20,14 +20,19 @@ use crate::syntax::ast::CondExpr;
 struct FileFacts {
     kind: Option<EntryKind>,
     size: u64,
+    executable: bool,
 }
+
+/// What a file test knows about a path where nothing stands.
+const ABSENT: FileFacts = FileFacts {
+    kind: None,
+    size: 0,
+    executable: false,
+};
 
 async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
     if path.is_empty() {
-        return Ok(FileFacts {
-            kind: None,
-            size: 0,
-        });
+        return Ok(ABSENT);
     }
     if matches!(
         path,
@@ -36,7 +41,7 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
     {
         return Ok(FileFacts {
             kind: Some(EntryKind::File),
-            size: 0,
+            ..ABSENT
         });
     }
     let absolute = absolute(sh, path);
@@ -49,18 +54,17 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
         Reply::Stat {
             kind: EntryKind::File,
             ..
-        } if wants_directory => FileFacts {
-            kind: None,
-            size: 0,
-        },
-        Reply::Stat { kind, size } => FileFacts {
+        } if wants_directory => ABSENT,
+        Reply::Stat {
+            kind,
+            size,
+            executable,
+        } => FileFacts {
             kind: Some(kind),
             size,
+            executable,
         },
-        _ => FileFacts {
-            kind: None,
-            size: 0,
-        },
+        _ => ABSENT,
     })
 }
 
@@ -83,7 +87,14 @@ async fn unary(sh: &mut Shell, op: &str, operand: &str) -> Result<bool, Flow> {
             facts.kind.is_some() && (facts.size > 0 || facts.kind == Some(EntryKind::Directory))
         }
         "-r" | "-w" | "-O" | "-G" => stat(sh, operand).await?.kind.is_some(),
-        "-x" => stat(sh, operand).await?.kind == Some(EntryKind::Directory),
+        "-x" => {
+            let facts = stat(sh, operand).await?;
+            match facts.kind {
+                Some(EntryKind::Directory) => true,
+                Some(EntryKind::File) => facts.executable,
+                None => false,
+            }
+        }
         "-h" | "-L" | "-p" | "-S" | "-b" | "-c" | "-g" | "-u" | "-k" | "-N" => false,
         _ => false,
     })

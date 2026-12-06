@@ -32,6 +32,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `write` with `append=True` | Permission denied | Permission denied | Permission denied | Yes | Yes | Yes |
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
 | `edit` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
+| `chmod` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `delete`, `move`, `restore` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `grant`, `revoke`, `set_posture` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `destroy` of a deleted file | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes, where everyone holds `read_write` |
@@ -40,9 +41,11 @@ The table shows each call on a file that someone else created. "Yes" means the c
 
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 
+`chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
+
 ## Files the Caller Created
 
-A named caller owns each file it creates. **An owner may always read, overwrite, edit, and delete their own file**, whatever level they hold at its path, including `none`.
+A named caller owns each file it creates. **An owner may always read, overwrite, edit, and delete their own file, and change its executable bit**, whatever level they hold at its path, including `none`.
 
 Moving a file creates it at a new path, so an owner needs `add` at the destination to move their own file.
 

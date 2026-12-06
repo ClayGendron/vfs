@@ -225,7 +225,7 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         match prog.stat(operand).await? {
-            Some((EntryKind::Directory, _)) => {
+            Some((EntryKind::Directory, _, _)) => {
                 if !options.recursive {
                     if !options.silent {
                         prog.err(&format!("{operand}: Is a directory")).await?;

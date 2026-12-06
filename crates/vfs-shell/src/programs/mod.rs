@@ -5,6 +5,7 @@
 
 mod files;
 mod grep;
+mod modes;
 mod pure;
 pub mod sed;
 mod text;
@@ -19,9 +20,9 @@ use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "basename", "cat", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls", "mkdir", "mv",
-    "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr", "uniq", "wc",
-    "which",
+    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls",
+    "mkdir", "mv", "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr",
+    "uniq", "wc", "which",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -56,6 +57,7 @@ pub async fn run(
         "rm" => files::rm(&mut prog, &args).await?,
         "mkdir" => files::mkdir(&mut prog, &args).await?,
         "touch" => files::touch(&mut prog, &args).await?,
+        "chmod" => modes::chmod(&mut prog, &args).await?,
         "basename" => pure::basename(&mut prog, &args).await?,
         "dirname" => pure::dirname(&mut prog, &args).await?,
         "seq" => pure::seq(&mut prog, &args).await?,
@@ -143,15 +145,21 @@ impl Prog<'_> {
         Ok(io::host_call(&self.sh.hub, key, request).await?)
     }
 
+    /// The kind, the size and the executable bit of what stands at `path`, after the line's
+    /// pending writes to it land; `None` where nothing stands.
     pub async fn stat(
         &mut self,
         path: &str,
-    ) -> Result<Option<(crate::machine::EntryKind, u64)>, Flow> {
+    ) -> Result<Option<(crate::machine::EntryKind, u64, bool)>, Flow> {
         let absolute = self.abs(path);
         sync_path(self.sh, &absolute).await?;
         Ok(
             match self.request(Request::Stat { path: absolute }).await? {
-                Reply::Stat { kind, size } => Some((kind, size)),
+                Reply::Stat {
+                    kind,
+                    size,
+                    executable,
+                } => Some((kind, size, executable)),
                 _ => None,
             },
         )
@@ -369,7 +377,7 @@ async fn sed_failed(prog: &mut Prog<'_>, output: &sed::SedOutput) -> Result<i32,
 /// One file `sed` reads, or the error text GNU sed prints for it.
 async fn sed_input(prog: &mut Prog<'_>, name: &str) -> Result<Result<Vec<u8>, String>, Flow> {
     Ok(match prog.stat(name).await? {
-        Some((crate::machine::EntryKind::Directory, _)) => Err("Is a directory".to_owned()),
+        Some((crate::machine::EntryKind::Directory, _, _)) => Err("Is a directory".to_owned()),
         _ => prog.file(name).await?.map_err(|e| describe(e).to_owned()),
     })
 }
