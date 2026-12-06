@@ -8,7 +8,7 @@ A draft, written on 2026-12-06 when [the spec for the shell's builtins](../2026-
 
 ## Builds on
 
-- **The first spec, specified and not built.** It holds the layout (its decision 6), the lookup `programs::manual_of` (its decision 9), `help` and its listing (its decisions 11 and 12), and the manuals of `help`, `type` and `command` (its decision 16). This spec lands after it.
+- **The first spec, specified and not built.** It holds the layout (its decision 6), the lookup `programs::manual_of` (its decision 9), `help` and its listing (its decisions 12 and 13), the manuals of `help`, `type` and `command` (its decision 17), and the line between interface and prose that keeps bash's text out of a manual (its decision 6). This spec lands after it.
 - **The shell machine, built on `dev`.** `BUILTINS` holds 61 names (`crates/vfs-shell/src/machine/builtins.rs:21`, READ). After the first spec, 58 of them have no manual.
 
 ## What the code does today
