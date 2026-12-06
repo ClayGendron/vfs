@@ -46,7 +46,7 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import replace
 from functools import partial
@@ -143,7 +143,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Sequence
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
@@ -1853,14 +1853,17 @@ class AsyncVirtualFileSystem(Kernel):
         | ``budget_exhausted`` and its other children | 137 |
         | every other kind | 126 |
         """
-        asked: dict[str, Any] = {"args": args, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        # The words and the environment are read once, so the storage is handed exactly what the gate judged.
+        words = tuple(args) if isinstance(args, (tuple, list)) else args
+        environment = dict(env) if isinstance(env, Mapping) else env
+        asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
         refusal = self._gate_params("exec", path=path, authority=authority, **asked)
         if refusal is not None:
             return exec_result(refusal)
         directory = resolve_path(cwd, verb="exec")
         if directory.path is None:
             return exec_result(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
-        asked |= {"args": tuple(args), "cwd": directory.path, "env": None if env is None else dict(env)}
+        asked["cwd"] = directory.path
         return exec_result(await self._route_single("exec", path, None, authority=authority, **asked))
 
     # -------------------------------------------------------------------

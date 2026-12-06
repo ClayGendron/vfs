@@ -104,21 +104,32 @@ def exec_result(result: Result) -> ExecResult:
 
     An ``ExecResult`` is returned unchanged, unless it failed with status 0:
     a failed call never reports 0, so its status is then read from its first
-    fatal error. A plain result becomes an ``ExecResult`` with the same
-    ``ops``, rows, errors, listing key and extras, empty streams, and status
-    0 when it succeeded or its first fatal error's status when it did not.
-    Its extras named ``stdout``, ``stderr`` or ``exit_code`` are dropped.
+    fatal error. Any other result becomes an ``ExecResult`` with the same
+    ``ops``, rows, errors, listing key and extras. A result whose own type
+    declares fields named ``stdout``, ``stderr`` or ``exit_code``, as a
+    :class:`~vfs.shell.LineResult` does, keeps them, so a storage's streams
+    and status reach the caller; its other own fields are not carried, and
+    a status outside 0 to 255 raises ``ValidationError``, a fault in the
+    storage. A plain result has empty streams. Either way the status is 0
+    when the call succeeded with none carried, and the first fatal error's
+    status when it failed with none or 0. Extras named like the three
+    fields are dropped: an extra is no field of the answer's own type.
     """
-    status = 0 if result.success else _failed_status(result)
     if isinstance(result, ExecResult):
-        return result if result.success or result.exit_code != 0 else result.model_copy(update={"exit_code": status})
+        if result.success or result.exit_code != 0:
+            return result
+        return result.model_copy(update={"exit_code": _failed_status(result)})
+    declared = type(result).model_fields
+    own = {name: getattr(result, name) for name in _OWN_FIELDS if name in declared}
+    if not result.success and not own.get("exit_code"):
+        own["exit_code"] = _failed_status(result)
     extras = {name: value for name, value in (result.model_extra or {}).items() if name not in _OWN_FIELDS}
     return ExecResult(
         ops=result.ops,
         observations=result.observations,
         errors=result.errors,
         next_after=result.next_after,
-        exit_code=status,
+        **own,
         **extras,
     )
 

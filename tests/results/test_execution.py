@@ -117,3 +117,16 @@ def test_the_lift_carries_a_plain_result_and_drops_extras_named_like_its_fields(
     assert lifted.model_extra == {"grants": ["kept"]}
     refused = exec_result(Result(ops=("exec",), errors=[ResultError(kind=ErrorKind.invalid, message="no")]))
     assert (refused.success, refused.exit_code) == (False, 2)
+
+
+def test_the_lift_keeps_the_streams_and_status_of_a_subclass_that_holds_them() -> None:
+    line = LineResult(stdout="line out\n", stderr="line err\n", exit_code=4, observations=_rows())
+    lifted = exec_result(line)
+    assert type(lifted) is ExecResult
+    assert (lifted.stdout, lifted.stderr, lifted.exit_code) == ("line out\n", "line err\n", 4)
+    assert (lifted.ops, lifted.observations) == (("cli",), line.observations)
+    assert "statuses" not in (lifted.model_extra or {})
+    failed = LineResult(stdout="half\n", errors=[ResultError(kind=ErrorKind.timeout, message="late")])
+    assert (exec_result(failed).stdout, exec_result(failed).exit_code) == ("half\n", 124)
+    with pytest.raises(ValidationError):
+        exec_result(LineResult(exit_code=300))

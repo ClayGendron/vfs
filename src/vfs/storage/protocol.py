@@ -471,9 +471,10 @@ class SupportsExec(Protocol):
 
     The kernel passes every keyword on every call. ``path`` is the
     storage's own, as every routed path is; ``args`` is a new tuple of the
-    caller's words; ``arguments`` is the caller's object as given, never
-    turned into words; ``stdin`` is passed as given, so ``None`` (no input
-    connected) and ``b""`` (input connected and empty) stay apart; ``cwd``
+    caller's words; ``arguments`` is the caller's own object as given, never
+    turned into words, and a storage reads it and does not change it;
+    ``stdin`` is passed as given, so ``None`` (no input connected) and
+    ``b""`` (input connected and empty) stay apart; ``cwd``
     is the kernel's full path, not the storage's, since a relative word
     names a path of the caller's namespace; ``env`` is a new ``dict`` of
     the caller's mapping, or ``None``.

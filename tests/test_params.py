@@ -383,6 +383,15 @@ async def test_exec_refusals_carry_exit_status_2() -> None:
     assert fs.calls == []
 
 
+async def test_a_refused_cwd_is_invalid_on_a_closed_kernel_and_where_nothing_serves() -> None:
+    unserved = AsyncVirtualFileSystem()
+    closed = AsyncVirtualFileSystem()
+    await closed.close()
+    answers = [await fs.exec("/tool", cwd="/a\x00b") for fs in (unserved, closed)]
+    assert [(answer.exit_code, answer.errors[0].kind) for answer in answers] == [(2, ErrorKind.invalid)] * 2
+    assert {answer.errors[0].message for answer in answers} == {"Invalid: exec cwd: Path contains null bytes"}
+
+
 @pytest.mark.parametrize(
     "params",
     [

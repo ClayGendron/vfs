@@ -9,6 +9,7 @@ refusals included, so a caller reads ``exit_code`` without asking.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
 from tests.support.base_doubles import RecorderStorage, RunnerStorage
@@ -55,6 +56,32 @@ async def test_exec_hands_the_storage_every_keyword_as_decided() -> None:
     assert type(recorded["args"]) is tuple and recorded["args"] is not words
     assert recorded["env"] is not env
     assert isinstance(recorded["path"], Path) and isinstance(recorded["cwd"], Path)
+
+
+class _ShiftingEnvironment(Mapping[str, str]):
+    """A caller's mapping whose value changes after its first read, counting every read."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __getitem__(self, name: str) -> str:
+        self.reads += 1
+        return "good" if self.reads == 1 else "bad\x00value"
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(["K"])
+
+    def __len__(self) -> int:
+        return 1
+
+
+async def test_the_storage_is_handed_exactly_the_environment_the_gate_judged() -> None:
+    fs, runner = await _mounted()
+    shifting = _ShiftingEnvironment()
+    answer = await fs.exec("/tools/x", env=shifting)
+    assert (answer.success, answer.exit_code) == (True, 0)
+    assert [kwargs["env"] for _op, kwargs in runner.calls] == [{"K": "good"}]
+    assert shifting.reads == 1
 
 
 async def test_unconnected_and_empty_input_reach_the_storage_apart() -> None:
