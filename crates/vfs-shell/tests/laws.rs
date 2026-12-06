@@ -396,7 +396,7 @@ fn a_name_the_host_resolves_runs_as_the_host_answers() {
 }
 
 #[test]
-fn a_name_the_host_starts_is_a_program_to_type_and_is_asked_of_the_host_each_time() {
+fn a_name_the_host_starts_is_a_builtin_to_type_and_is_asked_of_the_host_each_time() {
     let line =
         "type grep; command -v grep; grep -c a a.txt; grep -c o b.txt; type shout; shout; echo $?";
     let mut host = world();
@@ -411,7 +411,7 @@ fn a_name_the_host_starts_is_a_program_to_type_and_is_asked_of_the_host_each_tim
     let outcome = host.run(line, config);
     assert_eq!(
         String::from_utf8_lossy(&outcome.stdout),
-        "grep is /usr/bin/grep\n/usr/bin/grep\n4\n2\nshout is /usr/bin/shout\n3\n"
+        "grep is a shell builtin\ngrep\n4\n2\nshout is a shell builtin\n3\n"
     );
     let starts = outcome
         .requests

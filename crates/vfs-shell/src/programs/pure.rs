@@ -1,6 +1,7 @@
 //! Programs that are functions of their operands, their input and the line's
 //! own variables: `basename`, `dirname`, `seq`, `nl`, `printenv`, `env` and
-//! `which`. None asks its host anything but the files it is named.
+//! `which`. None asks its host anything but the files it is named. `which`
+//! finds no file for a builtin of the shell, since none is at a path.
 //!
 //! Options are read as getopt reads them, a long option by any unique prefix.
 //! An option GNU's program does not know prints GNU's message and a `Try`
@@ -831,22 +832,14 @@ const WHICH: Forms = Forms {
     status: USAGE_TWO,
 };
 
+/// `which NAME...` prints the file each NAME runs. A command word of the shell
+/// is a builtin, at no path, so no NAME has a file: it prints nothing and exits
+/// 1 when any NAME was given, 0 when none was.
 pub async fn which(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let names = match getopt(args, &WHICH) {
-        Ok((_, names)) => names,
-        Err(error) => return misuse(prog, &WHICH, error).await,
-    };
-    let mut out = String::new();
-    let mut status = 0;
-    for name in &names {
-        if prog.sh.programs.contains_key(name) {
-            out.push_str(&format!("/usr/bin/{name}\n"));
-        } else {
-            status = 1;
-        }
+    match getopt(args, &WHICH) {
+        Ok((_, names)) => Ok(i32::from(!names.is_empty())),
+        Err(error) => misuse(prog, &WHICH, error).await,
     }
-    prog.out(out.as_bytes()).await?;
-    Ok(status)
 }
 
 #[cfg(test)]

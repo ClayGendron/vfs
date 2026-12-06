@@ -246,6 +246,9 @@ pub async fn run(
             let Some(target) = rest.first().cloned() else {
                 return Ok(0);
             };
+            if sh.programs.contains_key(&target) && !is_builtin(&target) {
+                return run_program(ctx, sh, &target, rest.clone()).await;
+            }
             if !is_builtin(&target) {
                 err(sh, "builtin", &format!("{target}: not a shell builtin")).await?;
                 return Ok(1);
@@ -1933,84 +1936,81 @@ async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
 // type, command, wait
 // ---------------------------------------------------------------------------
 
+/// `type`: a keyword, a function or a builtin, and a builtin is either bash's
+/// own or a name the line's table runs, at no path. `-p` prints only a file
+/// and `-P` counts only a file, and no command word of the shell is one.
 async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut terse = false;
     let mut all = false;
-    let mut path_only = false;
+    let mut files_only = false;
+    let mut path_forced = false;
     let mut names = Vec::new();
     for arg in args {
         match arg.as_str() {
             "-t" => terse = true,
             "-a" => all = true,
-            "-p" | "-P" => path_only = true,
+            "-p" => files_only = true,
+            "-P" => path_forced = true,
             "-f" => {}
             other => names.push(other.to_owned()),
         }
     }
+    let quiet = files_only || path_forced;
     let mut status = 0;
     for name in names {
         let mut found = false;
-        if KEYWORDS.contains(&name.as_str()) && !path_only {
-            out(
-                sh,
-                &if terse {
-                    "keyword\n".to_owned()
-                } else {
-                    format!("{name} is a shell keyword\n")
-                },
-            )
-            .await?;
+        if KEYWORDS.contains(&name.as_str()) && !path_forced {
+            if !quiet {
+                out(
+                    sh,
+                    &if terse {
+                        "keyword\n".to_owned()
+                    } else {
+                        format!("{name} is a shell keyword\n")
+                    },
+                )
+                .await?;
+            }
             found = true;
             if !all {
                 continue;
             }
         }
         if let Some(def) = sh.functions.get(&name).cloned()
-            && !path_only
+            && !path_forced
         {
-            let text = if terse {
-                "function\n".to_owned()
-            } else {
-                format!(
-                    "{name} is a function\n{}\n",
-                    super::deparse::function(&def, &sh.source)
-                )
-            };
-            out(sh, &text).await?;
-            found = true;
-            if !all {
-                continue;
-            }
-        }
-        if is_builtin(&name) && !path_only {
-            out(
-                sh,
-                &if terse {
-                    "builtin\n".to_owned()
+            if !quiet {
+                let text = if terse {
+                    "function\n".to_owned()
                 } else {
-                    format!("{name} is a shell builtin\n")
-                },
-            )
-            .await?;
+                    format!(
+                        "{name} is a function\n{}\n",
+                        super::deparse::function(&def, &sh.source)
+                    )
+                };
+                out(sh, &text).await?;
+            }
             found = true;
             if !all {
                 continue;
             }
         }
-        if sh.programs.contains_key(&name) {
-            let path = format!("/usr/bin/{name}");
-            let text = if terse {
-                "file\n".to_owned()
-            } else if path_only {
-                format!("{path}\n")
-            } else {
-                format!("{name} is {path}\n")
-            };
-            out(sh, &text).await?;
+        if (is_builtin(&name) || sh.programs.contains_key(&name)) && !path_forced {
+            if !quiet {
+                out(
+                    sh,
+                    &if terse {
+                        "builtin\n".to_owned()
+                    } else {
+                        format!("{name} is a shell builtin\n")
+                    },
+                )
+                .await?;
+            }
             found = true;
         }
         if !found {
-            if !terse && !path_only {
+            if !terse && !quiet {
                 err(sh, "type", &format!("{name}: not found")).await?;
             }
             status = 1;
@@ -2058,17 +2058,11 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
                 } else {
                     format!("{name}\n")
                 }
-            } else if is_builtin(name) {
+            } else if is_builtin(name) || sh.programs.contains_key(name) {
                 if verbose {
                     format!("{name} is a shell builtin\n")
                 } else {
                     format!("{name}\n")
-                }
-            } else if sh.programs.contains_key(name) {
-                if verbose {
-                    format!("{name} is /usr/bin/{name}\n")
-                } else {
-                    format!("/usr/bin/{name}\n")
                 }
             } else {
                 if verbose {
