@@ -29,6 +29,8 @@ All of 2026-12-06.
 8. **A filter every vfs wants is built into the shell, and `jq` is built in for 0.1.0.** The test given with the recommendation: a thing is built in when it needs only its words and its input, when every vfs wants the same one, and when vfs can carry it; it is kept apart, behind `exec`, when it lends authority, belongs to one deployment or one caller, brings its own runtime or must be replaceable as a file. Building `jq` in after 0.1.0, and keeping it a stored program for 0.2, were offered and not taken. The work is [a spec of its own](../2026-12-06-jq-is-built-into-the-shell-as-a-filter-every-line-can-use/spec.md).
 9. **A mounted storage may serve `exec` for its own paths.** The protocol `SupportsRun` stays, renamed, with words and input. Deleting it, and deleting it until a storage needs it, were offered and not taken.
 10. **A call of `exec` sent twice runs twice, for now.** `exec` takes no request key in 0.1.0, as `cli` takes none, and the documentation says so. A call to an MCP server keeps its claim (ruling 32 of the write-up), so a call whose outcome is unknown is recorded as in doubt. An optional key whose repeat returns the first result, and a key handed through to the tool, were offered and not taken; a key is additive.
+11. **`exec` is listed with the verbs served over MCP.** It is a verb, and the list at `/mcp/verbs` holds it where the served file system can run something (ruling 29 of the write-up).
+12. **No mark lets `read` admit a tool's call.** A tool that only reads is called at `contribute` like any other. A mark by which a host lowers one tool's rung to `read` was offered and not taken.
 
 ## Builds on
 
@@ -98,8 +100,8 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 3. **A storage may serve `exec` itself.** Ruled on 2026-12-06, as ruling 9.
 4. **A call of `exec` sent twice.** Ruled on 2026-12-06, as ruling 10: it runs twice, for now.
 5. **The executable bit is asked for by `exec` alone, or also by a guest that is handed a file.** Taken: `exec` alone, since a script runs as the caller and reading it lends nothing. Linux added a check so that `./s.sh` and `sh s.sh` answer alike; whether `python3 s.py` asks it is left to the guests' specs.
-6. **Whether `exec` is listed at `/mcp/verbs`.** Not taken. It is a verb, and ruling 29 serves the verbs there; the wire-adapter spec's choice 2 froze no name until this ruling.
-7. **A tool that only reads.** Not taken, and additive: a host may wish to mark a tool so that `read` at its path admits its call.
+6. **Whether `exec` is listed at `/mcp/verbs`.** Ruled on 2026-12-06, as ruling 11: it is.
+7. **A tool that only reads.** Ruled on 2026-12-06, as ruling 12: no mark.
 8. **The rename's reach.** Not taken: whether the run record's names and the path `/.vfs/run` change with the verb. The run record's output half is already replaced by the temporary folder (rulings 37 to 46).
 
 ## One line
