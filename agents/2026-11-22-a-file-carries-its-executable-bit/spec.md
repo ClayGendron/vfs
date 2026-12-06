@@ -268,7 +268,7 @@ Scale and races:
 
 The router:
 
-- `tests/base/test_chmod.py::test_a_storage_without_the_mode_family_answers_chmod_unsupported`, `::test_a_write_that_states_the_bit_is_refused_where_chmod_is_not_declared_or_masked` (both `True` and `False`, before any storage call, counted), `::test_rows_from_such_a_storage_carry_no_bit`, `::test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid`, `::test_chmod_on_a_read_only_mount_is_refused`, `::test_the_sync_facade_and_both_sessions_serve_chmod`.
+- `tests/base/test_chmod.py::test_a_storage_without_the_mode_family_answers_chmod_unsupported`, `::test_a_write_that_states_the_bit_is_refused_where_chmod_is_not_declared_or_masked` (both `True` and `False`, before any storage call, counted), `::test_rows_from_such_a_storage_carry_no_bit`, `::test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid`, `::test_chmod_on_a_read_only_mount_is_refused`, `::test_the_async_session_serves_chmod`, `::test_the_sync_facade_and_its_session_serve_chmod`.
 - `tests/results/test_render.py::test_chmod_renders_as_a_change_of_mode` and `::test_stat_shows_the_bit_by_default`.
 
 The shell:
@@ -404,6 +404,31 @@ Each Low of [the second review](reviews/2026-12-06-spec-review-2.md), written in
 - **L5**, the gate's wording: the Scope's gate, local commands and CI's apart, with `cargo fmt --check`.
 - **L6**, the recorder's reason: corrected in the shell tests and in "Not checked".
 - **L7**, a `chmod` inside an index pass: Cost's index line.
+
+## As built
+
+The fixes after [the code review](reviews/2026-12-06-code-review.md), each proven by a test seen failing first or by the mutant it kills.
+
+- **H1, a batch that names one path twice.** The fold of a repeat target into its one staged row (`StagedEntry.refresh_material`, `staging.py`) took the later entry's bit even when that entry stated none, so `[Entry(/a.sh, executable=True), Entry(/a.sh)]` left the bit `False`. A later entry that states no bit now keeps the bit an earlier one stated, and the batch leaves what the same writes made in turn leave. `ModeContract::test_a_batch_that_names_one_path_twice_leaves_the_bit_two_writes_in_turn_leave` failed on the memory and SQLite legs before the fix and compares each batch with the same writes made one after the other:
+
+  | The bit before | First entry | Second entry | The bit after |
+  |---|---|---|---|
+  | no file | `True` | states none | `True` |
+  | no file | states none | `True` | `True` |
+  | no file | `True` | `False` | `False` |
+  | `True` | `False` | states none | `False` |
+  | `True` | states none | states none | `True` |
+  | `False` | `True` | states none | `True` |
+
+  The other places a batch is merged: the in-memory storage is the database storage on an in-memory SQLite, so it shares the fold and runs the test; the offload path builds one entry for each path and merges nothing (`offload.py:measured_entry`); the router passes both entries to the storage, pinned by `tests/base/test_chmod.py::test_a_routed_batch_that_names_one_path_twice_keeps_the_stated_bit`; a copy or move batch that names one destination twice is refused whole with `exists` and lands nothing, in either order, pinned by `ModeContract::test_a_copy_or_move_batch_that_names_one_destination_twice_is_refused_whole`.
+- **H2, the `StaleSnapshot` raise in `_set_bits`.** It is unreachable by a real interleaving on either engine: on Postgres the rows are locked `FOR UPDATE` by the call's first statement, and a rival's delete waits for the commit; on SQLite the call holds the one write lock from `BEGIN IMMEDIATE`. It is kept as a guard, so a row that left the live side redrives the call rather than being reported `updated`, and is pinned by `tests/storage/database/test_modes.py::test_set_bits_raises_stale_snapshot_for_a_row_that_left_the_live_side`, a direct call with a deleted row's id and with an id no row holds. `modes.py` is at 100% line coverage.
+- **H3, the storage seam's refusal of an append that states the bit.** `test_a_caller_at_add_cannot_change_anothers_bit` now sends `executable=True` over a file without the bit beside `executable=False` over a file with it. The mutant that refuses only a stated `False` (`backend.py`) fails it on both legs.
+- **M1, what only the Postgres legs caught.** Two pins now run on SQLite. `tests/storage/database/test_modes.py::test_a_create_that_lands_on_a_rivals_row_sets_the_bit_it_states_or_keeps_the_rivals` stages a rival's row at `write:before-apply` on the verb's own session, so the arbitration insert's `ON CONFLICT DO UPDATE` lands on it: a stated `False` and a stated `True` land, and an entry that states none keeps the rival's `True`; the mutant that drops `executable` from the stating group's `SET` fails it. `test_writes.py::test_the_values_join_row_carries_the_bit_as_one_bind` asserts the compiled `SET executable=coalesce(CAST(incoming.v_executable AS BOOLEAN), vfs_entries.executable)`; the mutant without the `COALESCE` fails it. The rest of M1 closes on the pull request's Postgres legs.
+- **L1.** `test_the_sync_facade_and_both_sessions_serve_chmod` is two tests: `test_the_async_session_serves_chmod`, and the plain `def` `test_the_sync_facade_and_its_session_serve_chmod`, which no longer warns.
+- **L2 and L3, the two `modes.rs` mutants.** `7777` is in the forms table and `10000` among the words that are no mode, so the bound `>=` fails. The review's fix text expected `chmod -0 plain` to be an invalid mode; GNU reads digits after an operator as an octal mode over every class (`+100`, `-0700`, `=0`), as gnulib's `mode_compile` does and the GNU-compatible tests of uutils coreutils pin (`tests/by-util/test_chmod.rs`, `-0700` from `0700` to `0`). The shell refused those forms, so `compile` now reads them: digits after an operator, never beside a who letter and never followed by a letter, set at most `07777`. `chmod.rs::an_option_that_opens_with_a_digit_is_an_octal_mode_after_its_operator` runs `chmod -0` and `chmod -0100` as modes, and fails with the digits dropped from the option-style mode letters; `u+7`, `+7x`, `+8` and `+17777` are no mode. `documentation/reference/shell.md` names `+100` among the octal forms. Not run in the pinned image; the recorded case is owed by [the spec for the two owed recordings](../2026-12-06-two-chmod-and-cp-forms-are-recorded-against-gnu/spec.md).
+- **L4, `cp` onto a file that exists.** This spec did not decide it, so GNU's behaviour is taken: the reference host's `cp`, of a file or of a tree, gives a file that already stands at the destination the source's body and keeps its own bit, as GNU `cp` keeps the destination's mode (`MemoryHost::copy_onto`, pinned by `chmod.rs::a_copy_onto_a_file_takes_its_body_and_keeps_its_bit`). The vfs `copy` verb refuses an occupied destination with `exists` (its docstring: "to a new path"), so on the vfs host `cp` onto a file that exists fails before any bit is read, and the three agree that no copy changes the bit of a file that already stands. That the vfs host refuses where GNU overwrites is the occupied-destination policy of [the shell file operations spec](../2026-11-22-shell-file-operations/spec.md), not this one. No corpus case copies onto a file that exists with a bit, and none was recorded, since Docker is not started in this pass; the owed case is in the same spec as L2's.
+- **L5.** The `_upsert_layer` docstring paragraph is rewrapped.
+- **One test the review did not run.** `tests/storage/database/test_coherence.py::TestWriteVsTopologyCoherence::test_statement_budget_charges_sparse_rows_at_the_declared_width` built its `VALUES`-join rows by hand at 22 cells and failed against the 23-cell row; its rows now carry the bit after the address.
 
 ## One line
 

@@ -239,6 +239,21 @@ fn compile(mode: &str) -> Option<Vec<Change>> {
             .split_first()
             .filter(|(b, _)| matches!(b, b'=' | b'+' | b'-'))
         {
+            // Digits after an operator are an octal mode over every class, never beside a who letter.
+            if after.first().is_some_and(|b| matches!(b, b'0'..=b'7')) {
+                let (value, after) = octal_digits(after)?;
+                if affected != 0 || after.first().is_some_and(|b| *b != b',') {
+                    return None;
+                }
+                changes.push(Change {
+                    op,
+                    take: Take::Ordinary,
+                    affected: MODE_BITS,
+                    value,
+                });
+                rest = after;
+                continue;
+            }
             let (take, value, after) = action(after);
             changes.push(Change {
                 op,
@@ -302,20 +317,30 @@ fn who(letter: u8) -> Option<u32> {
 
 /// An octal mode: digits `0` to `7`, at most `07777`, set whole.
 fn octal(bytes: &[u8]) -> Option<Vec<Change>> {
-    let mut value: u32 = 0;
-    for digit in bytes {
-        let digit = char::from(*digit).to_digit(8)?;
-        value = value.checked_mul(8)?.checked_add(digit)?;
-        if value > MODE_BITS {
-            return None;
-        }
-    }
-    Some(vec![Change {
+    let (value, rest) = octal_digits(bytes)?;
+    rest.is_empty().then_some(vec![Change {
         op: b'=',
         take: Take::Ordinary,
         affected: MODE_BITS,
         value,
     }])
+}
+
+/// The value of the octal digits that open `bytes`, and what follows them; `None` past `07777`.
+fn octal_digits(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    let mut value: u32 = 0;
+    let mut rest = bytes;
+    while let Some((digit, after)) = rest.split_first() {
+        let Some(digit) = char::from(*digit).to_digit(8) else {
+            break;
+        };
+        value = value.checked_mul(8)?.checked_add(digit)?;
+        if value > MODE_BITS {
+            return None;
+        }
+        rest = after;
+    }
+    Some((value, rest))
 }
 
 /// The mode `changes` make of a file's mode `old`, as GNU's `mode_adjust` makes it.
@@ -389,6 +414,12 @@ mod tests {
             ("u-w+x", Effect::Set(true)),
             ("o=u", Effect::Keep),
             ("+s", Effect::Keep),
+            ("7777", Effect::Set(true)),
+            ("+100", Effect::Set(true)),
+            ("-0100", Effect::Set(false)),
+            ("-0", Effect::Keep),
+            ("=0", Effect::Set(false)),
+            ("+7,u-x", Effect::Set(false)),
         ];
         for (mode, expected) in table {
             assert_eq!(effect(mode), Some(expected), "{mode}");
@@ -422,7 +453,8 @@ mod tests {
     #[test]
     fn a_word_in_neither_form_is_no_mode() {
         for mode in [
-            "", "abc", "8", "755x", "17777", "u", "u+x,", ",", "+z", "x", "u+x;", "u+gw",
+            "", "abc", "8", "755x", "17777", "u", "u+x,", ",", "+z", "x", "u+x;", "u+gw", "10000",
+            "u+7", "+7x", "+8", "+17777",
         ] {
             assert_eq!(effect(mode), None, "{mode:?}");
         }

@@ -101,6 +101,20 @@ fn an_option_style_mode_is_the_mode() {
 }
 
 #[test]
+fn an_option_that_opens_with_a_digit_is_an_octal_mode_after_its_operator() {
+    let mut host = host();
+    let outcome = run_on(&mut host, "chmod -0 plain run && chmod -0100 run");
+    assert_eq!(
+        (outcome.status, outcome.stderr.as_slice()),
+        (0, b"".as_slice())
+    );
+    assert_eq!(host.executable("/work/run"), Some(false));
+    assert_eq!(host.executable("/work/plain"), Some(false));
+    assert_eq!(run_on(&mut host, "chmod +100 plain").status, 0);
+    assert_eq!(host.executable("/work/plain"), Some(true));
+}
+
+#[test]
 fn a_mode_that_decides_the_bit_is_one_chmod_for_each_operand() {
     let outcome = run_on(&mut host(), "chmod +x plain run");
     assert_eq!(
@@ -154,6 +168,7 @@ fn each_misuse_prints_gnus_words_and_exits_1() {
         ("chmod -x", "chmod: missing operand\n"),
         ("chmod abc plain", "chmod: invalid mode: ‘abc’\n"),
         ("chmod 8 plain", "chmod: invalid mode: ‘8’\n"),
+        ("chmod u+7 plain", "chmod: invalid mode: ‘u+7’\n"),
         ("chmod u+x, plain", "chmod: invalid mode: ‘u+x,’\n"),
         ("chmod -z plain", "chmod: invalid option -- 'z'\n"),
         ("chmod --zz plain", "chmod: unrecognized option '--zz'\n"),
@@ -269,6 +284,27 @@ fn copy_carries_the_bit_and_move_keeps_it() {
     assert_eq!(host.executable("/work/copied"), Some(true));
     assert_eq!(host.executable("/work/moved"), Some(true));
     assert_eq!(host.executable("/work/plain2"), Some(false));
+}
+
+#[test]
+fn a_copy_onto_a_file_takes_its_body_and_keeps_its_bit() {
+    let mut host = host();
+    host.add_file("/work/d/s", b"new\n");
+    let outcome = run_on(
+        &mut host,
+        "cp plain run && cp run plain && mkdir e && cp -r d e && chmod +x e/d/s && echo old > e/d/s && cp -r d e",
+    );
+    assert_eq!(
+        outcome.status,
+        0,
+        "{:?}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert_eq!(host.file("/work/run"), Some(b"echo plain\n".as_slice()));
+    assert_eq!(host.executable("/work/run"), Some(true));
+    assert_eq!(host.executable("/work/plain"), Some(false));
+    assert_eq!(host.file("/work/e/d/s"), Some(b"new\n".as_slice()));
+    assert_eq!(host.executable("/work/e/d/s"), Some(true));
 }
 
 #[test]

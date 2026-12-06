@@ -279,6 +279,18 @@ impl MemoryHost {
         keys
     }
 
+    /// Put a copy of `node` at `to`; a file already there takes the body and keeps its bit, as GNU `cp` keeps its mode.
+    fn copy_onto(&mut self, to: &str, node: Node) {
+        let kept = match (self.nodes.get(to), node) {
+            (Some(Node::File { executable, .. }), Node::File { data, .. }) => Node::File {
+                data,
+                executable: *executable,
+            },
+            (_, node) => node,
+        };
+        self.nodes.insert(to.to_owned(), kept);
+    }
+
     /// Answer one request that starts no program.
     pub fn answer(&mut self, request: &Request) -> Reply {
         self.answer_keyed(
@@ -466,7 +478,7 @@ impl MemoryHost {
                         if self.nodes.get(to) == Some(&Node::Directory) {
                             return Err(HostError::IsADirectory);
                         }
-                        self.nodes.insert(to.clone(), file);
+                        self.copy_onto(to, file);
                         Ok(Reply::Done)
                     }
                     Some(Node::Directory) => {
@@ -480,7 +492,7 @@ impl MemoryHost {
                             let target =
                                 format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
                             if let Some(node) = self.nodes.get(&key).cloned() {
-                                self.nodes.insert(target, node);
+                                self.copy_onto(&target, node);
                             }
                         }
                         Ok(Reply::Done)
