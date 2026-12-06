@@ -70,7 +70,7 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one com
 | Read | `read` · `stat` · `ls` · `tree` | point reads and listings |
 | Find | `glob` · `grep` · `search` · `traverse` | *where it sits · what it says · what it means · how it connects* |
 | Mutate | `write` · `edit` · `delete` · `mkdir` · `move` · `copy` · `mkedge` | changes; `delete` is reversible through the trash and `restore` |
-| Execute | `run` | invoke a tool that lives at a path |
+| Execute | `exec` | run the thing at a path with words and input |
 
 Every family follows the same contract — paths in, one `Result` out.
 
@@ -110,7 +110,7 @@ A deleted file is still a path: read it through the trash view, and `restore` br
 
 ## Storage is composed, not inherited
 
-A node *holds* its storage rather than *being* it. Backends implement small protocol families — reads, pattern search, ranked search, mutation, traversal, run — and a backend claims only the families it genuinely supports. A node's `capabilities()` are derived from what its backend actually declares, so a partial backend (an MCP tool catalog that only does `ls`/`read`/`run`, a store without ranked search) is a first-class citizen, not a liar.
+A node *holds* its storage rather than *being* it. Backends implement small protocol families — reads, pattern search, ranked search, mutation, traversal, exec — and a backend claims only the families it genuinely supports. A node's `capabilities()` are derived from what its backend actually declares, so a partial backend (an MCP tool catalog that only does `ls`/`read`/`exec`, a store without ranked search) is a first-class citizen, not a liar.
 
 ```python
 from vfs import InMemoryStorage, VirtualFileSystem
