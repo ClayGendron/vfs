@@ -28,6 +28,7 @@ from vfs.results import (
     ResultError,
     RetryClass,
     Severity,
+    classified,
     kind_family,
 )
 from vfs.results.envelope import _QUARANTINE_CLIP
@@ -139,6 +140,19 @@ class TestKindContracts:
             assert isinstance(contract.retry_class, RetryClass)
             assert contract.hint
             assert contract.path_means
+
+    def test_replayed_is_informational_and_survives_merge(self) -> None:
+        """Breaks if a replay mark fails its call, invites a retry, or is lost or doubled by a merge."""
+        assert ErrorKind.replayed == "vfs.replayed"
+        assert KIND_CONTRACTS[ErrorKind.replayed].retry_class is RetryClass.never
+        mark = classified(ErrorKind.replayed, severity=Severity.info, data={"first_at": "a", "expires_at": "b"})
+        assert (mark.retryable, mark.path) == (False, None)
+        alone = Result(ops=("write",), errors=[mark])
+        assert alone.success is True
+        merged = Result.merge([alone, Result(ops=("write",))], op="write")
+        assert merged.success is True
+        assert [e.kind for e in merged.errors] == [ErrorKind.replayed]
+        assert [e.kind for e in (alone | Result(ops=("write",))).errors] == [ErrorKind.replayed]
 
     def test_every_kind_is_its_own_family(self) -> None:
         for kind in ErrorKind:

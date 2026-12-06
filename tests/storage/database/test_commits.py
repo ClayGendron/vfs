@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
@@ -29,8 +29,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.support.commit_worlds import attempts, row_at, version_count
 from tests.support.database_helpers import _SqliteError, _url, backend_pid, end_backend, end_connection
+from tests.support.replay_contract import answer_rows, counted
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded
 from tests.support.statistics_store import CROSSING_ROOTS, fail_analyze, plan_shaped_entries
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind, RetryClass, Severity
@@ -304,6 +307,36 @@ async def test_a_connection_ended_before_the_commit_is_in_doubt_and_the_mount_st
         assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
         assert (await storage.stat(path=Path("/"))).success is True
         assert (await storage.write(entries=[Entry(path=Path("/g.txt"), content="y")])).success is True
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_key_settles_a_commit_in_doubt(env_var: str | None, guard: CommitSeams, tmp_path: pathlib.Path) -> None:
+    """Breaks if a keyed call in doubt is classified otherwise, or its claim, change and answer part company."""
+    alice = Authority.of(Principal("alice"))
+    async with _storage_on(env_var, tmp_path) as storage:
+        call: dict[str, Any] = {
+            "entries": [Entry(path=Path("/f.txt"), content="x")],
+            "request_key": "k",
+            "authority": alice,
+        }
+        guard.stage(BEFORE, raising(lost()))
+        before = await storage.write(**call)
+        assert [(e.kind, e.retryable) for e in before.errors] == [(ErrorKind.in_doubt, False)]
+        assert await answer_rows(storage) == (0, 0)
+        assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
+        ran = await storage.write(**call)
+        assert ran.success is True and not ran.errors
+        later: dict[str, Any] = {**call, "entries": [Entry(path=Path("/g.txt"), content="y")], "request_key": "k2"}
+        guard.stage(AFTER, raising(lost()))
+        after = await storage.write(**later)
+        assert [(e.kind, e.retryable) for e in after.errors] == [(ErrorKind.in_doubt, False)]
+        assert (await storage.stat(path=Path("/g.txt"))).success is True
+        assert (await answer_rows(storage))[0] == 2
+        statements = recorded(storage)
+        hit = await storage.write(**later)
+        assert [e.kind for e in hit.errors] == [ErrorKind.replayed]
+        assert counted(statements) == ["SELECT"]
 
 
 @pytest.mark.timeout(60)

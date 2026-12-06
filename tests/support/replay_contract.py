@@ -1,0 +1,459 @@
+"""The replay contract: a keyed call keeps its answer with its change, and a resend gets that answer back.
+
+Mixed into each conformance subclass whose storage declares the ``replay`` trait, so the in-memory
+storage, a SQLite file and Postgres on both drivers run it. A keyed call that commits keeps its whole
+answer; the same call sent again by the same caller with the same key gets that answer back with one
+``vfs.replayed`` record, issues one select and changes nothing. A refused call keeps nothing, a key
+names one call, and a key belongs to the caller that sent it.
+
+"The same answer" is :func:`same_answer`: equal field by field, a NaN equal to a NaN, ``-0.0`` told
+from ``0.0``, and a ``str`` or ``int`` subclass in a free-form place compared as the plain value the
+storage keeps it as.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from tests.support.statements import recorded
+from vfs.authority import Authority, Principal
+from vfs.base import AsyncVirtualFileSystem
+from vfs.models import Edge, Entry
+from vfs.paths import Path
+from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.storage import ResolvedPair
+from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import replays as replays_module
+from vfs.storage.replace import EditOperation
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from sqlalchemy import Table
+
+    from tests.support.statements import Recorded
+
+SYSTEM = Authority.system()
+ALICE = Authority.of(Principal("alice"))
+BOB = Authority.of(Principal("bob"))
+KEY = "job-7/step-1"
+
+
+class Level(StrEnum):
+    """A grant level a caller passes as an enum member, where the storage echoes it."""
+
+    READ = "read"
+
+
+class Name(str):
+    """A caller's own ``str`` subclass, where the storage echoes the value it was handed."""
+
+    __slots__ = ()
+
+
+# ---------------------------------------------------------------------------
+# The same answer
+# ---------------------------------------------------------------------------
+
+
+def same_answer(first: object, second: object) -> bool:
+    """Whether *second* is *first* given back, in the sense the replay contract promises.
+
+    Models compare field by field and extra by extra; a float compares exactly, a NaN equal to a NaN and
+    the sign of a zero kept; a ``str`` or ``int`` subclass compares equal to the plain value it is kept as.
+    """
+    if isinstance(first, BaseModel):
+        if type(first) is not type(second):
+            return False
+        assert isinstance(second, BaseModel)
+        fields = type(first).model_fields
+        return all(same_answer(getattr(first, name), getattr(second, name)) for name in fields) and same_answer(
+            first.model_extra or {}, second.model_extra or {}
+        )
+    if type(first) is float:
+        if type(second) is not float:
+            return False
+        if math.isnan(first):
+            return math.isnan(second)
+        return first == second and math.copysign(1.0, first) == math.copysign(1.0, second)
+    if isinstance(first, dict):
+        if not isinstance(second, dict) or first.keys() != second.keys():
+            return False
+        other = cast("dict[Any, Any]", second)
+        return all(same_answer(value, other[key]) for key, value in first.items())
+    if isinstance(first, (list, tuple)):
+        items = cast("list[Any]", second)
+        if type(first) is not type(second) or len(first) != len(items):
+            return False
+        return all(same_answer(a, b) for a, b in zip(first, items, strict=True))
+    if isinstance(first, bool) or first is None:
+        return type(first) is type(second) and first == second
+    if isinstance(first, str):
+        return type(second) in (type(first), str) and second == first
+    if isinstance(first, int):
+        return type(second) in (type(first), int) and second == first
+    return type(first) is type(second) and first == second
+
+
+def replayed_apart(result: Result) -> tuple[Result, list[ResultError]]:
+    """*result* without its ``vfs.replayed`` records, and those records."""
+    marks = [error for error in result.errors if error.kind == ErrorKind.replayed]
+    kept = [error for error in result.errors if error.kind != ErrorKind.replayed]
+    return result.model_copy(update={"errors": kept}), marks
+
+
+# ---------------------------------------------------------------------------
+# Rows and statements
+# ---------------------------------------------------------------------------
+
+
+async def count_rows(storage: DatabaseStorage, table: Table) -> int:
+    """The rows *table* holds now, read in a session of the storage's own."""
+    async with storage._host.session_factory() as session:
+        return int((await session.execute(select(func.count()).select_from(table))).scalar_one())
+
+
+async def answer_rows(storage: DatabaseStorage) -> tuple[int, int]:
+    """The kept answers' head rows and page rows."""
+    tables = storage._host.tables
+    return await count_rows(storage, tables.replays), await count_rows(storage, tables.replay_pages)
+
+
+async def heads(storage: DatabaseStorage) -> list[dict[str, Any]]:
+    """Every head row, its times read as UTC."""
+    replays = storage._host.tables.replays
+    async with storage._host.session_factory() as session:
+        rows = (await session.execute(select(replays))).mappings().all()
+    return [{**row, "created_at": utc(row["created_at"]), "expires_at": utc(row["expires_at"])} for row in rows]
+
+
+def utc(moment: datetime) -> datetime:
+    """*moment* as an aware UTC time: SQLite gives a stored time back naive."""
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
+async def world_counts(storage: DatabaseStorage) -> tuple[int, int, int, int]:
+    """Entries, versions, edges and grants: what a resend must leave as the first send left it."""
+    tables = storage._host.tables
+    return (
+        await count_rows(storage, tables.entry),
+        await count_rows(storage, tables.versions),
+        await count_rows(storage, tables.edges),
+        await count_rows(storage, tables.grants),
+    )
+
+
+def counted(statements: Recorded) -> list[str]:
+    """The statements a call ran, transaction control and session settings left out."""
+    return [sql for sql in statements.verbs() if sql.upper() != "SET"]
+
+
+# ---------------------------------------------------------------------------
+# The cases of the first test: a setup the system actor runs, then the keyed call
+# ---------------------------------------------------------------------------
+
+
+def _file(path: str, body: str) -> Entry:
+    return Entry(path=Path(path), content=body)
+
+
+async def _seed(storage: DatabaseStorage) -> None:
+    """Two files, a directory, an edge and a grant every case may lean on."""
+    assert (await storage.write(entries=[_file("/a.txt", "one\n"), _file("/b.txt", "two\n")])).success
+    assert (await storage.mkdir(path=Path("/d"))).success
+    edge = Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type="cites", weight=0.5)
+    assert (await storage.mkedge(edges=[edge])).success
+    assert (await storage.grant(path=Path("/d"), principal="dave", level="read")).success
+
+
+async def _trashed(storage: DatabaseStorage) -> None:
+    assert (await storage.write(entries=[_file("/t.txt", "t\n")])).success
+    assert (await storage.delete(path=Path("/t.txt"))).success
+
+
+def _edge(**fields: Any) -> Edge:
+    return Edge(source=Path("/a.txt"), target=Path("/b.txt"), **{"edge_type": "cites", **fields})
+
+
+def _pair(src: str, dest: str) -> ResolvedPair:
+    return ResolvedPair(Path(src), Path(dest))
+
+
+CAROL = Authority.of(Principal(Name("carol")))
+
+
+CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]] = {
+    "write": (None, lambda s, k: s.write(entries=[_file("/new.txt", "new\n")], request_key=k, authority=ALICE)),
+    "edit": (
+        None,
+        lambda s, k: s.edit(path=Path("/a.txt"), edits=[EditOperation("one", "uno")], request_key=k, authority=ALICE),
+    ),
+    "mkdir": (None, lambda s, k: s.mkdir(path=Path("/e/f"), parents=True, request_key=k, authority=ALICE)),
+    "delete": (None, lambda s, k: s.delete(path=Path("/a.txt"), request_key=k, authority=ALICE)),
+    "restore": (_trashed, lambda s, k: s.restore(path=Path("/t.txt"), request_key=k, authority=ALICE)),
+    "copy": (None, lambda s, k: s.copy(operations=[_pair("/a.txt", "/d/c.txt")], request_key=k, authority=ALICE)),
+    "move": (None, lambda s, k: s.move(operations=[_pair("/a.txt", "/d/m.txt")], request_key=k, authority=ALICE)),
+    "mkedge": (
+        None,
+        lambda s, k: s.mkedge(edges=[_edge(edge_type="refs", weight=2.0)], request_key=k, authority=ALICE),
+    ),
+    "rmedge": (None, lambda s, k: s.rmedge(edges=[_edge()], request_key=k, authority=ALICE)),
+    "grant": (
+        None,
+        lambda s, k: s.grant(path=Path("/d"), principal="erin", level="read", request_key=k, authority=ALICE),
+    ),
+    "revoke": (None, lambda s, k: s.revoke(path=Path("/d"), principal="dave", request_key=k, authority=ALICE)),
+    "append": (
+        None,
+        lambda s, k: s.write(entries=[_file("/a.txt", "tail\n")], append=True, request_key=k, authority=ALICE),
+    ),
+    "unchanged-write": (
+        None,
+        lambda s, k: s.write(entries=[_file("/a.txt", "one\n")], request_key=k, authority=ALICE),
+    ),
+    "rmedge-missing": (
+        None,
+        lambda s, k: s.rmedge(edges=[_edge(edge_type="never")], request_key=k, authority=ALICE),
+    ),
+    "revoke-missing": (
+        None,
+        lambda s, k: s.revoke(path=Path("/d"), principal="nobody", request_key=k, authority=ALICE),
+    ),
+    "mkedge-not-finite": (
+        None,
+        lambda s, k: s.mkedge(
+            edges=[_edge(edge_type="odd", weight=float("nan"), distance=float("inf"))], request_key=k, authority=ALICE
+        ),
+    ),
+    "grant-level-enum": (
+        None,
+        lambda s, k: s.grant(path=Path("/d"), principal="erin", level=Level.READ, request_key=k, authority=ALICE),
+    ),
+    "revoke-principal-subclass": (
+        None,
+        lambda s, k: s.revoke(path=Path("/d"), principal=Name("dave"), request_key=k, authority=ALICE),
+    ),
+    "revoke-missing-principal-subclass": (
+        None,
+        lambda s, k: s.revoke(path=Path("/d"), principal=Name("nobody"), request_key=k, authority=ALICE),
+    ),
+    "grant-by-subclass-sub": (
+        None,
+        lambda s, k: s.grant(path=Path("/d"), principal="erin", level="read", request_key=k, authority=CAROL),
+    ),
+}
+
+# The echoed strings each case's answer must hold as an exact ``str``: in the ``grants`` extra, or in a warning's data.
+_ECHOES = {"principal_id", "level", "granted_by"}
+
+
+def _echoed(result: Result) -> list[object]:
+    """Every echoed caller value in *result*'s ``grants`` extra and its errors' data."""
+    values: list[object] = []
+    for row in (result.model_extra or {}).get("grants") or []:
+        values += [row[key] for key in _ECHOES if row.get(key) is not None]
+    for error in result.errors:
+        values += [value for key, value in (error.data or {}).items() if key in _ECHOES]
+    return values
+
+
+class ReplayContract:
+    """The answer a keyed call keeps, on every storage that declares ``replay: keyed``."""
+
+    @pytest.mark.parametrize("case", list(CASES))
+    async def test_a_resend_gets_the_first_answer_once_marked(self, storage: DatabaseStorage, case: str) -> None:
+        """Breaks if a resend runs its body again, reads more than one statement, or comes back unequal.
+
+        A hit that skipped the ``vfs.replayed`` record, or a codec that dropped a NaN, a datetime or a mask,
+        fails here; so does an echoed caller ``str`` subclass kept as itself in the first answer.
+        """
+        setup, call = CASES[case]
+        await _seed(storage)
+        if setup is not None:
+            await setup(storage)
+        first = await call(storage, KEY)
+        assert first.success is True, first.errors
+        assert not [e for e in first.errors if e.kind == ErrorKind.replayed]
+        assert all(type(value) is str for value in _echoed(first)), _echoed(first)
+        after_first = await world_counts(storage)
+        [head] = await heads(storage)
+        for _ in range(2):
+            statements = recorded(storage)
+            again = await call(storage, KEY)
+            assert counted(statements) == ["SELECT"], statements
+            plain, [mark] = replayed_apart(again)
+            assert same_answer(first, plain), (first, plain)
+            assert (mark.severity, mark.retryable, mark.path) == (Severity.info, False, None)
+            assert mark.data is not None
+            first_at = datetime.fromisoformat(mark.data["first_at"])
+            expires_at = datetime.fromisoformat(mark.data["expires_at"])
+            assert (first_at, expires_at) == (head["created_at"], head["expires_at"])
+            assert await world_counts(storage) == after_first
+            assert all(type(value) is str for value in _echoed(plain))
+        if case in {"grant", "grant-level-enum", "grant-by-subclass-sub"}:
+            [row] = (first.model_extra or {})["grants"]
+            [kept] = (plain.model_extra or {})["grants"]
+            assert type(kept["granted_at"]) is datetime and kept["granted_at"] == row["granted_at"]
+        if case == "mkedge-not-finite":
+            [observation] = plain.observations
+            assert math.isnan(observation.edge_weight or 0.0) and observation.edge_distance == math.inf
+
+    async def test_a_changed_call_under_a_live_key_is_refused_and_reveals_nothing(
+        self, storage: DatabaseStorage
+    ) -> None:
+        """Breaks if a key's fingerprint misses an argument, or the refusal names the path, the body or the key."""
+        entry = _file("/a.txt", "alpha\n")
+        assert (await storage.write(entries=[entry], request_key=KEY, authority=ALICE)).success
+        before = await world_counts(storage)
+        other = Entry(path=Path("/b.txt"), content="beta\n")
+        changed: dict[str, Callable[[], Awaitable[Result]]] = {
+            "verb": lambda: storage.mkdir(path=Path("/a.txt"), request_key=KEY, authority=ALICE),
+            "path": lambda: storage.write(entries=[_file("/z.txt", "alpha\n")], request_key=KEY, authority=ALICE),
+            "body": lambda: storage.write(entries=[_file("/a.txt", "omega\n")], request_key=KEY, authority=ALICE),
+            "mime": lambda: storage.write(
+                entries=[Entry(path=Path("/a.txt"), content="alpha\n", mime_type="text/x-other")],
+                request_key=KEY,
+                authority=ALICE,
+            ),
+            "order": lambda: storage.write(entries=[other, entry], request_key=KEY, authority=ALICE),
+            "if_vids": lambda: storage.write(
+                entries=[entry], if_vids={Path("/a.txt"): "absent"}, request_key=KEY, authority=ALICE
+            ),
+            "append": lambda: storage.write(entries=[entry], append=True, request_key=KEY, authority=ALICE),
+            "parents": lambda: storage.write(entries=[entry], parents=True, request_key=KEY, authority=ALICE),
+        }
+        for label, call in changed.items():
+            statements = recorded(storage)
+            refused = await call()
+            [error] = refused.errors
+            assert (error.kind, error.path, error.data) == (ErrorKind.invalid, None, None), label
+            assert error.message.endswith("request_key was sent before with other arguments, and a key names one call")
+            assert "/a.txt" not in error.message and KEY not in error.message, label
+            assert entry.content_hash is None or entry.content_hash not in error.message
+            assert counted(statements) == ["SELECT"], (label, statements)
+            assert await world_counts(storage) == before, label
+        stamped = Entry(path=Path("/a.txt"), content="alpha\n", created_at=datetime(2001, 1, 1, tzinfo=UTC))
+        restamped = stamped.model_copy(update={"updated_at": datetime(2002, 2, 2, tzinfo=UTC)})
+        hit = await storage.write(entries=[restamped], request_key=KEY, authority=ALICE)
+        assert [e.kind for e in hit.errors] == [ErrorKind.replayed]
+
+    async def test_a_key_belongs_to_its_owner(self, storage: DatabaseStorage) -> None:
+        """Breaks if the request id leaves out the actor, a subject, a scope, or keys on how the proof arrived."""
+        call: dict[str, Any] = {"entries": [_file("/a.txt", "alpha\n")], "request_key": KEY}
+        assert (await storage.write(**call, authority=ALICE)).success
+        others = {
+            "bob": BOB,
+            "alice-scoped": Authority.of(Principal("alice", scopes=frozenset({"read"}))),
+            "alice-and-bob": Authority.on_behalf_of({Principal("alice"), Principal("bob")}, actor=Principal("alice")),
+            "system": SYSTEM,
+        }
+        for label, who in others.items():
+            theirs = await storage.write(**call, authority=who)
+            assert not [e for e in theirs.errors if e.kind == ErrorKind.replayed], label
+        again = await storage.write(**call, authority=Authority.of(Principal("alice"), source_identity="token-2"))
+        assert [e.kind for e in again.errors] == [ErrorKind.replayed]
+        assert (await storage.mkdir(path=Path("/team"))).success
+        assert (await storage.set_posture(path=Path("/team"), posture="none")).success
+        assert (await storage.grant(path=Path("/team"), principal="alice", level="read_write")).success
+        team: dict[str, Any] = {"entries": [_file("/team/t.txt", "t\n")], "request_key": "team-key"}
+        first = await storage.write(**team, authority=ALICE)
+        assert first.success, first.errors
+        assert (await storage.revoke(path=Path("/team"), principal="alice")).success
+        kept = await storage.write(**team, authority=ALICE)
+        plain, [_mark] = replayed_apart(kept)
+        assert same_answer(first, plain)
+        # She owns the file she made, so her lost right shows on a file beside it.
+        keyless = await storage.write(entries=[_file("/team/u.txt", "u\n")], authority=ALICE)
+        assert [e.kind for e in keyless.errors] == [ErrorKind.permission_denied]
+        statements = recorded(storage)
+        anonymous = await storage.write(**call, authority=Authority.anonymous())
+        [error] = anonymous.errors
+        assert error.kind == ErrorKind.invalid
+        assert error.message.endswith("request_key needs a named caller: the anonymous caller is shared by everyone")
+        assert counted(statements) == []
+
+    async def test_a_refused_call_keeps_nothing_and_its_key_runs_again(self, storage: DatabaseStorage) -> None:
+        """Breaks if a refusal keeps an answer, or keeps its claim, so the corrected call is refused or replayed."""
+        assert (await storage.write(entries=[_file("/b.txt", "taken\n")])).success
+        before = await world_counts(storage)
+        pair = [_file("/a.txt", "a\n"), _file("/b.txt", "b\n")]
+        refused = await storage.write(entries=pair, if_absent=True, request_key=KEY, authority=ALICE)
+        assert [e.kind for e in refused.errors] == [ErrorKind.exists]
+        assert await answer_rows(storage) == (0, 0)
+        assert await world_counts(storage) == before
+        corrected = await storage.write(entries=pair[:1], if_absent=True, request_key=KEY, authority=ALICE)
+        assert corrected.success is True and not corrected.errors
+        assert (await answer_rows(storage))[0] == 1
+        third = await storage.write(entries=pair[:1], if_absent=True, request_key=KEY, authority=ALICE)
+        assert [e.kind for e in third.errors] == [ErrorKind.replayed]
+
+    async def test_an_expired_answer_is_a_miss_and_the_key_runs_again(self, storage: DatabaseStorage) -> None:
+        """Breaks if a lookup treats an answer as live at its expiry, or a renewal keeps the old answer id."""
+        assert (await storage.write(entries=[_file("/a.txt", "a\n")])).success
+        append: dict[str, Any] = {
+            "entries": [_file("/a.txt", "tail\n")],
+            "append": True,
+            "request_key": KEY,
+            "authority": ALICE,
+        }
+        assert (await storage.write(**append)).success
+        [head] = await heads(storage)
+        pages = (await answer_rows(storage))[1]
+        storage._replays._clock = lambda: head["expires_at"]
+        again = await storage.write(**append)
+        assert again.success is True and not [e for e in again.errors if e.kind == ErrorKind.replayed]
+        assert (await storage.read(path=Path("/a.txt"))).one().content == "a\ntail\ntail\n"
+        [renewed] = await heads(storage)
+        assert renewed["answer_id"] != head["answer_id"]
+        assert (await answer_rows(storage))[1] == pages + 1
+
+    async def test_a_storage_that_keeps_no_answers_refuses_a_key(self, storage: DatabaseStorage) -> None:
+        """Breaks if ``replay_hours=0`` still declares the trait, or a direct keyed call reaches a statement."""
+        host = storage._host
+        keeps_none = DatabaseStorage(
+            url=host.engine.url,
+            engine_arguments=host.engine_arguments,
+            schema=host.tables.entry.schema,
+            replay_hours=0,
+        )
+        try:
+            assert (await keeps_none.first_touch()).success
+            assert "replay" not in keeps_none.traits()
+            statements = recorded(keeps_none)
+            refused = await keeps_none.write(entries=[_file("/a.txt", "a\n")], request_key=KEY, authority=ALICE)
+            [error] = refused.errors
+            assert (error.kind, error.path) == (ErrorKind.unsupported, None)
+            assert error.message.endswith("this storage keeps no answers, so a call to it cannot carry a request_key")
+            assert counted(statements) == []
+            assert (await keeps_none.write(entries=[_file("/a.txt", "a\n")], authority=ALICE)).success
+            fs = AsyncVirtualFileSystem(storage=keeps_none)
+            routed = await fs.write(path="/a.txt", content="a\n", request_key=KEY, authority=ALICE)
+            assert [e.kind for e in routed.errors] == [ErrorKind.unsupported]
+            assert routed.errors[0].message.endswith("keeps no answers, so a call there cannot carry a request_key")
+            await fs.close()
+        finally:
+            await keeps_none.close()
+
+    @pytest.mark.slow
+    async def test_a_keyed_batch_of_ten_thousand_keeps_its_whole_answer(self, storage: DatabaseStorage) -> None:
+        """Breaks if a batch's answer is cut, held in one unbounded row, or a resend reads more than one select."""
+        entries = [_file(f"/batch/d{i % 100:03}/f{i:05}.txt", f"body {i}\n") for i in range(10_000)]
+        first = await storage.write(entries=entries, parents=True, request_key=KEY, authority=ALICE)
+        assert first.success is True and len(first.observations) == 10_000
+        pages = storage._host.tables.replay_pages
+        async with storage._host.session_factory() as session:
+            sizes = [len(row.payload) for row in (await session.execute(select(pages.c.payload))).all()]
+        assert len(sizes) == math.ceil(sum(sizes) / replays_module.ANSWER_PAGE_BYTES)
+        assert max(sizes) <= replays_module.ANSWER_PAGE_BYTES
+        statements = recorded(storage)
+        again = await storage.write(entries=entries, parents=True, request_key=KEY, authority=ALICE)
+        assert counted(statements) == ["SELECT"]
+        plain, [_mark] = replayed_apart(again)
+        assert same_answer(first, plain)
