@@ -8,7 +8,7 @@ rows with no ``executable`` at all.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -107,6 +107,21 @@ async def test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid(path: str)
     assert [e.kind for e in result.errors] == [ErrorKind.invalid]
     batch = await fs.chmod(observations=[Observation(path=Path(path))], executable=True)
     assert [e.kind for e in batch.errors] == [ErrorKind.invalid]
+    assert storage.calls == []
+
+
+async def test_chmod_with_no_target_or_two_or_a_bit_that_is_no_boolean_is_invalid_before_any_storage_call() -> None:
+    storage = RecorderStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    rows = [Observation(path=Path("/s.sh"))]
+    calls = (
+        fs.chmod(executable=True),
+        fs.chmod("/s.sh", observations=rows, executable=True),
+        fs.chmod("/s.sh", executable=cast("bool", "yes")),
+    )
+    for call in calls:
+        result = await call
+        assert [(e.kind, result.ops) for e in result.errors] == [(ErrorKind.invalid, ("chmod",))]
     assert storage.calls == []
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import re
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import fields, replace
@@ -93,6 +94,9 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 
+# An update of the entries table, on SQLite and in a server leg's own schema (``vfs_t_<hex>.vfs_entries``).
+_ENTRIES_UPDATE = re.compile(r"UPDATE (?:\w+\.)?vfs_entries SET")
+
 
 class TestWriteMechanics:
     """One transaction per batch, bounded statements, per-entry versions."""
@@ -140,7 +144,7 @@ class TestWriteMechanics:
             event.listen(engine, "before_cursor_execute", lambda conn, cursor, sql, *rest: statements.append(sql))
             result = await storage.write(entries=[Entry(path=p, content="two") for p in paths])
             assert result.success is True, result.errors
-            updates = [sql for sql in statements if " ".join(sql.split()).startswith("UPDATE vfs_entries SET")]
+            updates = [sql for sql in statements if _ENTRIES_UPDATE.match(" ".join(sql.split()))]
             host = storage._host
             if not supports_values_update(host.profile, engine.dialect):
                 assert len(updates) == 1

@@ -874,7 +874,8 @@ def test_a_private_docstring_that_marks_an_unknown_term_refuses_the_export(tmp_p
 
 def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
     """A real term whose summary or type did not survive the export shows an empty entry on the site."""
-    terms = ["Arm", "Deleted row", "Destroy", "Entry", "Interrupt", "Job", "Kernel", "Mount", "Page", "Policy"]
+    terms = ["Arm", "Deleted row", "Destroy", "Entry", "Executable bit", "Interrupt", "Job", "Kernel", "Mount"]
+    terms += ["Page", "Policy"]
     assert list(real_export["glossary"]) == [*terms, "Session", "Stamp", "Step", "Storage", "Trash", "Turn", "Vid"]
     assert all(term["summary"] for term in real_export["glossary"].values())
     assert real_export["glossary"]["Entry"]["related"] == ["Arm", "Deleted row", "Mount", "Storage", "Vid"]
