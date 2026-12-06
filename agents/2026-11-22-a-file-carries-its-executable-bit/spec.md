@@ -1,5 +1,7 @@
 # A file carries its executable bit, and the shell shows the rest from rights
 
+Ruled on 2026-12-06, in [the spec for `exec`](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md), ruling 3: a script in command position is a call of the verb `exec`, which runs every kind of thing that is executed, and the same call is made from Python as `exec("/work/s.sh", [...])`. This reverses the last paragraph of decision 5 below, "Running a script as bash text inside the line is not the `run` verb". The bit, and what the script runs as, stand. The text below is not rewritten.
+
 A draft, written on 2026-11-22 after the ruling that the shell acts just like Linux bash in every way it can. It is not reviewed, and nothing is built. Its first choice is the developer's to confirm.
 
 ## The outcome wanted

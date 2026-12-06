@@ -1,5 +1,7 @@
 # A catalogue posture decides who may see and who may call a tool
 
+Ruled on 2026-12-06, in [the spec for `exec`](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md), ruling 6: `list` shows a tool's name, `read` shows its manual, and calling it needs `contribute` at the tool's own path. This reverses "`read` admits its call" in the one line below and rules choice 1 again. The verb is named `exec`. The startup check on serving a tool that a caller with no name could run stands, read at the new rung. The text below is not rewritten, and that spec wins where the two differ.
+
 A draft, written on 2026-11-25. It is not reviewed, and nothing of the catalogue integration is built. Checked against `dev` at `27f3d24d`, it serves [roadmap story I3b](../../context/standards/roadmap.md), gate b, and converts [archived spec 170 §5.1](../../context/specifications/archive/170-tools-and-mcp-servers-as-views/spec.md). It rests on the reserved meta tree, the root binding's batch rights check, the shared program directory, the host tool's gated run and the startup check on `serve`.
 
 ## The outcome wanted
