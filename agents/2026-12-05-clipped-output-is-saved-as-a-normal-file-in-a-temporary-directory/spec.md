@@ -16,7 +16,7 @@ All of 2026-12-05.
 4. **A session has an attribute, `temp_path`, that names its folder,** so that the folder is easy to find and to write to as the system.
 5. **A session id is unique across the whole vfs, and a session is tied to the authority it was made for.** The reason given: a session is made for an authority, so the two are tied together. A short tag of the owner after the id, and a bare id kept by the first session to use it, were offered and ruled against.
 6. **A session id may hold anything a vfs path allows.** The portable filename set, and that set with five more characters, were offered and ruled against. An agent quotes a path whose id holds a character its shell reads.
-7. **`cli` over MCP uses a session by default.** This rules choice 2 of [the spec for an approval over MCP](../2026-12-05-an-approval-is-asked-and-answered-over-mcp/spec.md).
+7. **A call over MCP uses no session.** First ruled the other way that day, as "`cli` over MCP uses a session by default", and ruled again once the protocol was read: MCP carries nothing that names a conversation and says a connection or a process is not one (under "Not checked"). This rules choice 2 of [the spec for an approval over MCP](../2026-12-05-an-approval-is-asked-and-answered-over-mcp/spec.md). Whether a host's own code may still name a session for a served call, as ruling 9 allows, is choice 9.
 8. **How long a file there lives is decided later. For now they are normal files.**
 9. **The session of a served call is chosen in code, and never by the model.** The `cli` tool takes no session argument, no result asks the model to carry an id, and the model learns only the path of its folder. A session argument the model passes back, which the approvals memo's section 4 recommended, was offered and ruled against.
 
@@ -45,7 +45,7 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 
 - **The run-record spec.** Its decision 1 kept a private record projected as two files for every completed line. No private record of output is kept, and a file is made only where output was cut. Its decision 3, that a line writes no claim, stands. What becomes of its status document, which named the program behind each stage of a pipeline, is choice 7.
 - **The session spec, in four places.** Its title and decision 6 store a session under its owner key and its id together, so that "a caller with another authority who says the same id reaches a session of its own"; under ruling 5 the id alone names the session, its owner is recorded with it, and another authority that says a taken id is refused. Its decision 9 gives a changed set of people a new and empty session under the same id; under ruling 5 that call is refused, and the carry its choice 3 ruled is a fork to a new id. Its decision 10 allows any visible ASCII and says an id "is never joined into a path"; under rulings 3 and 6 the id is a path segment, so `/`, `.` and `..` are refused. Its choice 4 on the alphabet is ruled again by ruling 6.
-- **The approvals spec.** Its choice 2, a session on `cli`, is ruled by rulings 7 and 9: a served call has a session, and code names it. What that code is given and what it does by default are not designed.
+- **The approvals spec.** Its choice 2, a session on `cli`, is ruled by rulings 7 and 9: a call over MCP has no session, and the model never carries one.
 - **The reference deployment's count of rights changes.** `AGENTS.md` assumes a rights change is a person's act a few times a day. Decision 4 makes a grant for each session that runs a shell line, which at two to five sessions a person a day is 2,000 to 5,000 a day, each with its row of rights history.
 
 ## Cost
@@ -74,6 +74,8 @@ Each is taken to carry a ruling and is confirmed or changed when the spec is wri
 6. **Whether temporary files are indexed, searched and versioned.** Not taken, by ruling 8.
 7. **What becomes of the run record's status document.** Not taken.
 8. **Ids wider than ASCII.** Not taken: ruling 6 is read as today's visible ASCII less `/`, `.` and `..`.
+9. **A served call and a session a host's code names.** Not taken. Ruling 7 gives a call over MCP no session, and ruling 9 says a served call's session is chosen in code. Read together: no session unless the host's code names one from what its own client sent. Read apart: never a session over MCP.
+10. **What a line with no session does with clipped output.** Decision 6 saves nothing, and under ruling 7 that is every line over MCP. The other sides: a file the kernel writes with its owner declared in a folder everyone holds at `none`, which needs no grant and serves a call made for one person; or a folder for the call with a grant of its own.
 
 ## One line
 
