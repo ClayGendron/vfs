@@ -1,6 +1,6 @@
 # Sessions and Turns
 
-A [session](../glossary.md#session) is VFS's side of one conversation, stored under its owner and an id you choose. A [turn](../glossary.md#turn) divides a session's work into parts, one for each message from the user. This page lists every name, argument, value and refusal of that design. [Keep a Session for Each Conversation](../../how-to/keep-a-session-for-each-conversation.md) shows it in use.
+A [session](../glossary.md#session) is VFS's side of one conversation, stored under an id unique across the file system and tied to the authority it was made for. A [turn](../glossary.md#turn) divides a session's work into parts, one for each message from the user. This page lists every name, argument, value and refusal of that design. [Keep a Session for Each Conversation](../../how-to/keep-a-session-for-each-conversation.md) shows it in use.
 
 > **This page describes an API that is designed and not yet built.** It is written so the API can be agreed before the code is written. The names on this page may still change.
 
@@ -15,7 +15,7 @@ fs.session(authority=None, id=None, *, write_guard=True, policies=())
 | Argument | Default | Meaning |
 |---|---|---|
 | `authority` | The file system's default authority | Who every call through the handle is made as, and who owns the session |
-| `id` | VFS makes one | The session's name inside its owner |
+| `id` | VFS makes one | The session's name, unique across the file system |
 | `write_guard` | `True` | `True` refuses a change to a file that changed since the session was shown it, and a change to a file the session has not been shown. `False` refuses neither. |
 | `policies` | None | The session's own policies, asked after the file system's |
 
@@ -34,16 +34,16 @@ It returns a handle, an `AsyncSession` or a `Session`. **Making a handle stores 
 
 ### The Id
 
-An id is 1 to 255 visible ASCII characters, with no space. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is `ses_` followed by 26 characters, from 128 random bits.
+An id is anything one segment of a VFS path may hold, written as a path keeps it: not empty, no `/`, no control or format character, nothing that normalisation would change, and at most 255 bytes in UTF-8. It may not be `.`, `..`, `.vfs` or `.agents`. So it is always safe as the name of a folder, `/tmp/<id>`. It is kept exactly as given and compared byte for byte, so `Conv_1` and `conv_1` are two sessions. It must be a `str`, so an integer or a `UUID` is refused. An id VFS makes is `ses_` followed by 26 characters, from 128 random bits.
 
 ### The Owner
 
-**A session is stored under its owner and its id together, so the id is a name and never a key.** The owner is the authority's actor and the people it acts for.
+**A session is stored under an id unique across the file system, and it is tied to the authority it was made for.** The owner is the authority's actor and the people it acts for.
 
-- An agent acting for Ada and the same agent acting for Grace are two owners. The same id is two different sessions for them.
-- Another owner's session is answered exactly as one that does not exist.
+- An agent acting for Ada and the same agent acting for Grace are two owners. Once one of them has used an id, the other is refused it.
+- A caller refused another's id reaches nothing of that session.
 - **An anonymous caller owns no session.** Asking for one raises an error. Give each caller a principal of its own.
-- **When the people an agent acts for change, the owner changes.** If someone joins a group chat, the same id then names a new session, and the host carries the earlier one over with `session.fork(id, authority=new_authority)`. The two owners must share at least one person.
+- **When the people an agent acts for change, the owner changes.** If someone joins a group chat, the new authority is refused the id the conversation used, and the host carries the session over to a new id with `session.fork(new_id, authority=new_authority)`. The two owners must share at least one person.
 - A session stores no right. Every call is checked against its authority at the time of the call.
 
 ## What a Session Remembers
@@ -89,7 +89,7 @@ session.turns(*, after=None, limit=100) -> tuple[Turn, ...]
 
 - **Starting a turn the session already has carries it on.** A turn often spans several requests, and each of them starts the same id.
 - With no id, VFS makes one, such as `turn_01JD3K7Q`.
-- A turn id follows the rule for a session id, which is 1 to 255 visible ASCII characters.
+- A turn id is 1 to 255 visible ASCII characters.
 - The turn is on the handle. Two handles of one session may be in two turns, and the store holds no "current turn".
 - A call made through a handle with no turn started goes into the session's latest turn.
 
@@ -201,7 +201,8 @@ A session does not expire unless you set `VirtualFileSystem(session_lifetime=...
 
 | What | Value |
 |---|---|
-| A session id, and a turn id | 1 to 255 visible ASCII characters |
+| A session id | One segment of a path, at most 255 bytes, not `.`, `..`, `.vfs` or `.agents` |
+| A turn id | 1 to 255 visible ASCII characters |
 | `session_lifetime` | None. A session does not expire |
 | What one session remembers | 16 MiB of stamps, about 90,000 files. The earliest turns are forgotten first. |
 | Stamps left by one listing | 1,024 |
@@ -231,7 +232,7 @@ Each of these is decided in the specs for now, and is the project owner's to con
 | The name `fs.session` | Kept, with one exception added to the naming rules. Ruled on 2026-12-05. |
 | An anonymous caller | Owns no session |
 | A changed set of people | Is a new owner. The session is carried over by a fork to it. Ruled on 2026-12-05. |
-| The characters of an id | Visible ASCII only |
+| The characters of an id | Anything one segment of a path may hold. Ruled on 2026-12-05. |
 | A bare shell line | Is not guarded, so `fs.cli("rm /f")` lands. Ruled on 2026-12-05: only a session is guarded. |
 | An append to a file the session has read | Is never held to a stamp |
 | A public call that writes waiting stamps | None. Closing the file system does it. |
