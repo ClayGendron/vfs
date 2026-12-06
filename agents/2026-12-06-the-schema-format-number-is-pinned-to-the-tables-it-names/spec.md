@@ -24,7 +24,7 @@ Two changes that each add to the schema and each move `SCHEMA_FORMAT_VERSION` to
 
 ## Scope
 
-In: `src/vfs/models/rows.py` (the constant), `tests/models/test_rows.py`. One pull request. It may land before or after the three changes above; each that lands after it moves the digest with its number.
+In: `src/vfs/models/rows.py` (the constant), `tests/models/test_rows.py`. One pull request. It may land before or after the three changes above; each that lands after it moves the digest with its number. The case it closes that no other check does is the executable-bit change landing after the stored-answer change: that branch moves 29 to 30 with no check of its own, and the stored-answer change's pull request can only tell it so.
 
 Out: storing the digest, any migration.
 

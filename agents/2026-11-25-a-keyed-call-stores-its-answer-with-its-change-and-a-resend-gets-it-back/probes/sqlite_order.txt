@@ -1,0 +1,17 @@
+== Case 1: a second send while the first holds its claim, its wait capped at 200 ms
+B answered: refused: database is locked
+== Case 2: a second send with the profile's own wait, the first released once B's BEGIN is sent
+C answered: claim touched 0 rows
+== Every statement in the order sent
+   A: BEGIN IMMEDIATE
+   A: writer session open; no statement of a body has run
+   A: INSERT INTO probe_claims (request_id) VALUES (?) ON CONFLICT (request_id) DO NOT
+   A: claim touched 1 row
+   B: BEGIN IMMEDIATE
+   B: refused at the writer session's open: database is locked
+   C: BEGIN IMMEDIATE
+   -: C's BEGIN was sent and C has not opened; releasing A
+   A: committed
+   C: writer session open
+   C: INSERT INTO probe_claims (request_id) VALUES (?) ON CONFLICT (request_id) DO NOT
+   C: claim touched 0 rows
