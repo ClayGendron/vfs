@@ -359,6 +359,15 @@ def test_the_owner_key_takes_any_name() -> None:
     assert len(owner_key(Authority.of(Principal("ada\ud800")))) == 64
 
 
+def test_a_surrogate_pair_is_not_the_character_it_encodes() -> None:
+    """Mutant: hash the JSON's ASCII escapes, and ``\\U0001f600`` meets ``\\ud83d\\ude00``, two names as one owner."""
+    # A literal joins a pair of surrogate escapes into one character, so the pair is built with chr.
+    astral = Authority.of(Principal(chr(0x1F600)))
+    paired = Authority.of(Principal(chr(0xD83D) + chr(0xDE00)))
+    assert len(astral.actor.sub) == 1 and len(paired.actor.sub) == 2
+    assert len({owner_key(astral), owner_key(paired)}) == 2
+
+
 def test_every_authority_has_an_owner_key() -> None:
     anonymous, system = owner_key(Authority.anonymous()), owner_key(Authority.system())
     assert len(anonymous) == 64 and len(system) == 64

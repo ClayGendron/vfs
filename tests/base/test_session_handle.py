@@ -62,13 +62,18 @@ def test_a_session_with_no_id_is_given_one() -> None:
     assert check_session_id(made) == made and made.startswith("ses_")
 
 
-def test_an_anonymous_authority_owns_no_session() -> None:
+def test_an_anonymous_authority_owns_no_session(sync_fs: VirtualFileSystem) -> None:
     """Mutant: drop the anonymous check, and every anonymous caller is one owner of every id."""
     fs = AsyncVirtualFileSystem(storage=RecorderStorage())
+    anonymous_default = AsyncVirtualFileSystem(storage=RecorderStorage(), default_authority=Authority.anonymous())
     for ask in (
         lambda: fs.session(Authority.anonymous(), "c"),
         lambda: fs.session(),
+        lambda: anonymous_default.session(),
         lambda: AsyncSession(fs, Authority.anonymous(), "c"),
+        lambda: sync_fs.session(Authority.anonymous(), "c"),
+        lambda: sync_fs.session(),
+        lambda: Session(sync_fs, Authority.anonymous(), "c"),
     ):
         with pytest.raises(ValidationError, match="an anonymous caller owns no session") as refused:
             ask()

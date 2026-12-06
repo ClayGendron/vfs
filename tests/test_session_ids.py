@@ -59,6 +59,26 @@ def test_an_unlawful_id_is_refused(value: str) -> None:
     assert error.kind is ErrorKind.invalid
 
 
+@pytest.mark.parametrize(
+    "value",
+    [" " + "a" * 1_000_000, "a/" * 500_000, "a" * 1_000_000, "\ud800" * 1_000_000, "é" * 128],
+    ids=["leading space", "slashes", "plain", "lone surrogates", "two-byte"],
+)
+def test_an_id_over_the_limit_is_refused_by_its_length_and_never_echoed(value: str) -> None:
+    """Mutant: check the length after the other clauses, and a long id is scanned whole and echoed in the message."""
+    with pytest.raises(ValidationError, match="at most 255 bytes") as refused:
+        check_session_id(value)
+    assert value not in str(refused.value)
+    assert len(str(refused.value)) < 200
+
+
+def test_a_refusal_echoes_at_most_the_longest_lawful_id_twice() -> None:
+    value = " " + "a" * (SESSION_ID_MAX_BYTES - 1)
+    with pytest.raises(ValidationError, match="written as a path keeps it") as refused:
+        check_session_id(value)
+    assert len(str(refused.value)) < 2 * SESSION_ID_MAX_BYTES + 200
+
+
 @pytest.mark.parametrize("value", [123, uuid.UUID(int=7), b"conv"], ids=["int", "uuid", "bytes"])
 def test_an_id_that_is_no_str_is_a_type_error(value: object) -> None:
     """Mutant: coerce with ``str()``, and ``123`` and ``"123"`` become one session."""

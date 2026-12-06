@@ -413,9 +413,11 @@ def owner_key(authority: Authority) -> str:
     """Return the owner key of ``authority``, 64 lower-case hexadecimal characters.
 
     The key is a SHA-256 over a JSON array of three items: :data:`OWNER_KEY_DOMAIN`, the actor's
-    ``sub``, and the subjects' distinct ``sub`` values in sorted order. JSON quotes each name, so two
-    different owners never hash the same text. The text is ASCII whatever the names hold, so a name
-    with a lone surrogate still has a key.
+    ``sub``, and the subjects' distinct ``sub`` values in sorted order. JSON quotes each name, and the
+    text is hashed as UTF-8 with each character kept as itself, so two different owners never hash the
+    same text. A character outside the Basic Multilingual Plane and the surrogate pair that would encode
+    it are two names with two keys. A lone surrogate is encoded as its own three bytes, so a name that
+    holds one still has a key.
 
     Only the names count. A principal's ``kind`` and ``scopes``, the provenance, the source identity
     and the narrowing change nothing, so a token renewed with other scopes is the same owner. The order
@@ -426,8 +428,8 @@ def owner_key(authority: Authority) -> str:
     from an :class:`Authority`, and never accepted from a caller.
     """
     names = sorted(set(authority.subject_names))
-    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ import secrets
 from typing import Final
 
 from vfs.exceptions import ValidationError
-from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, byte_length, normalize_path, validate_segment
+from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
 from vfs.results import ErrorKind, Result, classified
 
 SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH
@@ -43,18 +43,22 @@ def check_session_id(id: object) -> str:
 
     A lawful id is one segment of a vfs path, written as a path keeps it, of at most
     :data:`SESSION_ID_MAX_BYTES` bytes in UTF-8. It is not empty or blank. It holds no ``/``, NUL,
-    control character, lone surrogate or format character. It is not ``.``, ``..``, ``.vfs`` or
-    ``.agents``. It is in NFC and has no space at either end, because an id that normalisation would
-    change is refused rather than changed. So the folder ``/tmp/<id>`` is exactly the folder of that id.
+    control character or lone surrogate, and none of the format and bidi characters a path refuses.
+    It is not ``.``, ``..``, ``.vfs`` or ``.agents``. It is in NFC and has no space at either end,
+    because an id that normalisation would change is refused rather than changed. So the folder
+    ``/tmp/<id>`` is exactly the folder of that id.
 
     The call raises ``TypeError`` when ``id`` is not a ``str``, since coercing ``123`` would make it
     the same session as ``"123"``. It raises :class:`~vfs.exceptions.ValidationError` for any other
     unlawful id. The error carries a ``Result`` whose one error is of the kind ``vfs.invalid`` and
-    names the rule the id breaks.
+    names the rule the id breaks. The length is checked first, so no later rule reads more than
+    :data:`SESSION_ID_MAX_BYTES` bytes, and no refusal repeats more of an id than that.
     """
     if not isinstance(id, str):
         msg = f"a session id is a str, got {type(id).__name__}"
         raise TypeError(msg)
+    if len(id) > SESSION_ID_MAX_BYTES or len(id.encode("utf-8", "surrogatepass")) > SESSION_ID_MAX_BYTES:
+        raise session_refusal(f"a session id is at most {SESSION_ID_MAX_BYTES} bytes in UTF-8, and this one is longer")
     try:
         validate_segment(id, "a session id")
     except ValueError as exc:
@@ -62,9 +66,6 @@ def check_session_id(id: object) -> str:
     kept = normalize_path("/" + id)[1:]
     if kept != id:
         raise session_refusal(f"a session id must be written as a path keeps it: {id!r} becomes {kept!r}")
-    size = byte_length(id)
-    if size > SESSION_ID_MAX_BYTES:
-        raise session_refusal(f"a session id is at most {SESSION_ID_MAX_BYTES} bytes in UTF-8, and this one is {size}")
     if id in _RESERVED_IDS:
         raise session_refusal(f"a session id may not be {id!r}, {_RESERVED_IDS[id]}")
     return id

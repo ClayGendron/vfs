@@ -139,14 +139,14 @@ OWNER_KEY_DOMAIN: Final = "vfs.owner.v1"
 
 def owner_key(authority: Authority) -> str:
     names = sorted(set(authority.subject_names))
-    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 ```
 
 It lives in `src/vfs/authority.py`, in the "Ownership" group beside `owner_for`, with `OWNER_KEY_DOMAIN` among the module's constants. By ruling 40 a session is tied to the authority it was made for: the second cut stores this key on the session's row and compares it on every use, and it is no longer half of the session's name. Spec 7 keys a job by it (its decision 7), and the action log keeps it on each row (`agents/2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md:108`). It answers for every authority, the anonymous one included, because a job and a log row name whoever made the call; that an anonymous caller owns no session is decision 5, and not this function's. It lands in this cut because three specs need it and none of them should wait for the others.
 
 - **Encoding.** A JSON array of three items: the domain string, the actor's `sub`, and the subjects' distinct `sub` values in sorted order. JSON quotes and escapes each name, so no two different owners produce the same text. Run: actor `a:b` for subject `c` and actor `a` for subject `b:c` give different keys.
-- **`ensure_ascii=True`.** The text is ASCII whatever the names hold, so a name with a lone surrogate, which a `Principal` accepts, still encodes. Run: the key of `Principal("ada\ud800")` is 64 characters.
+- **`ensure_ascii=False` and `surrogatepass`.** Each character is kept as itself and the text is hashed as UTF-8, so a character outside the Basic Multilingual Plane and the surrogate pair that would encode it are two names with two keys; an ASCII escape writes both as one text, which the code review of 2026-12-06 found (its M1). A lone surrogate, which a `Principal` accepts, is encoded as its own three bytes and still has a key. EXECUTED: the key of `Principal("ada\ud800")` is 64 characters, `Principal(chr(0x1F600))` and `Principal(chr(0xD83D) + chr(0xDE00))` give 2 keys where the ASCII encoding gave 1, and the pinned literal below is unchanged, since an ASCII name's text is the same in both encodings.
 - **Length.** 64 lowercase hexadecimal characters, always. A column that holds one is `BytewiseString(64)`.
 - **Not secret.** Anyone who knows the names can work the key out. It is never accepted from a caller; it is only computed from an `Authority`.
 - **What is in it.** The actor's `sub` and each subject's `sub`, and nothing else.
@@ -174,12 +174,12 @@ SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH   # 255 UTF-8 bytes
 def check_session_id(id: object) -> str: ...
 ```
 
-`check_session_id` returns the id unchanged, or raises:
+`check_session_id` returns the id unchanged, or raises, checking in this order:
 
 - **`TypeError`** for anything that is not a `str`: an integer, a `UUID`, `bytes`. Coercing with `str()` would make `123` and `"123"` one session without the host having said so.
-- **`ValidationError`, `vfs.invalid`,** for an id that `validate_segment(id, "a session id")` refuses: empty or blank, holding `/`, exactly `.` or `..`, or holding a NUL, a control character, a lone surrogate or a format character. The detail is the message `validate_segment` gives, which names the rule and the character.
+- **`ValidationError`, `vfs.invalid`,** for an id longer than 255 UTF-8 bytes, `MAX_SEGMENT_LENGTH`, its lone surrogates counted at three bytes each: "a session id is at most 255 bytes in UTF-8, and this one is longer". The length is checked first and its detail repeats nothing of the id, so no later clause reads more than 255 bytes and no refusal echoes more than that (the code review of 2026-12-06, its L2).
+- **`ValidationError`, `vfs.invalid`,** for an id that `validate_segment(id, "a session id")` refuses: empty or blank, holding `/`, exactly `.` or `..`, or holding a NUL, a control character, a lone surrogate or one of the format and bidi characters a path refuses. The detail is the message `validate_segment` gives, which names the rule and the character.
 - **`ValidationError`, `vfs.invalid`,** for an id that `normalize_path("/tmp/" + id)` would change: one not in NFC, or with space at either end. The detail is "a session id must be written as a path keeps it: <repr of id> becomes <repr of the normalised segment>". It is refused and not normalised, because a host compares the id it passed with `session.id`, and the two must be the same text.
-- **`ValidationError`, `vfs.invalid`,** for an id longer than 255 UTF-8 bytes, `MAX_SEGMENT_LENGTH`: "a session id is at most 255 bytes in UTF-8, and this one is <n>".
 - **`ValidationError`, `vfs.invalid`,** for the id `.vfs`: "a session id may not be '.vfs', the name of a mount's reserved tree". A host may mount a storage at `/tmp` (the clipped-output spec, choice 1), and that storage refuses its own `/.vfs` as a folder. Run.
 - **`ValidationError`, `vfs.invalid`,** for the id `.agents`: "a session id may not be '.agents', the name of a mount's tools and skills". A storage mounted at `/tmp` reads `/tmp/.agents` as its own `/.agents` (`src/vfs/paths.py:56`, `:728-741`). Refusing it is the side that can be lifted later (choice 8).
 
@@ -309,6 +309,8 @@ The id, in `tests/test_session_ids.py`:
 - `test_an_unlawful_id_is_refused`, one case for each of the 14 refused ids decision 8 lists: each raises `ValidationError` whose `result.errors` holds 1 error of the kind `vfs.invalid`.
 - `test_an_id_that_is_no_str_is_a_type_error`: `123`, a `uuid.UUID` and `b"conv"` each raise `TypeError`. 3 cases.
 - `test_an_id_names_its_own_folder`: for each lawful id, `check_session_id(id) == id`, `normalize_path("/tmp/" + id) == "/tmp/" + id` and `Path("/tmp/" + id).name == id`. 11 cases; it fails today on the import of `vfs.session_ids`.
+- `test_an_id_over_the_limit_is_refused_by_its_length_and_never_echoed`: five ids over 255 bytes, four of them a million characters long (a leading space, slashes, plain, lone surrogates) and 128 `é`, each refused by the length rule with a message under 200 characters that does not hold the id. 5 cases.
+- `test_a_refusal_echoes_at_most_the_longest_lawful_id_twice`: a 255-byte id with a leading space is refused by the normalisation rule with a message under 710 characters.
 - `test_a_made_id_is_thirty_lawful_characters`: 1,000 calls of `new_session_id` give 1,000 distinct ids, each 30 characters, each beginning `ses_`, each passing `check_session_id`.
 
 The owner key, in `tests/test_authority.py`:
@@ -318,6 +320,7 @@ The owner key, in `tests/test_authority.py`:
 - `test_a_joined_subject_is_another_owner`: an agent for `{ada}` and for `{ada, grace}` give 2 keys.
 - `test_names_that_join_alike_do_not_collide`: actor `a:b` for `c` and actor `a` for `b:c` give 2 keys.
 - `test_the_owner_key_takes_any_name`: a `sub` with a lone surrogate gives 64 characters.
+- `test_a_surrogate_pair_is_not_the_character_it_encodes`: `Principal(chr(0x1F600))` and `Principal(chr(0xD83D) + chr(0xDE00))` give 2 keys; a string literal would join the two escapes into one character, so the pair is built with `chr`.
 - `test_every_authority_has_an_owner_key`: the anonymous and the system authority each give 64 characters, and the two differ.
 - `test_the_owner_key_is_pinned`: `owner_key(Authority.of(Principal("ada")))` equals the literal of decision 7.
 
@@ -325,7 +328,7 @@ The handle, in `tests/base/test_session_handle.py`:
 
 - `test_asking_for_a_session_issues_no_statement`: on a kernel over a SQLite file, two calls of `fs.session(ALICE, "c")` and one of `fs.session(ALICE)` issue 0 statements, return 3 distinct objects, and the first two have `id == "c"`.
 - `test_a_session_with_no_id_is_given_one`: `fs.session(ALICE).id` passes `check_session_id` and begins `ses_`.
-- `test_an_anonymous_authority_owns_no_session`: `fs.session(Authority.anonymous(), "c")`, `fs.session()` on a kernel with no default, and `AsyncSession(fs, Authority.anonymous(), "c")` each raise `ValidationError` with 1 error of the kind `vfs.invalid`. 3 raises. With `default_authority=ALICE`, `fs.session().authority` is `ALICE`.
+- `test_an_anonymous_authority_owns_no_session`: `fs.session(Authority.anonymous(), "c")`, `fs.session()` on a kernel with no default, `session()` on a kernel whose default is the anonymous authority, `AsyncSession(fs, Authority.anonymous(), "c")`, and on the synchronous face `sync_fs.session(Authority.anonymous(), "c")`, `sync_fs.session()` and `Session(sync_fs, Authority.anonymous(), "c")` each raise `ValidationError` with 1 error of the kind `vfs.invalid`. 7 raises. With `default_authority=ALICE`, `fs.session().authority` is `ALICE`.
 - `test_the_system_authority_owns_a_session`: `fs.session(Authority.system(), "c").authority.is_system` is true.
 - `test_a_wrong_type_is_refused`: `fs.session("alice")` and `fs.session(ALICE, 7)` each raise `TypeError`. 2 raises.
 - `test_an_unlawful_id_is_refused_by_the_handle`: `fs.session(ALICE, "a/b")` and `Session(sync_fs, ALICE, ".vfs")` each raise `ValidationError`.
