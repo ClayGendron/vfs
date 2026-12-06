@@ -139,6 +139,8 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         break_status: None,
         loop_depth: 0,
         in_condition: false,
+        stage_input: false,
+        piped: false,
         subshell: 0,
         frames: Vec::new(),
         jobs: Vec::new(),
@@ -477,6 +479,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
         child.in_condition = sh.in_condition;
         if let Some(input) = input {
             child.fds.insert(0, Fd::PipeIn(input));
+            child.stage_input = true;
         }
         if let Some(writer) = writer {
             if stage.pipe_stderr {
@@ -506,6 +509,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
         let saved = sh.fds.get(&0).cloned();
         if let Some(input) = last_input {
             sh.fds.insert(0, Fd::PipeIn(input));
+            sh.stage_input = true;
         }
         let (results, done) = {
             let mut main = Some(exec_command(ctx, sh, &stage.command));
@@ -533,6 +537,8 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             .await;
             (finished.unwrap_or_default(), done)
         };
+        // A stage that ended before it took the mark leaves none for the line's next command.
+        sh.stage_input = false;
         match saved {
             Some(fd) => {
                 sh.fds.insert(0, fd);
@@ -572,12 +578,14 @@ fn finish_pipeline(sh: &mut Shell, results: Vec<Status>, last: Option<Status>) -
 
 pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Command) -> Exec<'b> {
     Box::pin(async move {
+        // Taken here, so a compound command's body and a command's own words never see it.
+        let staged = std::mem::take(&mut sh.stage_input);
         // After `set -n` the line is read and nothing more runs, as bash does.
         if sh.options.noexec {
             return Ok(0);
         }
         match command {
-            Command::Simple(simple) => exec_simple(ctx, sh, simple).await,
+            Command::Simple(simple) => exec_simple(ctx, sh, simple, staged).await,
             Command::Function(def) => {
                 sh.functions.insert(def.name.clone(), Rc::clone(def));
                 Ok(0)
@@ -938,10 +946,16 @@ async fn run_for(
 // Simple commands
 // ---------------------------------------------------------------------------
 
-async fn exec_simple(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) -> Status {
+/// Run a simple command. `staged` says a pipeline gave it its input, as a stage after the first.
+async fn exec_simple(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    simple: &SimpleCommand,
+    staged: bool,
+) -> Status {
     sh.lineno = ctx.line_of(simple.span.start);
     sh.hub.borrow_mut().tick();
-    match exec_simple_inner(ctx, sh, simple).await {
+    match exec_simple_inner(ctx, sh, simple, staged).await {
         Ok(status) => {
             sh.last_status = status;
             Ok(status)
@@ -960,7 +974,12 @@ pub enum Expanded {
     Assign(Assignment),
 }
 
-async fn exec_simple_inner(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) -> Status {
+async fn exec_simple_inner(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    simple: &SimpleCommand,
+    staged: bool,
+) -> Status {
     sh.hub.borrow_mut().last_sub_status = None;
     // Words first; assignments to declaration builtins are kept whole.
     let mut args: Vec<Expanded> = Vec::new();
@@ -1041,7 +1060,11 @@ async fn exec_simple_inner(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand
         line.extend(words.iter().map(|w| quote::trace(w)));
         trace(sh, &line.join(" ")).await?;
     }
+    // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
+    let piped = directly_connected(&saved, staged);
+    let outer = std::mem::replace(&mut sh.piped, piped);
     let mut result = dispatch(ctx, sh, &name, words, args).await;
+    sh.piped = outer;
     if !sh.pending_outputs.is_empty()
         && let Err(flow) = run_pending_outputs(ctx, sh).await
     {
@@ -1052,6 +1075,12 @@ async fn exec_simple_inner(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand
         sh.vars.scopes.pop();
     }
     if restored? { result } else { result.map(|_| 1) }
+}
+
+/// Whether a simple command's standard input is directly connected: what its own redirections
+/// made of descriptor 0 when they touched it, else the pipeline stage it is.
+fn directly_connected(saved: &Saved, staged: bool) -> bool {
+    saved.input.unwrap_or(staged)
 }
 
 fn first_field(args: &[Expanded]) -> Option<String> {
@@ -1111,13 +1140,14 @@ pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<S
         name: name.to_owned(),
         args: words.iter().skip(1).cloned().collect(),
         cwd: sh.cwd.clone(),
+        piped: sh.piped,
     };
     match io::host_call(&sh.hub, key.clone(), start).await? {
         Reply::Library => match programs::run(ctx, sh, name, words).await? {
             Some(status) => Ok(status),
             None => not_found(sh, name).await,
         },
-        Reply::Started => programs::run_host(sh, name, key).await,
+        Reply::Started { input } => programs::run_host(sh, name, key, input).await,
         Reply::Refused { status, message } => {
             sh.error_text(&format!(
                 "bash: line {}: {}: {}\n",
@@ -2127,6 +2157,9 @@ async fn openable(sh: &mut Shell, path: &str) -> Result<Result<(), HostError>, F
 pub struct Saved {
     previous: Vec<(u32, Option<Fd>)>,
     opened: Vec<Fd>,
+    /// What the redirections made of descriptor 0, when they touched it: true for something
+    /// to read, false for nothing, which is `/dev/null` or a closed descriptor.
+    input: Option<bool>,
 }
 
 /// Apply redirections; on failure the command is not run and this is its status.
@@ -2138,6 +2171,7 @@ pub async fn apply_redirects(
     let mut saved = Saved {
         previous: Vec::new(),
         opened: Vec::new(),
+        input: None,
     };
     for redirect in redirects {
         match apply_one(ctx, sh, redirect, &mut saved).await {
@@ -2280,6 +2314,9 @@ async fn apply_one(
                 Err(error) => return Ok(Err(format!("{}: {}", target, error.message()))),
             };
             replace_fd(sh, saved, fd, Some(opened), var.as_deref());
+            if fd == 0 && target == "/dev/null" {
+                saved.input = Some(false);
+            }
             Ok(Ok(()))
         }
         RedirOp::Write
@@ -2346,6 +2383,9 @@ fn replace_fd(sh: &mut Shell, saved: &mut Saved, fd: u32, value: Option<Fd>, var
             }
         }
         return;
+    }
+    if fd == 0 {
+        saved.input = Some(value.is_some());
     }
     let previous = match value {
         Some(value) => sh.fds.insert(fd, value),

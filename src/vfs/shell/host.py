@@ -580,7 +580,8 @@ class _Host:
         else:
             replies.append((b"", b"", ran.status))
         self._running[args["key"]] = replies
-        return "started", None
+        # No program of vfs reads its input: the machine leaves it for the line's next reader.
+        return "started", False
 
     async def _feed(self, args: dict[str, Any]) -> tuple[str, object]:
         """The next of a program's writes, in the order it made them, its status on the last."""
