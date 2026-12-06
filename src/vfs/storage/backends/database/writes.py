@@ -613,8 +613,8 @@ async def _upsert_layer(
     file that only creates, under ``if_absent`` or the mark ``ABSENT``.
     A clobbering file that states its executable bit lands it on the
     rival; one that states none keeps the rival's, so the two go in
-    statements of their own. Every
-    other file create clobbers a non-directory rival under ``overwrite`` — and only a rival whose
+    statements of their own. Every other file create clobbers a
+    non-directory rival under ``overwrite`` — and only a rival whose
     stored path equals the requested path: an incoherent row (a legacy
     torn ghost squatting the address) is never adopted. RETURNING
     carries the surviving identity and final version: a clobber lands on

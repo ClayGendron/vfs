@@ -208,6 +208,32 @@ class ModeContract:
         stated = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n", executable=True)])
         assert [o.status for o in (*quiet.observations, *stated.observations)] == ["unchanged", "unchanged"]
 
+    @needs("chmod", "write", "stat")
+    async def test_a_batch_that_names_one_path_twice_leaves_the_bit_two_writes_in_turn_leave(
+        self, storage: ModeBackend
+    ) -> None:
+        # (the bit stored before, or None for no file; first stated; second stated; the bit after)
+        orders = [
+            (None, True, None, True),
+            (None, None, True, True),
+            (None, True, False, False),
+            (True, False, None, False),
+            (True, None, None, True),
+            (False, True, None, True),
+        ]
+        for n, (before, first, second, after) in enumerate(orders):
+            batch, serial = f"/batch/{n}.sh", f"/serial/{n}.sh"
+            if before is not None:
+                await _file(storage, batch, "zero\n", executable=before)
+                await _file(storage, serial, "zero\n", executable=before)
+            bodies = (("one\n", first), ("two\n", second))
+            entries = [Entry(path=Path(batch), content=body, executable=bit) for body, bit in bodies]
+            folded = await storage.write(entries=entries, parents=True)
+            assert folded.success is True, folded.errors
+            for body, bit in bodies:
+                await _file(storage, serial, body, executable=bit)
+            assert (await _bit(storage, batch), await _bit(storage, serial)) == (after, after), (before, first, second)
+
     @needs("chmod", "write", "copy", "move", "stat")
     async def test_copy_carries_the_bit_through_a_tree_and_move_keeps_it(self, storage: ModeBackend) -> None:
         await _file(storage, "/t/run.sh", executable=True)
@@ -220,6 +246,19 @@ class ModeContract:
         moved = await storage.move(operations=[ResolvedPair(Path("/u/run.sh"), Path("/u/go.sh"))])
         assert moved.success is True, moved.errors
         assert await _bit(storage, "/u/go.sh") is True
+
+    @needs("chmod", "write", "copy", "move", "stat")
+    async def test_a_copy_or_move_batch_that_names_one_destination_twice_is_refused_whole(
+        self, storage: ModeBackend
+    ) -> None:
+        await _file(storage, "/x.sh", executable=True)
+        await _file(storage, "/y.sh")
+        for verb in (storage.copy, storage.move):
+            for first, second in (("/x.sh", "/y.sh"), ("/y.sh", "/x.sh")):
+                pairs = [ResolvedPair(Path(first), Path("/dst")), ResolvedPair(Path(second), Path("/dst"))]
+                assert _kind(await verb(operations=pairs)) == ErrorKind.exists
+                assert (await storage.stat(path=Path("/dst"))).success is False
+        assert [await _bit(storage, p) for p in ("/x.sh", "/y.sh")] == [True, False]
 
     @needs("chmod", "write", "delete", "restore", "stat")
     async def test_delete_and_restore_keep_the_bit(self, storage: ModeBackend) -> None:
@@ -269,19 +308,23 @@ class ModeContract:
     @needs("chmod", "write", "grant", "stat")
     async def test_a_caller_at_add_cannot_change_anothers_bit(self, storage: ModeBackend) -> None:
         await _file(storage, "/w/f.sh", executable=True)
+        await _file(storage, "/w/g.sh")
         await _held(storage, "/w", "bob", "add")
         tail = await storage.write(entries=[Entry(path=Path("/w/f.sh"), content="more\n")], append=True, authority=BOB)
         assert tail.success is True, tail.errors
-        stated = Entry(path=Path("/w/f.sh"), content="more\n", executable=False)
-        refused = await storage.write(entries=[stated], append=True, authority=BOB)
-        assert [(e.kind, e.message.endswith(APPEND_STATES_NO_BIT)) for e in refused.errors] == [
-            (ErrorKind.invalid, True)
-        ]
-        assert _kind(await storage.chmod(path=Path("/w/f.sh"), executable=False, authority=BOB)) == (
-            ErrorKind.permission_denied
-        )
+        for path, held in (("/w/f.sh", True), ("/w/g.sh", False)):
+            stated = Entry(path=Path(path), content="more\n", executable=not held)
+            refused = await storage.write(entries=[stated], append=True, authority=BOB)
+            assert [(e.kind, e.message.endswith(APPEND_STATES_NO_BIT)) for e in refused.errors] == [
+                (ErrorKind.invalid, True)
+            ]
+            assert _kind(await storage.chmod(path=Path(path), executable=not held, authority=BOB)) == (
+                ErrorKind.permission_denied
+            )
         stat = (await storage.stat(path=Path("/w/f.sh"))).one()
         assert (stat.executable, stat.version) == (True, 2)
+        plain = (await storage.stat(path=Path("/w/g.sh"))).one()
+        assert (plain.executable, plain.version) == (False, 1)
 
     @needs("chmod", "write", "grant", "stat")
     async def test_a_caller_at_add_may_create_a_file_with_the_bit(self, storage: ModeBackend) -> None:

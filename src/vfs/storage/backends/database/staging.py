@@ -98,7 +98,10 @@ class StagedEntry:
         source: Source = "text",
         executable: bool | None = None,
     ) -> None:
-        """Replace material state, preserving identity and persistence bookkeeping."""
+        """Replace material state, preserving identity and persistence bookkeeping.
+
+        A later entry that states no executable bit keeps the bit an earlier one stated, as two writes in turn do.
+        """
         self.kind = kind
         self.content = content
         self.data = data
@@ -108,7 +111,8 @@ class StagedEntry:
         self.lines = lines
         self.mime_type = mime_type
         self.owner_id = owner_id
-        self.executable = executable
+        if executable is not None:
+            self.executable = executable
 
     def absorb(self, entry_id: str) -> None:
         """Lose insert arbitration to the rival row *entry_id* and clobber it.

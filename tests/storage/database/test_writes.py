@@ -121,7 +121,9 @@ class TestWriteMechanics:
         # A NULL cell renders as a literal, so one more row costs the binds of its stated cells.
         assert binds([stating] * 2) - binds([stating]) == sum(cell is not None for cell in stating)
         assert binds([stating]) - binds([quiet]) == 1
-        assert "v_executable" in str(_values_update_stmt(entry, [stating], guard=True).compile(dialect=dialect))
+        sql = str(_values_update_stmt(entry, [stating], guard=True).compile(dialect=dialect))
+        # A NULL cell keeps the stored bit: the SET reads the column back, never the cell alone.
+        assert "executable=coalesce(CAST(incoming.v_executable AS BOOLEAN), vfs_entries.executable)" in sql
 
     @pytest.mark.slow
     @pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
