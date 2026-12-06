@@ -1479,7 +1479,7 @@ async def _upsert_grant(
         "principal_id": principal,
         "path_prefix": str(path),
         "level": level,
-        "granted_by": authority.actor.sub,
+        "granted_by": str.__str__(authority.actor.sub),  # plain: the answer echoes it, never a caller's own object
         "granted_at": datetime.now(UTC),
         "revision": revision,
     }

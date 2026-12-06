@@ -62,6 +62,9 @@ class SQLiteStorage(DatabaseStorage):
     that waits longer than its four tries, about 20 seconds, is not
     written; the change stands, and the kernel is handed a warning that
     says so. Postgres has no such wait.
+
+    It takes ``replay_hours`` and keeps the answers to keyed calls in the
+    same file, as ``DatabaseStorage`` says under "Sending a call twice".
     """
 
     def __init__(
@@ -73,6 +76,7 @@ class SQLiteStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
@@ -99,6 +103,7 @@ class SQLiteStorage(DatabaseStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             search_wall_seconds=search_wall_seconds,
             glob_wall_seconds=glob_wall_seconds,
