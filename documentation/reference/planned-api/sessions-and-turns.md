@@ -9,7 +9,9 @@ Every call is on both the asynchronous and the synchronous file system, with the
 ## Ask for a Session
 
 ```python
-fs.session(authority=None, id=None, *, write_guard=True, policies=())
+fs.session(
+    authority=None, id=None, *, write_guard=True, policies=()
+)
 ```
 
 | Argument | Default | Meaning |
