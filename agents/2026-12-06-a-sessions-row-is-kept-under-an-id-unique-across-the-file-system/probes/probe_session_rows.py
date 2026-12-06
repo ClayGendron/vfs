@@ -1,7 +1,7 @@
 """Probe of 2026-12-06: the statements of the session row, run on the kernel store over SQLite.
 
 A stand-in `vfs_sessions` with the key, indexes and timestamps of decision 2 (less its two name
-columns) is made in a commit of a real `KernelStore`, and the statements of decisions 6, 7 and 12
+columns) is made in a commit of a real `KernelStore`, and the statements of decisions 5, 9 and 14
 are run against it. Run from the main
 checkout, whose native extension serves, with this worktree's `src` first on the path:
 
@@ -78,7 +78,7 @@ def counting(store: KernelStore) -> list[str]:
 
 
 async def claim(store: KernelStore, table: Table, session_id: str, key: str) -> str:
-    """The flush's claim of decision 6: read, insert where absent, read again; the owner key that holds the id."""
+    """The claim of decision 5: read, insert where absent, read again; the owner key that holds the id."""
 
     async def body(transaction) -> str:  # noqa: ANN001
         found = (await transaction.execute(select(table.c.owner_key).where(table.c.id == session_id))).scalar()
