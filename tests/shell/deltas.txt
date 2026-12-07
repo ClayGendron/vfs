@@ -9,6 +9,7 @@ groups/exec-redirection-in-subshell-does-not-leak refused construct: exec, so th
 here-documents/heredoc-in-eval refused construct: eval, so the shell refuses the line before anything runs
 parameter-expansion/quote-transform-round-trips-through-eval refused construct: eval, so the shell refuses the line before anything runs
 parameters/temporary-assignment-before-special-builtin refused construct: eval, so the shell refuses the line before anything runs
+programs/which/names-programs a builtin of the shell is at no path, so which names no file for it
 process-substitution/exec-redirect-from-process-substitution refused construct: exec, so the shell refuses the line before anything runs
 process-substitution/source-from-process-substitution refused construct: source, so the shell refuses the line before anything runs
 quoting/eval-reparses-quotes refused construct: eval, so the shell refuses the line before anything runs
@@ -36,3 +37,5 @@ refusals/trap-exit-runs-at-the-end refused construct: the shell refuses it befor
 refusals/trap-p-shows-one-trap refused construct: the shell refuses it before anything runs
 word-splitting/temporary-ifs-on-a-builtin-does-not-affect-its-arguments refused construct: eval, so the shell refuses the line before anything runs
 found/here-document-in-a-substitution-in-a-here-document refused construct: a here-document inside a here-document body, which the parser does not read
+programs/chmod/recursive-is-not-served option not served: chmod -R would walk a tree a verb call at a time, so it is refused by name
+programs/chmod/read-and-write-bits-change-nothing a file keeps no read or write bit: who may read a file is a grant, so chmod 000 leaves it readable

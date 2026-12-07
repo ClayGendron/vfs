@@ -25,6 +25,7 @@ from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -307,6 +308,51 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
     assert result.stdout == "1\n"
     assert "Usage: search" in result.stderr
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("program", ["glob '*.md' docs", "search alpha docs", "grep -rl alpha docs"])
+async def test_a_host_program_in_a_loop_leaves_the_loops_input(program: str) -> None:
+    fs = await _seeded(seed=True)
+    line = f"printf 'a\\nb\\nc\\n' | while read f; do {program} >/dev/null; echo \"$f\"; done"
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\nc\n"
+
+
+async def test_a_host_program_takes_none_of_a_pipe_it_does_not_read() -> None:
+    fs = await _seeded(seed=True)
+    line = "printf 'a\\nb\\n' | { glob '*.md' docs >/dev/null; cat; }; seq 1 200000 | grep -rl alpha docs >/dev/null"
+    result = await fs.cli(f"{line}; echo ${{PIPESTATUS[@]}}", cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\n141 0\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "piped"),
+    [
+        ("echo x | grep -rl alpha docs", [True]),
+        ("grep -rl alpha docs < docs/a.md", [True]),
+        ("glob '*.md' docs", [False]),
+        ("echo x | { glob '*.md' docs; }", [False]),
+        ("glob '*.md' docs </dev/null; echo x | grep -rl alpha docs; glob '*.md' docs", [False, True, False]),
+    ],
+)
+async def test_a_start_tells_the_host_whether_its_input_is_piped(
+    monkeypatch: pytest.MonkeyPatch, line: str, piped: list[bool]
+) -> None:
+    fs = await _seeded(seed=True)
+    seen: list[object] = []
+    start = host_module._Host._start
+
+    async def spy(self: Any, args: dict[str, Any]) -> tuple[str, object]:
+        seen.append(args["piped"])
+        return await start(self, args)
+
+    monkeypatch.setattr(host_module._Host, "_start", spy)
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.exit_code == 0
+    assert seen == piped
 
 
 async def test_a_limit_that_is_no_ascii_number_is_a_misuse() -> None:
@@ -848,7 +894,82 @@ async def test_a_refused_listing_reads_as_its_unix_error() -> None:
 
 async def test_an_unknown_request_is_unsupported() -> None:
     host = host_module._Host(AsyncVirtualFileSystem(), ADA, 10)
-    assert await host.answer("chmod", {"path": "/x"}) == ("error", "unsupported")
+    assert await host.answer("chown", {"path": "/x"}) == ("error", "unsupported")
+
+
+# ---------------------------------------------------------------------------
+# The executable bit: chmod, stat and list
+# ---------------------------------------------------------------------------
+
+
+async def test_chmod_is_one_verb_call_as_the_caller_for_each_operand(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = AsyncVirtualFileSystem()
+    for name in ("a.sh", "b.sh"):
+        ok(await fs.write(path=f"/{name}", content="echo hi\n", authority=ADA))
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    chmod = fs.chmod
+
+    async def spied(*args: Any, **kwargs: Any) -> Result:
+        calls.append((args, kwargs))
+        return await chmod(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "chmod", spied)
+    result = await fs.cli("chmod +x /a.sh /b.sh && test -x /a.sh && echo yes", authority=ADA)
+    assert (result.stdout, result.stderr) == ("yes\n", "")
+    assert calls == [
+        (("/a.sh",), {"executable": True, "authority": ADA}),
+        (("/b.sh",), {"executable": True, "authority": ADA}),
+    ]
+    assert (await fs.stat("/b.sh", authority=SYSTEM)).one().executable is True
+
+
+async def test_a_chmod_of_a_directory_is_done() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/d", authority=ADA))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/d", "executable": True}) == ("done", None)
+    assert host.evidence == []
+
+
+async def test_a_refused_chmod_reads_as_its_unix_error() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/theirs.sh", content="x", authority=SYSTEM))
+    ok(await fs.set_posture("/", "read", authority=SYSTEM))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/missing", "executable": True}) == ("error", "not_found")
+    assert await host.answer("chmod", {"path": "/theirs.sh", "executable": True}) == ("error", "permission_denied")
+    line = await fs.cli("chmod +x /theirs.sh /missing", authority=ADA)
+    assert line.stderr == (
+        "chmod: changing permissions of '/theirs.sh': Operation not permitted\n"
+        "chmod: cannot access '/missing': No such file or directory\n"
+    )
+    assert line.exit_code == 1
+
+
+async def test_a_chmod_where_the_storage_keeps_no_bit_is_unsupported() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/m", authority=SYSTEM))
+    await fs.add_mount(InMemoryStorage(), "/m", deny_ops=("chmod",))
+    ok(await fs.write(path="/m/f.sh", content="x", authority=SYSTEM))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/m/f.sh", "executable": True}) == ("error", "unsupported")
+    line = await fs.cli("chmod +x /m/f.sh; test -x /m/f.sh || echo no", authority=ADA)
+    assert (line.stdout, line.stderr) == ("no\n", "chmod: changing permissions of '/m/f.sh': Operation not supported\n")
+
+
+async def test_stat_and_list_replies_carry_the_bit() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/s.sh", content="echo hi\n", executable=True, parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/d/p.txt", content="x", authority=SYSTEM))
+    host = host_module._Host(fs, SYSTEM, 10)
+    assert await host.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 8, True))
+    assert await host.answer("stat", {"path": "/d/p.txt"}) == ("stat", ("file", 1, False))
+    assert await host.answer("stat", {"path": "/d"}) == ("stat", ("directory", 0, False))
+    assert await host.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", True)])
+    ok(await fs.set_posture("/", "list", authority=SYSTEM))
+    bare = host_module._Host(fs, ADA, 10)
+    assert await bare.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 0, False))
+    assert await bare.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", False)])
 
 
 @pytest.mark.parametrize(
@@ -932,14 +1053,12 @@ async def test_the_facts_a_line_keeps_are_bounded_and_the_rest_counted() -> None
 
 async def test_every_line_result_names_its_call() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
-    await session.close()
     results = [
         await fs.cli("echo hi", authority=ADA),
         await fs.cli("if", authority=ADA),
         await fs.cli("echo hi", authority=SYSTEM),
         await run_line(fs, "echo hi", ADA, limits={"nope": 1}),
-        await session.cli("echo hi"),
+        await fs.session(ADA).cli("if"),
     ]
     assert [r.ops for r in results] == [("cli",)] * 5
     assert [r.success for r in results] == [True, False, False, False, False]
@@ -976,30 +1095,26 @@ async def test_a_line_result_prints_its_output_then_its_facts() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_session_runs_a_line_as_its_authority_until_closed() -> None:
+async def test_a_session_runs_a_line_as_its_authority() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
+    session = fs.session(ADA)
     assert (await session.cli("echo $((6 * 7))")).stdout == "42\n"
-    await session.close()
-    assert (await session.cli("echo hi")).success is False
 
 
 def test_the_sync_facade_runs_a_line() -> None:
     with VirtualFileSystem() as fs:
         assert fs.cli("printf '%s\\n' a b | wc -l", authority=ADA).stdout == "2\n"
-        with fs.open_session(ADA) as session:
-            assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
+        session = fs.session(ADA)
+        assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
 
 
 def test_a_closed_facade_answers_a_line_with_a_classified_refusal() -> None:
     fs = VirtualFileSystem()
-    session = fs.open_session(ADA)
-    session.close()
-    closed_session = session.cli("echo hi")
+    session = fs.session(ADA)
     fs.close()
     closed_facade = fs.cli("echo hi", authority=ADA)
-    assert [r.ops for r in (closed_session, closed_facade)] == [("cli",), ("cli",)]
-    assert closed_session.errors[0].kind == ErrorKind.invalid
+    assert session.cli("echo hi") == closed_facade
+    assert closed_facade.ops == ("cli",)
     assert closed_facade.errors[0].kind == ErrorKind.backend_unavailable
     assert closed_facade.success is False
     assert closed_facade.exit_code == 2

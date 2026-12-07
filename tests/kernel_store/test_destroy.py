@@ -520,7 +520,8 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
 ) -> None:
     """Guards a failed pass that fails the destroy of the trash, or raises from it, or says nothing."""
     path = tmp_path / "knowledge.db"
-    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(path)))
+    storage = SQLiteStorage(path=str(path))
+    fs = AsyncVirtualFileSystem(storage=storage)
     store = fs._kernel_store
     store.clock = SteppedClock(LATER)
     table = await _expiring(store, expired=3)
@@ -529,6 +530,9 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     holder = HeldWriter(path)
 
     async def hold() -> None:
+        # The storage's first commit starts a statistics pass, a writer of this file: the holder's grab
+        # blocks the loop, so a pass still open could never end, and the grab would wait out its limit.
+        await cast("Any", storage)._host.settle_statistics()
         holder.hold()
         seams.clear("kernel-store:before-try")
 

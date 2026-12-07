@@ -395,6 +395,8 @@ class DialectProfile:
     a plan cached without its values still seeks; the unpinned floor keeps ``LIKE``.
     ``oldest_server``: the version first touch refuses below, on Postgres the
     oldest the PostgreSQL project supports, moving with its window; ``None`` checks nothing.
+    ``claim_lock_wait_ms``: how long a keyed call's claim waits, once, on another send of its key still
+    running, set for that one statement; ``None`` where the wait is the writer lock's, as on SQLite.
     """
 
     name: str
@@ -439,6 +441,7 @@ class DialectProfile:
     target_seek: TargetSeek = "scalar_join"
     bytewise_keys: bool = False
     oldest_server: tuple[int, ...] | None = None
+    claim_lock_wait_ms: int | None = None
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -567,6 +570,7 @@ POSTGRESQL: Final = DialectProfile(
     target_seek="lateral",
     bytewise_keys=True,
     oldest_server=(15,),
+    claim_lock_wait_ms=1_000,
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs

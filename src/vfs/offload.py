@@ -103,10 +103,23 @@ CONTENT_BYTE_BUDGET: Final = 32 * 1024 * 1024
 # The wall's truncation record
 # ---------------------------------------------------------------------------
 
+# How the wall's record begins, after its kind's phrase: the one text its mint and its test share.
+_AT_THE_WALL: Final = f"at the {WALL_TIME_CAUSE}; "
+
 
 def wall_truncation(guidance: str) -> ResultError:
     """One stage's truncation at its wall; *guidance* says what shrinks that stage's work."""
-    return classified(ErrorKind.truncated, severity=Severity.warning, detail=f"at the {WALL_TIME_CAUSE}; {guidance}")
+    return classified(ErrorKind.truncated, severity=Severity.warning, detail=f"{_AT_THE_WALL}{guidance}")
+
+
+def at_the_wall(record: ResultError) -> bool:
+    """Whether *record* is a wall's truncation, as :func:`wall_truncation` writes it.
+
+    A stage is cut at other budgets too, and each writes a ``truncated`` record of its own. The
+    wall's is the one that says a stage stopped part way through its work, so a caller that
+    treats that as a failure asks here and never reads the words itself.
+    """
+    return record.kind == ErrorKind.truncated and _AT_THE_WALL in record.message
 
 
 # ---------------------------------------------------------------------------
@@ -183,22 +196,25 @@ async def offloaded_per_call(
     return await call_offloaded(executor, lambda: [work(body) for body in bodies])
 
 
-async def measured_entry(path: Path, content: str | None, data: bytes | None) -> Entry:
-    """Build the :term:`entry` that a write to one path makes.
+async def measured_entry(
+    path: Path, content: str | None, data: bytes | None, *, executable: bool | None = None
+) -> Entry:
+    """Build the :term:`entry` that a write to one path makes, stating ``executable`` as the caller gave it.
 
     A small body is hashed in place by the model's own validator, because the hash costs less than a hop
     to another thread. A body at or past ``MEASURE_OFFLOAD_BYTES`` is measured on the process pool first
     and handed to the validator already measured. One caller's 16 MB write then never stalls every other
     coroutine for the length of a SHA-256.
     """
+    fields = {"path": str(path), "content": content, "data": data, "executable": executable}
     body: str | bytes | None = data if data is not None else content
     if body is None or len(body) < MEASURE_OFFLOAD_BYTES:
-        return Entry(path=str(path), content=content, data=data)
+        return Entry.model_validate(fields)
     if isinstance(body, bytes):
         metrics = await call_offloaded(offload_pool(), partial(measure_bytes, body))
     else:
         metrics = await call_offloaded(offload_pool(), partial(measure_text, body))
-    return Entry.model_validate({"path": str(path), "content": content, "data": data}, context={MEASURED_BODY: metrics})
+    return Entry.model_validate(fields, context={MEASURED_BODY: metrics})
 
 
 async def judge_rows(

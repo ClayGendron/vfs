@@ -50,6 +50,12 @@ An entry is one file or one directory in the file tree. A file is an entry with 
 
 The path a [mount](#mount) is attached at is an entry too. It is an empty directory, stored in the mount above it. The directory is the entry. The [storage](#storage) attached there is the mount.
 
+## Executable bit
+
+The executable bit is the one mode bit a file stores. Set, the file may be run by naming it. Who may read or write a file is decided by grants, not by bits.
+
+`chmod` sets and clears it, at the level an `edit` needs, and a file's owner may change its own. A new file starts without it unless its write states it. An overwrite, an edit, an append, a move, a delete and a restore keep it, and a copy carries it. A directory carries no bit. A [storage](#storage) that keeps no bit refuses `chmod` and a write that states the bit.
+
 ## Interrupt
 
 An interrupt is a question that a person must answer before VFS goes on. It comes up when an agent tries something that needs a person's say, such as an edit to a contract. VFS stops the [job](#job) before anything is changed and hands the interrupt back to the application.
@@ -148,7 +154,7 @@ A session is the record VFS keeps of one conversation with an agent. It remember
 
 A session has an id. The application usually gives it the id it already has for the conversation, such as `conv_123`. VFS saves the session in the database, so the next request can ask for the same id and get the same session back, on any server.
 
-A session belongs to its owner, the caller it was made for. The id is only a name, and knowing an id does not let a caller into another caller's session. A different caller who passes the same id gets a new, empty session of its own.
+A session belongs to the caller it was made for. Its id is unique across the file system, so another caller who passes the same id is refused and reaches nothing of it.
 
 A session protects files from stale changes. It refuses to change a file that has changed since the agent last saw it, and it refuses to change a file the agent never saw. The note it keeps for each file is a [stamp](#stamp). A session's work is split into [turns](#turn), and a session can be taken back to an earlier turn or copied from one.
 

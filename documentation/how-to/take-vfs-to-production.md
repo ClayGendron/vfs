@@ -71,7 +71,7 @@ Until both are done, VFS refuses its records to the serving role, and the refusa
 
 ## Step 6: Call Destroy on a Schedule
 
-**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: jobs past their lifetime, and sessions past `session_lifetime` where you set one. A session has no lifetime unless you set one, so by default the pass never removes a session. Run it on a schedule, once a night for example.
+**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: jobs past their lifetime, sessions past `session_lifetime` where you set one, and the answers a storage keeps for keyed calls past its `replay_hours`. A session has no lifetime unless you set one, so by default the pass never removes a session. Run it on a schedule, once a night for example.
 
 **Run the pass as the system actor.** Any other caller is refused wherever a posture of the file system is below `read_write`, whatever it is granted, and until the system actor's pass runs nothing expired is removed. A file system that masks `destroy` with `deny_ops` runs no pass either. Masking it on the file system your agents use is wise, because a destroy cannot be undone. Then call it from a file system of your own over the same database, with no mask.
 

@@ -40,11 +40,11 @@ The first is a context: who is acting, under which name, and where its shell is.
 
 They are separate because they behave differently. The record of what was seen is safe to lose. If a stamp is forgotten, the worst that follows is a refusal, and the agent reads the file again. So that record can be written a moment after each read and trimmed when it grows. A job is the opposite: a person may be about to answer it, so it must never be lost or copied. A fork of a session therefore copies what the session has seen and never takes its jobs. If the three were one object, a fork would have to choose one rule for all of them.
 
-## Why an Id Is a Name and Never a Key
+## Why an Id Is Unique and Tied to Its Caller
 
-Your application chooses a session's id, usually the id it already has for the conversation. VFS stores the session under its owner and its id together. The owner is the authority that uses the session: the agent, and the people it acts for.
+Your application chooses a session's id, usually the id it already has for the conversation, or lets VFS make one. VFS stores the session under its id, which is unique across the whole file system, and ties it to the authority it was made for. That authority is its owner: the agent, and the people it acts for.
 
-So the id opens nothing by itself. A caller who guesses another conversation's id gets a session of their own with that name, empty. Several projects that were studied skipped this and let any caller who knew an id use the session behind it. The ids in a chat application often come from the browser, so they must not be trusted as proof of anything.
+So the id opens nothing by itself. A caller who passes another conversation's id is refused and reaches nothing of that session. Several projects that were studied skipped this and let any caller who knew an id use the session behind it. The ids in a chat application often come from the browser, so your application chooses them, as [Keep a Session for Each Conversation](../how-to/keep-a-session-for-each-conversation.md) says, and never trusts them as proof of anything.
 
 ## Why a Turn Has an Id of Its Own
 

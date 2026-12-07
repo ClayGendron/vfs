@@ -13,8 +13,21 @@ pub const FIXED_TIME: i64 = 1_700_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
-    File(Vec<u8>),
+    /// A file's bytes and its executable bit.
+    File {
+        data: Vec<u8>,
+        executable: bool,
+    },
     Directory,
+}
+
+impl Node {
+    fn file(data: Vec<u8>) -> Node {
+        Node::File {
+            data,
+            executable: false,
+        }
+    }
 }
 
 /// What a line printed and how it ended.
@@ -39,8 +52,8 @@ pub type HostProgram = fn(&[String], &[u8]) -> (Vec<u8>, Vec<u8>, i32);
 pub struct MemoryHost {
     nodes: BTreeMap<String, Node>,
     random: u64,
-    /// The programs this host runs itself, by name.
-    programs: BTreeMap<String, HostProgram>,
+    /// The programs this host runs itself, by name, each with whether it reads its input.
+    programs: BTreeMap<String, (HostProgram, bool)>,
     /// The names this host refuses to run: the status and the message the line prints.
     refusals: BTreeMap<String, (i32, String)>,
     /// The names this host hands back to the library's program of the same name at each start.
@@ -54,6 +67,9 @@ pub struct MemoryHost {
     /// Refuse the write to a path that has had this many writes before it, as a rights change
     /// or another caller's file would: `("/f", 0)` refuses the first write to `/f`.
     pub refuse_write: Option<(String, usize)>,
+    /// Keep no executable bit, as a storage that does not declare `chmod`: every `Chmod` answers
+    /// `Unsupported`.
+    pub keeps_no_bit: bool,
     /// How many writes each path has been asked for.
     writes: BTreeMap<String, usize>,
 }
@@ -78,13 +94,19 @@ impl MemoryHost {
             read_chunk: None,
             reverse_replies: false,
             refuse_write: None,
+            keeps_no_bit: false,
             writes: BTreeMap::new(),
         }
     }
 
-    /// Run `name` as this host's own program.
+    /// Run `name` as this host's own program, fed its standard input.
     pub fn add_program(&mut self, name: &str, program: HostProgram) {
-        self.programs.insert(name.to_owned(), program);
+        self.programs.insert(name.to_owned(), (program, true));
+    }
+
+    /// Run `name` as this host's own program, one that reads no input: it is fed none.
+    pub fn add_program_without_input(&mut self, name: &str, program: HostProgram) {
+        self.programs.insert(name.to_owned(), (program, false));
     }
 
     /// Refuse to run `name`: the line prints `message` and the command exits with `status`.
@@ -114,7 +136,15 @@ impl MemoryHost {
             self.add_dir(parent);
         }
         self.nodes
-            .insert(path.to_owned(), Node::File(bytes.to_vec()));
+            .insert(path.to_owned(), Node::file(bytes.to_vec()));
+    }
+
+    /// Add a file with the executable bit, making its directory.
+    pub fn add_executable(&mut self, path: &str, bytes: &[u8]) {
+        self.add_file(path, bytes);
+        if let Some(Node::File { executable, .. }) = self.nodes.get_mut(path) {
+            *executable = true;
+        }
     }
 
     /// Whether anything, a file or a directory, stands at `path`.
@@ -124,7 +154,15 @@ impl MemoryHost {
 
     pub fn file(&self, path: &str) -> Option<&[u8]> {
         match self.nodes.get(path) {
-            Some(Node::File(bytes)) => Some(bytes),
+            Some(Node::File { data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The executable bit of the file at `path`, or `None` where no file stands.
+    pub fn executable(&self, path: &str) -> Option<bool> {
+        match self.nodes.get(path) {
+            Some(Node::File { executable, .. }) => Some(*executable),
             _ => None,
         }
     }
@@ -198,7 +236,7 @@ impl MemoryHost {
         };
         match self.nodes.get(parent) {
             Some(Node::Directory) => Ok(()),
-            Some(Node::File(_)) => Err(HostError::NotADirectory),
+            Some(Node::File { .. }) => Err(HostError::NotADirectory),
             None => Err(HostError::NotFound),
         }
     }
@@ -216,12 +254,20 @@ impl MemoryHost {
                 key.len() > prefix.len()
                     && !key.get(prefix.len()..).unwrap_or_default().contains('/')
             })
-            .map(|(key, node)| Entry {
-                name: key.get(prefix.len()..).unwrap_or_default().to_owned(),
-                kind: match node {
-                    Node::File(_) => EntryKind::File,
-                    Node::Directory => EntryKind::Directory,
-                },
+            .map(|(key, node)| {
+                let name = key.get(prefix.len()..).unwrap_or_default().to_owned();
+                match node {
+                    Node::File { executable, .. } => Entry {
+                        name,
+                        kind: EntryKind::File,
+                        executable: *executable,
+                    },
+                    Node::Directory => Entry {
+                        name,
+                        kind: EntryKind::Directory,
+                        executable: false,
+                    },
+                }
             })
             .collect()
     }
@@ -236,6 +282,18 @@ impl MemoryHost {
                 .map(|(k, _)| k.clone()),
         );
         keys
+    }
+
+    /// Put a copy of `node` at `to`; a file already there takes the body and keeps its bit, as GNU `cp` keeps its mode.
+    fn copy_onto(&mut self, to: &str, node: Node) {
+        let kept = match (self.nodes.get(to), node) {
+            (Some(Node::File { executable, .. }), Node::File { data, .. }) => Node::File {
+                data,
+                executable: *executable,
+            },
+            (_, node) => node,
+        };
+        self.nodes.insert(to.to_owned(), kept);
     }
 
     /// Answer one request that starts no program.
@@ -269,10 +327,10 @@ impl MemoryHost {
                 if self.handed_back.contains(name) {
                     return Ok(Reply::Library);
                 }
-                let program = self.programs.get(name).ok_or(HostError::NotFound)?;
+                let (program, input) = *self.programs.get(name).ok_or(HostError::NotFound)?;
                 self.running
-                    .insert(key.clone(), (*program, args.clone(), Vec::new()));
-                Ok(Reply::Started)
+                    .insert(key.clone(), (program, args.clone(), Vec::new()));
+                Ok(Reply::Started { input })
             }
             Request::Feed { program, data, eof } => {
                 let (_, _, input) = self.running.get_mut(program).ok_or(HostError::Invalid)?;
@@ -298,7 +356,7 @@ impl MemoryHost {
                 length,
                 ..
             } => match self.nodes.get(path) {
-                Some(Node::File(bytes)) => {
+                Some(Node::File { data: bytes, .. }) => {
                     let start = usize::try_from(*offset)
                         .unwrap_or(usize::MAX)
                         .min(bytes.len());
@@ -322,17 +380,17 @@ impl MemoryHost {
                 self.parent_ok(path)?;
                 match (self.nodes.get_mut(path), mode) {
                     (Some(Node::Directory), _) => Err(HostError::IsADirectory),
-                    (Some(Node::File(_)), WriteMode::CreateNew) => Err(HostError::Exists),
-                    (Some(Node::File(bytes)), WriteMode::Append) => {
+                    (Some(Node::File { .. }), WriteMode::CreateNew) => Err(HostError::Exists),
+                    (Some(Node::File { data: bytes, .. }), WriteMode::Append) => {
                         bytes.extend_from_slice(data);
                         Ok(Reply::Done)
                     }
-                    (Some(Node::File(bytes)), WriteMode::Truncate) => {
+                    (Some(Node::File { data: bytes, .. }), WriteMode::Truncate) => {
                         *bytes = data.clone();
                         Ok(Reply::Done)
                     }
                     (None, _) => {
-                        self.nodes.insert(path.clone(), Node::File(data.clone()));
+                        self.nodes.insert(path.clone(), Node::file(data.clone()));
                         Ok(Reply::Done)
                     }
                 }
@@ -341,23 +399,40 @@ impl MemoryHost {
                 self.parent_ok(path)?;
                 self.nodes
                     .entry(path.clone())
-                    .or_insert(Node::File(Vec::new()));
+                    .or_insert(Node::file(Vec::new()));
                 Ok(Reply::Done)
             }
             Request::Stat { path } => match self.nodes.get(path) {
-                Some(Node::File(bytes)) => Ok(Reply::Stat {
+                Some(Node::File { data, executable }) => Ok(Reply::Stat {
                     kind: EntryKind::File,
-                    size: bytes.len() as u64,
+                    size: data.len() as u64,
+                    executable: *executable,
                 }),
                 Some(Node::Directory) => Ok(Reply::Stat {
                     kind: EntryKind::Directory,
                     size: 4096,
+                    executable: false,
                 }),
                 None => Err(HostError::NotFound),
             },
+            Request::Chmod { path, executable } => {
+                if self.keeps_no_bit {
+                    return Err(HostError::Unsupported);
+                }
+                match self.nodes.get_mut(path) {
+                    Some(Node::File {
+                        executable: bit, ..
+                    }) => {
+                        *bit = *executable;
+                        Ok(Reply::Done)
+                    }
+                    Some(Node::Directory) => Ok(Reply::Done),
+                    None => Err(HostError::NotFound),
+                }
+            }
             Request::List { path } => match self.nodes.get(path) {
                 Some(Node::Directory) => Ok(Reply::Entries(self.children(path))),
-                Some(Node::File(_)) => Err(HostError::NotADirectory),
+                Some(Node::File { .. }) => Err(HostError::NotADirectory),
                 None => Err(HostError::NotFound),
             },
             Request::Mkdir { path, parents } => {
@@ -378,7 +453,7 @@ impl MemoryHost {
             }
             Request::Remove { path, recursive } => match self.nodes.get(path) {
                 None => Err(HostError::NotFound),
-                Some(Node::File(_)) => {
+                Some(Node::File { .. }) => {
                     self.nodes.remove(path);
                     Ok(Reply::Done)
                 }
@@ -404,11 +479,11 @@ impl MemoryHost {
                 self.parent_ok(to)?;
                 match self.nodes.get(from).cloned() {
                     None => Err(HostError::NotFound),
-                    Some(Node::File(bytes)) => {
+                    Some(file @ Node::File { .. }) => {
                         if self.nodes.get(to) == Some(&Node::Directory) {
                             return Err(HostError::IsADirectory);
                         }
-                        self.nodes.insert(to.clone(), Node::File(bytes));
+                        self.copy_onto(to, file);
                         Ok(Reply::Done)
                     }
                     Some(Node::Directory) => {
@@ -422,7 +497,7 @@ impl MemoryHost {
                             let target =
                                 format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
                             if let Some(node) = self.nodes.get(&key).cloned() {
-                                self.nodes.insert(target, node);
+                                self.copy_onto(&target, node);
                             }
                         }
                         Ok(Reply::Done)

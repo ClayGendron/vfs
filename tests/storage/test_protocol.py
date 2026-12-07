@@ -18,7 +18,7 @@ from typing import Any, get_args
 import pytest
 
 import vfs.storage
-from vfs.ops import ALL_OPS, GRANT_OPS, MUTATING_OPS, WRITE_GATED_OPS
+from vfs.ops import ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
 from vfs.results import Result
 from vfs.storage import (
@@ -28,6 +28,7 @@ from vfs.storage import (
     StorageBackend,
     SupportsClose,
     SupportsInstallExtensions,
+    SupportsModes,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -101,6 +102,9 @@ class Everything(PatternSearcher):
     async def copy(self, **kwargs: Any) -> Result:
         return _ok("copy")
 
+    async def chmod(self, **kwargs: Any) -> Result:
+        return _ok("chmod")
+
     async def traverse(self, **kwargs: Any) -> Result:
         return _ok("traverse")
 
@@ -110,8 +114,8 @@ class Everything(PatternSearcher):
     async def rmedge(self, **kwargs: Any) -> Result:
         return _ok("rmedge")
 
-    async def run(self, **kwargs: Any) -> Result:
-        return _ok("run")
+    async def exec(self, **kwargs: Any) -> Result:
+        return _ok("exec")
 
     async def grant(self, **kwargs: Any) -> Result:
         return _ok("grant")
@@ -198,7 +202,17 @@ def test_mutation_family_is_exactly_the_write_gated_ops() -> None:
         async def rmedge(self, **kwargs: Any) -> Result:
             return _ok("rmedge")
 
-    assert storage_ops(Mutating()) == storage_ops(ReadOnly()) | MUTATING_OPS
+    # A storage that writes files and keeps no executable bit is a whole mutating storage and declares no chmod.
+    assert storage_ops(Mutating()) == storage_ops(ReadOnly()) | (MUTATING_OPS - MODE_OPS)
+
+
+def test_mode_family_is_chmod_alone() -> None:
+    class Modes(ReadOnly):
+        async def chmod(self, **kwargs: Any) -> Result:
+            return _ok("chmod")
+
+    assert isinstance(Modes(), SupportsModes)
+    assert storage_ops(Modes()) == storage_ops(ReadOnly()) | MODE_OPS == storage_ops(ReadOnly()) | {"chmod"}
 
 
 def test_grant_family_is_the_grant_ops() -> None:

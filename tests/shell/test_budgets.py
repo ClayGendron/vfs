@@ -109,7 +109,7 @@ def test_the_verb_budget_is_one_named_default_the_machine_shares() -> None:
 async def test_a_host_budget_applies_to_every_line_on_the_router(sent: list[str]) -> None:
     fs = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 5})
     first = await fs.cli(touches(100), authority=ADA)
-    second = await fs.open_session(ADA).cli(touches(100))
+    second = await fs.session(ADA).cli(touches(100))
     spent(first)
     spent(second)
     assert len(sent) == 10
@@ -220,7 +220,7 @@ async def test_the_router_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -
 
 
 async def test_the_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
-    session = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).open_session(ADA)
+    session = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).session(ADA)
     await _every_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
@@ -240,7 +240,7 @@ def test_the_sync_facade_lowers_a_budget_and_refuses_a_raise(sent: list[str]) ->
 
 def test_the_sync_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
     with VirtualFileSystem(shell_budgets={"verb_calls": 8}) as fs:
-        session = fs.open_session(ADA)
+        session = fs.session(ADA)
         _sync_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
@@ -282,15 +282,24 @@ async def _seeded(budgets: dict[str, int]) -> AsyncVirtualFileSystem:
     return fs
 
 
-@pytest.mark.parametrize("program", ["find OPERANDS -name zz", "grep -r zz OPERANDS"])
 async def test_a_host_program_makes_no_verb_call_past_the_line_budget(
-    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]], program: str
+    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]],
 ) -> None:
     fs = await _seeded({"verb_calls": 10})
     seen = verb_calls(fs)
-    result = await fs.cli(operands(program, 2_000), authority=ADA)
+    result = await fs.cli(operands("find OPERANDS -name zz", 2_000), authority=ADA)
     spent(result)
     assert len(seen) == 9, "the start of the program counts one, its verb calls the other nine"
+
+
+async def test_a_grep_of_many_operands_is_two_verb_calls_and_stays_under_the_budget(
+    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]],
+) -> None:
+    fs = await _seeded({"verb_calls": 10})
+    seen = verb_calls(fs)
+    result = await fs.cli(operands("grep -r zz OPERANDS", 2_000), authority=ADA)
+    assert (result.success, result.stdout) == (True, "done\n")
+    assert seen == ["stat", "grep"]
 
 
 async def test_a_host_program_under_the_budget_answers_as_before(

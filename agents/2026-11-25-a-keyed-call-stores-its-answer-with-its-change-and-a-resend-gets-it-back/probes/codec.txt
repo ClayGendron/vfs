@@ -1,0 +1,18 @@
+== The codec over each keyed verb's answer
+write            success=True  packed_bytes=  367 same_after_codec=True foreign=[]
+write unchanged  success=True  packed_bytes=  367 same_after_codec=True foreign=[]
+write append     success=True  packed_bytes=  370 same_after_codec=True foreign=[]
+edit             success=True  packed_bytes=  368 same_after_codec=True foreign=[]
+mkdir            success=True  packed_bytes=  309 same_after_codec=True foreign=[]
+copy             success=True  packed_bytes=  368 same_after_codec=True foreign=[]
+move             success=True  packed_bytes=  369 same_after_codec=True foreign=[]
+mkedge           success=True  packed_bytes=  303 same_after_codec=True foreign=[]
+rmedge           success=True  packed_bytes=  302 same_after_codec=True foreign=[]
+rmedge missing   success=True  packed_bytes=  205 same_after_codec=True foreign=[]
+delete           success=True  packed_bytes=  349 same_after_codec=True foreign=[]
+restore          success=True  packed_bytes=  318 same_after_codec=True foreign=[]
+grant            success=True  packed_bytes=  207 same_after_codec=True foreign=[]
+revoke           success=True  packed_bytes=  131 same_after_codec=True foreign=[]
+revoke missing   success=True  packed_bytes=  193 same_after_codec=True foreign=[]
+== 10,000-entry write: packed_bytes=707416 same_after_codec=True foreign=[]
+== the canonical text a 10,000-entry write's fingerprint hashes: 2780036 bytes; digest eb7f69603a8ff678...

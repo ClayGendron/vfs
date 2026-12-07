@@ -1,0 +1,114 @@
+== Part 1: every declared field a Result can carry, and the rule that carries it
+-- Result (extra=allow)
+   ops: tuple: JSON array, validated back as tuple of [str: JSON text]
+   observations: list: JSON array, validated back as list of [model Observation: walked]
+   errors: list: JSON array, validated back as list of [model ResultError: walked]
+   next_after: Path (a str with its own pydantic schema): JSON text, validated back as Path | None
+-- Observation (extra=ignore)
+   path: Path (a str with its own pydantic schema): JSON text, validated back as Path
+   kind: literal: JSON text, validated back | None
+   content: str: JSON text | None
+   data: bytes: base64 text, validated back | None
+   source: literal: JSON text, validated back | None
+   render_status: literal: JSON text, validated back | None
+   content_hash: str: JSON text | None
+   mime_type: str: JSON text | None
+   size_bytes: int: JSON integer | None
+   version: int: JSON integer | None
+   vid: str: JSON text | None
+   edge_type: str: JSON text | None
+   edge_target: Path (a str with its own pydantic schema): JSON text, validated back as Path | None
+   edge_weight: float: JSON number when finite, else BY PLACE | None
+   edge_distance: float: JSON number when finite, else BY PLACE | None
+   created_at: datetime: ISO 8601 text, validated back | None
+   updated_at: datetime: ISO 8601 text, validated back | None
+   deleted_at: datetime: ISO 8601 text, validated back | None
+   score: float: JSON number when finite, else BY PLACE | None
+   matches: list: JSON array, validated back as list of [model Match: walked] | None
+   in_degree: int: JSON integer | None
+   out_degree: int: JSON integer | None
+   depth: int: JSON integer | None
+   status: literal: JSON text, validated back | None
+   range_start: int: JSON integer | None
+   range_length: int: JSON integer | None
+   populated: frozenset: JSON array, validated back as frozenset of [str: JSON text]
+-- ResultError (extra=allow)
+   kind: enum ErrorKind: JSON text, validated back | str: JSON text
+   message: str: JSON text
+   severity: enum Severity: JSON text, validated back | str: JSON text
+   path: Path (a str with its own pydantic schema): JSON text, validated back as Path | None
+   source: Path (a str with its own pydantic schema): JSON text, validated back as Path | None
+   data: dict[str, Any]: FREE-FORM walk | None
+   retryable: bool
+-- Match (extra=ignore)
+   start: int: JSON integer
+   end: int: JSON integer
+   match: int: JSON integer | None
+   content: str: JSON text | None
+   score: float: JSON number when finite, else BY PLACE | None
+   preview: str: JSON text | None
+   preview_start: int: JSON integer | None
+   preview_end: int: JSON integer | None
+
+== Part 2 and 3: each keyless call, its free-form shapes, and the codec sketch
+write one                          records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write two, one with a mime type    records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write bytes                        records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write overwrite                    records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write unchanged                    records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write append                       records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write if_absent new                records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write parents                      records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+write create and overwrite         records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+edit                               records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+edit replace_all                   records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkdir                              records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkdir parents                      records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkdir exist_ok existing            records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+copy file                          records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+copy directory                     records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+move file                          records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+move directory                     records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkedge plain                       records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkedge finite                      records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkedge -0.0 and extremes           records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+mkedge inf and -inf                records=[] datetimes=[] floats=[[['observations', 0, 'edge_weight'], 'inf'], [['observations', 0, 'edge_distance'], '-inf']] refused=[] plain_json_same=False codec_same=True
+mkedge nan                         records=[] datetimes=[] floats=[[['observations', 0, 'edge_weight'], 'nan']] refused=[] plain_json_same=False codec_same=True
+mkedge provenance agent            records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+rmedge finite                      records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+rmedge inf                         records=[] datetimes=[] floats=[[['observations', 0, 'edge_weight'], 'inf'], [['observations', 0, 'edge_distance'], '-inf']] refused=[] plain_json_same=False codec_same=True
+rmedge nan                         records=[] datetimes=[] floats=[[['observations', 0, 'edge_weight'], 'nan']] refused=[] plain_json_same=False codec_same=True
+rmedge missing                     records=['vfs.not_found'] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+delete file                        records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+delete directory cascade           records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+restore file                       records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+grant                              records=[] datetimes=[['grants', 0, 'granted_at']] floats=[] refused=[] plain_json_same=False codec_same=True
+grant replaces a level             records=[] datetimes=[['grants', 0, 'granted_at']] floats=[] refused=[] plain_json_same=False codec_same=True
+revoke                             records=[] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+revoke missing                     records=['vfs.not_found'] datetimes=[] floats=[] refused=[] plain_json_same=True codec_same=True
+
+== refused shapes over every successful answer: 0
+== exact types seen in declared fields (field: type, count)
+   Observation.content_hash: str: 15
+   Observation.deleted_at: datetime: 2
+   Observation.edge_distance: float: 6
+   Observation.edge_target: Path: 10
+   Observation.edge_type: str: 10
+   Observation.edge_weight: float: 9
+   Observation.kind: str: 25
+   Observation.path: Path: 35
+   Observation.populated: frozenset: 35
+   Observation.size_bytes: int: 16
+   Observation.status: str: 35
+   Observation.version: int: 25
+   Observation.vid: str: 25
+   Result.errors: list: 35
+   Result.next_after: NoneType: 35
+   Result.observations: list: 35
+   Result.ops: tuple: 35
+   ResultError.data: dict: 2
+   ResultError.kind: ErrorKind: 2
+   ResultError.message: str: 2
+   ResultError.path: Path: 2
+   ResultError.retryable: bool: 2
+   ResultError.severity: Severity: 2

@@ -39,6 +39,7 @@ from vfs.storage import (
     SupportsClose,
     SupportsGrants,
     SupportsHolds,
+    SupportsModes,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -99,6 +100,7 @@ ANONYMOUS_CALLS: dict[str, Callable[[GrantsBackend], Awaitable[Result]]] = {
     "mkdir": lambda s: s.mkdir(path=Path("/d"), authority=ANON),
     "move": lambda s: s.move(operations=[ResolvedPair(Path("/pub/readme.md"), Path("/r.md"))], authority=ANON),
     "copy": lambda s: s.copy(operations=[ResolvedPair(Path("/pub/readme.md"), Path("/r.md"))], authority=ANON),
+    "chmod": lambda s: s.chmod(path=Path("/pub/readme.md"), executable=True, authority=ANON),
     "mkedge": lambda s: s.mkedge(edges=[Edge(source=Path("/a"), target=Path("/b"), edge_type="r")], authority=ANON),
     "rmedge": lambda s: s.rmedge(edges=[Edge(source=Path("/a"), target=Path("/b"), edge_type="r")], authority=ANON),
     "grants": lambda s: s.grants(path=Path("/pub"), authority=ANON),
@@ -111,6 +113,7 @@ class GrantsBackend(
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsMutation,
+    SupportsModes,
     SupportsGrants,
     SupportsHolds,
     SupportsClose,
@@ -483,7 +486,7 @@ class GrantsContract:
         result = await storage.read(path=Path("/pub/readme.md"), authority=ANON)
         assert _kind(result) == ErrorKind.unauthenticated
 
-    @needs("grant", "write", "mkedge", "search", "destroy", "move", "copy", "restore")
+    @needs("grant", "write", "mkedge", "search", "destroy", "move", "copy", "restore", "chmod")
     @pytest.mark.parametrize("verb", sorted(ANONYMOUS_CALLS))
     async def test_anonymous_is_unauthenticated_on_every_verb_of_a_private_mount(
         self, storage: GrantsBackend, verb: str

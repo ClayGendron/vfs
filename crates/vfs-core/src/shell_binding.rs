@@ -657,28 +657,37 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            let (kind, size): (String, u64) = value.extract()?;
+            // A two-field reply, from a host that keeps no bit, reads as a file without it.
+            let (kind, size, executable): (String, u64, bool) = value
+                .extract()
+                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false)))?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,
+                executable,
             }
         }
         "entries" => {
-            let entries: Vec<(String, String)> = value.extract()?;
-            Reply::Entries(
-                entries
-                    .into_iter()
-                    .map(|(name, kind)| Entry {
-                        name,
-                        kind: kind_of(&kind),
-                    })
-                    .collect(),
-            )
+            let mut entries = Vec::new();
+            for item in value.try_iter()? {
+                let item = item?;
+                let (name, kind, executable): (String, String, bool) = item
+                    .extract()
+                    .or_else(|_| item.extract().map(|(name, kind)| (name, kind, false)))?;
+                entries.push(Entry {
+                    name,
+                    kind: kind_of(&kind),
+                    executable,
+                });
+            }
+            Reply::Entries(entries)
         }
         "text" => Reply::Text(value.extract()?),
         "error" => Reply::Error(error_of(&value.extract::<String>()?)),
         "library" => Reply::Library,
-        "started" => Reply::Started,
+        "started" => Reply::Started {
+            input: value.extract::<Option<bool>>()?.unwrap_or(false),
+        },
         "output" => {
             let (stdout, stderr, status): (Vec<u8>, Vec<u8>, Option<i32>) = value.extract()?;
             Reply::Output {
@@ -763,6 +772,11 @@ fn encode_request<'py>(
             args.set_item("target", to)?;
             "move"
         }
+        Request::Chmod { path, executable } => {
+            args.set_item("path", path)?;
+            args.set_item("executable", executable)?;
+            "chmod"
+        }
         Request::Value { name } => {
             args.set_item("name", name)?;
             "value"
@@ -771,10 +785,12 @@ fn encode_request<'py>(
             name,
             args: words,
             cwd,
+            piped,
         } => {
             args.set_item("name", name)?;
             args.set_item("args", words)?;
             args.set_item("cwd", cwd)?;
+            args.set_item("piped", piped)?;
             "start"
         }
         Request::Feed { program, data, eof } => {

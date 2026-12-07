@@ -257,6 +257,39 @@ class TestAuthoringIntent:
 
 
 # ---------------------------------------------------------------------------
+# The executable bit
+# ---------------------------------------------------------------------------
+
+
+def test_an_entry_states_no_bit_by_default() -> None:
+    assert Entry(path=Path("/s.sh"), content="echo hi\n").executable is None
+    assert Entry(path=Path("/s.sh"), content="#!/bin/sh\n").executable is None
+    assert Entry(path=Path("/s.sh"), content="x", executable=True).executable is True
+    assert Entry(path=Path("/s.sh"), content="x", executable=False).executable is False
+
+
+def test_a_directory_entry_refuses_a_set_bit_and_drops_a_cleared_one() -> None:
+    with pytest.raises(ValidationError, match="a directory carries no executable bit"):
+        Entry(path=Path("/d"), kind="directory", executable=True)
+    assert Entry(path=Path("/d"), kind="directory", executable=False).executable is None
+
+
+def test_to_observation_projects_the_bit() -> None:
+    observed = Entry(path=Path("/s.sh"), content="x", executable=True).to_observation()
+    assert observed.executable is True
+    assert "executable" in observed.populated
+
+
+def test_an_observation_of_a_directory_carries_no_bit() -> None:
+    stamped = Observation(
+        path=Path("/d"), kind="directory", executable=False, populated=frozenset({"path", "kind", "executable"})
+    )
+    assert stamped.executable is None
+    assert "executable" in stamped.populated
+    assert Observation(path=Path("/f"), kind="file", executable=False).executable is False
+
+
+# ---------------------------------------------------------------------------
 # Observation mirror drift — each mirror pinned to its owning model
 # ---------------------------------------------------------------------------
 
@@ -305,7 +338,7 @@ class TestObservationMirrors:
 
 class TestEntryToObservation:
     def test_projection_covers_every_entry_owned_mirror(self) -> None:
-        text = Entry(path=Path("/docs/a.md"), content="hello", mime_type="text/markdown")
+        text = Entry(path=Path("/docs/a.md"), content="hello", mime_type="text/markdown", executable=True)
         binary = Entry(path=Path("/docs/b.pdf"), data=b"%PDF-1.4 hello", deleted_at=datetime.now(UTC))
         for name in ENTRY_OWNED_MIRRORS:
             # A text entry carries no bytes, no render state and no tombstone; the bytes entry does.

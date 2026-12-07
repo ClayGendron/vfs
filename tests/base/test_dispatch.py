@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy.exc import DBAPIError
 
+from tests.base.test_authority import ALICE
 from tests.support.base_doubles import (
     BindableEchoStorage,
     BindableStorage,
@@ -23,6 +24,7 @@ from tests.support.base_doubles import (
     RecorderFS,
     RecorderStorage,
     SlowWriteStorage,
+    StrictWriteStorage,
     TransportFailStorage,
     _fan,
 )
@@ -1205,6 +1207,156 @@ async def test_a_call_that_requires_nothing_passes_no_if_vids() -> None:
     assert [("if_vids" in kwargs) for _, kwargs in child.calls] == [False, False]
 
 
+def _rows() -> list[Observation]:
+    return [Observation(path=Path("/f.txt")), Observation(path=Path("/b/f.txt"))]
+
+
+def _edges() -> list[Edge]:
+    return [
+        Edge(source=Path("/x.py"), target=Path("/y.py"), edge_type="ref"),
+        Edge(source=Path("/b/x.py"), target=Path("/b/y.py"), edge_type="ref"),
+    ]
+
+
+# Each of the nineteen forms of the eleven keyed verbs, with the number of mounts it reaches at / and /b.
+KEYED_FORMS: list[tuple[str, int, Callable[..., Any]]] = [
+    ("write-path", 1, lambda fs, **kw: fs.write(path="/b/f.txt", content="x", **kw)),
+    ("write-entries", 2, lambda fs, **kw: fs.write([Entry(path=p, content="x") for p in _rows_paths()], **kw)),
+    ("edit-path", 1, lambda fs, **kw: fs.edit("/f.txt", "a", "b", **kw)),
+    ("edit-observations", 2, lambda fs, **kw: fs.edit(old="a", new="b", observations=_rows(), **kw)),
+    ("delete-path", 1, lambda fs, **kw: fs.delete("/f.txt", **kw)),
+    ("delete-observations", 2, lambda fs, **kw: fs.delete(observations=_rows(), **kw)),
+    ("restore-path", 1, lambda fs, **kw: fs.restore("/b/f.txt", **kw)),
+    ("restore-observations", 2, lambda fs, **kw: fs.restore(observations=_rows(), **kw)),
+    ("move-pair", 1, lambda fs, **kw: fs.move("/a", "/c", **kw)),
+    ("move-batch", 2, lambda fs, **kw: fs.move(moves=[("/a", "/c"), ("/b/a", "/b/c")], **kw)),
+    ("copy-pair", 1, lambda fs, **kw: fs.copy("/b/a", "/b/c", **kw)),
+    ("copy-batch", 2, lambda fs, **kw: fs.copy(copies=[("/a", "/c"), ("/b/a", "/b/c")], **kw)),
+    ("mkedge-sugar", 1, lambda fs, **kw: fs.mkedge(source="/x.py", target="/y.py", edge_type="ref", **kw)),
+    ("mkedge-batch", 2, lambda fs, **kw: fs.mkedge(_edges(), **kw)),
+    ("rmedge-sugar", 1, lambda fs, **kw: fs.rmedge(source="/b/x.py", target="/b/y.py", edge_type="ref", **kw)),
+    ("rmedge-batch", 2, lambda fs, **kw: fs.rmedge(_edges(), **kw)),
+    ("mkdir", 1, lambda fs, **kw: fs.mkdir("/d", **kw)),
+    ("grant", 1, lambda fs, **kw: fs.grant("/b/d", "bob", "read", **kw)),
+    ("revoke", 1, lambda fs, **kw: fs.revoke("/d", "bob", **kw)),
+]
+
+
+def _rows_paths() -> list[Path]:
+    return [row.path for row in _rows()]
+
+
+FACES = ("AsyncVirtualFileSystem", "AsyncSession", "VirtualFileSystem", "Session")
+
+
+def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> list[RecorderStorage]:
+    """Run *call* on *face* over replaying doubles at ``/`` and ``/b``, as ALICE, and return the two doubles.
+
+    A router face names ALICE on the call and a session holds her; a sync face runs outside any event loop.
+    """
+    root, child = BindableStorage(replay=True), BindableStorage(replay=True)
+
+    def reset() -> None:
+        for storage in (root, child):
+            storage.calls.clear()
+            storage.authorities.clear()
+
+    async def on_the_async_faces() -> Result:
+        fs = AsyncVirtualFileSystem(storage=root)
+        await fs.add_mount(child, "/b")
+        reset()
+        if face == "AsyncVirtualFileSystem":
+            return await call(fs, authority=ALICE, **kw)
+        return await call(fs.session(ALICE), **kw)
+
+    if face.startswith("Async"):
+        result = asyncio.run(on_the_async_faces())
+    else:
+        with VirtualFileSystem(storage=root) as sync_fs:
+            sync_fs.add_mount(child, "/b")
+            reset()
+            if face == "VirtualFileSystem":
+                result = call(sync_fs, authority=ALICE, **kw)
+            else:
+                result = call(sync_fs.session(ALICE), **kw)
+    assert result.success is True, (face, result)
+    return [root, child]
+
+
+@pytest.mark.parametrize("face", FACES)
+@pytest.mark.parametrize(("label", "mounts", "call"), KEYED_FORMS, ids=[label for label, _, _ in KEYED_FORMS])
+def test_each_key_reaches_only_its_mutating_storage_call(
+    label: str, mounts: int, call: Callable[..., Any], face: str
+) -> None:
+    """Breaks if a face, a session or a route drops the key from one slice, sends it elsewhere, or sends a None key."""
+    assert len(KEYED_FORMS) == 19
+    op = label.split("-")[0]
+    doubles = _on_two_replaying_mounts(face, call, request_key="K-1")
+    keyed = [(op_, kwargs) for storage in doubles for op_, kwargs in storage.calls]
+    authorities = [a for storage in doubles for a in storage.authorities]
+    carrying = [kwargs for op_, kwargs in keyed if "request_key" in kwargs]
+    assert len(carrying) == mounts, (face, label)
+    assert all(op_ == op and kwargs["request_key"] == "K-1" for op_, kwargs in keyed if "request_key" in kwargs)
+    assert set(authorities) == {ALICE}, (face, label)
+    for extra in ({"request_key": None}, {}):
+        bare = _on_two_replaying_mounts(face, call, **extra)
+        keyless = [(op_, kwargs) for storage in bare for op_, kwargs in storage.calls]
+        assert not any("request_key" in kwargs for _op, kwargs in keyless), label
+        # The key rides beside the slice's own local paths and arguments, and changes none of them.
+        stripped = [(op_, _timeless(kwargs, drop="request_key")) for op_, kwargs in keyed]
+        assert stripped == [(op_, _timeless(kwargs)) for op_, kwargs in keyless], label
+
+
+def _timeless(kwargs: dict[str, Any], drop: str = "") -> dict[str, Any]:
+    """A recorded call's keywords with each entry shown as its path and body, since its stamps are the clock's."""
+    shown = {key: value for key, value in kwargs.items() if key != drop}
+    if "entries" in shown:
+        shown["entries"] = [(entry.path, entry.content) for entry in shown["entries"]]
+    return shown
+
+
+async def test_a_keyless_write_reaches_a_storage_that_takes_no_request_key() -> None:
+    storage = StrictWriteStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/f.txt", content="x", request_key=None, authority=ALICE)).success is True
+    assert (await fs.write(path="/f.txt", content="x", authority=ALICE)).success is True
+    assert [op for op, _kwargs in storage.calls] == ["write", "write"]
+
+
+class _BarrierStorage(BindableStorage):
+    """A replaying double whose write waits at one event, so two writes are in flight at once."""
+
+    def __init__(self) -> None:
+        super().__init__(replay=True)
+        self.release = asyncio.Event()
+        self.both_in = asyncio.Event()
+        self.entered = 0
+
+    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+        self.entered += 1
+        if self.entered == 2:
+            self.both_in.set()
+        await self.release.wait()
+        return self._answer("write", kwargs, authority)
+
+
+async def test_two_keyed_calls_in_flight_keep_their_own_keys() -> None:
+    storage = _BarrierStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+
+    async def release() -> None:
+        await storage.both_in.wait()
+        storage.release.set()
+
+    await asyncio.gather(
+        fs.write(path="/one.txt", content="1", request_key="K-one", authority=ALICE),
+        fs.write(path="/two.txt", content="2", request_key="K-two", authority=ALICE),
+        release(),
+    )
+    keys = {kwargs["entries"][0].path: kwargs["request_key"] for _op, kwargs in storage.calls}
+    assert keys == {"/one.txt": "K-one", "/two.txt": "K-two"}
+
+
 async def test_write_append_reaches_the_storage_with_the_tail_as_its_one_entry() -> None:
     root = AsyncVirtualFileSystem()
     child = RecorderStorage()
@@ -1626,11 +1778,12 @@ async def test_every_guarded_funnel_arm_backstops_a_missing_family(op: str) -> N
     assert result.op == op
 
 
-async def test_run_dispatches_through_the_funnel_to_the_backend() -> None:
+async def test_exec_dispatches_through_the_funnel_to_the_backend() -> None:
     fs = RecorderFS()
-    result = await fs.run("/tool", arguments={"x": 1})
+    result = await fs.exec("/tool", arguments={"x": 1})
     assert result.success is True
-    assert fs.calls == [("run", {"path": "/tool", "arguments": {"x": 1}})]
+    handed = {"path": "/tool", "args": (), "arguments": {"x": 1}, "stdin": None, "cwd": "/", "env": None}
+    assert fs.calls == [("exec", handed)]
 
 
 async def test_funnel_fails_loud_on_an_unknown_op() -> None:
@@ -1953,7 +2106,7 @@ async def test_multiple_impl_bugs_raise_an_exception_group() -> None:
         ("move", lambda fs: fs.move("/a", "/b")),
         ("copy", lambda fs: fs.copy("/a", "/b")),
         ("traverse", lambda fs: fs.traverse("outbound", "/nope")),
-        ("run", lambda fs: fs.run("/nope")),
+        ("exec", lambda fs: fs.exec("/nope")),
         ("glob", lambda fs: fs.glob("*", paths=("/nope",))),
         ("grep", lambda fs: fs.grep("x", paths=("/nope",))),
         ("search", lambda fs: fs.search("q", paths=("/nope",))),
@@ -2155,8 +2308,8 @@ def test_all_read_faces_serve_the_same_range() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         assert fs.write(path="/a.txt", content="a😀z").success
         assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
-        with fs.open_session(Authority.system()) as session:
-            assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
 
 
 async def test_both_async_read_faces_serve_the_same_range() -> None:
@@ -2164,8 +2317,8 @@ async def test_both_async_read_faces_serve_the_same_range() -> None:
     try:
         assert (await fs.write(path="/a.txt", content="a😀z")).success
         assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
-        async with fs.open_session(Authority.system()) as session:
-            assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
     finally:
         await fs.close()
 
