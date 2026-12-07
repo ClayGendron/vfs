@@ -43,7 +43,7 @@ from sqlalchemy import select
 from vfs.models import Observation
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.paths import Path, is_meta_path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import liveness_filters, rows_by_path
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
@@ -171,7 +171,7 @@ async def traverse_rows(
     request: GraphRequest,
     seeds: Sequence[Path],
     view: Visibility | None,
-) -> Result:
+) -> Rows[Observation]:
     """The ``traverse`` answer for *seeds* under *view*: node rows nearest first, then every edge among them."""
     invalid = [
         classified(ErrorKind.invalid, seed, detail="traverse seeds must be live paths outside /.vfs")
@@ -179,10 +179,10 @@ async def traverse_rows(
         if is_meta_path(seed)
     ]
     if invalid:
-        return Result(ops=TRAVERSE_OPS, errors=invalid)
+        return refused("traverse", *invalid)
     roots = await resolve_seeds(session, site, request, seeds, view)
     if not roots:
-        return Result(ops=TRAVERSE_OPS)
+        return Rows[Observation](ops=TRAVERSE_OPS)
     if request.method == "meet":
         walk = await meet_walk(session, site, request, roots, view)
         kept = prune(walk, roots, minimal=request.minimal)
@@ -479,7 +479,7 @@ async def induced_edges(
 
 async def observe(
     session: AsyncSession, site: Site, request: GraphRequest, walk: Walk, roots: Sequence[Node]
-) -> Result:
+) -> Rows[Observation]:
     """Node rows in ``(depth, path)`` order cut at ``limit``, then every selected edge among them, with the records."""
     ordered = sorted(walk.nodes.values(), key=lambda node: (node.depth, node.path))
     cut = request.limit is not None and len(ordered) > request.limit
@@ -514,7 +514,7 @@ async def observe(
                 data=data,
             )
         )
-    return Result(ops=TRAVERSE_OPS, observations=rows, errors=errors)
+    return Rows[Observation](ops=TRAVERSE_OPS, rows=rows, errors=errors)
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ from vfs.chain import admit_rows_in_hand
 from vfs.models import Entry, Match, Observation
 from vfs.paths import Path
 from vfs.rerank import FANOUT_CAP, BM25Rerank, Candidate
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, Rows
 from vfs.results.kinds import Severity
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -36,7 +36,7 @@ def _row(path: str, score: float, text: str | None = None) -> Observation:
 
 
 def _mount(rows: list[Observation], **extras: Any) -> CannedStorage:
-    return CannedStorage({"search": Result(ops=("search",), observations=rows, **extras)})
+    return CannedStorage({"search": Rows[Observation](ops=("search",), rows=rows, **extras)})
 
 
 def _limits(storage: RecorderStorage) -> list[int]:
@@ -47,12 +47,12 @@ def _sent(storage: RecorderStorage) -> list[list[str]]:
     return [[str(row.path) for row in kwargs["observations"]] for op, kwargs in storage.calls if op == "search"]
 
 
-def _legs(result: Result) -> dict[str, Any]:
+def _legs(result: Rows[Observation]) -> dict[str, Any]:
     assert result.model_extra is not None
     return result.model_extra["legs"]
 
 
-def _paths(result: Result) -> list[str]:
+def _paths(result: Rows[Observation]) -> list[str]:
     return [str(path) for path in result.paths]
 
 
@@ -79,7 +79,7 @@ async def test_two_mounts_merge_by_the_query_not_by_their_own_scores() -> None:
     result = await root.search("lease", limit=3)
     assert result.success is True
     assert result.paths == ("/low/l1", "/high/h1", "/high/h2")
-    assert result.observations[0].score == 1.0
+    assert result.rows[0].score == 1.0
     legs = _legs(result)
     assert legs["merge"]["mounts"] == ["/low", "/high"] and legs["merge"]["depth"] == 9
     assert legs["mounts"] == {"/low": {"m": 1}, "/high": {"m": 2}}
@@ -102,7 +102,7 @@ async def test_one_answering_mount_stands_at_the_callers_limit() -> None:
     await root.add_mount(only, "/only")
     result = await root.search("x", limit=2)
     assert result.paths == ("/only/a", "/only/b")
-    assert [o.score for o in result.observations] == [0.9, 0.4]
+    assert [o.score for o in result.rows] == [0.9, 0.4]
     assert _legs(result) == {"lexical": {"hits": 3}}
     # The root memory entry answers search too, so the fan-out asked for the depth.
     assert _limits(only) == [6]
@@ -112,7 +112,7 @@ async def test_a_scope_naming_one_mount_never_over_fetches_or_reranks() -> None:
     root, low, high = await _two_mounts()
     result = await root.search("lease", paths=("/high",), limit=2)
     assert result.paths == ("/high/h1", "/high/h2")
-    assert [o.score for o in result.observations] == [0.9, 0.8]
+    assert [o.score for o in result.rows] == [0.9, 0.8]
     assert _limits(high) == [2] and _limits(low) == []
 
 
@@ -131,8 +131,8 @@ async def test_a_row_at_a_storage_root_in_hand_is_left_out_as_a_directory_is() -
     assert (await root.write(path="/notes/a.md", content="lantern", parents=True)).success is True
     await root.add_mount(InMemoryStorage(name="child"), "/m")
     listed = await root.glob("/*")
-    assert {str(row.path) for row in listed.observations} == {"/m", "/notes"}
-    held = [*listed.observations, Observation(path=Path("/notes/a.md"))]
+    assert {str(row.path) for row in listed.rows} == {"/m", "/notes"}
+    held = [*listed.rows, Observation(path=Path("/notes/a.md"))]
     result = await root.search("lantern", observations=held)
     assert result.success is True, result.error_message
     assert result.paths == ("/notes/a.md",)
@@ -157,7 +157,7 @@ async def test_a_mount_at_the_cap_leaves_a_truncation_warning() -> None:
     await root.add_mount(full, "/full")
     await root.add_mount(other, "/other")
     result = await root.search("lease", limit=100)
-    assert result.success is True and len(result.observations) == 100
+    assert result.success is True and len(result.rows) == 100
     [record] = [e for e in result.errors if e.kind is ErrorKind.truncated]
     assert record.data == {"mount": "/full", "cap": FANOUT_CAP}
     assert _limits(full) == [FANOUT_CAP]
@@ -166,8 +166,8 @@ async def test_a_mount_at_the_cap_leaves_a_truncation_warning() -> None:
 async def test_a_dead_mount_among_answering_ones_is_loss_on_record() -> None:
     root = AsyncVirtualFileSystem()
     live = _mount([_row("/a", 0.5, "lease")])
-    dead = CannedStorage({"search": Result(ops=("search",), errors=[])})
-    dead.answers["search"] = Result.model_validate(
+    dead = CannedStorage({"search": Rows[Observation](ops=("search",), errors=[])})
+    dead.answers["search"] = Rows[Observation].model_validate(
         {"ops": ["search"], "errors": [{"kind": "vfs.unavailable", "message": "down", "severity": "error"}]}
     )
     await root.add_mount(live, "/live")
@@ -272,7 +272,7 @@ async def two_real_mounts() -> AsyncIterator[tuple[AsyncVirtualFileSystem, list[
     }
     for path, content in files.items():
         assert (await fs.write(path=path, content=content, parents=True)).success is True
-    rows = list((await fs.glob("**/*", kind="file")).observations)
+    rows = list((await fs.glob("**/*", kind="file")).rows)
     assert len(rows) == 5
     yield fs, rows
     await fs.close()
@@ -288,7 +288,7 @@ async def four_ranked() -> AsyncIterator[tuple[AsyncVirtualFileSystem, list[Obse
             "/fourth.md": "alpha" + " filler" * 8,
         }
     )
-    yield fs, list((await fs.glob("/*")).observations)
+    yield fs, list((await fs.glob("/*")).rows)
     await fs.close()
 
 
@@ -326,7 +326,7 @@ async def test_a_filtered_call_answers_as_the_passing_rows_alone(
     filtered = await fs.search("alpha", observations=rows, ext=("md",), limit=2)
     alone = await fs.search("alpha", observations=[row for row in rows if str(row.path).endswith(".md")], limit=2)
     assert filtered.paths == alone.paths
-    assert [row.score for row in filtered.observations] == [row.score for row in alone.observations]
+    assert [row.score for row in filtered.rows] == [row.score for row in alone.rows]
     assert _legs(filtered) == _legs(alone)
 
 
@@ -335,7 +335,7 @@ async def test_rows_that_pass_in_one_mount_ask_that_mount_alone() -> None:
     result = await root.search("lease", observations=_held(), globs=("/low/**",), limit=3)
     assert _sent(low) == [["/l1.md", "/l2.txt"]] and _limits(low) == [3] and high.calls == []
     assert result.paths == ("/low/l1", "/low/l2")
-    assert [row.score for row in result.observations] == [0.2, 0.1]
+    assert [row.score for row in result.rows] == [0.2, 0.1]
     assert _legs(result) == {"m": 1}
 
 
@@ -353,7 +353,7 @@ async def test_rows_that_pass_in_two_mounts_merge_at_the_depth() -> None:
 async def test_no_row_passing_calls_no_storage() -> None:
     root, low, high = await _two_mounts()
     result = await root.search("lease", observations=_held(), ext=("rs",))
-    assert result.success is True and result.observations == [] and result.errors == []
+    assert result.success is True and result.rows == () and result.errors == []
     assert result.ops == ("search",)
     assert "legs" not in (result.model_extra or {})
     assert low.calls == [] and high.calls == []
@@ -417,7 +417,7 @@ async def test_a_filter_at_its_budget_drops_what_it_did_not_judge(monkeypatch: p
     monkeypatch.setattr(chain_module, "WALL_TIME_BUDGET", -1.0)
     root, low, high = await _two_mounts()
     result = await root.search("lease", observations=_held(), globs=("*.md",))
-    assert result.success is True and result.observations == []
+    assert result.success is True and result.rows == ()
     assert low.calls == [] and high.calls == []
     [error] = result.errors
     assert (error.kind, error.severity, error.message) == (ErrorKind.truncated, Severity.warning, TRUNCATED)
@@ -567,10 +567,10 @@ async def test_a_trashed_row_in_hand_is_filtered_like_any_other() -> None:
     fs = await _memory({"/gone.md": "alpha trashed"}, deleted=("/gone.md",))
     held = _held("/.vfs/trash/gone.md")
     plain = await fs.search("alpha", observations=held)
-    assert len(plain.observations) == 1
+    assert len(plain.rows) == 1
     assert (await fs.search("alpha", observations=held, globs=("*.md",))).paths == plain.paths
     dropped = await fs.search("alpha", observations=held, globs_not=("*.md",))
-    assert dropped.success is True and dropped.observations == []
+    assert dropped.success is True and dropped.rows == ()
     await fs.close()
 
 
@@ -594,7 +594,7 @@ async def test_a_call_that_asks_no_storage_checks_no_query(
 ) -> None:
     fs, rows = two_real_mounts
     empty = await fs.search("", observations=rows, ext=("rs",))
-    assert empty.success is True and empty.observations == [] and empty.errors == []
+    assert empty.success is True and empty.rows == () and empty.errors == []
     refused = await fs.search("", observations=rows)
     assert refused.success is False and {error.kind for error in refused.errors} == {ErrorKind.invalid}
 

@@ -35,7 +35,7 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.results import Result
+    from vfs.results import Rows
     from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
@@ -48,7 +48,7 @@ class Scenario(NamedTuple):
     """What a key's one counted call needs: a preparation, uncounted, and the call itself."""
 
     prepare: Callable[[DatabaseStorage], Awaitable[object]]
-    call: Callable[[DatabaseStorage], Awaitable[Result]]
+    call: Callable[[DatabaseStorage], Awaitable[Rows[Observation]]]
 
 
 async def _nothing(_storage: DatabaseStorage) -> None:

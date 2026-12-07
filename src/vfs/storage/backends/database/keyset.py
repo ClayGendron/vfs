@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from sqlalchemy import select
 
 from vfs.paths import TRASH_ROOT, Path, address_of, trash_path_of
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, classified, refused
 from vfs.results.paging import FOREIGN_KEY, PAGE_BESIDE_MAX_COUNT, frontier_page, resumes
 
 if TYPE_CHECKING:
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models import Observation
+    from vfs.results import Rows
 
     # One stream: the rows strictly after a path, in path order, at most a batch of them (``None`` for all).
     Fetch = Callable[[str | None, int | None], Awaitable[Sequence[RowMapping]]]
@@ -263,7 +264,7 @@ def page_refused(
     limit: int | None,
     max_depth: int | None = None,
     max_count: int | None = None,
-) -> Result | None:
+) -> Rows[Observation] | None:
     """Return the ``invalid`` refusal of a listing call the storage cannot serve, before it reads a row, or ``None``.
 
     A page holds at least one row and lists one target, and a ``glob``
@@ -287,7 +288,7 @@ def page_refused(
         detail = "a page lists one directory"
     elif after is not None and op != "glob" and not resumes(op, str(targets[0]), after):
         detail = FOREIGN_KEY
-    return None if detail is None else Result(ops=(op,), errors=[classified(ErrorKind.invalid, detail=detail)])
+    return None if detail is None else refused(op, classified(ErrorKind.invalid, detail=detail))
 
 
 # ---------------------------------------------------------------------------

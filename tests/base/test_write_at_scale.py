@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path as FsPath
 
-    from vfs.results import Result
+    from vfs.results import Rows
     from vfs.storage.backends.database.engine import EngineHost
 
 DIRECTORIES = 100
@@ -65,7 +65,7 @@ def _entries(directories: int, files: int) -> Iterable[Entry]:
 
 async def _count(
     storage: DatabaseStorage, entries: Iterable[Entry], *, budget: int | None = None
-) -> tuple[Result, Counter[str], dict[str, tuple[str, ...]]]:
+) -> tuple[Rows[Observation], Counter[str], dict[str, tuple[str, ...]]]:
     """Write *entries* with parents through a warm kernel: the result, the per-family counts, the insert columns."""
     counts: Counter[str] = Counter()
     columns: dict[str, tuple[str, ...]] = {}
@@ -169,7 +169,7 @@ async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_p
     assert counts == expected
     reopened = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
     bits = await reopened.stat(observations=[Observation(path=Path(p)) for p in ("/d0/f0.txt", "/d1/f1.txt")])
-    assert [o.executable for o in bits.observations] == [False, True]
+    assert [o.executable for o in bits.rows] == [False, True]
     await reopened.close()
 
 
@@ -180,7 +180,7 @@ async def test_a_generator_of_ten_thousand_entries_costs_what_the_list_costs(tmp
     result, counts, columns = await _count(storage, _entries(DIRECTORIES, FILES))
     assert result.success is True
     assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
-    observed = {str(o.path) for o in result.observations}
+    observed = {str(o.path) for o in result.rows}
     assert set(_file_paths(DIRECTORIES, FILES)) <= observed
     assert len(observed) == FILES  # the minted directories are staged by the parent walk, never observed
 

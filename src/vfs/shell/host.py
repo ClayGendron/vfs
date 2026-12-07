@@ -42,7 +42,7 @@ from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Run, Severity, classified
+from vfs.results import ErrorKind, ResultError, Run, Severity, classified
 from vfs.shell import invocation
 from vfs.shell.invocation import Invocation, Ran, Reads
 from vfs.shell.programs import PROGRAMS
@@ -51,6 +51,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.authority import Authority
+    from vfs.models import Observation
+    from vfs.results import Rows
     from vfs.shell.invocation import Caller, Router
 
 SHELL_NAME: Final = "bash"
@@ -477,7 +479,7 @@ class _Host:
             if refusal is not None:
                 self._close(opened)
                 return refusal
-            row = result.observations[0]
+            row = result.rows[0]
             if seen is not None and (seen.version, seen.content_hash) != (row.version, row.content_hash):
                 self._close(opened)
                 self.keep(classified(ErrorKind.conflict, Path(path), detail="the file changed while it was open"))
@@ -520,7 +522,7 @@ class _Host:
         refusal = self._refusal(result, keep=False)
         if refusal is not None:
             return refusal
-        row = result.observations[0]
+        row = result.rows[0]
         kind = _KIND_OF.get(row.kind or "", "file")
         return "stat", (kind, row.size_bytes or 0, row.executable is True)
 
@@ -531,7 +533,7 @@ class _Host:
             return refusal
         entries = [
             (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
-            for row in result.observations
+            for row in result.rows
         ]
         return "entries", entries
 
@@ -617,7 +619,7 @@ class _Host:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
 
-    def _refusal(self, result: Result, *, keep: bool = True) -> tuple[str, object] | None:
+    def _refusal(self, result: Rows[Observation], *, keep: bool = True) -> tuple[str, object] | None:
         """The host error for a refused verb, kept as evidence; ``None`` when the verb succeeded."""
         if result.success:
             return None

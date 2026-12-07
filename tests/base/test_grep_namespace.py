@@ -40,7 +40,7 @@ from vfs.offload import offload_pool, shutdown_offload_pool
 from vfs.params import INT_CEILING
 from vfs.paths import Path
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.results.kinds import Severity
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.memory import InMemoryStorage
@@ -246,8 +246,8 @@ async def test_chained_grep_matches_held_content_without_storage() -> None:
     ]
     result = await fs.grep("needle", observations=rows)
     assert result.success is True
-    assert [str(o.path) for o in result.observations] == ["/a.txt"]
-    [hit] = result.observations
+    assert [str(o.path) for o in result.rows] == ["/a.txt"]
+    [hit] = result.rows
     assert hit.matches is not None
 
 
@@ -256,7 +256,7 @@ async def test_chained_grep_fetches_absent_content_and_errors_loudly() -> None:
     rows = [Observation(path=Path("/data/a.txt"), kind="file"), Observation(path=Path("/ghost.txt"), kind="file")]
     result = await fs.grep("needle", observations=rows)
     assert result.success is False
-    assert [str(o.path) for o in result.observations] == ["/data/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/data/a.txt"]
     assert [e.kind for e in result.errors] == [ErrorKind.not_found]
 
 
@@ -267,7 +267,7 @@ async def test_chained_grep_skips_contentless_kinds_silently() -> None:
     rows = [Observation(path=Path("/data"), kind="directory"), Observation(path=Path("/data/a.txt"), kind="file")]
     result = await fs.grep("needle", observations=rows)
     assert result.success is True
-    assert [str(o.path) for o in result.observations] == ["/data/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/data/a.txt"]
 
 
 async def test_chained_grep_applies_the_glob_and_ext_gates_in_memory() -> None:
@@ -277,9 +277,9 @@ async def test_chained_grep_applies_the_glob_and_ext_gates_in_memory() -> None:
         Observation(path=Path("/x/b.txt"), kind="file", content="needle"),
     ]
     by_glob = await fs.grep("needle", observations=rows, globs=("*.py",))
-    assert [str(o.path) for o in by_glob.observations] == ["/x/a.py"]
+    assert [str(o.path) for o in by_glob.rows] == ["/x/a.py"]
     by_ext = await fs.grep("needle", observations=rows, ext_not=("py",))
-    assert [str(o.path) for o in by_ext.observations] == ["/x/b.txt"]
+    assert [str(o.path) for o in by_ext.rows] == ["/x/b.txt"]
 
 
 async def test_chained_grep_ext_members_normalize_dots_and_case() -> None:
@@ -289,9 +289,9 @@ async def test_chained_grep_ext_members_normalize_dots_and_case() -> None:
         Observation(path=Path("/x/b.txt"), kind="file", content="needle"),
     ]
     dotted = await fs.grep("needle", observations=rows, ext=(".PY",))
-    assert [str(o.path) for o in dotted.observations] == ["/x/a.py"]
+    assert [str(o.path) for o in dotted.rows] == ["/x/a.py"]
     dropped = await fs.grep("needle", observations=rows, ext_not=(".PY",))
-    assert [str(o.path) for o in dropped.observations] == ["/x/b.txt"]
+    assert [str(o.path) for o in dropped.rows] == ["/x/b.txt"]
 
 
 async def test_chained_grep_never_refuses_on_indexability() -> None:
@@ -301,23 +301,23 @@ async def test_chained_grep_never_refuses_on_indexability() -> None:
     rows = [Observation(path=Path("/a.txt"), kind="file", content="alpha")]
     result = await fs.grep(".*", observations=rows)
     assert result.success is True
-    assert [str(o.path) for o in result.observations] == ["/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/a.txt"]
 
 
 async def test_chained_grep_never_hides_meta_rows_in_hand() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = [Observation(path=Path("/.vfs/state/s.txt"), kind="file", content="needle hidden")]
     result = await fs.grep("needle", observations=rows)
-    assert [str(o.path) for o in result.observations] == ["/.vfs/state/s.txt"]
+    assert [str(o.path) for o in result.rows] == ["/.vfs/state/s.txt"]
 
 
 async def test_chained_grep_attaches_fetched_content_only_when_projected() -> None:
     fs = await _plain_world()
     rows = [Observation(path=Path("/data/a.txt"), kind="file")]
     bare = await fs.grep("needle", observations=rows)
-    assert bare.observations[0].content is None
+    assert bare.rows[0].content is None
     projected = await fs.grep("needle", observations=rows, columns=frozenset({"content"}))
-    assert projected.observations[0].content == "needle a"
+    assert projected.rows[0].content == "needle a"
 
 
 async def test_chained_grep_output_modes_shape_the_held_row() -> None:
@@ -326,10 +326,10 @@ async def test_chained_grep_output_modes_shape_the_held_row() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = [Observation(path=Path("/a.txt"), kind="file", content="needle\nplain\nneedle")]
     files = await fs.grep("needle", observations=rows, output_mode="files")
-    assert files.observations[0].content is None
-    assert files.observations[0].matches is None
+    assert files.rows[0].content is None
+    assert files.rows[0].matches is None
     counted = await fs.grep("needle", observations=rows, output_mode="count")
-    assert counted.observations[0].score == 2.0
+    assert counted.rows[0].score == 2.0
 
 
 async def test_int_channels_refuse_past_the_shared_ceiling() -> None:
@@ -413,7 +413,7 @@ async def test_chained_grep_verifies_each_distinct_body_once(monkeypatch: pytest
     made = _counting_verifiers(monkeypatch)
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=_held(*[("/a.txt", "x\n")] * 1_000))
-    assert len(result.observations) == 1_000
+    assert len(result.rows) == 1_000
     [verifier] = made
     assert sum(len(batch) for batch in verifier.batches) == 1
 
@@ -426,7 +426,7 @@ async def test_chained_grep_matches_in_byte_batches_on_the_process_pool(monkeypa
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = _held(*[(f"/{i}.txt", f"x{i:07d}") for i in range(5)])
     result = await fs.grep("x", observations=rows)
-    assert len(result.observations) == 5
+    assert len(result.rows) == 5
     assert len(pools) == 5
     assert all(pool is offload_pool() for pool in pools)
     assert default.submitted == 0
@@ -438,7 +438,7 @@ async def test_chained_grep_truncates_at_the_wall(monkeypatch: pytest.MonkeyPatc
     pools = _counted_hops(monkeypatch)
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=_held(("/a", "x"), ("/b", "x"), ("/c", "x")))
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert error.kind is ErrorKind.truncated and error.severity is Severity.warning
     assert error.message == (
@@ -453,7 +453,7 @@ async def test_a_batch_the_matcher_could_not_finish_truncates(monkeypatch: pytes
     pools = _counted_hops(monkeypatch)
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=_held(("/a", "x"), ("/b", "x")))
-    assert [str(o.path) for o in result.observations] == ["/a"]
+    assert [str(o.path) for o in result.rows] == ["/a"]
     assert [e.kind for e in result.errors] == [ErrorKind.truncated]
     assert len(pools) == 1 and len(made[0].batches) == 1
     await fs.close()
@@ -464,11 +464,11 @@ async def test_chained_grep_dedupes_without_reordering_or_aliasing(monkeypatch: 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = _held(("/a", "x"), ("/b", "y"), ("/a", "x"), ("/a", "xx"))
     result = await fs.grep("x", observations=rows)
-    assert [str(o.path) for o in result.observations] == ["/a", "/a", "/a"]
-    third = result.observations[2].matches
+    assert [str(o.path) for o in result.rows] == ["/a", "/a", "/a"]
+    third = result.rows[2].matches
     assert third is not None and third[0].content == "xx"
     assert sum(len(batch) for batch in made[0].batches) == 3
-    lists = [o.matches for o in result.observations]
+    lists = [o.matches for o in result.rows]
     assert len({id(matches) for matches in lists}) == 3
     await fs.close()
 
@@ -476,7 +476,7 @@ async def test_chained_grep_dedupes_without_reordering_or_aliasing(monkeypatch: 
 async def test_a_closed_router_refuses_a_chained_grep() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     served = await fs.grep("x", observations=_held(("/a", "x")))
-    assert [str(o.path) for o in served.observations] == ["/a"]
+    assert [str(o.path) for o in served.rows] == ["/a"]
     await fs.close()
     closed = await fs.grep("x", observations=_held(("/a", "x")))
     assert [e.kind for e in closed.errors] == [ErrorKind.backend_unavailable]
@@ -502,7 +502,7 @@ async def test_each_batch_gets_the_wall_budget_cut_at_worker_start(monkeypatch: 
     monkeypatch.setattr(chain_module, "compile_verifier", lambda *a, **k: Recording())
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=_held(("/a", "x")), output_mode=mode)  # ty: ignore[invalid-argument-type]
-    assert len(result.observations) == 1
+    assert len(result.rows) == 1
     assert budgets == [7.0]
     await fs.close()
 
@@ -533,7 +533,7 @@ async def test_close_never_waits_for_a_running_batch(
     assert finished == []
     release.set()
     result = await task
-    assert [str(o.path) for o in result.observations] == ["/a"]
+    assert [str(o.path) for o in result.rows] == ["/a"]
 
 
 @pytest.fixture
@@ -575,7 +575,7 @@ async def test_a_batch_queued_at_close_still_finishes(
     assert not release.is_set()
     release.set()
     results = await asyncio.gather(first, second)
-    assert [[str(o.path) for o in r.observations] for r in results] == [["/a"], ["/b"]]
+    assert [[str(o.path) for o in r.rows] for r in results] == [["/a"], ["/b"]]
 
 
 async def test_wide_context_returns_each_line_once() -> None:
@@ -583,7 +583,7 @@ async def test_wide_context_returns_each_line_once() -> None:
     body = "x\n" * 2_000
     await fs.write(path="/w.txt", content=body)
     result = await fs.grep("x", before_context=2_000, after_context=2_000, allow_scan=True)
-    [row] = result.observations
+    [row] = result.rows
     assert row.matches is not None and len(row.matches) == 2_000
     assert sum(len(m.content or "") for m in row.matches) <= len(body)
     await fs.close()
@@ -626,7 +626,7 @@ async def test_chained_grep_filters_once_on_the_process_pool(monkeypatch: pytest
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = _held(*[(f"/{i}.{'txt' if i % 2 else 'md'}", "x") for i in range(100)])
     result = await fs.grep("x", observations=rows, globs=("*.txt",))
-    assert len(result.observations) == 50
+    assert len(result.rows) == 50
     assert len(executors) == 1 and executors[0] is offload_pool()
     await fs.close()
 
@@ -637,14 +637,14 @@ async def test_chained_grep_past_the_wall_reads_nothing(monkeypatch: pytest.Monk
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     reads: list[Any] = []
 
-    async def counted_read(*args: Any, **kwargs: Any) -> Result:
+    async def counted_read(*args: Any, **kwargs: Any) -> Rows[Observation]:
         reads.append(kwargs)
-        return Result(ops=("read",))
+        return Rows[Observation](ops=("read",))
 
     monkeypatch.setattr(fs, "read", counted_read)
     rows = [Observation(path=Path(f"/{name}"), kind="file") for name in ("a.txt", "b.txt")]
     result = await fs.grep("x", observations=rows, globs=("*.txt",))
-    assert result.observations == []
+    assert result.rows == ()
     assert reads == []
     [error] = result.errors
     assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
@@ -657,7 +657,7 @@ async def test_chained_grep_refuses_a_batch_that_is_not_rows(batch: object) -> N
     branch, so the call answers success with no row."""
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=batch)  # ty: ignore[invalid-argument-type]
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert error.kind is ErrorKind.invalid
     await fs.close()
@@ -685,7 +685,7 @@ async def test_grep_root_admissions_judge_once_per_call(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(glob_module, "glob_set", spied)
     result = await fs.grep("needle", paths=tuple(roots), globs=("*.txt",))
-    assert sorted(str(o.path) for o in result.observations) == sorted(roots)
+    assert sorted(str(o.path) for o in result.rows) == sorted(roots)
     assert len(executors) == 1 and executors[0] is offload_pool()
     router_sets = [programs for programs in built if not any(by_path for _atoms, by_path in programs)]
     assert [len(programs) for programs in router_sets] == [1, 1, 1]
@@ -702,7 +702,7 @@ async def test_an_unfinished_filter_and_matching_stage_record_once(monkeypatch: 
     monkeypatch.setattr(chain_module, "WALL_TIME_BUDGET", -1.0)
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.grep("x", observations=_held(("/a.txt", "x"), ("/b.txt", "x")), globs=("*.txt",))
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
     await fs.close()
@@ -741,7 +741,7 @@ async def test_a_root_never_judged_is_never_admitted(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(base_module, "judge_rows", unjudged)
     fs = await _two_file_roots()
     result = await fs.grep("needle", paths=("/docs/a.md", "/docs/b.txt"), globs=("*.txt",))
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert (error.kind, error.severity, error.message) == (ErrorKind.truncated, Severity.warning, _SCOPED_GUIDANCE)
     await fs.close()
@@ -819,7 +819,7 @@ async def test_both_prefilters_answer_alike(
     """Guards: any row, refusal or record that differs between prefiltering a scope
     with its root clauses and with its roots composed under its arms, or a side
     that takes the other plan than the limit names."""
-    answers: list[Result] = []
+    answers: list[Rows[Observation]] = []
     plans: list[set[bool]] = []
     real = reads_module.AdmittedScope.composed
     for limit in (0, 10**9):
@@ -837,7 +837,7 @@ async def test_both_prefilters_answer_alike(
         plans.append(taken)
     fan, composed = answers
     assert plans == ([set(), set()] if call.name in _REFUSED_WHOLE else [{False}, {True}])
-    assert fan.observations == composed.observations
+    assert fan.rows == composed.rows
     assert fan.errors == composed.errors
-    assert composed.observations or composed.errors
+    assert composed.rows or composed.errors
     assert not any(error.kind is ErrorKind.truncated for error in composed.errors)

@@ -113,7 +113,7 @@ async def search_ranking(loaded: Loaded, query: str, k: int) -> list[tuple[str, 
     result = await loaded.storage.search(query=query, limit=k)
     assert result.success is True, result.errors
     ranked: list[tuple[str, float]] = []
-    for row in result.observations:
+    for row in result.rows:
         assert row.score is not None
         ranked.append((str(row.path), row.score))
     return ranked

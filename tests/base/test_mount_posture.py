@@ -20,10 +20,11 @@ from tests.support.base_doubles import (
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
+from vfs.models import Observation
 from vfs.mounts import Mount, MountPayload, everyone_holds, mount_table_refusal, validate_posture
 from vfs.ops import GRANT_OPS, RUNGS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, Rows
 
 if TYPE_CHECKING:
     import pathlib
@@ -51,7 +52,7 @@ def paths(fs: AsyncVirtualFileSystem) -> list[str]:
     return [str(mount.path) for mount in fs.mounts()]
 
 
-def everyone_rows(answer: Result) -> list[dict[str, Any]]:
+def everyone_rows(answer: Rows[Observation]) -> list[dict[str, Any]]:
     return [row for row in (answer.model_extra or {}).get("grants") or [] if row["principal_id"] == "*"]
 
 
@@ -61,12 +62,12 @@ async def posture_at(fs: AsyncVirtualFileSystem, path: str) -> str | None:
     return next((row["level"] for row in rows if row["path_prefix"] == path), None)
 
 
-def granted(*rows: dict[str, Any]) -> Result:
-    return Result(ops=("grants",)).model_copy(update={"grants": list(rows)})
+def granted(*rows: dict[str, Any]) -> Rows[Observation]:
+    return Rows[Observation](ops=("grants",)).model_copy(update={"grants": list(rows)})
 
 
-def refused(kind: ErrorKind, message: str) -> Result:
-    return Result(ops=("set_posture",), errors=[ResultError(kind=kind, message=message, path=Path("/"))])
+def refused(kind: ErrorKind, message: str) -> Rows[Observation]:
+    return Rows[Observation](ops=("set_posture",), errors=[ResultError(kind=kind, message=message, path=Path("/"))])
 
 
 class WaitingPostureStorage(RecorderStorage):
@@ -79,7 +80,7 @@ class WaitingPostureStorage(RecorderStorage):
         self.release = asyncio.Event()
         self.seen: list[list[str]] = []
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         if self.fs is not None:
             self.seen.append(paths(self.fs))
         self.entered.set()
@@ -95,7 +96,7 @@ class WaitingGrantsStorage(RecorderStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.entered.set()
         await self.release.wait()
         return self._answer("grants", kwargs, authority)
@@ -104,7 +105,7 @@ class WaitingGrantsStorage(RecorderStorage):
 class HoldsListStorage(RecorderStorage):
     """A child whose ``grants`` read says that everyone already holds ``list`` at its root."""
 
-    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self._answer("grants", kwargs, authority)
         return granted({"principal_id": "*", "path_prefix": "/", "level": "list"})
 
@@ -117,7 +118,7 @@ class WaitingLsStorage(InMemoryStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def ls(self, **kwargs: Any) -> Result:
+    async def ls(self, **kwargs: Any) -> Rows[Observation]:
         answer = await super().ls(**kwargs)
         if kwargs.get("path") == "/work":
             self.entered.set()
@@ -133,7 +134,7 @@ class SlowProbeStorage(BindableStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def ls(self, **kwargs: Any) -> Result:
+    async def ls(self, **kwargs: Any) -> Rows[Observation]:
         self.entered.set()
         await self.release.wait()
         return await super().ls(**kwargs)
@@ -147,7 +148,7 @@ class RootCopyingStorage(RecorderStorage):
         self.root = root
         self.root_ops: list[str] = []
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.root_ops = [op for op, _ in self.root.calls]
         return self._answer("set_posture", kwargs, authority)
 
@@ -159,7 +160,7 @@ class RefusingPostureStorage(RecorderStorage):
         super().__init__()
         self.message = message
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self._answer("set_posture", kwargs, authority)
         return refused(ErrorKind.permission_denied, self.message)
 
@@ -167,7 +168,7 @@ class RefusingPostureStorage(RecorderStorage):
 class FailsOncePostureStorage(RecorderStorage):
     """A child whose first ``set_posture`` fails and whose later ones succeed."""
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         answer = self._answer("set_posture", kwargs, authority)
         first = [op for op, _ in self.calls].count("set_posture") == 1
         return refused(ErrorKind.internal, "the first write broke") if first else answer
@@ -176,7 +177,7 @@ class FailsOncePostureStorage(RecorderStorage):
 class RaisingPostureStorage(RecorderStorage):
     """A child whose ``set_posture`` has a fault and raises."""
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         msg = "the posture write broke"
         raise RuntimeError(msg)
 
@@ -195,7 +196,7 @@ class CountingMemoryStorage(InMemoryStorage):
         super().__init__()
         self.posture_writes = 0
 
-    async def set_posture(self, **kwargs: Any) -> Result:
+    async def set_posture(self, **kwargs: Any) -> Rows[Observation]:
         self.posture_writes += 1
         return await super().set_posture(**kwargs)
 
@@ -208,7 +209,7 @@ class WaitingGrantsMemoryStorage(CountingMemoryStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def grants(self, **kwargs: Any) -> Result:
+    async def grants(self, **kwargs: Any) -> Rows[Observation]:
         self.entered.set()
         await self.release.wait()
         return await super().grants(**kwargs)
@@ -221,7 +222,7 @@ class CountingDatabaseStorage(DatabaseStorage):
         super().__init__(**kwargs)
         self.posture_writes = 0
 
-    async def set_posture(self, **kwargs: Any) -> Result:
+    async def set_posture(self, **kwargs: Any) -> Rows[Observation]:
         self.posture_writes += 1
         return await super().set_posture(**kwargs)
 
@@ -815,7 +816,7 @@ def test_validate_posture_and_everyone_holds() -> None:
             validate_posture(wrong)
     row = {"principal_id": "*", "path_prefix": "/", "level": "list"}
     assert everyone_holds(refused(ErrorKind.not_found, "gone"), "list") is False
-    assert everyone_holds(Result(ops=("grants",)), "list") is False
+    assert everyone_holds(Rows[Observation](ops=("grants",)), "list") is False
     assert everyone_holds(granted({**row, "principal_id": "ada"}), "list") is False
     assert everyone_holds(granted({**row, "path_prefix": "/pub"}), "list") is False
     assert everyone_holds(granted({**row, "level": "read"}), "list") is False

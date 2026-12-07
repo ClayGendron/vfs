@@ -1,7 +1,7 @@
-"""Laws of the Result envelope: evidence in, verdict derived.
+"""Laws of the Rows envelope: evidence in, verdict derived.
 
 The algebra laws (L1-L5) pin ``|`` as a pure fold — associative,
-idempotent over path-distinct rows, ``Result()`` identity, success a
+idempotent over path-distinct rows, ``Rows[Observation]()`` identity, success a
 homomorphism, rebase distributing over merge — and the wire round-trip
 as value-preserving. The contract tests pin the kind vocabulary (retry
 totality, prefix degradation, alias tombstones), severity semantics,
@@ -24,12 +24,13 @@ from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import (
     KIND_CONTRACTS,
     ErrorKind,
-    Result,
     ResultError,
     RetryClass,
+    Rows,
     Severity,
     classified,
     kind_family,
+    refused,
 )
 from vfs.results.envelope import _QUARANTINE_CLIP
 
@@ -59,72 +60,74 @@ LONG_MOUNT = "/" + "m" * 30
 
 class TestAlgebraLaws:
     def test_l1_union_is_associative(self) -> None:
-        a = Result(ops=("glob",), observations=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
-        b = Result(ops=("grep",), observations=[obs("/x.md", size_bytes=42), obs("/y.md")])
-        c = Result(ops=("glob",), observations=[obs("/z.md")], errors=[err(kind=ErrorKind.not_found, message="gone")])
+        a = Rows[Observation](ops=("glob",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
+        b = Rows[Observation](ops=("grep",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
+        c = Rows[Observation](
+            ops=("glob",), rows=[obs("/z.md")], errors=[err(kind=ErrorKind.not_found, message="gone")]
+        )
         assert (a | b) | c == a | (b | c)
 
     def test_l2_union_is_idempotent_over_path_distinct_rows(self) -> None:
-        a = Result(ops=("ls",), observations=[obs("/a.md"), obs("/b.md")], errors=[err()])
+        a = Rows[Observation](ops=("ls",), rows=[obs("/a.md"), obs("/b.md")], errors=[err()])
         assert a | a == a
 
     def test_l2_empty_result_is_the_identity(self) -> None:
-        a = Result(ops=("grep",), observations=[obs("/a.md", score=0.5), obs("/a.md", score=0.1)], errors=[err()])
-        assert Result() | a == a
-        assert a | Result() == a
+        a = Rows[Observation](ops=("grep",), rows=[obs("/a.md", score=0.5), obs("/a.md", score=0.1)], errors=[err()])
+        assert Rows[Observation]() | a == a
+        assert a | Rows[Observation]() == a
 
     def test_l3_success_is_a_homomorphism(self) -> None:
-        ok = Result(observations=[obs("/a.md")])
-        warned = Result(errors=[err(severity=Severity.warning)])
-        failed = Result(errors=[err(kind=ErrorKind.unavailable, message="down")])
+        ok = Rows[Observation](rows=[obs("/a.md")])
+        warned = Rows[Observation](errors=[err(severity=Severity.warning)])
+        failed = Rows[Observation](errors=[err(kind=ErrorKind.unavailable, message="down")])
         for left, right in [(ok, warned), (ok, failed), (failed, warned), (failed, failed)]:
             assert (left | right).success == (left.success and right.success)
 
     def test_l4_rebase_distributes_over_merge(self) -> None:
-        a = Result(ops=("glob",), observations=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
-        b = Result(ops=("glob",), observations=[obs("/x.md", size_bytes=42), obs("/y.md")])
+        a = Rows[Observation](ops=("glob",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
+        b = Rows[Observation](ops=("glob",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
         left = (a | b).with_mount("/m")
         right = a.with_mount("/m") | b.with_mount("/m")
-        assert left.observations == right.observations
+        assert left.rows == right.rows
         assert left.success == right.success
         assert err_multiset(left.errors) == err_multiset(right.errors)
 
     def test_l4_rebase_distributes_including_overflow_rows(self) -> None:
         # The deep row rides both sides; its unaddressable warning must
         # collapse to one fact by value, not double as two.
-        a = Result(observations=[obs(DEEP_LOCAL), obs("/ok.py")])
-        b = Result(observations=[obs(DEEP_LOCAL)], errors=[err(message="b slow")])
+        a = Rows[Observation](rows=[obs(DEEP_LOCAL), obs("/ok.py")])
+        b = Rows[Observation](rows=[obs(DEEP_LOCAL)], errors=[err(message="b slow")])
         left = (a | b).with_mount(LONG_MOUNT)
         right = a.with_mount(LONG_MOUNT) | b.with_mount(LONG_MOUNT)
-        assert left.observations == right.observations
+        assert left.rows == right.rows
         assert left.success == right.success
         assert err_multiset(left.errors) == err_multiset(right.errors)
 
     def test_l5_wire_round_trip_preserves_value(self) -> None:
-        r = Result(
+        r = Rows[Observation](
             ops=("grep",),
-            observations=[obs("/a.md", score=0.9)],
+            rows=[obs("/a.md", score=0.9)],
             errors=[err(path="/a.md", source="/m", data={"retry_after_ms": 50})],
         )
-        assert Result.from_payload(r.to_payload()) == r
-        assert Result.from_payload(r.to_payload(exclude_none=False)) == r
+        assert Rows[Observation].from_payload(r.to_payload()) == r
+        assert Rows[Observation].from_payload(r.to_payload(exclude_none=False)) == r
 
     def test_l5_diamond_dedup_survives_the_wire(self) -> None:
         # (a|b)&b in-process and across one hop must agree — value
         # identity, not id() identity, is the dedup key.
-        a = Result(ops=("ls",), errors=[err(kind=ErrorKind.not_found, message="a gone")])
-        b = Result(ops=("ls",), errors=[err(message="b slow")])
+        a = refused("ls", err(kind=ErrorKind.not_found, message="a gone"))
+        b = refused("ls", err(message="b slow"))
         union = a | b
         in_process = (union & b).errors
-        hopped = (Result.from_payload(union.to_payload()) & b).errors
+        hopped = (Rows[Observation].from_payload(union.to_payload()) & b).errors
         assert err_multiset(in_process) == err_multiset(hopped)
         assert len(hopped) == 2
 
     def test_identical_failures_from_two_mounts_stay_two_facts(self) -> None:
         # Equal kind/message, distinct source — provenance is what makes
         # equality-dedup lawful.
-        dead_a = Result(errors=[err(message="down")]).with_mount("/a")
-        dead_b = Result(errors=[err(message="down")]).with_mount("/b")
+        dead_a = Rows[Observation](errors=[err(message="down")]).with_mount("/a")
+        dead_b = Rows[Observation](errors=[err(message="down")]).with_mount("/b")
         assert len((dead_a | dead_b).errors) == 2
 
 
@@ -147,12 +150,12 @@ class TestKindContracts:
         assert KIND_CONTRACTS[ErrorKind.replayed].retry_class is RetryClass.never
         mark = classified(ErrorKind.replayed, severity=Severity.info, data={"first_at": "a", "expires_at": "b"})
         assert (mark.retryable, mark.path) == (False, None)
-        alone = Result(ops=("write",), errors=[mark])
+        alone = refused("write", mark)
         assert alone.success is True
-        merged = Result.merge([alone, Result(ops=("write",))], op="write")
+        merged = Rows[Observation].merge([alone, Rows[Observation](ops=("write",))], op="write")
         assert merged.success is True
         assert [e.kind for e in merged.errors] == [ErrorKind.replayed]
-        assert [e.kind for e in (alone | Result(ops=("write",))).errors] == [ErrorKind.replayed]
+        assert [e.kind for e in (alone | Rows[Observation](ops=("write",))).errors] == [ErrorKind.replayed]
 
     def test_every_kind_is_its_own_family(self) -> None:
         for kind in ErrorKind:
@@ -209,7 +212,7 @@ class TestSeverity:
         assert e.is_fatal
 
     def test_warning_and_info_do_not_fail_the_envelope(self) -> None:
-        r = Result(errors=[err(severity=Severity.warning), err(severity=Severity.info, message="skip")])
+        r = Rows[Observation](errors=[err(severity=Severity.warning), err(severity=Severity.info, message="skip")])
         assert r.success
         assert not r.failures
         assert len(r.warnings) == 1
@@ -217,7 +220,7 @@ class TestSeverity:
     def test_unknown_severity_reads_as_error(self) -> None:
         e = err(severity="catastrophic")
         assert e.is_fatal
-        assert not Result(errors=[e]).success
+        assert not Rows[Observation](errors=[e]).success
 
     def test_unknown_severity_round_trips_as_its_raw_string(self) -> None:
         e = err(severity="catastrophic")
@@ -244,14 +247,14 @@ class TestProvenance:
 
     def test_root_mount_is_a_real_hop_for_provenance(self) -> None:
         assert err().with_mount("/").source == "/"
-        r = Result(observations=[obs("/a.md")], errors=[err()]).with_mount("/")
+        r = Rows[Observation](rows=[obs("/a.md")], errors=[err()]).with_mount("/")
         assert r.errors[0].source == "/"
         assert r.paths == ("/a.md",)
 
     def test_without_mount_inverts_with_mount(self) -> None:
         e = err(path="/x")
         assert e.with_mount("/m").without_mount("/m") == e
-        r = Result(ops=("ls",), observations=[obs("/a.md")], errors=[err(path="/a.md")])
+        r = Rows[Observation](ops=("ls",), rows=[obs("/a.md")], errors=[err(path="/a.md")])
         assert r.with_mount("/m").without_mount("/m") == r
 
     def test_source_overflow_clamps_to_the_hop_mount(self) -> None:
@@ -267,7 +270,7 @@ class TestProvenance:
 
 class TestRebaseOverflow:
     def test_overflow_row_becomes_unaddressable_warning_and_rows_survive(self) -> None:
-        rebased = Result(ops=("glob",), observations=[obs(DEEP_LOCAL), obs("/ok.py")]).with_mount(LONG_MOUNT)
+        rebased = Rows[Observation](ops=("glob",), rows=[obs(DEEP_LOCAL), obs("/ok.py")]).with_mount(LONG_MOUNT)
         assert rebased.success is True
         assert rebased.paths == (f"{LONG_MOUNT}/ok.py",)
         [warning] = rebased.errors
@@ -279,7 +282,7 @@ class TestRebaseOverflow:
 
     def test_row_at_exactly_the_limit_survives(self) -> None:
         mount = "/" + "m" * 19  # 20 + 1004 == 1024
-        rebased = Result(observations=[obs(DEEP_LOCAL)]).with_mount(mount)
+        rebased = Rows[Observation](rows=[obs(DEEP_LOCAL)]).with_mount(mount)
         assert rebased.errors == []
         assert len(rebased.paths[0]) == MAX_PATH_LENGTH
 
@@ -312,13 +315,13 @@ class TestRebaseOverflow:
         assert (rebased.data or {})["vfs.overflow"] == {"local_path": "/already/recorded"}
 
     def test_row_overflow_warning_source_rebases_on_later_hops(self) -> None:
-        first = Result(observations=[obs(DEEP_LOCAL)]).with_mount(LONG_MOUNT)
+        first = Rows[Observation](rows=[obs(DEEP_LOCAL)]).with_mount(LONG_MOUNT)
         third = first.with_mount("/b").with_mount("/c")
         assert third.errors[0].source == "/c/b" + LONG_MOUNT
         assert third.success is True
 
     def test_rebase_is_pure(self) -> None:
-        r = Result(observations=[obs(DEEP_LOCAL)])
+        r = Rows[Observation](rows=[obs(DEEP_LOCAL)])
         r.with_mount(LONG_MOUNT)
         assert r.paths == (DEEP_LOCAL,)
         assert r.errors == []
@@ -331,9 +334,9 @@ class TestRebaseOverflow:
 
 class TestWireLeniency:
     def test_corrupt_observation_quarantines_as_warning_and_siblings_survive(self) -> None:
-        r = Result.from_payload(
+        r = Rows[Observation].from_payload(
             {
-                "observations": [
+                "rows": [
                     {"path": "/good/row.txt", "kind": "file"},
                     {"path": "/bad/\x00row", "kind": "file"},
                 ],
@@ -349,20 +352,20 @@ class TestWireLeniency:
     def test_corrupt_error_quarantines_at_error_severity(self) -> None:
         # An unreadable failure fact must not launder the envelope into
         # success.
-        r = Result.from_payload({"errors": [{"message": "kindless"}]})
+        r = Rows[Observation].from_payload({"errors": [{"message": "kindless"}]})
         assert r.success is False
         [quarantine] = r.errors
         assert quarantine.kind is ErrorKind.internal
         assert quarantine.is_fatal
 
     def test_strict_restores_raise_on_invalid(self) -> None:
-        payload = {"observations": [{"path": "/bad/\x00row", "kind": "file"}]}
+        payload = {"rows": [{"path": "/bad/\x00row", "kind": "file"}]}
         with pytest.raises(ValidationError):
-            Result.from_payload(payload, strict=True)
+            Rows[Observation].from_payload(payload, strict=True)
 
     def test_hopeless_payload_returns_fatal_internal_never_raises(self) -> None:
         for garbage in ("garbage", None, 42, ["not", "a", "mapping"]):
-            r = Result.from_payload(garbage)
+            r = Rows[Observation].from_payload(garbage)
             assert r.success is False
             assert r.errors[0].kind is ErrorKind.internal
 
@@ -379,15 +382,15 @@ class TestWireLeniency:
             def __len__(self) -> int:
                 return 1
 
-        r = Result.from_payload(Hostile())
+        r = Rows[Observation].from_payload(Hostile())
         assert r.success is False
         assert r.errors[0].kind is ErrorKind.internal
         assert "boom" in (r.errors[0].data or {})["vfs.quarantine"]["reason"]
 
     def test_single_item_payloads_are_wrapped_into_lists(self) -> None:
-        r = Result.from_payload(
+        r = Rows[Observation].from_payload(
             {
-                "observations": {"path": "/one.txt", "kind": "file"},
+                "rows": {"path": "/one.txt", "kind": "file"},
                 "errors": {"kind": "vfs.timeout", "message": "slow"},
             }
         )
@@ -395,14 +398,14 @@ class TestWireLeniency:
         assert [e.kind for e in r.errors] == [ErrorKind.timeout]
 
     def test_oversized_string_item_quarantines_clipped(self) -> None:
-        r = Result.from_payload({"observations": ["x" * (2 * _QUARANTINE_CLIP)]})
+        r = Rows[Observation].from_payload({"rows": ["x" * (2 * _QUARANTINE_CLIP)]})
         [quarantine] = r.errors
         kept = (quarantine.data or {})["vfs.quarantine"]["item"]
         assert kept.endswith("…")
         assert len(kept) == _QUARANTINE_CLIP + 1
 
     def test_oversized_unserializable_item_is_kept_as_clipped_repr(self) -> None:
-        r = Result.from_payload({"observations": [{"path": object(), "pad": "y" * (2 * _QUARANTINE_CLIP)}]})
+        r = Rows[Observation].from_payload({"rows": [{"path": object(), "pad": "y" * (2 * _QUARANTINE_CLIP)}]})
         [quarantine] = r.errors
         kept = (quarantine.data or {})["vfs.quarantine"]["item"]
         assert isinstance(kept, str)
@@ -412,7 +415,7 @@ class TestWireLeniency:
     def test_small_unserializable_item_still_becomes_a_string_and_survives_the_wire(self) -> None:
         # Even under the clip budget, an unserializable item may not ride
         # raw — the quarantine record itself must stay JSON-serializable.
-        r = Result.from_payload({"observations": [{"path": object()}]})
+        r = Rows[Observation].from_payload({"rows": [{"path": object()}]})
         [quarantine] = r.errors
         kept = (quarantine.data or {})["vfs.quarantine"]["item"]
         assert isinstance(kept, str)
@@ -422,7 +425,7 @@ class TestWireLeniency:
         assert wire["errors"][0]["data"]["vfs.quarantine"]["item"] == kept
 
     def test_reconciliation_synthesizes_the_missing_failure(self) -> None:
-        r = Result.from_payload({"success": False, "observations": [], "errors": []})
+        r = Rows[Observation].from_payload({"success": False, "rows": [], "errors": []})
         assert r.success is False
         [synthesized] = r.errors
         assert synthesized.kind is ErrorKind.internal
@@ -430,41 +433,46 @@ class TestWireLeniency:
 
     def test_reconciliation_skipped_when_a_fatal_error_survived(self) -> None:
         payload = {"success": False, "errors": [{"kind": "vfs.timeout", "message": "slow"}]}
-        r = Result.from_payload(payload)
+        r = Rows[Observation].from_payload(payload)
         assert r.success is False
         assert len(r.errors) == 1
 
     def test_claimed_success_is_ignored_and_rederived(self) -> None:
         payload = {"success": True, "errors": [{"kind": "vfs.timeout", "message": "slow"}]}
-        assert Result.from_payload(payload).success is False
+        assert Rows[Observation].from_payload(payload).success is False
 
     def test_stored_success_is_unrepresentable_at_construction(self) -> None:
         # success= is no longer a field: the type checker rejects the
         # kwarg, and any dict form is stripped then re-derived.
-        lying = Result.model_validate({"success": True, "errors": [err(kind=ErrorKind.not_found, message="gone")]})
+        lying = Rows[Observation].model_validate(
+            {"success": True, "errors": [err(kind=ErrorKind.not_found, message="gone")]}
+        )
         assert lying.success is False
 
     def test_smuggled_success_extra_never_reaches_the_wire(self) -> None:
         # model_copy/model_construct bypass validation; the wire dict
         # must still carry only the derived verdict.
-        r = Result(errors=[err(kind=ErrorKind.not_found, message="gone")])
-        for lying in (r.model_copy(update={"success": True}), Result.model_construct(errors=r.errors, success=True)):
+        r = Rows[Observation](errors=[err(kind=ErrorKind.not_found, message="gone")])
+        for lying in (
+            r.model_copy(update={"success": True}),
+            Rows[Observation].model_construct(errors=r.errors, success=True),
+        ):
             assert lying.success is False
             assert lying.to_payload()["success"] is False
 
     def test_oversized_quarantined_item_is_clipped(self) -> None:
         # Bound derives from the constant (+1 for the ellipsis) so the
         # clamp size can move without silently desyncing this pin.
-        r = Result.from_payload({"observations": [{"path": "/bad/\x00row", "junk": "Q" * 5000}]})
+        r = Rows[Observation].from_payload({"rows": [{"path": "/bad/\x00row", "junk": "Q" * 5000}]})
         item = (r.errors[0].data or {})["vfs.quarantine"]["item"]
         assert isinstance(item, str)
         assert len(item) <= _QUARANTINE_CLIP + 1
 
     def test_malformed_envelope_field_salvages_validated_items(self) -> None:
-        r = Result.from_payload(
+        r = Rows[Observation].from_payload(
             {
                 "ops": "glob",
-                "observations": [{"path": "/a.md"}, {"path": "/b.md"}],
+                "rows": [{"path": "/a.md"}, {"path": "/b.md"}],
                 "errors": [{"kind": "vfs.timeout", "message": "slow"}],
             }
         )
@@ -474,16 +482,16 @@ class TestWireLeniency:
         assert r.success is False
 
     def test_novel_fields_survive_a_full_hop(self) -> None:
-        payload = Result(ops=("read",), errors=[err()]).to_payload()
+        payload = refused("read", err()).to_payload()
         payload["errors"][0]["trace_id"] = "abc"
         payload["peer_note"] = "from a newer peer"
-        hopped = Result.from_payload(payload).to_payload()
+        hopped = Rows[Observation].from_payload(payload).to_payload()
         assert hopped["errors"][0]["trace_id"] == "abc"
         assert hopped["peer_note"] == "from a newer peer"
 
     def test_payload_success_is_the_derived_verdict(self) -> None:
-        assert Result(errors=[err()]).to_payload()["success"] is False
-        assert Result(errors=[err(severity=Severity.warning)]).to_payload()["success"] is True
+        assert Rows[Observation](errors=[err()]).to_payload()["success"] is False
+        assert Rows[Observation](errors=[err(severity=Severity.warning)]).to_payload()["success"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -500,16 +508,16 @@ class TestMaskedMerge:
     def test_fill_is_mask_driven_never_null_driven(self) -> None:
         # Left fetched content and observed null — that is a fact, and the
         # right's value must not overwrite it.
-        left = Result(observations=[masked("/a.md", {"content", "version"}, version=5)])
-        right = Result(observations=[masked("/a.md", {"content", "version"}, content="ghost", version=5)])
+        left = Rows[Observation](rows=[masked("/a.md", {"content", "version"}, version=5)])
+        right = Rows[Observation](rows=[masked("/a.md", {"content", "version"}, content="ghost", version=5)])
         merged = (left | right).one()
         assert merged.content is None
         assert "content" in merged.populated
 
     def test_fill_adds_only_never_fetched_fields_and_unions_the_mask(self) -> None:
-        left = Result(observations=[masked("/a.md", {"kind", "version"}, kind="file", version=5)])
-        right = Result(
-            observations=[masked("/a.md", {"content", "size_bytes", "version"}, content="x", size_bytes=1, version=5)]
+        left = Rows[Observation](rows=[masked("/a.md", {"kind", "version"}, kind="file", version=5)])
+        right = Rows[Observation](
+            rows=[masked("/a.md", {"content", "size_bytes", "version"}, content="x", size_bytes=1, version=5)]
         )
         merged = (left | right).one()
         assert merged.content == "x"
@@ -518,36 +526,36 @@ class TestMaskedMerge:
 
     def test_merged_values_never_exceed_the_mask(self) -> None:
         # The conformance invariant, held by algebra-produced rows too.
-        left = Result(observations=[masked("/a.md", {"kind"}, kind="file")])
-        right = Result(observations=[masked("/a.md", {"content"}, content="x")])
+        left = Rows[Observation](rows=[masked("/a.md", {"kind"}, kind="file")])
+        right = Rows[Observation](rows=[masked("/a.md", {"content"}, content="x")])
         merged = (left | right).one()
         valued = {f for f in Observation.model_fields if f != "populated" and getattr(merged, f) is not None}
         assert valued <= merged.populated
 
     def test_same_revision_merge_keeps_the_revision(self) -> None:
-        left = Result(observations=[masked("/a.md", {"kind", "version"}, kind="file", version=7)])
-        right = Result(observations=[masked("/a.md", {"content", "version"}, content="x", version=7)])
+        left = Rows[Observation](rows=[masked("/a.md", {"kind", "version"}, kind="file", version=7)])
+        right = Rows[Observation](rows=[masked("/a.md", {"content", "version"}, content="x", version=7)])
         assert (left | right).one().version == 7
 
     def test_cross_revision_merge_nulls_the_revision_but_keeps_it_masked(self) -> None:
         # stat@5 | read@3 must not claim rev-3 content as the rev-5 state:
         # a composite of two snapshots carries no single coordinate.
-        left = Result(observations=[masked("/a.md", {"kind", "version"}, kind="file", version=5)])
-        right = Result(observations=[masked("/a.md", {"content", "version"}, content="x", version=3)])
+        left = Rows[Observation](rows=[masked("/a.md", {"kind", "version"}, kind="file", version=5)])
+        right = Rows[Observation](rows=[masked("/a.md", {"content", "version"}, content="x", version=3)])
         merged = (left | right).one()
         assert merged.content == "x"
         assert merged.version is None
         assert "version" in merged.populated
 
     def test_one_sided_revision_fills_normally(self) -> None:
-        left = Result(observations=[masked("/a.md", {"kind"}, kind="file")])
-        right = Result(observations=[masked("/a.md", {"version"}, version=3)])
+        left = Rows[Observation](rows=[masked("/a.md", {"kind"}, kind="file")])
+        right = Rows[Observation](rows=[masked("/a.md", {"version"}, version=3)])
         assert (left | right).one().version == 3
 
     def test_masked_merge_is_associative_across_revision_disagreement(self) -> None:
-        a = Result(observations=[masked("/a.md", {"kind", "version"}, kind="file", version=1)])
-        b = Result(observations=[masked("/a.md", {"content", "version"}, content="x", version=2)])
-        c = Result(observations=[masked("/a.md", {"size_bytes", "version"}, size_bytes=9, version=1)])
+        a = Rows[Observation](rows=[masked("/a.md", {"kind", "version"}, kind="file", version=1)])
+        b = Rows[Observation](rows=[masked("/a.md", {"content", "version"}, content="x", version=2)])
+        c = Rows[Observation](rows=[masked("/a.md", {"size_bytes", "version"}, size_bytes=9, version=1)])
         assert ((a | b) | c).one() == (a | (b | c)).one()
 
     @pytest.mark.parametrize(
@@ -566,10 +574,10 @@ class TestMaskedMerge:
     ) -> None:
         """Mutation guarded: a merge that keeps the left vid where the two rows name two entries."""
         fields = {"kind", "version", "vid"}
-        a = Result(observations=[masked("/a.md", fields, kind="file", version=left[0], vid=left[1])])
+        a = Rows[Observation](rows=[masked("/a.md", fields, kind="file", version=left[0], vid=left[1])])
         b_fields = {"kind", "version"} if right[1] is None and right[0] is not None else fields
         b_fields = b_fields if right[0] is not None else {"content"}
-        b = Result(observations=[masked("/a.md", b_fields, content="x", version=right[0], vid=right[1])])
+        b = Rows[Observation](rows=[masked("/a.md", b_fields, content="x", version=right[0], vid=right[1])])
         for merged in ((a | b).one(), (b | a).one(), ((a | b) | b).one()):
             assert (merged.version, merged.vid) == (version, vid)
             assert {"version", "vid"} <= merged.populated
@@ -581,10 +589,12 @@ class TestMaskedMerge:
         # (updated_at is the fill field: a directory lawfully carries it,
         # while the Observation invariant nulls its content metrics.)
         stamp = datetime(2026, 7, 22, tzinfo=UTC)
-        owner = Result(observations=[masked("/data", {"kind", "version"}, kind="directory", version=41)])
+        owner = Rows[Observation](rows=[masked("/data", {"kind", "version"}, kind="directory", version=41)])
         child_fields = {"kind", "updated_at", "version"}
-        child_root = Result(observations=[masked("/data", child_fields, kind="directory", updated_at=stamp, version=3)])
-        decorated = Result.merge([owner, child_root], op="ls").one()
+        child_root = Rows[Observation](
+            rows=[masked("/data", child_fields, kind="directory", updated_at=stamp, version=3)]
+        )
+        decorated = Rows[Observation].merge([owner, child_root], op="ls").one()
         assert decorated.updated_at == stamp
         assert decorated.version is None
         assert {"kind", "updated_at", "version"} <= decorated.populated
@@ -595,17 +605,17 @@ class TestMaskedMerge:
 # ---------------------------------------------------------------------------
 
 
-def outage(n: int) -> Result:
-    merged = Result()
+def outage(n: int) -> Rows[Observation]:
+    merged = Rows[Observation]()
     for i in range(n):
-        down = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+        down = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
         merged = merged | down.with_mount(f"/m{i}")
     return merged
 
 
 class TestRollup:
     def test_rollup_groups_by_kind_and_severity(self) -> None:
-        r = outage(5) | Result(errors=[err(severity=Severity.warning, message="slow")])
+        r = outage(5) | Rows[Observation](errors=[err(severity=Severity.warning, message="slow")])
         payload = r.to_payload(max_errors=3)
         assert len(payload["errors"]) == 3  # outage head + rollup, warning group of one
         rollup = payload["errors"][1]
@@ -616,7 +626,7 @@ class TestRollup:
         r = outage(5)
         payload = r.to_payload(max_errors=2)
         assert payload["success"] == r.success
-        assert Result.from_payload(payload).success == r.success
+        assert Rows[Observation].from_payload(payload).success == r.success
 
     def test_under_the_cap_nothing_rolls(self) -> None:
         r = outage(3)
@@ -625,15 +635,17 @@ class TestRollup:
     def test_rollup_carries_the_retryable_flag(self) -> None:
         # Same kind and severity, split by the transient signal: two
         # groups, and every rolled entry keeps its group's retryable.
-        merged = Result()
+        merged = Rows[Observation]()
         for i in range(3):
-            transient = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down", retryable=True)])
+            transient = Rows[Observation](
+                errors=[err(kind=ErrorKind.backend_unavailable, message="down", retryable=True)]
+            )
             merged = merged | transient.with_mount(f"/t{i}")
         for i in range(3):
-            settled = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+            settled = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
             merged = merged | settled.with_mount(f"/s{i}")
         payload = merged.to_payload(max_errors=2)
-        restored = Result.from_payload(payload)
+        restored = Rows[Observation].from_payload(payload)
         retryable = [e for e in restored.errors if e.retryable]
         settled_back = [e for e in restored.errors if not e.retryable]
         assert len(retryable) == 2 and len(settled_back) == 2  # head + rollup per group
@@ -651,16 +663,16 @@ class TestRollup:
 
 class TestMergePolicy:
     def test_merge_is_the_plain_fold_no_demotion(self) -> None:
-        live = Result(observations=[obs("/a.md")])
-        dead = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
-        merged = Result.merge([live, dead], op="grep")
+        live = Rows[Observation](rows=[obs("/a.md")])
+        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+        merged = Rows[Observation].merge([live, dead], op="grep")
         assert merged.success is False
         assert merged.ops == ("grep",)
 
     def test_merge_branches_demotes_when_any_branch_progressed(self) -> None:
-        live = Result(observations=[obs("/live/hit.txt")]).with_mount("/live")
-        dead = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/dead")
-        merged = Result.merge_branches([live, dead], op="grep")
+        live = Rows[Observation](rows=[obs("/live/hit.txt")]).with_mount("/live")
+        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/dead")
+        merged = Rows[Observation].merge_branches([live, dead], op="grep")
         assert merged.success is True
         assert merged.paths == ("/live/live/hit.txt",)
         [demoted] = merged.errors
@@ -670,9 +682,9 @@ class TestMergePolicy:
         assert demoted.retry_class is RetryClass.transient
 
     def test_merge_branches_stays_fatal_when_every_branch_failed(self) -> None:
-        dead_a = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/a")
-        dead_b = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/b")
-        merged = Result.merge_branches([dead_a, dead_b], op="grep")
+        dead_a = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/a")
+        dead_b = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/b")
+        merged = Rows[Observation].merge_branches([dead_a, dead_b], op="grep")
         assert merged.success is False
         assert all(e.is_fatal for e in merged.errors)
 
@@ -681,7 +693,9 @@ class TestMergePolicy:
         b = err(message="b", path="/b", data={"x": 1, "y": 2})
         b_again = err(message="b", path="/b", data={"y": 2, "x": 1})
         b_other = err(message="b", path="/b", data={"x": 9})
-        merged = Result.merge([Result(errors=[a, b]), Result(errors=[b_again, a, b_other])])
+        merged = Rows[Observation].merge(
+            [Rows[Observation](errors=[a, b]), Rows[Observation](errors=[b_again, a, b_other])]
+        )
         assert merged.errors == [a, b, b_other]
 
     def test_merge_compares_errors_a_number_of_times_linear_in_their_count(
@@ -700,15 +714,17 @@ class TestMergePolicy:
         def comparisons(n: int) -> int:
             nonlocal compared
             compared = 0
-            batches = [Result(errors=[err(message=f"m{i}", path=f"/p{i}") for i in range(n)]) for _ in range(2)]
-            assert len(Result.merge(batches).errors) == n
+            batches = [
+                Rows[Observation](errors=[err(message=f"m{i}", path=f"/p{i}") for i in range(n)]) for _ in range(2)
+            ]
+            assert len(Rows[Observation].merge(batches).errors) == n
             return compared
 
         assert comparisons(400) <= 2 * comparisons(200) + 2
 
     def test_an_empty_successful_branch_counts_as_progress(self) -> None:
-        empty = Result(ops=("grep",))
-        dead = Result(errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
-        merged = Result.merge_branches([empty, dead], op="grep")
+        empty = Rows[Observation](ops=("grep",))
+        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+        merged = Rows[Observation].merge_branches([empty, dead], op="grep")
         assert merged.success is True
         assert merged.errors[0].severity is Severity.warning

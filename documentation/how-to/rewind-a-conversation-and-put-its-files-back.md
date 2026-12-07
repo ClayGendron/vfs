@@ -54,7 +54,7 @@ Ask for a preview first. It returns the plan and changes nothing.
 
 ```python
 plan = scout.rewind(before="msg_2", files=True, preview=True)
-[(row.path, row.status) for row in plan.files.observations]
+[(row.path, row.status) for row in plan.files.rows]
 ```
 
 ```text
@@ -78,7 +78,7 @@ Make the same call without `preview`.
 
 ```python
 done = scout.rewind(before="msg_2", files=True)
-done.turns, done.jobs, len(done.files.observations)
+done.turns, done.jobs, len(done.files.rows)
 ```
 
 ```text

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from vfs.models import Observation
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Result, ResultError
+    from vfs.results import ResultError, Rows
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -94,13 +94,13 @@ class Router(Protocol):
         columns: frozenset[str],
         authority: Authority | None,
         range: tuple[int, int] | None = ...,
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def stat(
         self, path: str | None = ..., observations: list[Observation] | None = ..., *, authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
-    async def ls(self, path: str, /, *, authority: Authority | None) -> Result: ...
+    async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
 
     async def glob(
         self,
@@ -111,7 +111,7 @@ class Router(Protocol):
         kind: ObjectKind | None,
         max_count: int | None,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def grep(
         self,
@@ -126,11 +126,11 @@ class Router(Protocol):
         output_mode: GrepOutputMode,
         allow_scan: bool,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def search(
         self, query: str, /, *, limit: int, paths: tuple[str, ...], authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def traverse(
         self,
@@ -144,7 +144,7 @@ class Router(Protocol):
         minimal: bool,
         limit: int | None,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def write(
         self,
@@ -155,31 +155,39 @@ class Router(Protocol):
         data: bytes | None = ...,
         if_absent: bool = ...,
         append: bool = ...,
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def edit(
         self, path: str, old: str, new: str, /, *, replace_all: bool, authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
-    async def mkdir(self, path: str, /, *, parents: bool, exist_ok: bool, authority: Authority | None) -> Result: ...
+    async def mkdir(
+        self, path: str, /, *, parents: bool, exist_ok: bool, authority: Authority | None
+    ) -> Rows[Observation]: ...
 
-    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Result: ...
+    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Rows[Observation]: ...
 
-    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Result: ...
+    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
 
-    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Result: ...
+    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
 
-    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Result: ...
+    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Observation]: ...
 
-    async def mkedge(self, *, source: str, target: str, edge_type: str, authority: Authority | None) -> Result: ...
+    async def mkedge(
+        self, *, source: str, target: str, edge_type: str, authority: Authority | None
+    ) -> Rows[Observation]: ...
 
-    async def rmedge(self, *, source: str, target: str, edge_type: str, authority: Authority | None) -> Result: ...
+    async def rmedge(
+        self, *, source: str, target: str, edge_type: str, authority: Authority | None
+    ) -> Rows[Observation]: ...
 
-    async def grant(self, path: str, principal: str, level: Rung, /, *, authority: Authority | None) -> Result: ...
+    async def grant(
+        self, path: str, principal: str, level: Rung, /, *, authority: Authority | None
+    ) -> Rows[Observation]: ...
 
-    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Result: ...
+    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
 
-    async def grants(self, path: str, /, *, authority: Authority | None) -> Result: ...
+    async def grants(self, path: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
 
 
 class Caller(Protocol):
@@ -252,7 +260,7 @@ class Out:
 
 
 def report(
-    caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str], *, cuts: Cuts = "trouble"
+    caller: Caller, out: Out, name: str, result: Rows[Observation], typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
     """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
 
@@ -404,7 +412,7 @@ async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -
             caller.keep(fact)
         if failures:
             return Ran(((2, f"{name}: {source}: {reason(failures[0])}\n".encode()),), 2)
-        content = result.observations[0].content if result.observations else None
+        content = result.rows[0].content if result.rows else None
         if content is None:
             return Ran(((2, f"{name}: {source}: not a text file\n".encode()),), 2)
         data = content.encode()

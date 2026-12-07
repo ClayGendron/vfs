@@ -63,7 +63,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -369,7 +369,7 @@ async def glob_rows(
     limit: int | None = None,
     mint: VidMint,
     fold: bool = False,
-) -> Result:
+) -> Rows[Observation]:
     """Rows matching **any** pattern, one snapshot, statements chunked by budget; or one page of them.
 
     Scoping arrives in one shape. *patterns* and *globs_not* are the
@@ -437,7 +437,7 @@ async def glob_rows(
         addresses = address_channel("pattern", patterns)
         excluded = address_channel("globs_not", globs_not)
     except PatternError as exc:
-        return Result(ops=("glob",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
+        return refused("glob", classified(ErrorKind.invalid, detail=str(exc)))
     deadline = Deadline.after(wall_seconds)
     fetched = effective_columns(columns, content=False)
     entry = tables.entry
@@ -531,7 +531,7 @@ async def glob_rows(
         served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
         served = served if max_count is None else served[:max_count]
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
-    return Result(ops=("glob",), observations=served, errors=errors, next_after=key)
+    return Rows[Observation](ops=("glob",), rows=served, errors=errors, next_after=key)
 
 
 # ---------------------------------------------------------------------------

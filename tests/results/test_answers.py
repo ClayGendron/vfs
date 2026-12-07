@@ -1,0 +1,98 @@
+"""The table that names every verb's answer, and the refusal built from it."""
+
+from __future__ import annotations
+
+import inspect
+from typing import Any
+
+import pytest
+
+from tests.base.test_authority import CALLS
+from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
+from vfs.models import Observation
+from vfs.ops import ALL_OPS, FRONT_METHODS
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Run, classified, refused
+from vfs.storage import protocol
+
+# The methods that answer and are no routed verb: a storage's maintenance and its probe of a rung.
+_UNROUTED = frozenset({"rebuild", "refresh", "install_extensions", "holds"})
+_FACES = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session)
+# The names a return annotation may be written in: the answer types and the rows they hold.
+_NAMES: dict[str, Any] = {"Outcome": Outcome, "Rows": Rows, "Run": Run, "Observation": Observation}
+
+# ---------------------------------------------------------------------------
+# The table
+# ---------------------------------------------------------------------------
+
+
+def test_every_verb_has_one_answer_type() -> None:
+    """Breaks for a verb added with no answer named, or an answer named for no verb."""
+    assert set(ANSWERS) == ALL_OPS | FRONT_METHODS | _UNROUTED
+    assert all(issubclass(answer, Outcome) for answer in ANSWERS.values())
+    assert ANSWERS["cli"] is ANSWERS["exec"] is Run
+    rows = {op for op, answer in ANSWERS.items() if answer is Rows[Observation]}
+    assert rows == set(ANSWERS) - {"cli", "exec"}
+    # No verb answers with an unparametrized Rows: read by it, a row is its path alone.
+    assert Rows not in ANSWERS.values()
+
+
+def test_each_public_verb_declares_its_answer() -> None:
+    """Breaks if a face, or the storage protocol, states another type than the one its answers are read by."""
+    for face in _FACES:
+        stated = {op: _declared(getattr(face, op)) for op in ALL_OPS | FRONT_METHODS}
+        assert stated == {op: ANSWERS[op] for op in stated}, face.__name__
+    stored = {
+        name: _declared(method)
+        for shape in vars(protocol).values()
+        if inspect.isclass(shape) and getattr(shape, "_is_protocol", False)
+        for name, method in vars(shape).items()
+        if name in ANSWERS
+    }
+    assert set(stored) == set(ANSWERS) - FRONT_METHODS
+    assert stored == {op: ANSWERS[op] for op in stored}
+
+
+# ---------------------------------------------------------------------------
+# A refusal
+# ---------------------------------------------------------------------------
+
+
+async def test_a_refusal_of_a_verb_is_an_empty_answer_of_its_type() -> None:
+    """Breaks if the router refuses a verb with another verb's type, or with a row."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for op in sorted(ALL_OPS):
+        answer = await getattr(fs, op)(**CALLS[op], authority="no authority")
+        assert type(answer) is ANSWERS[op], op
+        assert (answer.ops, answer.success, [e.kind for e in answer.errors]) == ((op,), False, [ErrorKind.invalid]), op
+        assert not isinstance(answer, Rows) or answer.rows == (), op
+    line = await fs.cli("ls /", limits=3)  # ty: ignore[invalid-argument-type]
+    assert type(line) is Run
+    assert (line.ops, line.success, line.stdout) == (("cli",), False, "")
+
+
+def test_a_refusal_built_by_hand_is_the_tables_type_or_the_one_it_is_handed() -> None:
+    """Breaks if ``refused`` builds a verb's refusal as another type, or answers for a verb the table lacks."""
+    missing = classified(ErrorKind.not_found, detail="gone")
+    denied = classified(ErrorKind.permission_denied, detail="no")
+    answer = refused("read", missing, denied)
+    assert type(answer) is Rows[Observation]
+    assert (answer.ops, answer.errors, answer.rows, answer.success) == (("read",), [missing, denied], (), False)
+    ran = refused("exec", missing)
+    assert type(ran) is Run
+    assert (ran.ops, ran.errors, ran.stdout, ran.success) == (("exec",), [missing], "", False)
+    assert {op: type(refused(op, missing)) for op in ANSWERS} == ANSWERS
+    with pytest.raises(KeyError):
+        refused("no such verb", missing)
+    # A helper that serves several verbs hands on the type it was given, and the refusal is that type.
+    handed = refused("read", missing, answer=Outcome)
+    assert type(handed) is Outcome and handed.errors == [missing]
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _declared(method: Any) -> Any:
+    """The return annotation *method* states, read as a type from the names an answer is written in."""
+    return eval(inspect.signature(method).return_annotation, dict(_NAMES))

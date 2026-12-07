@@ -1,15 +1,23 @@
 """The answers: what comes back from every VFS operation.
 
 ``envelope`` defines ``Outcome``, the envelope every answer shares, with
-``Result``, an answer of rows, and ``ResultError``; ``kinds`` is the error
+``Rows``, an answer of rows, and ``ResultError``; ``kinds`` is the error
 vocabulary; ``render`` and ``projection`` shape answers for output;
 ``execution`` defines ``Run``, what ``cli`` and ``exec`` return.
+
+:data:`ANSWERS` names the type each verb answers with, and :func:`refused`
+builds a verb's refusal as an empty answer of that type:
+
+    refused("read", classified(ErrorKind.not_found, path=path))
 """
 
+from typing import Final, Literal, TypeVar, overload
+
+from vfs.models import Observation
 from vfs.results.envelope import (
     Outcome,
-    Result,
     ResultError,
+    Rows,
     already_exists,
     classified,
     stale_vid,
@@ -27,19 +35,90 @@ from vfs.results.kinds import (
 )
 
 __all__ = [
+    "ANSWERS",
     "KIND_CONTRACTS",
     "ErrorKind",
     "KindContract",
     "Outcome",
-    "Result",
     "ResultError",
     "RetryClass",
+    "Rows",
     "Run",
     "Severity",
     "already_exists",
     "classified",
     "kind_family",
+    "refused",
     "stale_vid",
     "validation_message",
     "wrong_kind",
 ]
+
+A = TypeVar("A", bound=Outcome)
+"""The answer a helper that serves several verbs is handed as a type and returns."""
+
+ANSWERS: Final[dict[str, type[Outcome]]] = {
+    "read": Rows[Observation],
+    "stat": Rows[Observation],
+    "ls": Rows[Observation],
+    "tree": Rows[Observation],
+    "glob": Rows[Observation],
+    "grep": Rows[Observation],
+    "search": Rows[Observation],
+    "traverse": Rows[Observation],
+    "write": Rows[Observation],
+    "edit": Rows[Observation],
+    "chmod": Rows[Observation],
+    "delete": Rows[Observation],
+    "restore": Rows[Observation],
+    "destroy": Rows[Observation],
+    "mkdir": Rows[Observation],
+    "move": Rows[Observation],
+    "copy": Rows[Observation],
+    "mkedge": Rows[Observation],
+    "rmedge": Rows[Observation],
+    "grant": Rows[Observation],
+    "revoke": Rows[Observation],
+    "grants": Rows[Observation],
+    "set_posture": Rows[Observation],
+    "add_member": Rows[Observation],
+    "remove_member": Rows[Observation],
+    "exec": Run,
+    "cli": Run,
+    "rebuild": Rows[Observation],
+    "refresh": Rows[Observation],
+    "install_extensions": Rows[Observation],
+    "holds": Rows[Observation],
+}
+"""The type each verb answers with: every routed op, the fronts, and the methods that are no routed verb.
+
+Listed, never derived. A payload or a stored answer of a verb is read by
+``ANSWERS[op].from_payload``, since the type names the row: read as an
+unparametrized ``Rows``, a row comes back holding its path alone."""
+
+# ---------------------------------------------------------------------------
+# A verb's refusal
+# ---------------------------------------------------------------------------
+
+
+@overload
+def refused(op: Literal["cli", "exec"], *errors: ResultError) -> Run: ...
+
+
+@overload
+def refused(op: str, *errors: ResultError, answer: type[A]) -> A: ...
+
+
+@overload
+def refused(op: str, *errors: ResultError) -> Rows[Observation]: ...
+
+
+def refused(op: str, *errors: ResultError, answer: type[Outcome] | None = None) -> Outcome:
+    """An empty answer of the type *op* answers with, holding *errors*: the refusal of a verb.
+
+    The type is ``ANSWERS[op]``, so an *op* the table does not name raises
+    ``KeyError``. A helper that serves several verbs passes the type it
+    was handed as *answer*, and the refusal is built as that type.
+    """
+    made = answer if answer is not None else ANSWERS[op]
+    return made(ops=(op,), errors=list(errors))

@@ -44,7 +44,7 @@ from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import addressing as addressing_module
@@ -157,12 +157,12 @@ async def test_glob_names_exactly_the_visible_rows_and_their_road() -> None:
             for subjects in SUBJECT_SETS:
                 result = await storage.glob(patterns=("/**",), authority=_authority(subjects))
                 assert result.success is True, (subjects, result.errors)
-                named = {str(o.path) for o in result.observations} - {"/"}
+                named = {str(o.path) for o in result.rows} - {"/"}
                 visible = _expected(world, subjects, "list")
                 assert named == visible, (world, subjects)
                 # A row held at list, and a road directory, show bare; a readable row shows whole.
                 readable = {p for p in PATHS if set_rank(world, subjects, p) >= LEVEL_RANK["read"]}
-                bare = {str(o.path): o.populated for o in result.observations if str(o.path) in visible - readable}
+                bare = {str(o.path): o.populated for o in result.rows if str(o.path) in visible - readable}
                 assert all(populated == frozenset({"path", "kind"}) for populated in bare.values()), (world, subjects)
                 for road in sorted(visible - readable):
                     row = (await storage.stat(path=Path(road), authority=_authority(subjects))).one()
@@ -195,11 +195,11 @@ async def test_tree_lists_what_ls_repeated_lists_in_every_world() -> None:
                     expected = await derived.tree(
                         storage, Path("/"), max_depth=max_depth, limit=limit, authority=authority
                     )
-                    kept = derived.without_roads_past_the_bound(expected.observations, held, Path("/"), max_depth)
-                    assert max_depth is not None or kept == expected.observations
+                    kept = derived.without_roads_past_the_bound(list(expected.rows), held, Path("/"), max_depth)
+                    assert max_depth is not None or kept == list(expected.rows)
                     assert [row.model_dump() for row in rows] == [row.model_dump() for row in kept], (world, subjects)
                     compared += 1
-                    dropped += len(expected.observations) - len(kept)
+                    dropped += len(expected.rows) - len(kept)
         finally:
             await storage.close()
     assert compared == 48
@@ -350,8 +350,8 @@ async def test_a_partial_read_issues_the_profiles_range_settings(monkeypatch: py
         monkeypatch.setattr(EngineHost, "profile", property(lambda _self: pinned))
         bob = Authority.of(Principal("bob"))
         searched = await storage.search(query="lantern", authority=bob)
-        assert searched.success is True and len(searched.observations) == 3
-        assert {str(o.path) for o in (await storage.tree(path=Path("/"), authority=bob)).observations} >= {"/d"}
+        assert searched.success is True and len(searched.rows) == 3
+        assert {str(o.path) for o in (await storage.tree(path=Path("/"), authority=bob)).rows} >= {"/d"}
     finally:
         await storage.close()
 
@@ -420,7 +420,7 @@ async def test_the_trash_view_shows_each_caller_its_own_deleted_rows_against_the
                 authority = _authority(subjects)
                 globbed = await storage.glob(patterns=("/.vfs/trash/**",), authority=authority)
                 assert globbed.success is True, (subjects, globbed.errors)
-                named = {address_of(str(o.path)).stored for o in globbed.observations}
+                named = {address_of(str(o.path)).stored for o in globbed.rows}
                 shown = _expected_trash(world, subjects, subtree, layout)
                 assert named == shown, (world.grants, subjects, root)
                 writable = all(set_rank(world, subjects, t) >= LEVEL_RANK["read_write"] for t in subtree)
@@ -460,7 +460,7 @@ async def test_reads_match_the_oracle_while_a_posture_relabel_is_held_midway() -
             for subjects in SUBJECT_SETS:
                 result = await storage.glob(patterns=("/**",), authority=_authority(subjects))
                 assert result.success is True, (subjects, result.errors)
-                named = {str(o.path) for o in result.observations} - {"/"}
+                named = {str(o.path) for o in result.rows} - {"/"}
                 assert named == _expected(world, subjects, "list"), (world.grants, target, level, subjects)
             await _finish_relabels(storage)
             await _assert_labels(storage, world)
@@ -770,12 +770,12 @@ async def _drained_tree(
 ) -> list[Observation]:
     """``tree /`` asked whole when *limit* is ``None``, else drained page after page by the oracle's drain."""
 
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Result]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
         return storage.tree(path=Path("/"), max_depth=max_depth, after=after, limit=limit, authority=authority)
 
     result = await derived.drain(listing, limit)
     assert result.success is True, result.errors
-    return result.observations
+    return list(result.rows)
 
 
 async def _answers(storage: InMemoryStorage, authority: Authority) -> list[object]:
@@ -788,17 +788,17 @@ async def _answers(storage: InMemoryStorage, authority: Authority) -> list[objec
     read = await storage.read(path=Path("/f03/doc.md"), authority=authority)
     hidden = await storage.stat(path=Path("/hidden/0.md"), authority=authority)
     return [
-        sorted(str(o.path) for o in listed.observations),
-        sorted(str(o.path) for o in globbed.observations),
-        sorted(str(o.path) for o in walked.observations),
-        sorted(str(o.path) for o in grepped.observations),
-        [(str(o.path), o.score) for o in searched.observations],
+        sorted(str(o.path) for o in listed.rows),
+        sorted(str(o.path) for o in globbed.rows),
+        sorted(str(o.path) for o in walked.rows),
+        sorted(str(o.path) for o in grepped.rows),
+        [(str(o.path), o.score) for o in searched.rows],
         read.one().content,
         [error.kind for error in hidden.errors],
     ]
 
 
-def _kind(result: Result) -> ErrorKind | str | None:
+def _kind(result: Rows[Observation]) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
@@ -855,7 +855,7 @@ async def _finish_relabels(storage: InMemoryStorage) -> None:
 
 async def _locked_admin_write(
     host: EngineHost, op: Literal["grant", "set_posture"], authority: Authority, *, revoke_in_gap: object
-) -> Result:
+) -> Rows[Observation]:
     """One admin write in the backend's order, a revoke of ann staged in the gap before the lock.
 
     Mirrors ``_grant_write``: take the admin lock, resolve the caller
@@ -1046,7 +1046,9 @@ async def leak_worlds(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator
         await storage.close()
 
 
-async def _ask_scoped(storage: DatabaseStorage, verb: str, scope: ScopeChannel, authority: Authority) -> Result:
+async def _ask_scoped(
+    storage: DatabaseStorage, verb: str, scope: ScopeChannel, authority: Authority
+) -> Rows[Observation]:
     """One scoped call of *verb* with no entry-wide pattern: glob bare, grep and search for ``needle``."""
     if verb == "glob":
         return await storage.glob(patterns=(), scope=scope, authority=authority)
@@ -1133,7 +1135,7 @@ class TestPostureGate:
         [error] = result.errors
         assert (error.kind, error.path) == (ErrorKind.unauthenticated, None)
         assert error.message.endswith(_WALL_DETAIL)
-        assert result.observations == []
+        assert result.rows == ()
         assert read_body.calls == []
         assert 1 <= len(read) <= 200
         assert read == [str(root) for root in _SCOPE_ROOTS[: len(read)]]
@@ -1169,8 +1171,8 @@ class TestPostureGate:
         refused = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated}
         assert refused == refusals
         reference = await _ask_scoped(storage, verb, scope, SYSTEM)
-        readable = [str(o.path) for o in reference.observations if everyone_rank(world, str(o.path)) != nothing]
-        served = [str(o.path) for o in result.observations]
+        readable = [str(o.path) for o in reference.rows if everyone_rank(world, str(o.path)) != nothing]
+        served = [str(o.path) for o in result.rows]
         assert served == ([] if refusals else readable)
         assert not any(everyone_rank(world, path) == nothing for path in served)
         # The reference is never vacuous: plain roots refuse one path a root or serve, the others refuse at the root.
@@ -1320,7 +1322,7 @@ async def _listing_cost(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatc
                 result = await storage.tree(path=Path("/"), authority=_ANN)
         finally:
             event.remove(engine, "before_cursor_execute", record)
-    answered = sorted(str(row.path) for row in result.observations)
+    answered = sorted(str(row.path) for row in result.rows)
     selects = [(sql, tuple(parameters)) for sql, parameters in statements if sql.lstrip().startswith("SELECT")]
     return answered, len(statements), returned, sum(_steps(storage, selects))
 
@@ -1364,10 +1366,10 @@ async def _token_authority(token: str) -> Authority:
 
 async def _seen(storage: DatabaseStorage, authority: Authority) -> tuple[set[str], list[Any], list[Any], bool]:
     """The rows a listing names, the refusal kinds of the hidden read and of the absent one, and any body seen."""
-    listed = {str(o.path) for o in (await storage.glob(patterns=("/**",), authority=authority)).observations}
+    listed = {str(o.path) for o in (await storage.glob(patterns=("/**",), authority=authority)).rows}
     hidden = await storage.read(path=Path("/hidden/a.md"), authority=authority)
     absent = await storage.read(path=Path("/hidden/absent.md"), authority=authority)
-    bodies = any(o.content is not None for o in (*hidden.observations, *absent.observations))
+    bodies = any(o.content is not None for o in (*hidden.rows, *absent.rows))
     return listed, [e.kind for e in hidden.errors], [e.kind for e in absent.errors], bodies
 
 
@@ -1392,5 +1394,5 @@ async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp
     added = await storage.add_member(group="group:private", member="member-7", authority=SYSTEM)
     assert added.success is True
     admitted = await storage.read(path=Path("/hidden/a.md"), authority=claimed)
-    assert admitted.success is True and admitted.observations[0].content == "secret"
+    assert admitted.success is True and admitted.rows[0].content == "secret"
     await storage.close()

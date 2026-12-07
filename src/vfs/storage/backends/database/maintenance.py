@@ -19,10 +19,11 @@ from sqlalchemy import or_, select, update
 from ulid import ULID
 
 from vfs.batching import byte_chunked
+from vfs.models import Observation
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
 from vfs.rendering.seam import failure
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.edges import EdgeRebuildState, collect_edge_drift, repair_edge_drift
 from vfs.storage.backends.database.embed import (
@@ -104,7 +105,9 @@ LEASE_LOST_DATA: Final = {"index_lease": "lost"}
 
 
 class _Runner(Protocol):
-    async def __call__(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], /) -> Result: ...
+    async def __call__(
+        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], /
+    ) -> Rows[Observation]: ...
 
 
 class _RowsRunner(Protocol):
@@ -138,7 +141,7 @@ class MaintenanceContext:
 # ---------------------------------------------------------------------------
 
 
-async def rebuild(context: MaintenanceContext) -> Result:
+async def rebuild(context: MaintenanceContext) -> Rows[Observation]:
     """The full pass over *context*: claim the lease, run the phases, fill the vectors, release."""
     tables = context.host.tables
     token = str(ULID())
@@ -149,7 +152,7 @@ async def rebuild(context: MaintenanceContext) -> Result:
         return await _embedded(context, tables, lost, token, await _rebuild_phases(context, tables, lost, token))
 
 
-async def refresh(context: MaintenanceContext) -> Result:
+async def refresh(context: MaintenanceContext) -> Rows[Observation]:
     """The incremental pass over *context*: what writes changed since the last pass, indexed into a delta.
 
     It claims the lease the full pass holds, then refuses before any phase
@@ -161,8 +164,8 @@ async def refresh(context: MaintenanceContext) -> Result:
     vectors. Cost, O(dirty): every read that finds its work seeks an index
     over live rows, so a pass costs what was written since the last one,
     never the corpus; a new renderer, link or chunk generation is the next
-    rebuild's work. No segment, edge, flag or signal pass runs. Every Result
-    answers under ``ops=("refresh",)``.
+    rebuild's work. No segment, edge, flag or signal pass runs. Every answer
+    is under ``ops=("refresh",)``.
     """
     tables = context.host.tables
     token = str(ULID())
@@ -172,7 +175,7 @@ async def refresh(context: MaintenanceContext) -> Result:
     async with _held_index_lease(context, tables, token) as lost:
         refusal = await context.rows("refresh", partial(refresh_refusal, tables=tables))
         if refusal is not None:
-            return Result(ops=("refresh",), errors=[refusal])
+            return refused("refresh", refusal)
         cursor = ChunkCursor()
         result = await _refresh_phases(context, tables, lost, token, cursor)
         return _as_refresh(await _embedded(context, tables, lost, token, result, cursor.resplit))
@@ -183,7 +186,7 @@ async def refresh(context: MaintenanceContext) -> Result:
 # ---------------------------------------------------------------------------
 
 
-async def claim_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Result:
+async def claim_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Rows[Observation]:
     """Claim the index lease for *token*, or refuse naming the live run.
 
     One guarded UPDATE: the lease is free when the holder is NULL or the
@@ -197,14 +200,14 @@ async def claim_index_lease(session: AsyncSession, tables: VFSTables, token: str
     free = or_(lease.c.lease_holder.is_(None), lease.c.lease_heartbeat < now - INDEX_LEASE_TTL_MS)
     claim = update(lease).where(lease.c.id == 1, free).values(lease_holder=token, lease_heartbeat=now)
     if cast("CursorResult[Any]", await session.execute(claim)).rowcount == 1:
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     held = (await session.execute(select(lease.c.lease_heartbeat).where(lease.c.id == 1))).scalar_one_or_none()
     age = max(0, now - held) // 1000 if held is not None else 0
     detail = f"an index run is already running (lease heartbeat {age}s ago); retry after it finishes"
-    return Result(ops=("rebuild",), errors=[classified(ErrorKind.conflict, retryable=True, detail=detail)])
+    return refused("rebuild", classified(ErrorKind.conflict, retryable=True, detail=detail))
 
 
-async def heartbeat_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Result:
+async def heartbeat_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Rows[Observation]:
     """Refresh *token*'s heartbeat; a miss means the lease was taken.
 
     A zero-row refresh means the lease expired mid-run and a rival
@@ -216,13 +219,13 @@ async def heartbeat_index_lease(session: AsyncSession, tables: VFSTables, token:
     lease = tables.index_state
     beat = update(lease).where(lease.c.id == 1, lease.c.lease_holder == token).values(lease_heartbeat=_now_ms())
     if cast("CursorResult[Any]", await session.execute(beat)).rowcount == 1:
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     return lease_lost_result()
 
 
 def lease_fenced(
-    tables: VFSTables, token: str, fn: Callable[[AsyncSession], Awaitable[Result]]
-) -> Callable[[AsyncSession], Awaitable[Result]]:
+    tables: VFSTables, token: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]]
+) -> Callable[[AsyncSession], Awaitable[Rows[Observation]]]:
     """*fn*, then the lease's heartbeat as the same transaction's last statement.
 
     A run whose lease was taken commits nothing: the zero-row heartbeat
@@ -231,7 +234,7 @@ def lease_fenced(
     a rival's claim waits on the index-state row until this transaction ends.
     """
 
-    async def fenced(session: AsyncSession) -> Result:
+    async def fenced(session: AsyncSession) -> Rows[Observation]:
         result = await fn(session)
         if not result.success:
             return result
@@ -241,28 +244,28 @@ def lease_fenced(
     return fenced
 
 
-def lease_lost_result() -> Result:
+def lease_lost_result() -> Rows[Observation]:
     """The one spelling of "a rival claimed through": conflict, retryable,
     marked in ``data`` so the beat task can tell it from a transport
     conflict (a writer stalled behind the build's own lock, on SQLite)."""
     detail = "the index lease expired mid-run and was claimed by a rival; this run stopped"
     error = classified(ErrorKind.conflict, retryable=True, detail=detail, data=LEASE_LOST_DATA)
-    return Result(ops=("rebuild",), errors=[error])
+    return refused("rebuild", error)
 
 
-def with_notes(result: Result, notes: list[ResultError]) -> Result:
+def with_notes(result: Rows[Observation], notes: list[ResultError]) -> Rows[Observation]:
     """*result* carrying *notes* — an earlier phase's advisory records — ahead of its own."""
     if not notes:
         return result
-    return Result(ops=result.ops, observations=result.observations, errors=[*notes, *result.errors])
+    return Rows[Observation](ops=result.ops, rows=result.rows, errors=[*notes, *result.errors])
 
 
-def lease_lost(result: Result) -> bool:
+def lease_lost(result: Rows[Observation]) -> bool:
     """Whether *result* is the lease-lost verdict itself, not another conflict."""
     return any(error.data == LEASE_LOST_DATA for error in result.errors)
 
 
-async def release_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Result:
+async def release_index_lease(session: AsyncSession, tables: VFSTables, token: str) -> Rows[Observation]:
     """Release *token*'s lease, best-effort; a taken lease is left alone.
 
     The TTL, not this release, is the liveness guarantee — a release
@@ -272,7 +275,7 @@ async def release_index_lease(session: AsyncSession, tables: VFSTables, token: s
     lease = tables.index_state
     drop = update(lease).where(lease.c.id == 1, lease.c.lease_holder == token)
     await session.execute(drop.values(lease_holder=None, lease_heartbeat=None))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +322,9 @@ async def _beat_index_lease(context: MaintenanceContext, tables: VFSTables, toke
             return
 
 
-async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str) -> Result:
+async def _rebuild_phases(
+    context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str
+) -> Rows[Observation]:
     """The lease-held phases: the renderings, the gram epochs, then the re-convergence passes.
 
     The render stage runs first so the chunk pass splits the text it
@@ -331,7 +336,7 @@ async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: 
     table against the recomputed truth, and only found drift opens a
     writer transaction, applied under per-row guards. Their warnings
     (drift is a maintenance bug surfacing) ride on the verb's final
-    Result. The flag pass has the same shape and repairs the
+    answer. The flag pass has the same shape and repairs the
     directories a store wrote before a directory was created encoded;
     it is the store predating a rule, not a bug, so it is reported
     once, as a count, never retryable.
@@ -363,7 +368,7 @@ async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: 
         ),
         lambda: segment_state.clean,
     )
-    if isinstance(outcome, Result):
+    if isinstance(outcome, Rows):
         return outcome
     warnings.extend(outcome)
     edge_state = EdgeRebuildState()
@@ -376,7 +381,7 @@ async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: 
         ),
         lambda: edge_state.clean,
     )
-    if isinstance(outcome, Result):
+    if isinstance(outcome, Rows):
         return outcome
     warnings.extend(outcome)
     flag_state = FlagRebuildState()
@@ -389,7 +394,7 @@ async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: 
         ),
         lambda: flag_state.clean,
     )
-    if isinstance(outcome, Result):
+    if isinstance(outcome, Rows):
         return outcome
     if flag_state.repaired:
         predated = "predated the rule that a directory never awaits the gram index"
@@ -403,17 +408,17 @@ async def _rebuild_phases(context: MaintenanceContext, tables: VFSTables, lost: 
             )
         )
     outcome = await _signal_phase(context, tables, lost)
-    if isinstance(outcome, Result):
+    if isinstance(outcome, Rows):
         return outcome
     extras = {"rendering": report.as_extra()} if report.touched else {}
     if not warnings and not extras:
         return result
-    return Result(ops=result.ops, observations=result.observations, errors=[*result.errors, *warnings], **extras)
+    return Rows[Observation](ops=result.ops, rows=result.rows, errors=[*result.errors, *warnings], **extras)
 
 
 async def _render_step(
     context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str, *, regenerate: bool = True
-) -> tuple[Result | None, RenderReport]:
+) -> tuple[Rows[Observation] | None, RenderReport]:
     """Render every dirty bytes row in short, resumable pages under the held lease.
 
     Without *regenerate* the rows read are those whose bytes a write changed, so a renderer's new generation
@@ -426,7 +431,7 @@ async def _render_step(
     ``lost`` flag is checked before every landing — a straggler never
     stamps over a rival's run — and a stage with nothing to land
     never consults it, so the phases after it still run. Answers the
-    failing Result, or ``None`` with the stage's counts.
+    failing answer, or ``None`` with the stage's counts.
     """
     registry, limits = context.renderers, context.render_limits
     claims = registry.claims()
@@ -469,9 +474,9 @@ async def _render_step(
             await seam(f"{verb}:before-render-land")
             if lost.is_set():
                 return lease_lost_result(), report
-            refused = await _land(context, tables, rendered, report, token)
-            if refused is not None:
-                return refused, report
+            failing = await _land(context, tables, rendered, report, token)
+            if failing is not None:
+                return failing, report
     if regenerate:
         report.unrendered = await context.rows(verb, partial(count_unrendered, tables=tables, profile=profile))
     else:
@@ -481,20 +486,20 @@ async def _render_step(
 
 async def _land(
     context: MaintenanceContext, tables: VFSTables, rendered: list[Rendered], report: RenderReport, token: str
-) -> Result | None:
+) -> Rows[Observation] | None:
     """Land one cut; a refused landing is retried row by row, and a row still refused lands as failed.
 
     One bad row — a value the engine will not take, whatever the seam
     missed — must not stop the stage or the phases after it: the
     row's rendering is replaced by a ``failed`` state naming the
     engine's refusal, which the skip law then leaves alone. Answers
-    the failing Result only when even that state cannot land, and the
+    the failing answer only when even that state cannot land, and the
     lease-lost verdict at once: every landing is fenced by the lease.
     """
     host = context.host
     land = partial(land_renderings, tables=tables, profile=host.profile, membership_budget=host.membership_budget)
 
-    def fenced(batch: list[Rendered]) -> Awaitable[Result]:
+    def fenced(batch: list[Rendered]) -> Awaitable[Rows[Observation]]:
         landing = partial(land, rendered=batch, report=report)
         return context.execute_leased(context.verb, lease_fenced(tables, token, landing))
 
@@ -517,11 +522,13 @@ async def _land(
     return None
 
 
-async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str) -> Result:
+async def _gram_phases(
+    context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str
+) -> Rows[Observation]:
     """The gram-index phases; a lost lease stops at the next boundary.
 
     The chunk pass's advisory records (the extractor's unresolved
-    count) ride out on whatever Result the phases end with.
+    count) ride out on whatever answer the phases end with.
     """
     state = RebuildState(token=token)
     result = await _chunk_pass(context, tables, lost, token)
@@ -557,7 +564,7 @@ async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asy
 
 async def _refresh_phases(
     context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str, cursor: ChunkCursor
-) -> Result:
+) -> Rows[Observation]:
     """The incremental pass's lease-held phases: the renderings, the chunk pass, then the delta's build and publish.
 
     The render step reads only the rows whose bytes changed and the chunk
@@ -603,14 +610,14 @@ async def _refresh_phases(
         )
         notes.append(warning)
     extras = {"rendering": report.as_extra()} if report.touched else {}
-    return Result(ops=("refresh",), errors=notes, **extras)
+    return Rows[Observation](ops=("refresh",), errors=notes, **extras)
 
 
 async def _chunk_pass(
     context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event, token: str, cursor: ChunkCursor | None = None
-) -> Result:
+) -> Rows[Observation]:
     """The chunk pass, one leased and fenced slice a transaction; the committed slices' link counts make one
-    record, which rides on the pass's Result or on the first failing one. Given the refresh's *cursor* the pass
+    record, which rides on the pass's answer or on the first failing one. Given the refresh's *cursor* the pass
     skips the generation probe and its slices seek the rows not yet chunked, so a new generation waits for a
     rebuild, and the cursor keeps the entries its slices split."""
     host = context.host
@@ -637,7 +644,7 @@ async def _chunk_pass(
         if not sliced.success:
             return with_notes(sliced, cursor.links_record())
         cursor.adopt()
-    return Result(ops=(context.verb,), errors=cursor.links_record())
+    return Rows[Observation](ops=(context.verb,), errors=cursor.links_record())
 
 
 async def _embedded(
@@ -645,9 +652,9 @@ async def _embedded(
     tables: VFSTables,
     lost: asyncio.Event,
     token: str,
-    result: Result,
+    result: Rows[Observation],
     entries: list[str] | None = None,
-) -> Result:
+) -> Rows[Observation]:
     """*result*, then the embed step's records and counts beside its own when an embedder is configured: over
     a refresh's *entries*, the entries its chunk pass split, their rows alone."""
     if not result.success or context.host.embedder is None:
@@ -655,23 +662,23 @@ async def _embedded(
     embedded = await _embed_step(context, tables, lost, token, entries=entries)
     errors = [*result.errors, *embedded.errors]
     extras = {**(result.model_extra or {}), **(embedded.model_extra or {})}
-    return Result(ops=result.ops, observations=result.observations, errors=errors, **extras)
+    return Rows[Observation](ops=result.ops, rows=result.rows, errors=errors, **extras)
 
 
-def _as_refresh(result: Result) -> Result:
+def _as_refresh(result: Rows[Observation]) -> Rows[Observation]:
     """*result* answered under the incremental pass's name: the lease's and shared phases' own label is ``rebuild``."""
     extras = result.model_extra or {}
-    return Result(ops=("refresh",), observations=result.observations, errors=result.errors, **extras)
+    return Rows[Observation](ops=("refresh",), rows=result.rows, errors=result.errors, **extras)
 
 
 async def _reconverge(
     context: MaintenanceContext,
     lost: asyncio.Event,
-    collect: Callable[[AsyncSession], Awaitable[Result]],
-    repair: Callable[[AsyncSession], Awaitable[Result]],
+    collect: Callable[[AsyncSession], Awaitable[Rows[Observation]]],
+    repair: Callable[[AsyncSession], Awaitable[Rows[Observation]]],
     clean: Callable[[], bool],
-) -> Result | list[ResultError]:
-    """One collect/repair pass: its warnings on success, the failing Result otherwise."""
+) -> Rows[Observation] | list[ResultError]:
+    """One collect/repair pass: its warnings on success, the failing answer otherwise."""
     collected = await context.execute("rebuild", collect)
     if not collected.success:
         return collected
@@ -685,7 +692,9 @@ async def _reconverge(
     return list(repaired.errors)
 
 
-async def _signal_phase(context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event) -> Result | None:
+async def _signal_phase(
+    context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event
+) -> Rows[Observation] | None:
     """Store every declared prior under a fresh generation; signals no longer declared are swept.
 
     The graph is collected once in a read transaction; each signal
@@ -717,7 +726,7 @@ async def _embed_step(
     lost: asyncio.Event,
     token: str,
     entries: list[str] | None = None,
-) -> Result:
+) -> Rows[Observation]:
     """Fill every NULL embedding in short, resumable batches under the held lease.
 
     A stale stored identity is migrated first — every vector
@@ -748,7 +757,7 @@ async def _embed_step(
         if entries is not None:
             detail = "the embedding model changed since the last rebuild; run rebuild"
             stale = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail, retryable=False)
-            return Result(ops=("rebuild",), errors=[stale])
+            return Rows[Observation](ops=("rebuild",), errors=[stale])
         migration = lease_fenced(tables, token, lambda session: clear_embeddings(session, tables))
         cleared = await context.execute_leased(verb, migration)
         if not cleared.success:
@@ -843,7 +852,7 @@ async def _embed_step(
                 data={"provider": provider.model_id},
             )
         )
-    return Result(ops=("rebuild",), errors=errors, embedding=report.as_extra(provider.model_id))
+    return Rows[Observation](ops=("rebuild",), errors=errors, embedding=report.as_extra(provider.model_id))
 
 
 async def _embed_pages(

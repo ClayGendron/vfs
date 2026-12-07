@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from vfs.models import Match, Observation
     from vfs.paths import Path
-    from vfs.results import Result
+    from vfs.results import Rows
 
 # What a caller writing a reranker needs. The rest serves the file system's own merge.
 __all__ = ["BM25Rerank", "Candidate", "Reranker", "Statistics"]
@@ -200,7 +200,7 @@ def order_law(candidates: Iterable[Candidate]) -> list[Candidate]:
 
 async def merge_ranked(
     query: str,
-    answers: Sequence[tuple[Path, Result]],
+    answers: Sequence[tuple[Path, Rows[Observation]]],
     *,
     limit: int,
     depth: int,
@@ -218,7 +218,7 @@ async def merge_ranked(
     score. A mount that filled its *depth* at the fan-out cap earns a
     warning: the union may have lost recall.
     """
-    answering = [(mount, result) for mount, result in answers if result.observations]
+    answering = [(mount, result) for mount, result in answers if result.rows]
     if len(answering) <= 1:
         return _sole_answer(answering, limit)
     candidates, duplicates, stats = _union(answering)
@@ -235,7 +235,7 @@ async def merge_ranked(
             data={"mount": str(mount), "cap": FANOUT_CAP},
         )
         for mount, result in answering
-        if depth >= FANOUT_CAP and len(result.observations) >= FANOUT_CAP
+        if depth >= FANOUT_CAP and len(result.rows) >= FANOUT_CAP
     ]
     legs = {
         "merge": {
@@ -256,27 +256,27 @@ async def merge_ranked(
 # ---------------------------------------------------------------------------
 
 
-def _sole_answer(answering: Sequence[tuple[Path, Result]], limit: int) -> RankedMerge:
+def _sole_answer(answering: Sequence[tuple[Path, Rows[Observation]]], limit: int) -> RankedMerge:
     """Zero or one answering mount: its rows and explanation stand, trimmed to *limit*."""
     if not answering:
         return RankedMerge([], [], {})
     _mount, result = answering[0]
     legs = _extra(result, "legs")
-    return RankedMerge(list(result.observations[:limit]), [], legs if isinstance(legs, dict) else {})
+    return RankedMerge(list(result.rows[:limit]), [], legs if isinstance(legs, dict) else {})
 
 
-def _extra(result: Result, name: str) -> Any:
+def _extra(result: Rows[Observation], name: str) -> Any:
     return (result.model_extra or {}).get(name)
 
 
-def _union(answering: Sequence[tuple[Path, Result]]) -> tuple[list[Candidate], int, Statistics]:
+def _union(answering: Sequence[tuple[Path, Rows[Observation]]]) -> tuple[list[Candidate], int, Statistics]:
     """The deduplicated union as candidates carrying the mounts' scores, plus the summed statistics."""
     stats = _statistics(answering)
     seen_hashes: set[str] = set()
     candidates: list[Candidate] = []
     duplicates = 0
     for source, (mount, result) in enumerate(answering):
-        for rank, row in enumerate(result.observations):
+        for rank, row in enumerate(result.rows):
             if row.content_hash is not None:
                 if row.content_hash in seen_hashes:
                     duplicates += 1
@@ -290,7 +290,7 @@ def _union(answering: Sequence[tuple[Path, Result]]) -> tuple[list[Candidate], i
     return candidates, duplicates, stats
 
 
-def _statistics(answering: Sequence[tuple[Path, Result]]) -> Statistics:
+def _statistics(answering: Sequence[tuple[Path, Rows[Observation]]]) -> Statistics:
     """Sum the mounts' exported statistics: document counts, length-weighted ``avg_dl``, per-term ``df``."""
     n_docs = 0
     total_length = 0.0

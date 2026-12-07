@@ -8,7 +8,7 @@ the answer is kept, gets that answer back with one ``vfs.replayed`` record,
 and nothing runs again::
 
     keyed = await replays.prepare("write", "job-7/step-1", authority, arguments)
-    found = await replays.lookup(keyed)  # a hit or a refusal is a Result
+    found = await replays.lookup(keyed)  # a hit or a refusal is an answer
     refused = await replays.claim(session, found)  # a miss claims
 
 The answer is kept as one zlib stream of JSON in pages of at most
@@ -37,9 +37,9 @@ from sqlalchemy.exc import DBAPIError
 from ulid import ULID
 
 from vfs.authority import Authority
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
 from vfs.offload import call_offloaded, offload_pool
-from vfs.results import ErrorKind, Result, Severity, classified
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Severity, classified, refused
 from vfs.storage.backends.database.dialects import (
     BLOB_PAGE_BYTES,
     StaleSnapshot,
@@ -74,7 +74,7 @@ _REPLAY_TAG: Final = "vfs.replay.1"
 _CALL_TAG: Final = "vfs.call.1"
 
 # The kept answer's layout; a change to it moves the number, and a reader refuses any other.
-_FORMAT: Final = 1
+_FORMAT: Final = 2
 
 # The fields of an entry the router stamps anew on every call, and its body, which the measured hash stands for.
 _UNFINGERPRINTED: Final = frozenset(
@@ -92,7 +92,10 @@ _LOCK_NOT_AVAILABLE: Final = "55P03"
 
 _UNSUPPORTED: Final = "this storage keeps no answers, so a call to it cannot carry a request_key"
 _CHANGED: Final = "request_key was sent before with other arguments, and a key names one call"
-_DAMAGED: Final = "the answer kept for this request_key is damaged"
+_DAMAGED: Final = (
+    "the answer kept for this request_key is damaged; the first send committed its change, "
+    "so the call must not be sent again under a new key"
+)
 _RECLAIM_FAILED: Final = "the retention pass ran, and the expired answers were not all removed: "
 
 
@@ -208,10 +211,11 @@ def answer_rules(model: type[BaseModel]) -> dict[tuple[str, str], str]:
     return rules
 
 
-def encode_answer(result: Result) -> bytes:
+def encode_answer(result: Outcome) -> bytes:
     """*result* as one compressed record: its JSON, and the places of what JSON cannot hold as itself.
 
-    Raises :class:`UnkeptAnswerError` for a shape JSON would give back as another type or value.
+    Raises :class:`UnkeptAnswerError` for a shape JSON would give back as another type or value, and
+    for an answer of a type no verb answers with, an unparametrized ``Rows`` among them.
     """
     places: dict[str, list[Any]] = {"datetimes": [], "floats": []}
     _walk(result, [], places)
@@ -219,8 +223,13 @@ def encode_answer(result: Result) -> bytes:
     return zlib.compress(record.encode(), 1)
 
 
-def decode_answer(op: str, pages: Sequence[tuple[int, bytes]]) -> Result | None:
-    """The answer *pages* hold, numbered from 0, or ``None`` when they are damaged or hold no answer of *op*."""
+def decode_answer(op: str, pages: Sequence[tuple[int, bytes]]) -> Outcome | None:
+    """The answer *pages* hold, numbered from 0, or ``None`` when they are damaged or hold no answer of *op*.
+
+    The record is read by the type *op* answers with, ``ANSWERS[op]``, which names the row its rows
+    come back as. A record of another format than the codec's own is damaged: no reader of an
+    earlier shape is kept.
+    """
     try:
         return _decoded(op, pages)
     except (zlib.error, ValueError, TypeError, LookupError, AttributeError):
@@ -248,7 +257,7 @@ class ReplayStore:
         """Whether this storage keeps answers: a tuned engine, and hours above zero, both known at construction."""
         return self.hours > 0 and self._host.tuned
 
-    def refusal(self, op: str, request_key: str, authority: Authority | None) -> Result | None:
+    def refusal(self, op: str, request_key: str, authority: Authority | None) -> Rows[Observation] | None:
         """The refusal of a keyed call before any statement or measurement, or ``None`` when it may go on."""
         if not self.keeps:
             return _refused(op, ErrorKind.unsupported, _UNSUPPORTED)
@@ -261,7 +270,7 @@ class ReplayStore:
 
     async def prepare(
         self, op: str, request_key: str, authority: Authority | None, arguments: Mapping[str, object]
-    ) -> KeyedCall | Result:
+    ) -> KeyedCall | Rows[Observation]:
         """The refusal of a keyed call, or the call with its two digests, computed together in one offloaded hop."""
         if (refused := self.refusal(op, request_key, authority)) is not None:
             return refused
@@ -271,7 +280,7 @@ class ReplayStore:
         )
         return KeyedCall(op, request_id, fingerprint)
 
-    async def lookup(self, call: KeyedCall) -> Result | _Miss:
+    async def lookup(self, call: KeyedCall) -> Rows[Observation] | _Miss:
         """One read, before any writer: the kept answer with its record, a refusal, or a miss to claim."""
         host, now = self._host, self._clock()
         heads, pages = host.tables.replays, host.tables.replay_pages
@@ -300,13 +309,14 @@ class ReplayStore:
             return _refused(call.op, ErrorKind.invalid, _CHANGED)
         kept = [(row.page, row.payload) for row in rows if row.page is not None]
         answer = await call_offloaded(offload_pool(), lambda: decode_answer(call.op, kept))
-        if answer is None:
+        # Every keyed verb answers with rows; a record that reads back as anything else is damaged.
+        if not isinstance(answer, Rows):
             return _refused(call.op, ErrorKind.internal, _DAMAGED)
         data = {"first_at": _utc(head.created_at).isoformat(), "expires_at": _utc(head.expires_at).isoformat()}
         mark = classified(ErrorKind.replayed, severity=Severity.info, data=data)
-        return answer.model_copy(update={"errors": [*answer.errors, mark]})
+        return cast("Rows[Observation]", answer.model_copy(update={"errors": [*answer.errors, mark]}))
 
-    async def claim(self, session: AsyncSession, miss: _Miss) -> Result | None:
+    async def claim(self, session: AsyncSession, miss: _Miss) -> Rows[Observation] | None:
         """Claim the request id as the writer's first statement, or answer a send of the key still running.
 
         A claim that returns no row lost to another send, which committed first: the attempt restarts at its
@@ -345,7 +355,7 @@ class ReplayStore:
             if wait is None or sqlstate_attribute(driver_origin(exc)) != _LOCK_NOT_AVAILABLE:
                 raise
             detail = f"{call.op} request_key: another send of this request_key is still running"
-            return Result(ops=(call.op,), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
+            return refused(call.op, classified(ErrorKind.conflict, detail=detail, retryable=True))
         if touched == 0:
             raise StaleSnapshot("another send of this request_key claimed it first")
         if prior is not None:
@@ -355,8 +365,8 @@ class ReplayStore:
         return None
 
     def kept(
-        self, fn: Callable[[AsyncSession], Awaitable[Result]], call: KeyedCall | None
-    ) -> Callable[[AsyncSession], Awaitable[Result]]:
+        self, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], call: KeyedCall | None
+    ) -> Callable[[AsyncSession], Awaitable[Rows[Observation]]]:
         """*fn* followed, for a keyed call that succeeded, by its answer's pages; *fn* itself for a keyless one.
 
         An answer the codec refuses replaces the call's success, so the change and the claim roll back together.
@@ -365,7 +375,7 @@ class ReplayStore:
             return fn
         pages = self._host.tables.replay_pages
 
-        async def run(session: AsyncSession) -> Result:
+        async def run(session: AsyncSession) -> Rows[Observation]:
             result = await fn(session)
             if not result.success:
                 return result
@@ -374,7 +384,7 @@ class ReplayStore:
                 packed = await call_offloaded(offload_pool(), lambda: encode_answer(result))
             except UnkeptAnswerError as unkept:
                 detail = f"the answer to this call could not be kept: {unkept}"
-                return Result(ops=(call.op,), errors=[classified(ErrorKind.internal, detail=detail)])
+                return refused(call.op, classified(ErrorKind.internal, detail=detail))
             size = ANSWER_PAGE_BYTES
             for page, start in enumerate(range(0, len(packed), size)):
                 row = {"answer_id": claim.answer_id, "page": page, "expires_at": claim.expires_at}
@@ -384,8 +394,10 @@ class ReplayStore:
         return run
 
     async def reclaim(
-        self, outcome: Result, execute: Callable[[str, Callable[[AsyncSession], Awaitable[Result]]], Awaitable[Result]]
-    ) -> Result:
+        self,
+        outcome: Rows[Observation],
+        execute: Callable[[str, Callable[[AsyncSession], Awaitable[Rows[Observation]]]], Awaitable[Rows[Observation]]],
+    ) -> Rows[Observation]:
         """*outcome*, a successful retention pass, once the expired answers' rows are removed: heads, then pages.
 
         Each chunk is one statement in a transaction of its own through *execute*, skipping a row another
@@ -398,11 +410,11 @@ class ReplayStore:
             removed = REPLAY_RECLAIM_ROWS
             while removed >= REPLAY_RECLAIM_ROWS:
 
-                async def chunk(session: AsyncSession, statement: Executable = statement) -> Result:
+                async def chunk(session: AsyncSession, statement: Executable = statement) -> Rows[Observation]:
                     nonlocal removed
                     await seam("replay:reclaim-chunk")
                     removed = cast("CursorResult[Any]", await session.execute(statement)).rowcount
-                    return Result(ops=("destroy",))
+                    return Rows[Observation](ops=("destroy",))
 
                 done = await execute("destroy", chunk)
                 if not done.success:
@@ -462,8 +474,8 @@ def _utc(moment: datetime) -> datetime:
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
-def _refused(op: str, kind: ErrorKind, detail: str) -> Result:
-    return Result(ops=(op,), errors=[classified(kind, detail=detail)])
+def _refused(op: str, kind: ErrorKind, detail: str) -> Rows[Observation]:
+    return refused(op, classified(kind, detail=detail))
 
 
 def _json(value: object) -> str:
@@ -572,10 +584,12 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
     if origin is Literal and all(isinstance(arg, str) for arg in args):
         return "text", None
     if origin in (list, frozenset) or (origin is tuple and args[1:] == (Ellipsis,)):
-        if args[0] is str:
-            return "text list", None
         if isinstance(args[0], type) and issubclass(args[0], BaseModel):
             return f"{args[0].__name__} list", args[0]
+        # A list of what JSON holds as itself, or of such lists; a float or a datetime in one has no place.
+        inner, _nested = _rule_of(args[0])
+        if inner.removesuffix(" list") in _LISTED_RULES:
+            return f"{inner} list", None
         raise _NoRuleError
     if origin is dict and args == (str, Any):
         return "free-form", None
@@ -590,8 +604,13 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
 
 _LEAF_RULES: Final[dict[type, str]] = {int: "integer", float: "float", bytes: "bytes", datetime: "datetime"}
 
-# The walk of every answer, built from the models once, at import: a model with an unruled field fails here.
-_PLANS: Final = _plans(Result)
+# The rules a list may hold: values JSON gives back as themselves, with no place to record.
+_LISTED_RULES: Final = frozenset({"text", "integer"})
+
+# The walk of every answer a verb names, built once at import: a model with an unruled field fails here.
+_PLANS: Final[dict[type[BaseModel], tuple[_Field, ...]]] = {
+    owner: fields for answer in ANSWERS.values() for owner, fields in _plans(answer).items()
+}
 
 
 def _walk(model: BaseModel, place: list[str | int], places: dict[str, list[Any]]) -> None:
@@ -649,7 +668,7 @@ class _DamagedError(ValueError):
     """A kept answer that is not the record the codec wrote."""
 
 
-def _decoded(op: str, pages: Sequence[tuple[int, bytes]]) -> Result:
+def _decoded(op: str, pages: Sequence[tuple[int, bytes]]) -> Outcome:
     """The answer in *pages*, raising for a gap, a stream that does not end at its last byte, or a bad record."""
     if [number for number, _ in pages] != list(range(len(pages))):
         raise _DamagedError
@@ -671,7 +690,7 @@ def _decoded(op: str, pages: Sequence[tuple[int, bytes]]) -> Result:
                 raise _DamagedError
             _put(tree, place, float(spelling))
         body = json.dumps(tree, separators=(",", ":"))
-    answer = Result.model_validate_json(body)
+    answer = ANSWERS[op].model_validate_json(body)
     for place in places["datetimes"]:
         _place_datetime(answer, place)
     if answer.ops != (op,) or not answer.success:
@@ -685,7 +704,7 @@ def _put(tree: Any, place: list[str | int], value: object) -> None:
     tree[place[-1]] = value
 
 
-def _place_datetime(answer: Result, place: list[str | int]) -> None:
+def _place_datetime(answer: Outcome, place: list[str | int]) -> None:
     """Put back the datetime recorded at *place*, a free-form place, from the ISO text JSON kept there."""
     current: Any = answer
     for step in place[:-1]:

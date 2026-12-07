@@ -22,7 +22,7 @@ from vfs.rerank import (
     order_law,
     region_texts,
 )
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 
 
 def _row(path: str, score: float, *texts: str, content_hash: str | None = None) -> Observation:
@@ -30,8 +30,8 @@ def _row(path: str, score: float, *texts: str, content_hash: str | None = None) 
     return Observation(path=Path(path), score=score, matches=matches or None, content_hash=content_hash)
 
 
-def _answer(mount: str, rows: list[Observation], **extras: Any) -> tuple[Path, Result]:
-    return Path(mount), Result(ops=("search",), observations=rows, **extras).with_mount(mount)
+def _answer(mount: str, rows: list[Observation], **extras: Any) -> tuple[Path, Rows[Observation]]:
+    return Path(mount), Rows[Observation](ops=("search",), rows=rows, **extras).with_mount(mount)
 
 
 def _stats(n_docs: int, avg_dl: float, **df: int) -> dict[str, object]:

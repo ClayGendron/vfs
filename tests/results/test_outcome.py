@@ -6,7 +6,7 @@ import pytest
 
 from vfs.models import Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Outcome, Result, ResultError, Run, Severity
+from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Severity
 
 _AMBIGUOUS = (
     "the truth of an answer is ambiguous: use .success for whether the call failed, "
@@ -28,8 +28,8 @@ def test_bool_of_an_answer_raises_and_names_success_and_len() -> None:
     answers = [
         Outcome(),
         Outcome(errors=[_fact(ErrorKind.not_found)]),
-        Result(),
-        Result(observations=[Observation(path=Path("/a"), kind="file")]),
+        Rows[Observation](),
+        Rows[Observation](rows=[Observation(path=Path("/a"), kind="file")]),
         Run(stdout="out\n"),
     ]
     for answer in answers:
@@ -53,7 +53,7 @@ def test_run_has_no_length_and_no_rows() -> None:
         len(run)  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError):
         run[0]  # ty: ignore[not-subscriptable]
-    for name in ("observations", "next_after", "paths", "sort", "top", "filter", "kinds"):
+    for name in ("rows", "next_after", "paths", "filter"):
         assert not hasattr(run, name), name
     assert set(Run.model_fields) == {"ops", "errors", "stdout", "stderr", "exit_code", "statuses", "fuel_used"}
     assert set(Outcome.model_fields) == {"ops", "errors"}

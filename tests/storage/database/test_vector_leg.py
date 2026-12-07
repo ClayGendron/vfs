@@ -79,7 +79,7 @@ async def _indexed(tmp_path: Any, files: dict[str, str] | None = None, **kwargs:
 
 
 def _paths(result: Any) -> list[str]:
-    return [str(o.path) for o in result.observations]
+    return [str(o.path) for o in result.rows]
 
 
 class TestTheLeg:
@@ -89,13 +89,13 @@ class TestTheLeg:
         storage = await _indexed(tmp_path, embedder=provider)
         result = await storage.search(query="meaning", limit=2)
         assert result.success is True, result.errors
-        assert _paths(result)[0] == "/notes/two.md" and result.observations[0].score == 1.0
+        assert _paths(result)[0] == "/notes/two.md" and result.rows[0].score == 1.0
         legs = result.legs  # ty: ignore[unresolved-attribute]
         assert legs["lexical"] == {"hits": 0, "terms": []}
         assert legs["vector"]["tier"] == "native_exact" and legs["vector"]["model"] == provider.model_id
         assert legs["vector"]["hits"] == len(FILES) and legs["vector"]["depth"] == search_module.VECTOR_DEPTH_FLOOR
         assert legs["fusion"] == "Convex({'vector': 0.5, 'lexical': 0.5})"
-        [match] = result.observations[0].matches or []
+        [match] = result.rows[0].matches or []
         assert match.content == FILES["/notes/two.md"] and match.preview is not None
         assert result.errors == []
         await storage.close()
@@ -124,9 +124,9 @@ class TestTheLeg:
     async def test_scores_stay_on_the_unit_scale_best_first(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path, embedder=HashEmbeddingProvider(16))
         result = await storage.search(query="alpha bravo", limit=4)
-        scores = [o.score for o in result.observations]
+        scores = [o.score for o in result.rows]
         assert scores[0] == 1.0 and scores == sorted(scores, reverse=True) and scores[-1] == 0.0
-        for row in result.observations:
+        for row in result.rows:
             assert row.matches and row.matches[0].score == row.score
         await storage.close()
 
@@ -140,7 +140,7 @@ class TestTheLeg:
         monkeypatch.setattr(search_module, "SCOPE_ID_BUDGET", 0)
         wide = await storage.search(query="meaning", globs=("src/**",))
         assert _paths(wide) == _paths(narrow)
-        assert [o.score for o in wide.observations] == [o.score for o in narrow.observations]
+        assert [o.score for o in wide.rows] == [o.score for o in narrow.rows]
         await storage.close()
 
     async def test_the_wide_rung_deepens_once_when_the_gate_starves_it(
@@ -164,7 +164,7 @@ class TestTheLeg:
             {"nothing": "## Section 7\n\nlantern words in section 7, plain prose.\n\n"}, dimension=64
         )
         storage = await _indexed(tmp_path, {"/big.md": sections, "/small.md": "quiet river stone\n"}, embedder=provider)
-        [row, *_] = (await storage.search(query="nothing", limit=1)).observations
+        [row, *_] = (await storage.search(query="nothing", limit=1)).rows
         assert str(row.path) == "/big.md" and len(row.matches or []) == 3
         bounds = [(m.start, m.end) for m in row.matches or []]
         assert len(set(bounds)) == 3 and bounds == sorted(bounds)
@@ -219,12 +219,10 @@ class TestTheLeg:
         monkeypatch.setattr(search_module, "_chunk_texts", losing)
         result = await storage.search(query="meaning", limit=2)
         assert result.success is True, result.errors
-        assert [(str(o.path), o.score) for o in result.observations] == [
-            (str(o.path), o.score) for o in undisturbed.observations
-        ]
+        assert [(str(o.path), o.score) for o in result.rows] == [(str(o.path), o.score) for o in undisturbed.rows]
         assert _paths(result)[0] == "/notes/two.md"
-        [match] = result.observations[0].matches or []
-        [chunk] = undisturbed.observations[0].matches or []
+        [match] = result.rows[0].matches or []
+        [chunk] = undisturbed.rows[0].matches or []
         assert (match.start, match.end, match.content, match.score) == (1, 1, None, chunk.score)
         assert match.preview == chunk.preview == "delta echo foxtrot"
         assert len(reads) == 1

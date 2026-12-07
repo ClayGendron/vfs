@@ -84,7 +84,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +191,7 @@ class TestWriteMechanics:
         entries = [Entry(path=Path(f"/f{i:03}.txt"), content=f"body {i}") for i in range(100)]
         result = await storage.write(entries=entries)
         assert result.success is True
-        assert len(result.observations) == 100
+        assert len(result.rows) == 100
         await storage._host.settle_statistics()
         # BEGIN + session PRAGMAs + plan select + the stamp watch + one insert
         # chunk + content insert + parent bump + the stamp hold — O(tables),
@@ -264,7 +264,7 @@ class TestWriteMechanics:
             statements.append(statement)
 
         again = await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])
-        assert [(o.status, o.version) for o in again.observations] == [("unchanged", 1)]
+        assert [(o.status, o.version) for o in again.rows] == [("unchanged", 1)]
         control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK")
         own = [s for s in statements if not s.startswith(control) and not is_statistics_statement(s)]
         # The snapshot is the whole call: no guarded update, no mint, no body read, no body replaced.
@@ -310,8 +310,8 @@ class TestWriteMechanics:
 
         again = await storage.write(entries=entries)
         assert again.success is True
-        assert {(o.status, o.version) for o in again.observations} == {("unchanged", 1)}
-        assert len(again.observations) == files
+        assert {(o.status, o.version) for o in again.rows} == {("unchanged", 1)}
+        assert len(again.rows) == files
         written = [s for s in statements if s.startswith(("INSERT", "UPDATE", "DELETE"))]
         assert written == [], written[:3]
         await storage.close()
@@ -382,13 +382,13 @@ class TestWriteMechanics:
     async def test_revisions_are_per_entry_and_survive_restart(self, tmp_path) -> None:
         first = DatabaseStorage(url=_url(tmp_path))
         created = await first.write(entries=[Entry(path=Path("/docs/a.txt"), content="1")], parents=True)
-        assert created.observations[0].version == 1
-        minted = (await first.stat(path=Path("/docs"))).observations[0]
+        assert created.rows[0].version == 1
+        minted = (await first.stat(path=Path("/docs"))).rows[0]
         assert minted.version == 1  # minted ancestors are fresh rows too
         await first.close()
         second = DatabaseStorage(url=_url(tmp_path))
         overwritten = await second.write(entries=[Entry(path=Path("/docs/a.txt"), content="2")])
-        assert overwritten.observations[0].version == 2  # base + 1 off the row, no mount state
+        assert overwritten.rows[0].version == 2  # base + 1 off the row, no mount state
         await second.close()
 
     async def test_unchanged_directory_reports_the_sibling_bump(self, tmp_path) -> None:
@@ -398,9 +398,9 @@ class TestWriteMechanics:
             entries=[Entry(path=Path("/docs"), kind="directory"), Entry(path=Path("/docs/new.txt"), content="x")]
         )
         assert result.success is True
-        by_path = {str(o.path): o for o in result.observations}
+        by_path = {str(o.path): o for o in result.rows}
         assert by_path["/docs"].status == "unchanged"
-        stat = (await storage.stat(path=Path("/docs"))).observations[0]
+        stat = (await storage.stat(path=Path("/docs"))).rows[0]
         assert by_path["/docs"].version == stat.version
         await storage.close()
 
@@ -561,10 +561,10 @@ class TestWriteMechanics:
             entries=[Entry(path=Path("/d"), kind="directory"), Entry(path=Path("/d/f.txt"), content="x")]
         )
         assert result.success is True
-        observed = {str(o.path): o for o in result.observations}
+        observed = {str(o.path): o for o in result.rows}
         assert observed["/d"].status == "unchanged"
         stat = await storage.stat(path=Path("/d"))
-        assert observed["/d"].version == stat.observations[0].version == 2
+        assert observed["/d"].version == stat.rows[0].version == 2
         await storage.close()
 
     def test_stage_create_folds_a_repeat_target_into_one_row(self) -> None:
@@ -598,7 +598,7 @@ class TestTrashWritability:
         doc = Path("/.vfs/docs/a.txt")
         result = await storage.write(entries=[Entry(path=doc, kind="file", content="v1")], parents=True)
         assert result.success is True
-        assert (await storage.read(path=doc)).observations[0].content == "v1"
+        assert (await storage.read(path=doc)).rows[0].content == "v1"
         await storage.close()
 
 
@@ -613,9 +613,9 @@ class TestArbitration:
             entries=[Entry(path=Path("/d"), kind="directory"), Entry(path=Path("/d/f.txt"), content="x")]
         )
         assert result.success is True
-        assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "x"
+        assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "x"
         again = await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="y")])
-        assert again.observations[0].status == "updated"
+        assert again.rows[0].status == "updated"
         await storage.close()
 
     async def test_catch_retry_serves_engines_without_multirow_insert(self, tmp_path, monkeypatch) -> None:
@@ -634,7 +634,7 @@ class TestArbitration:
         entries = [Entry(path=Path(f"/bulk/d{i // 10}/f{i:03}.txt"), content=f"v{i}") for i in range(50)]
         written = await storage.write(entries=entries, parents=True)
         assert written.success is True, written.errors[:3]
-        created = [o for o in written.observations if str(o.path).endswith(".txt")]
+        created = [o for o in written.rows if str(o.path).endswith(".txt")]
         assert len(created) == 50
         # "Nothing read back" is a pin: one plan-fetch SELECT, the stamp watch
         # and the posture rows SELECT that label the creates, three depth-layer
@@ -646,9 +646,9 @@ class TestArbitration:
         expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
         expected.extend(["UPDATE", "SELECT"])
         assert shapes == expected, statements
-        assert (await storage.read(path=Path("/bulk/d0/f007.txt"))).observations[0].content == "v7"
+        assert (await storage.read(path=Path("/bulk/d0/f007.txt"))).rows[0].content == "v7"
         again = await storage.write(entries=[Entry(path=Path("/bulk/d0/f007.txt"), content="y")])
-        assert again.observations[0].status == "updated"
+        assert again.rows[0].status == "updated"
         await storage.close()
 
     async def test_conflicted_chunk_resolves_alone_not_the_layer(self, tmp_path) -> None:
@@ -893,13 +893,13 @@ class TestArbitration:
         # The losing create clobbered the rival's row: identity kept, the
         # version advanced SQL-side, and the observation equals a stat.
         assert result.success is True
-        assert [(o.status, o.version) for o in result.observations] == [("created", 2)]
+        assert [(o.status, o.version) for o in result.rows] == [("created", 2)]
         async with host.session_factory() as peek:
             rows = (
                 await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
             ).all()
         assert rows == [(rival_key, 2)]
-        assert (await storage.read(path=target)).observations[0].content == "mine"
+        assert (await storage.read(path=target)).rows[0].content == "mine"
         # The clobber replaced the rival's body, so it kept that body as the one version.
         versions = host.tables.versions
         async with host.session_factory() as peek:
@@ -962,7 +962,7 @@ class TestArbitration:
         # The upsert clobber already wrote the final row, so the staged
         # entry stays "insert" and no update pass bumps it a second time.
         assert result.success is True
-        assert [(o.status, o.version) for o in result.observations] == [("created", 2)]
+        assert [(o.status, o.version) for o in result.rows] == [("created", 2)]
         staged = plan.staged[target]
         assert staged.persistence == "insert" and staged.entry_id == rival_key
         async with host.session_factory() as peek:
@@ -970,7 +970,7 @@ class TestArbitration:
                 await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
             ).all()
         assert rows == [(rival_key, 2)]
-        assert (await storage.read(path=target)).observations[0].content == "mine"
+        assert (await storage.read(path=target)).rows[0].content == "mine"
         # The clobber replaced the rival's body, so it kept that body as the one version.
         versions = host.tables.versions
         async with host.session_factory() as peek:
@@ -1197,7 +1197,7 @@ class TestArbitration:
             )
         assert result.success is False
         assert [e.kind for e in result.errors] == [ErrorKind.exists]
-        assert (await storage.read(path=target)).observations[0].content == "rival"
+        assert (await storage.read(path=target)).rows[0].content == "rival"
         await storage.close()
 
     async def test_guarded_update_losing_its_row_fails_the_batch(self, tmp_path) -> None:
@@ -1246,7 +1246,7 @@ class TestArbitration:
         assert [e.kind for e in result.errors] == [ErrorKind.conflict]
         assert result.errors[0].retryable is True
         assert result.errors[0].message == "Conflict: concurrent modification"
-        assert (await storage.read(path=target)).observations[0].content == "v3"
+        assert (await storage.read(path=target)).rows[0].content == "v3"
         await storage.close()
 
 
@@ -1510,7 +1510,7 @@ class TestBytesBodies:
         body = b"%PDF-1.4\x00\xff" * 100
         written = await storage.write(entries=[Entry(path=Path("/r.pdf"), data=body)])
         assert written.success is True
-        assert written.observations[0].size_bytes == len(body)
+        assert written.rows[0].size_bytes == len(body)
         inserts = [s for s in statements if s.startswith("INSERT INTO vfs_")]
         assert any("vfs_blobs" in s for s in inserts) and not any("vfs_content" in s for s in inserts)
         tables = storage._host.tables
@@ -1542,11 +1542,11 @@ class TestBytesBodies:
         assert await bodies() == (["text"], [])
         assert (await storage.write(entries=[Entry(path=Path("/f"), data=b"\x00bytes")])).success is True
         assert await bodies() == ([], [b"\x00bytes"])
-        stat = (await storage.stat(path=Path("/f"))).observations[0]
+        stat = (await storage.stat(path=Path("/f"))).rows[0]
         assert (stat.source, stat.render_status, stat.version) == ("bytes", "pending", 2)
         assert (await storage.write(entries=[Entry(path=Path("/f"), content="again")])).success is True
         assert await bodies() == (["again"], [])
-        stat = (await storage.stat(path=Path("/f"))).observations[0]
+        stat = (await storage.stat(path=Path("/f"))).rows[0]
         assert (stat.source, stat.render_status, stat.version) == ("text", None, 3)
         await storage.close()
 
@@ -1568,7 +1568,7 @@ class TestBytesBodies:
             )
             await conn.execute(insert(tables.content).values(entry_id=key, created_at=datetime.now(UTC), content="x"))
             await session.commit()
-        assert (await storage.read(path=Path("/r.pdf"))).observations[0].content == "x"
+        assert (await storage.read(path=Path("/r.pdf"))).rows[0].content == "x"
         assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=b"%PDF-2")])).success is True
         async with storage._host.session_factory() as session:
             row = (await session.execute(select(tables.entry).where(tables.entry.c.path == "/r.pdf"))).one()
@@ -1600,7 +1600,7 @@ class TestBytesBodies:
         assert written.success is True
         assert sum(1 for s in statements if s.startswith("INSERT INTO vfs_blobs")) == 6
         read = await storage.read(path=Path("/huge.bin"), columns=frozenset({"data"}))
-        assert read.observations[0].data == b"\xff" * 9000
+        assert read.rows[0].data == b"\xff" * 9000
         await storage.close()
 
     async def test_edit_refuses_a_bytes_sourced_row(self, tmp_path) -> None:
@@ -1956,7 +1956,7 @@ class TestStagedRowsAreJudged:
         with installed("write:before-snapshot", act):
             result = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob")], authority=BOB)
         assert len(sessions) == 2
-        assert [(o.status, o.version) for o in result.observations] == [("created", 1)]
+        assert [(o.status, o.version) for o in result.rows] == [("created", 1)]
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None and row["owner_id"] == "bob"
 
@@ -1977,7 +1977,7 @@ class TestStagedRowsAreJudged:
 
         with installed("write:before-snapshot", clearing("write:before-snapshot", act)):
             result = await storage.write(entries=[Entry(path=Path("/drop/y.txt"), content="carol")], authority=CAROL)
-        assert [(o.status, o.version) for o in result.observations] == [("created", 1)], result.errors
+        assert [(o.status, o.version) for o in result.rows] == [("created", 1)], result.errors
         assert len(sessions) == 1
         row = await row_at(storage, "/drop/y.txt")
         assert row is not None
@@ -2005,7 +2005,7 @@ async def test_a_create_that_loses_at_a_name_with_deleted_rows_answers_exists(mo
             entries=[Entry(path=Path("/drop/x.txt"), content="mine")], if_absent=True, authority=SYSTEM
         )
     assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.exists, "/drop/x.txt")]
-    assert result.observations == []
+    assert result.rows == ()
     await storage.close()
 
 
@@ -2077,7 +2077,7 @@ async def _label_world_with_bob(storage: DatabaseStorage) -> None:
 
 def _mints(
     storage: DatabaseStorage, who: str, minter: Authority | None, files: int
-) -> dict[str, Callable[[], Awaitable[Result]]]:
+) -> dict[str, Callable[[], Awaitable[Rows[Observation]]]]:
     """Each call that creates a row, by *minter*: one file, a batch with parents, a move and a copy."""
     one, moved, copied = (Path(f"/p/{name}-{who}.txt") for name in ("one", "moved", "copied"))
     batch = [Entry(path=Path(f"/p/b-{who}/d{n % 100}/f{n}.txt"), content="x") for n in range(files)]
@@ -2378,7 +2378,7 @@ class TestAppend:
         await storage._host.settle_statistics()
         statements = _statements_of(storage)
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
-        assert [(o.status, o.version) for o in grown.observations] == [("updated", 2)]
+        assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
         # The lock, the snapshot, the guarded update, the revision read, the version that
         # keeps the old body, two body deletes and the new body. The mint reads nothing.
         own = _own(statements)
@@ -2471,7 +2471,7 @@ class TestDeletedNames:
             await storage._host.settle_statistics()
             seen = _with_parameters(storage)
             grown = await storage.write(entries=[Entry(path=Path("/d/log.txt"), content="two\n")], append=True)
-            assert [(o.status, o.version) for o in grown.observations] == [("updated", 2)]
+            assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
             await storage._host.settle_statistics()
             database = storage._host.engine.url.database
             assert database is not None
@@ -2497,7 +2497,7 @@ class TestDeletedNames:
             await storage._host.settle_statistics()
             seen = _with_parameters(storage)
             made = await storage.write(entries=files)
-            assert {o.status for o in made.observations} == {"created"} and len(made.observations) == 10_000
+            assert {o.status for o in made.rows} == {"created"} and len(made.rows) == 10_000
             counts[deleted] = [sql.split()[0] for sql, _parameters in seen]
             await storage.close()
         assert counts[True] == counts[False]

@@ -218,7 +218,7 @@ class EngineCore:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def classify_failure(self, exc: BaseException, *, context: str) -> ResultError:
-        """Classify a driver failure that escaped retry — always a Result, never a raise.
+        """Classify a driver failure that escaped retry — always an answer, never a raise.
 
         A statement defect (syntax class) is a vfs bug, classified
         ``internal`` and never retryable — retrying a broken statement

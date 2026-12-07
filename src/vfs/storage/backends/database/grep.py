@@ -87,7 +87,7 @@ from vfs.pattern_matching import (
     compile_gates,
     compile_verifier,
 )
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.indexing import (
@@ -223,7 +223,7 @@ async def grep_rows(
     wall_seconds: float = WALL_TIME_BUDGET,
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
-) -> Result:
+) -> Rows[Observation]:
     """One row per matching entry, index side unioned with the scan side.
 
     Scoping arrives in one shape: the ``globs`` channels are entry-wide,
@@ -247,20 +247,20 @@ async def grep_rows(
         admissions, trashed = trash_scope(globs, scope)
         exclusions = scope_exclusions(globs_not, trashed=trashed)
     except PatternError as exc:
-        return Result(ops=("grep",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
+        return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
     side = side_scope(scope, trashed=trashed)
     try:
         verifier = compile_verifier(pattern, fixed_strings=fixed_strings, word_regexp=word_regexp, case_mode=case_mode)
     except PatternError as exc:
         error = classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}")
-        return Result(ops=("grep",), errors=[error])
+        return refused("grep", error)
     plan = gram_query(verifier.gram_plan())
     if plan.is_any() and not invert_match and not allow_scan:
         detail = (
             f"grep pattern {pattern!r} yields no indexable literal; "
             f"request the scan tier (allow_scan), or {_REFINE_GUIDANCE}"
         )
-        return Result(ops=("grep",), errors=[classified(ErrorKind.unindexable_pattern, detail=detail)])
+        return refused("grep", classified(ErrorKind.unindexable_pattern, detail=detail))
     scan_all = invert_match or plan.is_any()
 
     errors: list[ResultError] = []
@@ -287,7 +287,7 @@ async def grep_rows(
             # Refused only on the snapshot the pointer was read on: a rebuild published since is a redrive.
             if await current_generation(session, tables) != generation:
                 raise StaleSnapshot("the index generation moved mid-grep")
-            return Result(ops=("grep",), errors=[index_options_refusal(GRAM_DRIFT)])
+            return refused("grep", index_options_refusal(GRAM_DRIFT))
         live = generations.epochs
         await seam("grep:after-pointer-read")
         # The allow-list joins nomination before the budget: the budget
@@ -309,7 +309,7 @@ async def grep_rows(
                 laddered = await _index_doc_ids(session, tables, profile, membership_budget, live, plan, allow)
             except PostingCorruptionError as exc:
                 error = classified(ErrorKind.internal, detail=f"grep posting blob is corrupt: {exc}")
-                return Result(ops=("grep",), errors=[error])
+                return refused("grep", error)
             if laddered is None:
                 # The ladder priced above verifying the whole scope: the
                 # allow-list itself is the candidate set, a lawful superset.
@@ -459,7 +459,7 @@ async def grep_rows(
         else:
             detail = f"at the {reason}; {_REFINE_GUIDANCE}"
             errors.append(classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=took))
-    return Result(ops=("grep",), observations=reported_rows(rows, trashed=trashed), errors=errors)
+    return Rows[Observation](ops=("grep",), rows=reported_rows(rows, trashed=trashed), errors=errors)
 
 
 # ---------------------------------------------------------------------------

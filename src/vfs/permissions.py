@@ -92,12 +92,14 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from vfs.ops import WRITE_GATED_OPS
 from vfs.paths import ROOT, Path, normalize_path
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, classified, refused
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from vfs.models import Observation
     from vfs.ops import Op
+    from vfs.results import Rows
 
 # What a caller setting a mount's permissions needs. The rest serves the kernel's gate.
 __all__ = ["Permission", "PermissionMap", "PermissionsPayload", "read_only", "read_write"]
@@ -260,7 +262,9 @@ class PermissionLayer(NamedTuple):
     mount_prefix: Path
 
 
-def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False) -> Result | None:
+def check_writable_composed(
+    layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False
+) -> Rows[Observation] | None:
     """Gate *op* against every entry layer from ``/`` to the terminal.
 
     The most restrictive layer wins: the first denial (walking outermost
@@ -294,7 +298,7 @@ def check_writable(
     *,
     mount_prefix: Path = ROOT,
     subtree: bool = False,
-) -> Result | None:
+) -> Rows[Observation] | None:
     """Return a classified error result if *op* mutates a read-only path.
 
     *rel* is the gated path in this map's mount-relative coordinates;
@@ -307,7 +311,7 @@ def check_writable(
     Returns ``None`` when the operation is allowed: it is not
     write-gated, or the resolved permission is ``"read_write"`` and,
     with *subtree*, no ``read`` override lies beneath; a failure
-    :class:`Result` when the operation would mutate a read-only path.
+    :class:`Rows` when the operation would mutate a read-only path.
 
     With *subtree* — a verb whose effect reaches every path beneath
     *rel* — a path that resolves writable is still refused when a
@@ -326,23 +330,18 @@ def check_writable(
         beneath = _read_rule_beneath(permission_map, normalize_path(rel)) if subtree else None
         if beneath is None:
             return None
-        return Result(
-            ops=(op,),
-            errors=[
-                classified(ErrorKind.read_only, full, detail="by a mount rule beneath", data={"rule_prefix": beneath})
-            ],
+        return refused(
+            op, classified(ErrorKind.read_only, full, detail="by a mount rule beneath", data={"rule_prefix": beneath})
         )
     by_rule = resolved.rule_prefix is not None
-    return Result(
-        ops=(op,),
-        errors=[
-            classified(
-                ErrorKind.read_only,
-                full,
-                detail="by a mount rule" if by_rule else "by the mount default",
-                data={"rule_prefix": resolved.rule_prefix} if by_rule else None,
-            )
-        ],
+    return refused(
+        op,
+        classified(
+            ErrorKind.read_only,
+            full,
+            detail="by a mount rule" if by_rule else "by the mount default",
+            data={"rule_prefix": resolved.rule_prefix} if by_rule else None,
+        ),
     )
 
 

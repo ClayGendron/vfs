@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Result
+    from vfs.results import Rows
     from vfs.shell.invocation import Caller, Invocation
 
 USAGE: Final[dict[str, str]] = {
@@ -115,7 +115,7 @@ async def glob(caller: Caller, asked: Invocation) -> Ran | Reads:
         operands[0], paths=tuple(roots.named), kind=kind, max_count=count, authority=caller.authority
     )
     trouble = report(caller, out, "glob", result, roots.named)
-    rows = sorted(str(row.path) for row in result.observations)
+    rows = sorted(str(row.path) for row in result.rows)
     for row in rows:
         out.out(f"{row}\n")
     return out.done(2 if trouble or roots.refused else 0 if rows else 1)
@@ -141,11 +141,11 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     )
     # A ranking is cut at its recall budgets as a matter of course; only its time budget is trouble.
     trouble = report(caller, out, "search", result, roots.named, cuts="wall")
-    for row in result.observations:
+    for row in result.rows:
         out.out(f"{row.path}\n")
     # Status 1 says nothing is there, which a cut answer with no row cannot say.
-    unsure = not result.observations and any(cut_short(fact) for fact in result.errors)
-    return out.done(2 if trouble or roots.refused or unsure else 0 if result.observations else 1)
+    unsure = not result.rows and any(cut_short(fact) for fact in result.errors)
+    return out.done(2 if trouble or roots.refused or unsure else 0 if result.rows else 1)
 
 
 async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
@@ -202,13 +202,13 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
     )
     # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
     trouble = report(caller, out, "traverse", result, roots.named, cuts="limit") or roots.refused
-    nodes = {str(row.path) for row in result.observations if row.edge_type is None}
+    nodes = {str(row.path) for row in result.rows if row.edge_type is None}
     absent = [row for row in starting if str(row.path) not in nodes]
     if absent and result.success:
         there = await caller.fs.stat(None, absent, authority=caller.authority)
         trouble = report(caller, out, "traverse", there, roots.named) or trouble
     printed = False
-    for row in result.observations:
+    for row in result.rows:
         if "e" in options and row.edge_type is not None:
             out.out(f"{row.path}\t{row.edge_type}\t{row.edge_target}\n")
             printed = True
@@ -442,7 +442,7 @@ async def _edge(caller: Caller, name: str, asked: Invocation) -> Ran:
     return _acted(caller, name, result, typed)
 
 
-def _acted(caller: Caller, name: str, result: Result, typed: dict[str, str]) -> Ran:
+def _acted(caller: Caller, name: str, result: Rows[Observation], typed: dict[str, str]) -> Ran:
     """An action program's end: silent and 0 when the verb acted, its refusal and 1 when not."""
     out = Out(name)
     return out.done(1 if report(caller, out, name, result, typed) else 0)

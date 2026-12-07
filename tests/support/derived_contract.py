@@ -32,7 +32,7 @@ from tests.support.oracles import derived
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, Rows
 from vfs.storage import StorageBackend, SupportsGrants, SupportsMutation, SupportsRead, SupportsRebuild
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
@@ -105,10 +105,10 @@ def _compared(rows: list[Observation], caller: str, max_depth: int | None) -> li
     return derived.without_roads_past_the_bound(rows, _held(caller), ROOT, max_depth)
 
 
-async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwargs: Any) -> Result:
+async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwargs: Any) -> Rows[Observation]:
     """The storage's own ``tree``, asked whole when *limit* is ``None``, else drained page after page."""
 
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Result]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
         return storage.tree(path=path, after=after, limit=limit, **kwargs)
 
     result = await derived.drain(listing, limit)
@@ -116,18 +116,18 @@ async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwa
     return result
 
 
-def _rows(result: Result) -> list[dict[str, Any]]:
+def _rows(result: Rows[Observation]) -> list[dict[str, Any]]:
     assert result.success is True, result.errors
-    return [row.model_dump() for row in result.observations]
+    return [row.model_dump() for row in result.rows]
 
 
-def _refusals(result: Result) -> list[tuple[str, Path | None]]:
+def _refusals(result: Rows[Observation]) -> list[tuple[str, Path | None]]:
     assert result.success is False
     return [(error.kind, error.path) for error in result.errors]
 
 
-def _paths(result: Result) -> list[str]:
-    return [str(row.path) for row in result.observations]
+def _paths(result: Rows[Observation]) -> list[str]:
+    return [str(row.path) for row in result.rows]
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +239,7 @@ async def _build(storage: DerivedBackend, path: Path, shape: Shape) -> None:
 
 async def _both(
     storage: DerivedBackend, name: str, case: EditCase, authority: Authority
-) -> tuple[Result, Result, Path, Path]:
+) -> tuple[Rows[Observation], Rows[Observation], Path, Path]:
     """The storage's own ``edit`` of the native twin and the oracle's of the other, at *authority*."""
     native, oracle, required = await _twin(storage, name, case)
     if_vids = {native: required[native]} if native in required else None
@@ -251,7 +251,7 @@ async def _both(
 async def _stat_vid(storage: DerivedBackend, path: Path) -> str:
     stat = await storage.stat(path=path, authority=SYSTEM)
     assert stat.success is True, stat.errors
-    vid = stat.observations[0].vid
+    vid = stat.rows[0].vid
     assert vid is not None
     return vid
 
@@ -261,7 +261,7 @@ async def _after(storage: DerivedBackend, path: Path) -> tuple[Any, ...]:
     read = await storage.read(path=path, authority=SYSTEM)
     if not read.success:
         return tuple(error.kind for error in read.errors)
-    row = read.observations[0]
+    row = read.rows[0]
     return (row.content, row.content_hash, row.mime_type, row.source, row.version)
 
 
@@ -284,21 +284,19 @@ async def _refusal(storage: DerivedBackend, error: ResultError, side: Path) -> t
     return where
 
 
-def _answer(result: Result) -> str:
+def _answer(result: Rows[Observation]) -> str:
     """The one status of a single-row answer, or the one kind of a single refusal."""
-    rows = [row.status for row in result.observations] if result.success else [e.kind for e in result.errors]
+    rows = [row.status for row in result.rows] if result.success else [e.kind for e in result.errors]
     assert len(rows) == 1, result
     return str(rows[0])
 
 
-async def _assert_alike(storage: DerivedBackend, actual: Result, expected: Result) -> None:
+async def _assert_alike(storage: DerivedBackend, actual: Rows[Observation], expected: Rows[Observation]) -> None:
     """The storage's ``edit`` and the oracle answer alike, row for row and refusal for refusal."""
     assert actual.success is expected.success, (actual.errors, expected.errors)
-    shapes = [
-        [(r.status, r.version, r.kind, r.size_bytes, r.populated) for r in x.observations] for x in (actual, expected)
-    ]
+    shapes = [[(r.status, r.version, r.kind, r.size_bytes, r.populated) for r in x.rows] for x in (actual, expected)]
     assert shapes[0] == shapes[1]
-    for row in (*actual.observations, *expected.observations):
+    for row in (*actual.rows, *expected.rows):
         assert row.vid is not None and row.vid == await _stat_vid(storage, row.path)
     native = [await _refusal(storage, error, NATIVE) for error in actual.errors]
     assert native == [await _refusal(storage, error, ORACLE) for error in expected.errors]
@@ -324,9 +322,9 @@ class DerivedContract:
         actual = await _tree(storage, ROOT, max_depth=max_depth, limit=limit, authority=authority)
         expected = await derived.tree(storage, ROOT, max_depth=max_depth, limit=limit, authority=authority)
         assert expected.success is True, expected.errors
-        compared = _compared(expected.observations, caller, max_depth)
+        compared = _compared(list(expected.rows), caller, max_depth)
         if caller == "system":
-            assert compared == expected.observations
+            assert compared == list(expected.rows)
         assert _rows(actual) == [row.model_dump() for row in compared]
 
     @needs("grant", "ls", "tree")
@@ -338,18 +336,18 @@ class DerivedContract:
         """
         await _world(storage)
         listed = await storage.ls(path=ROOT, authority=BOB)
-        assert [row.populated for row in listed.observations if str(row.path) == "/t/h"] == [BARE]
+        assert [row.populated for row in listed.rows if str(row.path) == "/t/h"] == [BARE]
         shallow = ["/t/a", "/t/a-x", "/t/d.1", "/t/h.1", "/t/h.2", "/t/z.txt"]
         assert _paths(await _tree(storage, ROOT, max_depth=1, limit=None, authority=BOB)) == shallow
         assert _paths(await _tree(storage, ROOT, max_depth=1, limit=1, authority=BOB)) == shallow
-        oracle = (await derived.tree(storage, ROOT, max_depth=1, authority=BOB)).observations
+        oracle = list((await derived.tree(storage, ROOT, max_depth=1, authority=BOB)).rows)
         assert [str(row.path) for row in oracle] == sorted([*shallow, "/t/h"])
         kept = derived.without_roads_past_the_bound(oracle, _held("bob"), ROOT, 1)
         assert [str(row.path) for row in oracle if row not in kept] == ["/t/h"]
-        deeper = (await derived.tree(storage, ROOT, max_depth=2, authority=BOB)).observations
+        deeper = list((await derived.tree(storage, ROOT, max_depth=2, authority=BOB)).rows)
         assert "/t/h" in _paths(await _tree(storage, ROOT, max_depth=2, limit=None, authority=BOB))
         assert derived.without_roads_past_the_bound(deeper, _held("bob"), ROOT, 2) == deeper
-        everything = (await derived.tree(storage, ROOT, max_depth=1, authority=SYSTEM)).observations
+        everything = (await derived.tree(storage, ROOT, max_depth=1, authority=SYSTEM)).rows
         native = await _tree(storage, ROOT, max_depth=1, limit=None, authority=SYSTEM)
         assert _rows(native) == [row.model_dump() for row in everything]
         assert len(everything) == 10
@@ -375,7 +373,7 @@ class DerivedContract:
         restored = await storage.restore(path=Path(f"{TRASH_ROOT}{GONE_GRANT}"), authority=SYSTEM)
         assert restored.success is True, restored.errors
         after = await storage.ls(path=ROOT, authority=BOB)
-        assert [row.populated for row in after.observations if str(row.path) == "/t/d"] == [BARE]
+        assert [row.populated for row in after.rows if str(row.path) == "/t/d"] == [BARE]
         assert {"/t/d", GONE_GRANT} <= set(_paths(await _tree(storage, ROOT, limit=limit, authority=BOB)))
 
     @pytest.mark.parametrize(
@@ -391,7 +389,7 @@ class DerivedContract:
         expected = await derived.tree(storage, Path(target), authority=authority)
         assert _paths(actual) == [target]
         assert _rows(actual) == _rows(expected)
-        assert (actual.observations[0].populated == BARE) is (target == "/t/z.txt")
+        assert (actual.rows[0].populated == BARE) is (target == "/t/z.txt")
 
     @pytest.mark.parametrize(
         ("caller", "target"),
@@ -417,8 +415,8 @@ class DerivedContract:
         actual = await storage.tree(path=ROOT, columns=columns, authority=authority)
         expected = await derived.tree(storage, ROOT, columns=columns, authority=authority)
         assert expected.success is True, expected.errors
-        assert _rows(actual) == [row.model_dump() for row in _compared(expected.observations, caller, None)]
-        assert any("size_bytes" in row.populated for row in actual.observations)
+        assert _rows(actual) == [row.model_dump() for row in _compared(list(expected.rows), caller, None)]
+        assert any("size_bytes" in row.populated for row in actual.rows)
 
     @pytest.mark.parametrize(("caller", "case"), EDIT_ROWS, ids=[f"{caller}-{case}" for caller, case in EDIT_ROWS])
     @needs("grant", "edit", "read", "stat")
@@ -446,7 +444,7 @@ class DerivedContract:
         twins = [Path("/n/r.pdf"), Path("/o/r.pdf")]
         assert (await storage.write(entries=[Entry(path=p, data=body) for p in twins], parents=True)).success is True
         assert (await storage.rebuild()).success is True
-        rendered = (await storage.read(path=twins[1])).observations[0].content
+        rendered = (await storage.read(path=twins[1])).rows[0].content
         assert rendered is not None and "hello" in rendered
         edits = [EditOperation("hello", "bye")]
         actual = await storage.edit(path=twins[0], edits=edits)
@@ -454,7 +452,7 @@ class DerivedContract:
         await _assert_alike(storage, actual, expected)
         assert _answer(expected) == str(ErrorKind.wrong_kind)
         for path in twins:
-            back = (await storage.read(path=path, columns=frozenset({"data", "source"}))).observations[0]
+            back = (await storage.read(path=path, columns=frozenset({"data", "source"}))).rows[0]
             assert (back.data, back.source) == (body, "bytes")
 
     @needs("write", "edit", "read", "stat")
@@ -471,7 +469,7 @@ class DerivedContract:
         result = await derived.edit(storage, path, [EditOperation("hello", "hi")], between=rival)
         now = {"version": 2, "vid": await _stat_vid(storage, path)}
         assert [(error.kind, error.data) for error in result.errors] == [(ErrorKind.conflict, now)]
-        assert (await storage.read(path=path)).observations[0].content == "rival body"
+        assert (await storage.read(path=path)).rows[0].content == "rival body"
 
     @pytest.mark.parametrize(
         ("caller", "case"), BELOW_READ_WRITE, ids=[f"{caller}-{case}" for caller, case in BELOW_READ_WRITE]
@@ -491,7 +489,7 @@ class DerivedContract:
         assert _answer(expected) == str(EDIT_CASES[case].answer)
         built = 2 if EDIT_CASES[case].vid == "stale" else 1
         for path in (native, oracle):
-            assert (await storage.stat(path=path)).observations[0].version == built
+            assert (await storage.stat(path=path)).rows[0].version == built
         assert await _after(storage, native) == await _after(storage, oracle)
 
     @pytest.mark.parametrize("caller", ["reader", "lister"])
@@ -516,7 +514,7 @@ class DerivedContract:
         for path in (Path("/o/never.txt"), Path("/o/gone.txt")):
             assert _answer(await derived.edit(storage, path, edits, authority=authority)) == str(ErrorKind.not_found)
         trash = await storage.ls(path=Path(TRASH_ROOT), authority=authority)
-        assert {f"{TRASH_ROOT}/n/gone.txt", f"{TRASH_ROOT}/o/gone.txt"} <= {str(row.path) for row in trash.observations}
+        assert {f"{TRASH_ROOT}/n/gone.txt", f"{TRASH_ROOT}/o/gone.txt"} <= {str(row.path) for row in trash.rows}
 
     @needs("write", "edit", "read", "stat")
     async def test_the_oracle_answers_unchanged_to_a_rival_that_wrote_the_body_it_carries(
@@ -535,6 +533,6 @@ class DerivedContract:
 
         result = await derived.edit(storage, path, [EditOperation("hello", "hi")], between=rival)
         assert result.success is True, result.errors
-        assert [(row.status, row.version) for row in result.observations] == [("unchanged", 2)]
-        assert result.observations[0].vid == await _stat_vid(storage, path)
-        assert (await storage.read(path=path)).observations[0].content == "hi world"
+        assert [(row.status, row.version) for row in result.rows] == [("unchanged", 2)]
+        assert result.rows[0].vid == await _stat_vid(storage, path)
+        assert (await storage.read(path=path)).rows[0].content == "hi world"

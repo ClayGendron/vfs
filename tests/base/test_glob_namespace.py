@@ -49,7 +49,7 @@ from vfs.offload import offload_pool
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import canonical_pattern, composed_pattern
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.results.kinds import Severity
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.addressing import addressed_by
@@ -402,9 +402,9 @@ async def test_chained_glob_applies_exclusions_and_ext_not_in_memory() -> None:
         Observation(path=Path("/src/b.pyc")),
     ]
     excluded = await fs.glob("**/*", observations=rows, globs_not=("/src/tests/**",))
-    assert [str(o.path) for o in excluded.observations] == ["/src/a.py", "/src/b.pyc"]
+    assert [str(o.path) for o in excluded.rows] == ["/src/a.py", "/src/b.pyc"]
     by_ext = await fs.glob("**/*", observations=rows, ext_not=("pyc",))
-    assert [str(o.path) for o in by_ext.observations] == ["/src/a.py", "/src/tests/t.py"]
+    assert [str(o.path) for o in by_ext.rows] == ["/src/a.py", "/src/tests/t.py"]
 
 
 async def test_chained_kind_filters_on_the_held_fact_without_storage() -> None:
@@ -417,7 +417,7 @@ async def test_chained_kind_filters_on_the_held_fact_without_storage() -> None:
         Observation(path=Path("/data/d"), kind="directory", populated=frozenset({"path", "kind"})),
     ]
     result = await fs.glob("**", observations=rows, kind="file")
-    assert [str(o.path) for o in result.observations] == ["/data/f.txt"]
+    assert [str(o.path) for o in result.rows] == ["/data/f.txt"]
     assert recorder.calls == []
 
 
@@ -428,16 +428,16 @@ async def test_chained_kind_fetches_only_the_lacking_rows() -> None:
     rows = [Observation(path=Path("/data/a.txt")), Observation(path=Path("/data/deep"))]
     files = await fs.glob("**", observations=rows, kind="file")
     assert files.success is True
-    assert [str(o.path) for o in files.observations] == ["/data/a.txt"]
+    assert [str(o.path) for o in files.rows] == ["/data/a.txt"]
     directories = await fs.glob("**", observations=rows, kind="directory")
-    assert [str(o.path) for o in directories.observations] == ["/data/deep"]
+    assert [str(o.path) for o in directories.rows] == ["/data/deep"]
 
 
 async def test_chained_kind_on_a_vanished_row_classifies_loudly() -> None:
     fs = await _mounted_world()
     rows = [Observation(path=Path("/data/a.txt")), Observation(path=Path("/data/gone.txt"))]
     result = await fs.glob("**", observations=rows, kind="file")
-    assert [str(o.path) for o in result.observations] == ["/data/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/data/a.txt"]
     assert result.success is False
     assert any(e.kind == ErrorKind.not_found for e in result.errors)
 
@@ -449,7 +449,7 @@ async def test_chained_without_kind_never_touches_storage() -> None:
     await fs.add_mount(recorder, "/data")
     rows = [Observation(path=Path("/data/a.txt"))]
     result = await fs.glob("**", observations=rows, globs_not=("*.md",), ext_not=("py",))
-    assert [str(o.path) for o in result.observations] == ["/data/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/data/a.txt"]
     assert recorder.calls == []
 
 
@@ -461,7 +461,7 @@ async def test_chained_glob_matches_any_brace_arm() -> None:
         Observation(path=Path("/src/c.css")),
     ]
     result = await fs.glob("*.{ts,tsx}", observations=rows)
-    assert [str(o.path) for o in result.observations] == ["/src/a.ts", "/src/b.tsx"]
+    assert [str(o.path) for o in result.rows] == ["/src/a.ts", "/src/b.tsx"]
 
 
 async def test_chained_glob_filters_rows_in_hand_without_storage() -> None:
@@ -475,7 +475,7 @@ async def test_chained_glob_filters_rows_in_hand_without_storage() -> None:
     ]
     result = await fs.glob("*.txt", observations=rows)
     assert result.success is True
-    assert [str(o.path) for o in result.observations] == ["/keep/a.txt", "/keep/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/keep/a.txt", "/keep/a.txt"]
 
 
 async def test_chained_glob_path_arm_anchors_and_ext_applies() -> None:
@@ -486,25 +486,25 @@ async def test_chained_glob_path_arm_anchors_and_ext_applies() -> None:
         Observation(path=Path("/src/c.txt")),
     ]
     anchored = await fs.glob("/src/*", observations=rows)
-    assert [str(o.path) for o in anchored.observations] == ["/src/a.py", "/src/c.txt"]
+    assert [str(o.path) for o in anchored.rows] == ["/src/a.py", "/src/c.txt"]
     by_ext = await fs.glob("*", observations=rows, ext=("py",))
-    assert [str(o.path) for o in by_ext.observations] == ["/src/a.py", "/lib/b.py"]
+    assert [str(o.path) for o in by_ext.rows] == ["/src/a.py", "/lib/b.py"]
 
 
 async def test_chained_glob_ext_members_normalize_dots_and_case() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = [Observation(path=Path("/src/a.py")), Observation(path=Path("/src/c.txt"))]
     dotted = await fs.glob("*", observations=rows, ext=(".PY",))
-    assert [str(o.path) for o in dotted.observations] == ["/src/a.py"]
+    assert [str(o.path) for o in dotted.rows] == ["/src/a.py"]
     dropped = await fs.glob("*", observations=rows, ext_not=(".PY",))
-    assert [str(o.path) for o in dropped.observations] == ["/src/c.txt"]
+    assert [str(o.path) for o in dropped.rows] == ["/src/c.txt"]
 
 
 async def test_chained_glob_never_hides_meta_rows_in_hand() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     rows = [Observation(path=Path("/.vfs/trash/x"))]
     result = await fs.glob("*", observations=rows)
-    assert [str(o.path) for o in result.observations] == ["/.vfs/trash/x"]
+    assert [str(o.path) for o in result.rows] == ["/.vfs/trash/x"]
 
 
 # ----------------------------------------------------------------------
@@ -567,7 +567,7 @@ async def test_chained_glob_leaves_the_loop(monkeypatch: pytest.MonkeyPatch) -> 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.glob("*.txt", observations=[Observation(path=Path("/a.txt")), Observation(path=Path("/b.md"))])
     ticker.stop()
-    assert [str(o.path) for o in result.observations] == ["/a.txt"]
+    assert [str(o.path) for o in result.rows] == ["/a.txt"]
     assert ticker.hops == 1
     await fs.close()
 
@@ -600,7 +600,7 @@ async def test_chained_glob_judges_once_on_the_process_pool(monkeypatch: pytest.
         )
     ]
     assert 0 < len(expected) < len(rows)
-    assert [str(o.path) for o in result.observations] == expected
+    assert [str(o.path) for o in result.rows] == expected
     await fs.close()
 
 
@@ -608,7 +608,7 @@ async def test_chained_glob_truncates_at_the_wall(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(base_module, "WALL_TIME_BUDGET", -1.0)
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.glob("*.txt", observations=[Observation(path=Path("/a.txt")), Observation(path=Path("/b.txt"))])
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
     assert error.message == (
@@ -631,7 +631,7 @@ async def test_chained_glob_reads_its_wall_before_it_materializes_the_rows(monke
 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.glob("*.txt", observations=drawn_slowly())  # ty: ignore[invalid-argument-type]
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
     await fs.close()
@@ -643,7 +643,7 @@ async def test_chained_glob_refuses_a_batch_that_is_not_rows(batch: object) -> N
     branch, so the call answers success with no row."""
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     result = await fs.glob("*", observations=batch)  # ty: ignore[invalid-argument-type]
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert error.kind is ErrorKind.invalid
     await fs.close()
@@ -772,7 +772,7 @@ async def test_one_large_root_stops_inside_its_walk(monkeypatch: pytest.MonkeyPa
 
     async def recorded_glob(**kwargs: Any) -> Any:
         root_globs.append(kwargs)
-        return Result(ops=("glob",))
+        return Rows[Observation](ops=("glob",))
 
     fs = AsyncVirtualFileSystem(storage=root)
     mounts = [RecorderStorage() for _ in range(20)]
@@ -820,7 +820,7 @@ async def test_a_close_during_the_planning_hop_answers_a_result(verb: str, yield
         result, closed = await asyncio.gather(call, closer(), return_exceptions=True)
         gc.collect()
     assert closed is None
-    assert isinstance(result, Result), result
+    assert isinstance(result, Rows), result
     assert result.success or [e.kind for e in result.errors] == [ErrorKind.backend_unavailable]
     assert not [w for w in caught if "never awaited" in str(w.message)]
 
@@ -961,7 +961,7 @@ async def test_both_prefilters_answer_alike(
     """Guards: any row, refusal or record that differs between prefiltering a scope
     with its root clauses and with its roots composed under its arms, or a side
     that takes the other plan than the limit names."""
-    answers: list[Result] = []
+    answers: list[Rows[Observation]] = []
     plans: list[set[bool]] = []
     real = reads_module.AdmittedScope.composed
     for limit in (0, 10**9):
@@ -979,9 +979,9 @@ async def test_both_prefilters_answer_alike(
         plans.append(taken)
     fan, composed = answers
     assert plans == ([set(), set()] if call.name in _REFUSED_WHOLE else [{False}, {True}])
-    assert fan.observations == composed.observations
+    assert fan.rows == composed.rows
     assert fan.errors == composed.errors
-    assert composed.observations or composed.errors
+    assert composed.rows or composed.errors
     assert not any(error.kind is ErrorKind.truncated for error in composed.errors)
 
 
@@ -1004,7 +1004,7 @@ def _private(world: GrantWorld, path: str) -> bool:
     return everyone_rank(world, path) == LEVEL_RANK["none"]
 
 
-async def _ask_the_view(fs: AsyncVirtualFileSystem, verb: str, authority: Authority) -> Result:
+async def _ask_the_view(fs: AsyncVirtualFileSystem, verb: str, authority: Authority) -> Rows[Observation]:
     """The one scoped call of *verb* whose root is the view ancestor and whose arm enters the trash view."""
     if verb == "glob":
         return await fs.glob(_VIEW_ARM, paths=(_VIEW_ROOT,), authority=authority)
@@ -1034,11 +1034,9 @@ async def test_a_view_ancestor_root_leaks_nothing_under_either_posture_order(ver
     refused = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated} - {_VIEW_ROOT}
     assert refused == refusals
     reference = await _ask_the_view(fs, verb, system)
-    stored = [address_of(str(o.path)).stored for o in reference.observations]
-    readable = [
-        str(o.path) for o, path in zip(reference.observations, stored, strict=True) if not _private(world, path)
-    ]
-    served = [str(o.path) for o in result.observations]
+    stored = [address_of(str(o.path)).stored for o in reference.rows]
+    readable = [str(o.path) for o, path in zip(reference.rows, stored, strict=True) if not _private(world, path)]
+    served = [str(o.path) for o in result.rows]
     assert served == ([] if refusals else readable)
     assert not any(_private(world, address_of(path).stored) for path in served)
     shown = ["/.vfs/trash/t/src/c.py"] if order == "private-roots" else []
@@ -1086,7 +1084,7 @@ async def test_a_view_ancestor_root_reads_its_joined_text_at_every_size() -> Non
     assert [(error.kind, error.path) for error in alone.errors] == probe
     assert crowded.errors == alone.errors
     head = await fs.glob("/trash", paths=(_VIEW_ROOT, *others), authority=system)
-    assert head.observations == []
+    assert head.rows == ()
     assert [(error.kind, error.path) for error in head.errors] == [*probe, (ErrorKind.invalid, None)]
     await fs.close()
 
@@ -1111,7 +1109,7 @@ async def test_case_insensitive_glob_reaches_a_mount_of_another_case_and_keeps_r
         assert (await fs.glob("/data/*.csv")).paths == ()
         rooted = await fs.glob("readme.md", paths=("/Repo",), case_mode="insensitive")
         assert rooted.paths == ("/Repo/readme.MD",)
-        held = await fs.glob("README.MD", observations=list((await fs.tree("/")).observations), case_mode="insensitive")
+        held = await fs.glob("README.MD", observations=list((await fs.tree("/")).rows), case_mode="insensitive")
         assert sorted(held.paths) == ["/Repo/readme.MD", "/docs/readme.md", "/repo/README.md"]
     finally:
         await fs.close()
@@ -1141,6 +1139,6 @@ async def test_grep_globs_stay_case_exact() -> None:
     fs = await _cased_world()
     try:
         result = await fs.grep("A", globs=("*.md",), case_mode="insensitive", allow_scan=True)
-        assert [str(o.path) for o in result.observations] == ["/docs/readme.md"]
+        assert [str(o.path) for o in result.rows] == ["/docs/readme.md"]
     finally:
         await fs.close()

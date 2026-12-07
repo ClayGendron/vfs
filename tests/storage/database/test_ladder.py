@@ -19,10 +19,10 @@ import pytest
 
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.rights import Resolution, Visibility, weight
@@ -61,19 +61,19 @@ async def storage() -> AsyncIterator[InMemoryStorage]:
     await storage.close()
 
 
-def _kind(result: Result) -> ErrorKind | str:
+def _kind(result: Rows[Observation]) -> ErrorKind | str:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _paths(result: Result) -> list[str]:
+def _paths(result: Rows[Observation]) -> list[str]:
     assert result.success is True, result.errors
-    return [str(row.path) for row in result.observations]
+    return [str(row.path) for row in result.rows]
 
 
-def _shown(result: Result) -> dict[str, frozenset[str]]:
+def _shown(result: Rows[Observation]) -> dict[str, frozenset[str]]:
     assert result.success is True, result.errors
-    return {str(row.path): row.populated for row in result.observations}
+    return {str(row.path): row.populated for row in result.rows}
 
 
 async def _seed(storage: InMemoryStorage, files: dict[str, str], root: GrantLevel = "none") -> None:
@@ -87,11 +87,11 @@ async def _grant(storage: InMemoryStorage, path: str, principal: str, level: Gra
     assert result.success is True, result.errors
 
 
-async def _write(storage: InMemoryStorage, path: str, who: Authority, body: str = "x", **kw: Any) -> Result:
+async def _write(storage: InMemoryStorage, path: str, who: Authority, body: str = "x", **kw: Any) -> Rows[Observation]:
     return await storage.write(entries=[Entry(path=Path(path), content=body)], authority=who, **kw)
 
 
-async def _edit(storage: InMemoryStorage, path: str, who: Authority) -> Result:
+async def _edit(storage: InMemoryStorage, path: str, who: Authority) -> Rows[Observation]:
     return await storage.edit(path=Path(path), edits=[EditOperation("x", "y")], authority=who)
 
 
@@ -210,7 +210,7 @@ async def test_add_hears_exists_from_a_create_only_write_over_anothers_row(
     storage: InMemoryStorage, who: Authority
 ) -> None:
     await _inbox(storage, "add", "ann", "bob")
-    stored = (await storage.stat(path=Path("/inbox/carol.md"), authority=SYSTEM)).observations[0]
+    stored = (await storage.stat(path=Path("/inbox/carol.md"), authority=SYSTEM)).rows[0]
     refused = await _write(storage, "/inbox/carol.md", who, if_absent=True)
     # The true answer, and what is there: add reads the row, and a create-only write replaces nothing.
     (error,) = refused.errors
@@ -220,7 +220,7 @@ async def test_add_hears_exists_from_a_create_only_write_over_anothers_row(
     # Another's deleted row holds no name: a create-only write there makes a new file, judged at add.
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
     made = await _write(storage, "/inbox/carol.md", who, if_absent=True)
-    assert [row.status for row in made.observations] == ["created"]
+    assert [row.status for row in made.rows] == ["created"]
 
 
 @pytest.mark.parametrize("who", [BOB, PAIR], ids=["user", "set"])
@@ -230,7 +230,7 @@ async def test_a_call_of_marked_entries_alone_is_judged_at_add(storage: InMemory
     fresh = [Entry(path=Path(path), content="x") for path in ("/inbox/mine.md", "/inbox/also.md")]
     marks = dict.fromkeys((entry.path for entry in fresh), ABSENT)
     assert (await storage.write(entries=fresh, if_vids=marks, authority=who)).success is True
-    stored = (await storage.stat(path=Path("/inbox/carol.md"), authority=SYSTEM)).observations[0]
+    stored = (await storage.stat(path=Path("/inbox/carol.md"), authority=SYSTEM)).rows[0]
     over = await _write(storage, "/inbox/carol.md", who, if_vids={Path("/inbox/carol.md"): ABSENT})
     named = {"version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid}
     assert [(error.kind, error.data) for error in over.errors] == [(ErrorKind.exists, named)]
@@ -245,19 +245,19 @@ async def test_add_appends_to_anothers_row_and_replaces_none(storage: InMemorySt
     await _inbox(storage, "add", "ann", "bob")
     grown = await _write(storage, "/inbox/carol.md", who, " and more", append=True)
     assert grown.success is True, grown.errors
-    assert (await storage.read(path=Path("/inbox/carol.md"), authority=CAROL)).observations[0].content == "x and more"
+    assert (await storage.read(path=Path("/inbox/carol.md"), authority=CAROL)).rows[0].content == "x and more"
     # Adding to the end removes nothing. Replacing the body still needs contribute.
     assert _kind(await _write(storage, "/inbox/carol.md", who)) == ErrorKind.permission_denied
     # Another's deleted row holds no name: an append there makes a new file of the tail.
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
     made = await _write(storage, "/inbox/carol.md", who, append=True)
-    assert [row.status for row in made.observations] == ["created"]
+    assert [row.status for row in made.rows] == ["created"]
 
 
 async def test_a_list_holder_cannot_append(storage: InMemoryStorage) -> None:
     await _inbox(storage, "list", "bob")
     assert _kind(await _write(storage, "/inbox/carol.md", BOB, append=True)) == ErrorKind.permission_denied
-    assert (await storage.read(path=Path("/inbox/carol.md"), authority=CAROL)).observations[0].content == "x"
+    assert (await storage.read(path=Path("/inbox/carol.md"), authority=CAROL)).rows[0].content == "x"
 
 
 async def test_a_create_only_write_over_a_row_tells_a_list_holder_nothing(storage: InMemoryStorage) -> None:
@@ -281,7 +281,7 @@ async def test_contribute_edits_anyones_row_and_trashes_only_its_own(storage: In
     assert (await storage.delete(path=Path("/inbox/carol.md"), authority=CAROL)).success is True
     # Another's deleted row: restoring it needs read_write, which contribute lacks; a write beside it is a create.
     assert _kind(await storage.restore(path=Path("/inbox/carol.md"), authority=who)) == ErrorKind.permission_denied
-    assert [row.status for row in (await _write(storage, "/inbox/carol.md", who)).observations] == ["created"]
+    assert [row.status for row in (await _write(storage, "/inbox/carol.md", who)).rows] == ["created"]
     # Its own rows a lone subject trashes and restores by the floor; a set owns none.
     assert (await _write(storage, "/inbox/mine.md", who)).success is True
     trashed = await storage.delete(path=Path("/inbox/mine.md"), authority=who)
@@ -446,8 +446,8 @@ async def test_rmedge_answers_a_hidden_target_exactly_as_an_absent_one(storage: 
     good = Edge(source=source, target=Path("/pub/readme.md"), edge_type="cites")
     assert (await storage.mkedge(edges=[hidden, good], authority=SYSTEM)).success is True
 
-    def record(result: Result) -> list[dict[str, Any]]:
-        assert result.success is True and result.observations == []
+    def record(result: Rows[Observation]) -> list[dict[str, Any]]:
+        assert result.success is True and result.rows == ()
         dumped = [error.model_dump() for error in result.errors]
         for entry in dumped:
             entry["data"] = {key: value for key, value in (entry["data"] or {}).items() if key != "vfs.target"}
@@ -460,13 +460,13 @@ async def test_rmedge_answers_a_hidden_target_exactly_as_an_absent_one(storage: 
     assert str(for_hidden.errors[0].path) == str(source)
     assert (for_hidden.errors[0].data or {})["vfs.target"] == "/priv/secret.md"
     # The hidden edge still stands; a mixed batch commits the good edge either way.
-    assert (await storage.rmedge(edges=[hidden], authority=SYSTEM)).observations[0].status == "deleted"
+    assert (await storage.rmedge(edges=[hidden], authority=SYSTEM)).rows[0].status == "deleted"
     assert (await storage.mkedge(edges=[hidden], authority=SYSTEM)).success is True
     mixed_hidden = await storage.rmedge(edges=[good, hidden], authority=BOB)
     assert (await storage.mkedge(edges=[good], authority=SYSTEM)).success is True
     mixed_absent = await storage.rmedge(edges=[good, absent], authority=BOB)
     for mixed in (mixed_hidden, mixed_absent):
-        assert mixed.success is True and [row.status for row in mixed.observations] == ["deleted"]
+        assert mixed.success is True and [row.status for row in mixed.rows] == ["deleted"]
         assert len(mixed.errors) == 1 and mixed.errors[0].severity is Severity.warning
 
 
@@ -529,7 +529,7 @@ async def test_rmedge_passes_a_road_directory_as_a_target(storage: InMemoryStora
     edge = Edge(source=Path("/mine/note.md"), target=Path("/deep/dir"), edge_type="in")
     assert (await storage.mkedge(edges=[edge], authority=SYSTEM)).success is True
     removed = await storage.rmedge(edges=[edge], authority=BOB)
-    assert removed.success is True and [row.status for row in removed.observations] == ["deleted"]
+    assert removed.success is True and [row.status for row in removed.rows] == ["deleted"]
 
 
 async def test_mkdir_at_a_deleted_name_is_judged_as_a_create(storage: InMemoryStorage) -> None:
@@ -539,7 +539,7 @@ async def test_mkdir_at_a_deleted_name_is_judged_as_a_create(storage: InMemorySt
     assert (await storage.delete(path=Path("/team/gone.md"), authority=SYSTEM)).success is True
     assert (await storage.delete(path=Path("/pub/gone.md"), authority=SYSTEM)).success is True
     made = await storage.mkdir(path=Path("/team/gone.md"), authority=BOB)
-    assert [row.status for row in made.observations] == ["created"]
+    assert [row.status for row in made.rows] == ["created"]
     # A caller who may only name the deleted row may not create there: the deleted row grants nothing.
     assert _kind(await storage.mkdir(path=Path("/pub/gone.md"), authority=BOB)) == ErrorKind.permission_denied
 

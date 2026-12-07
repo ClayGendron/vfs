@@ -22,7 +22,7 @@ from sqlalchemy import update
 
 from vfs.models import CONTENT_KINDS, Observation
 from vfs.models.rows import vid_at
-from vfs.results import ErrorKind, Result, ResultError, classified, wrong_kind
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, wrong_kind
 from vfs.storage.backends.database.descent import hinted, tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.membership import locked_lookup, membership
@@ -68,7 +68,7 @@ async def chmod_rows(
     executable: bool,
     gate: WriteGate,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Set every target's executable bit to *executable*, or refuse the whole call.
 
     The live rows at the targets are locked first, in sorted chunks, so
@@ -85,13 +85,13 @@ async def chmod_rows(
     """
     entry = tables.entry
     locked = await _lock(session, entry, profile, membership_budget, targets)
-    if refused := await gate.targets(session, targets, "modify"):
-        return Result(ops=("chmod",), errors=refused)
+    if refusals := await gate.targets(session, targets, "modify"):
+        return refused("chmod", *refusals)
     ordered = list(dict.fromkeys(targets))
     errors: list[ResultError] = [classified(ErrorKind.not_found, t) for t in ordered if str(t) not in locked]
     errors += [wrong_kind(row["kind"], t) for t in ordered if (row := locked.get(str(t))) and _is_directory(row)]
     if errors:
-        return Result(ops=("chmod",), errors=await hinted(session, entry, errors, profile, membership_budget))
+        return refused("chmod", *await hinted(session, entry, errors, profile, membership_budget))
     # The window between the lock and the update; tests stage a rival or move the caller's rights here.
     await seam("chmod:before-update")
     changing = sorted(row["entry_id"] for row in locked.values() if row["executable"] != executable)
@@ -110,7 +110,7 @@ async def chmod_rows(
                 status="updated" if row["entry_id"] in landed else "unchanged",
             )
         )
-    return Result(ops=("chmod",), observations=rows)
+    return Rows[Observation](ops=("chmod",), rows=rows)
 
 
 # ---------------------------------------------------------------------------

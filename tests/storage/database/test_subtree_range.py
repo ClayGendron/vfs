@@ -139,7 +139,7 @@ async def _story(storage: DatabaseStorage) -> list[object]:
 
     def paths(result: Any) -> list[str]:
         assert result.success, result.error_message
-        return sorted(str(o.path) for o in result.observations)
+        return sorted(str(o.path) for o in result.rows)
 
     await _stored(storage)
     told = [paths(await storage.tree(path=Path("/a")))]

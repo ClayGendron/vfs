@@ -63,7 +63,7 @@ Mounts can be bound at any depth, and every path an agent sees stays in its own 
 
 ## The verb surface
 
-Every node speaks the same small vocabulary. Verbs take paths in, return one composable `Result` out.
+Every node speaks the same small vocabulary. Verbs take paths in, return one answer out, on one envelope.
 
 | Family | Verbs | What they answer |
 |---|---|---|
@@ -72,7 +72,7 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one com
 | Mutate | `write` · `edit` · `delete` · `mkdir` · `move` · `copy` · `chmod` · `mkedge` | changes; `delete` is reversible through the trash and `restore` |
 | Execute | `exec` | run the thing at a path with words and input |
 
-Every family follows the same contract — paths in, one `Result` out.
+Every family follows the same contract — paths in, one answer out.
 
 ## Find anything from every angle: glob, grep, search, traverse
 
@@ -94,7 +94,7 @@ Searches scope naturally: pass `paths=` to search a region, or nothing to search
 
 ## One result type, classified errors
 
-Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
+Every verb returns an answer on one envelope, `Outcome`: a verb that finds entries returns `Rows` carrying typed `Observation` rows, and `cli` and `exec` return a `Run`, what a program printed and how it exited. Answers of rows merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Answers also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
 
 ## Everything is a file
 
@@ -126,7 +126,7 @@ Permissions compose the same way: each node carries a permission map (`"read"`, 
 
 ## Where this is heading: MCP-native
 
-The namespace is designed to be an agent's whole toolbox behind one MCP tool: verbs as the call surface, `Result` payloads as structured content, tools discovered at paths instead of preloaded into context. The same design runs the other direction — mounting external MCP servers into the tree as just another backend. The wire contract and MCP mount stories are drafted, not built.
+The namespace is designed to be an agent's whole toolbox behind one MCP tool: verbs as the call surface, answer payloads as structured content, tools discovered at paths instead of preloaded into context. The same design runs the other direction — mounting external MCP servers into the tree as just another backend. The wire contract and MCP mount stories are drafted, not built.
 
 ## Known limits
 

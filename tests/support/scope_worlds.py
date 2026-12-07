@@ -38,7 +38,7 @@ from vfs.storage.backends.database import DatabaseStorage
 if TYPE_CHECKING:
     import pathlib
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 # The plain directories of the mount at /m, each holding DIRECTORY_FILES.
 DIRECTORIES: tuple[str, ...] = tuple(f"/m/d{i:03}" for i in range(250))
@@ -96,7 +96,7 @@ class ShapeCall(NamedTuple):
     world: str = "main"
     options: tuple[tuple[str, object], ...] = ()
 
-    async def run(self, worlds: ShapeWorlds) -> Result:
+    async def run(self, worlds: ShapeWorlds) -> Rows[Observation]:
         """The call against its world, as the anonymous caller every world's posture judges."""
         fs = getattr(worlds, self.world)
         verb = getattr(fs, self.verb)

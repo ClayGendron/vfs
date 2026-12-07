@@ -22,15 +22,14 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import CONTENT_KINDS
+from vfs.models import CONTENT_KINDS, Observation
 from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, offload_pool, wall_truncation
 from vfs.paths import extract_extension
 from vfs.pattern_matching import PatternError, compile_gates, compile_verifier, match_texts
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Rows, classified, refused
 
 if TYPE_CHECKING:
     from vfs.authority import Authority
-    from vfs.models import Observation
     from vfs.ops import CaseMode, GrepOutputMode
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ContentMatcher, GlobGates, GrepHit
@@ -50,11 +49,11 @@ class RowSource(Protocol):
 
     async def read(
         self, *, observations: list[Observation], columns: frozenset[str], authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
     async def stat(
         self, *, observations: list[Observation], columns: frozenset[str], authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Observation]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -74,7 +73,7 @@ async def glob_rows_in_hand(
     deadline: Deadline,
     authority: Authority | None,
     fold: bool = False,
-) -> Result:
+) -> Rows[Observation]:
     """Chained glob: filter rows in hand, fetching only a missing kind fact.
 
     The path gates run over the rows as held — admission by any
@@ -100,9 +99,9 @@ async def glob_rows_in_hand(
         if lacking:
             stat = await source.stat(observations=lacking, columns=frozenset(), authority=authority)
             errors.extend(stat.errors)
-            fetched = {str(row.path): row.kind for row in stat.observations}
+            fetched = {str(row.path): row.kind for row in stat.rows}
         kept = [row for row in kept if (row.kind if row.kind is not None else fetched.get(str(row.path))) == kind]
-    return Result(ops=("glob",), observations=kept, errors=errors)
+    return Rows[Observation](ops=("glob",), rows=kept, errors=errors)
 
 
 async def grep_rows_in_hand(
@@ -124,7 +123,7 @@ async def grep_rows_in_hand(
     max_count: int | None,
     columns: frozenset[str] | None,
     authority: Authority | None,
-) -> Result:
+) -> Rows[Observation]:
     """Chained grep: filter the rows in hand, fetching only absent content.
 
     Path gates and the match run over the rows as held, each stage
@@ -140,7 +139,7 @@ async def grep_rows_in_hand(
     try:
         verifier = compile_verifier(pattern, fixed_strings=fixed_strings, word_regexp=word_regexp, case_mode=case_mode)
     except PatternError as exc:
-        return Result(ops=("grep",), errors=[classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}")])
+        return refused("grep", classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}"))
     gates = compile_gates(globs, globs_not, ext=ext, ext_not=ext_not)
     # The filter reads its own wall only when it has a pattern to judge.
     deadline = Deadline.after(WALL_TIME_BUDGET) if gates.has_patterns else Deadline.never()
@@ -151,7 +150,7 @@ async def grep_rows_in_hand(
     if absent:
         read = await source.read(observations=absent, columns=frozenset({"content"}), authority=authority)
         errors = list(read.errors)
-        contents = {str(row.path): row.content for row in read.observations if row.content is not None}
+        contents = {str(row.path): row.content for row in read.rows if row.content is not None}
     texted: list[tuple[Observation, str]] = []
     for row in candidates:
         text = row.content if row.content is not None else contents.get(str(row.path))
@@ -180,7 +179,7 @@ async def grep_rows_in_hand(
             matched.append(_hit_row(row, text, hit, mode=output_mode, columns=columns))
     # An unfinished filter's record stands for the matching stage's identical one.
     errors.extend(truncation if filtered else [wall_truncation(_CHAINED_REFINE_GUIDANCE)])
-    return Result(ops=("grep",), observations=matched, errors=errors)
+    return Rows[Observation](ops=("grep",), rows=matched, errors=errors)
 
 
 async def admit_rows_in_hand(

@@ -48,7 +48,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import bindparam, cast, delete, exists, func, insert, literal, select, update
 
-from vfs.results import Result
+from vfs.models import Observation
+from vfs.results import Rows
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pages import covered_chunk_page
@@ -198,14 +199,14 @@ async def read_identity(session: AsyncSession, tables: VFSTables) -> Identity | 
     return (row.embedding_model, row.embedding_dimension)
 
 
-async def clear_embeddings(session: AsyncSession, tables: VFSTables) -> Result:
+async def clear_embeddings(session: AsyncSession, tables: VFSTables) -> Rows[Observation]:
     """The migration: every vector NULL and the identity unstamped, in one writer transaction."""
     await session.execute(update(tables.chunks).values(embedding=None))
     await session.execute(delete(tables.embed_refusals))
     await session.execute(
         update(tables.meta).where(tables.meta.c.id == 1).values(embedding_model=None, embedding_dimension=None)
     )
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def select_unembedded(
@@ -331,7 +332,7 @@ async def write_vectors(
     key: RefusalKey,
     profile: DialectProfile,
     membership_budget: int,
-) -> Result:
+) -> Rows[Observation]:
     """Land *pairs* on rows still NULL, stamping *stamp* on the meta row when it is unclaimed.
 
     *refused* hashes are recorded under *key* in the same transaction:
@@ -371,7 +372,7 @@ async def write_vectors(
             for h in hashes
         ]
         await session.execute(insert(table), rows)
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def count_unembedded(session: AsyncSession, tables: VFSTables, key: RefusalKey) -> int:

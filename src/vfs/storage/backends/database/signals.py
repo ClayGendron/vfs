@@ -29,11 +29,11 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from sqlalchemy import delete, insert, select, update
 
-from vfs.models import CONTENT_KINDS
+from vfs.models import CONTENT_KINDS, Observation
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.models.signals import NO_PARENT, centrality_prior
 from vfs.offload import call_offloaded
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
@@ -138,7 +138,7 @@ def signal_values(graph: GraphInputs, signal: Signal) -> dict[EntryId, float]:
 
 async def publish_signal(
     session: AsyncSession, tables: VFSTables, signal: Signal, generation: str, values: dict[EntryId, float]
-) -> Result:
+) -> Rows[Observation]:
     """Write *values* under *generation*, point the signal at it, and sweep the generation before.
 
     One transaction: a reader sees the whole prior generation or the
@@ -162,12 +162,12 @@ async def publish_signal(
     if flipped.rowcount == 0:
         await session.execute(insert(epochs).values(signal=signal.name, created_at=datetime.now(UTC), **stamp))
     await session.execute(delete(table).where(table.c.signal == signal.name, table.c.generation != generation))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def sweep_undeclared_signals(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, declared: Sequence[str]
-) -> Result:
+) -> Rows[Observation]:
     """Drop every signal the ranker no longer names — its rows and its pointer."""
     table, epochs = tables.signals, tables.signal_epochs
     if declared:
@@ -176,7 +176,7 @@ async def sweep_undeclared_signals(
     else:
         await session.execute(delete(table))
         await session.execute(delete(epochs))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 # ---------------------------------------------------------------------------

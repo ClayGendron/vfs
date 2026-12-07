@@ -16,9 +16,9 @@ import pytest
 from tests.support.base_doubles import BindableStorage, ReadFamilyStorage, RecorderFS, RecorderStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.results.render import render_result
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -154,9 +154,9 @@ async def test_grant_rows_render_as_a_table(fs: AsyncVirtualFileSystem) -> None:
 
 
 def test_a_grant_answer_with_no_rows_says_so() -> None:
-    assert render_result(Result(ops=("grants",), grants=[])) == "No grants"
-    assert render_result(Result(ops=("add_member",), members=[{"group_id": "group:e", "principal_id": "a"}]))
-    assert render_result(Result(ops=("grant",))) == "No changes"
+    assert render_result(Rows[Observation](ops=("grants",), grants=[])) == "No grants"
+    assert render_result(Rows[Observation](ops=("add_member",), members=[{"group_id": "group:e", "principal_id": "a"}]))
+    assert render_result(Rows[Observation](ops=("grant",))) == "No changes"
 
 
 @pytest.mark.parametrize("sub", ["*", "group:eng"])
@@ -179,7 +179,7 @@ async def test_writes_through_the_router_stamp_the_caller_as_owner(fs: AsyncVirt
 # ---------------------------------------------------------------------------
 
 
-def _granted(result: Result) -> list[dict[str, object]]:
+def _granted(result: Rows[Observation]) -> list[dict[str, object]]:
     """The ``grants=`` rows a grant verb answered with."""
     rows = (result.model_extra or {}).get("grants")
     assert isinstance(rows, list), result

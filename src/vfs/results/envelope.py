@@ -6,15 +6,15 @@ it and its structured errors. It has no truth of its own: ``bool()`` of an
 answer raises, ``success`` says whether the call failed, and ``len()`` of
 an answer of rows says what it found.
 
-``Result`` is the answer of rows. It carries ``observations`` —
+:class:`Rows` is the answer of rows. It carries ``rows`` —
 the frozen :class:`vfs.models.Observation` rows uniform across grep, glob,
 search, graph queries, read/stat/ls, and writes — beside the envelope.
-Chaining (set algebra, ``.sort``, ``.top``, ``.filter``) operates in-memory,
-and a result's observations are the standard input when operations chain:
+Chaining (set algebra, ``.filter``) operates in-memory, and an answer's
+rows are the standard input when operations chain:
 
     found = await vfs.glob("**/*.py")
-    hits = await vfs.grep("auth", observations=found.observations)
-    print(hits.top(3))                      # CLI text render
+    hits = await vfs.grep("auth", observations=list(found.rows))
+    print(hits)                             # CLI text render
     obs = hits.first()                      # Observation | None
 
 The envelope carries **evidence**: frozen error values with severity,
@@ -41,13 +41,12 @@ travels; text is rendered once, at the final human/agent boundary, via
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, Self
+from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from vfs.models import Observation
+from vfs.models import Row
 from vfs.paths import MAX_PATH_LENGTH, Path, rebase_overflows
 from vfs.result_errors import (
     KIND_CONTRACTS,
@@ -74,9 +73,9 @@ __all__ = [
     "ErrorKind",
     "KindContract",
     "Outcome",
-    "Result",
     "ResultError",
     "RetryClass",
+    "Rows",
     "Severity",
     "classified",
     "kind_family",
@@ -137,6 +136,11 @@ AMBIGUOUS_TRUTH: Final = (
 )
 """What ``bool()`` of an answer raises with."""
 
+OLD_SHAPE: Final = (
+    "an answer of the old shape: it holds its rows under `observations`, and an answer holds them under `rows`"
+)
+"""Why an answer that holds the key ``observations`` is refused: unread, its rows would be lost as an extra."""
+
 
 class Outcome(BaseModel):
     """The envelope of every answer: the verbs that made it, its errors, and the verdict derived from them.
@@ -167,13 +171,19 @@ class Outcome(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _drop_stored_verdict(cls, data: Any) -> Any:
-        """Drop any stored verdict before validation.
+        """Drop any stored verdict before validation, and refuse an answer of the old shape.
 
         ``success`` on inbound data is ignored and re-derived — a wire
         payload cannot assert a verdict its evidence does not support,
-        and the emitted key must not ride along as an extra field.
+        and the emitted key must not ride along as an extra field. The
+        key ``observations`` raises: the model is open, so it would
+        validate as an extra and its rows would be lost unseen.
         """
-        if isinstance(data, dict) and "success" in data:
+        if not isinstance(data, dict):
+            return data
+        if "observations" in data:
+            raise ValueError(OLD_SHAPE)
+        if "success" in data:
             data = dict(data)
             data.pop("success")
         return data
@@ -348,7 +358,9 @@ class Outcome(BaseModel):
         failure fact was asserted, so the envelope must not silently
         succeed); a malformed envelope-level field quarantines as a
         warning with every validated item salvaged. A structurally
-        hopeless payload returns a fatal ``vfs.internal`` answer. Any ``success`` claim is ignored and
+        hopeless payload returns a fatal ``vfs.internal`` answer, and so
+        does one of the old shape, which holds the key ``observations``.
+        Any ``success`` claim is ignored and
         re-derived — except the one reconciliation rule: a peer claiming
         failure with no classifiable error synthesizes a fatal
         ``vfs.internal`` entry carrying the claim in
@@ -361,6 +373,8 @@ class Outcome(BaseModel):
             if not isinstance(payload, Mapping):
                 msg = f"payload is {type(payload).__name__}, not a mapping"
                 return cls._hopeless(payload, msg)
+            if "observations" in payload:
+                return cls._hopeless(payload, OLD_SHAPE)
             data = dict(payload)
             items, errors = cls._validated_items(data)
             if data.get("success") is False and not any(e.is_fatal for e in errors):
@@ -447,7 +461,7 @@ class Outcome(BaseModel):
             errors=[
                 ResultError(
                     kind=ErrorKind.internal,
-                    message="Peer payload could not be parsed as a Result",
+                    message="Peer payload could not be parsed as an answer",
                     data={"vfs.quarantine": {"item": _clip(repr(payload)), "reason": _clip(reason)}},
                 )
             ]
@@ -455,12 +469,19 @@ class Outcome(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Result — an answer of rows
+# Rows — an answer of rows
 # ---------------------------------------------------------------------------
 
+R = TypeVar("R", bound=Row)
+"""The row an answer of rows holds: :class:`~vfs.models.Row` or a subclass of it."""
 
-class Result(Outcome):
-    """Unified result from every VFS operation — evidence in, verdict derived.
+
+class Rows(Outcome, Generic[R]):
+    """An answer of rows: the envelope, the rows a verb found, and where its listing stopped.
+
+    A verb names the row it answers with, ``Rows[Observation]``, and that
+    type is what reads a payload back: an unparametrized ``Rows`` knows a
+    row only as a path.
 
     - **Envelope:** ``ops`` records every op whose rows were merged in
       (ordered union under ``|``) — one vocabulary with the router's
@@ -469,7 +490,8 @@ class Result(Outcome):
       client predates. The ``.op`` property yields the sole op, or
       ``None`` for a cross-op merge — renderers fall back to a generic
       arrangement on ``None``.
-    - **Rows:** ``observations`` is the frozen row list (``Observation``).
+    - **Rows:** ``rows`` is the frozen rows, a tuple: ``sorted``, a slice
+      and a comprehension order, cut and choose among them.
     - **Errors:** ``errors`` carries structured evidence; ``success`` is a
       **property** — true iff no fatal-severity entry — serialized
       outbound by ``to_payload`` and ignored inbound (``from_payload``
@@ -485,19 +507,20 @@ class Result(Outcome):
       protocol (``len``, iteration, indexing, ``in`` by path).
     - Set algebra: ``&`` (intersection), ``|`` (union), ``-`` (difference).
       ``|`` is a pure fold — associative, idempotent over path-distinct
-      rows, with ``Result()`` as identity — and rebase distributes over
-      it. Overlapping paths merge **left wins by mask**: the right fills
-      only fields the left never fetched, masks union, and a version
+      rows, with the empty answer as identity — and rebase distributes
+      over it. Overlapping paths merge **left wins by mask**: the right
+      fills only fields the left never fetched, masks union, and a version
       disagreement stamps the merged version null (see
-      :meth:`_merge_observation`). Policy lives outside the algebra:
-      ``merge`` is the plain fold, ``merge_branches`` adds fan-out
-      demotion.
-    - Enrichment: ``.sort()``, ``.top()``, ``.filter()``, ``.kinds()``.
+      :meth:`~vfs.models.Observation.fused_with`). Each of the three
+      answers with a plain ``Rows`` of the left side's row. Policy lives
+      outside the algebra: ``merge`` is the plain fold, ``merge_branches``
+      adds fan-out demotion.
+    - Choosing: ``.filter()`` keeps the rows a function accepts.
     - Routing: ``.with_mount()`` / ``.without_mount()`` rebase every row
       and error across a mount boundary and stamp error provenance.
     - Paging: ``next_after`` is the path of the last row of a listing
       page, passed back as ``after=`` for the next one, and ``None`` when
-      the listing is done. Enrichment and ``model_copy`` keep it, because
+      the listing is done. ``filter`` and ``model_copy`` keep it, because
       the listing's position is unchanged. Set algebra, ``merge`` and
       ``merge_branches`` clear it, because two listings have no one
       position. The rebase pair moves it like a row path.
@@ -505,7 +528,7 @@ class Result(Outcome):
       per-item-lenient wire dict), ``.to_json()``, ``.to_str()``.
     """
 
-    observations: list[Observation] = []
+    rows: tuple[R, ...] = ()
     next_after: Path | None = None
 
     # -------------------------------------------------------------------
@@ -514,36 +537,42 @@ class Result(Outcome):
 
     @property
     def paths(self) -> tuple[Path, ...]:
-        """All observation paths as a tuple."""
-        return tuple(o.path for o in self.observations)
+        """The path of every row, in order."""
+        return tuple(row.path for row in self.rows)
 
-    def first(self) -> Observation | None:
-        """First observation, or ``None`` if empty."""
-        return next(iter(self.observations), None)
+    def first(self) -> R | None:
+        """The first row, or ``None`` when there is none."""
+        return next(iter(self.rows), None)
 
-    def one(self) -> Observation:
-        """The sole observation. Raises ``ValueError`` unless exactly one row."""
-        match self.observations:
-            case [sole]:
+    def one(self) -> R:
+        """The sole row. Raises ``ValueError`` unless there is exactly one."""
+        match self.rows:
+            case (sole,):
                 return sole
         fn = f" (op={self.op!r})" if self.op else ""
-        msg = f"expected exactly one observation, got {len(self.observations)}{fn}"
+        msg = f"expected exactly one row, got {len(self.rows)}{fn}"
         raise ValueError(msg)
 
     # -------------------------------------------------------------------
     # Sequence protocol
     # -------------------------------------------------------------------
 
-    def __iter__(self) -> Iterator[Observation]:  # ty: ignore[invalid-method-override]
-        # Overrides BaseModel's (key, value) iteration: a result reads as a
+    def __iter__(self) -> Iterator[R]:  # ty: ignore[invalid-method-override]
+        # Overrides BaseModel's (key, value) iteration: an answer of rows reads as a
         # sequence of rows. model_dump/model_dump_json are unaffected.
-        return iter(self.observations)
+        return iter(self.rows)
 
-    def __getitem__(self, index: int | slice) -> Observation | list[Observation]:
-        return self.observations[index]
+    @overload
+    def __getitem__(self, index: int) -> R: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> tuple[R, ...]: ...
+
+    def __getitem__(self, index: int | slice) -> R | tuple[R, ...]:
+        return self.rows[index]
 
     def __len__(self) -> int:
-        return len(self.observations)
+        return len(self.rows)
 
     def __contains__(self, path: str) -> bool:
         return path in self.paths
@@ -554,84 +583,47 @@ class Result(Outcome):
     # Algebra keys rows by path: left rows survive in order; right rows
     # merge first-wins-by-mask where paths overlap, append otherwise.
 
-    def _as_dict(self) -> dict[str, Observation]:
-        """Path → first observation with that path."""
-        out: dict[str, Observation] = {}
-        for o in self.observations:
-            out.setdefault(o.path, o)
+    def _as_dict(self) -> dict[str, R]:
+        """Path → first row with that path."""
+        out: dict[str, R] = {}
+        for row in self.rows:
+            out.setdefault(row.path, row)
         return out
 
-    @staticmethod
-    def _merge_observation(a: Observation, b: Observation) -> Observation:
-        """Mask-driven fill: left wins every field it fetched; the right
-        fills only fields absent from the left's mask; masks union.
-
-        Presence is the ``populated`` mask, never value-nullness — a left
-        field fetched-and-null is a fact and is never overwritten (the
-        statx/NFS discipline; a null check would be the 9P wstat sentinel
-        conflation the mask exists to kill). Filled list fields are copied
-        so frozen rows never share a mutable list across results.
-
-        ``version`` is the row's snapshot coordinate, not fillable state:
-        when both sides carry differing versions the merged row stamps
-        ``version=None`` (still masked) — a composite of two snapshots
-        claims no single one, and a version-guarded consumer must re-stat.
-        Same-version and one-sided merges keep the value, so the rule is
-        agree-or-null: associative, commutative, idempotent. ``vid`` rides
-        with it: a vid both sides agree on is kept, and either one's
-        disagreement nulls both, since one path at one version under two
-        vids is two entries and the version names neither.
-        """
-        updates: dict[str, Any] = {}
-        for name in Observation.model_fields:
-            if name == "populated" or name in a.populated or name not in b.populated:
-                continue
-            value = getattr(b, name)
-            updates[name] = list(value) if isinstance(value, list) else value
-        # Two vids of one path at one version are two entries, so either disagreement nulls both.
-        both = {"version", "vid"} & a.populated & b.populated
-        if any(getattr(a, name) != getattr(b, name) for name in both):
-            updates |= dict.fromkeys({"version", "vid"} & (a.populated | b.populated), None)
-        mask = a.populated | b.populated
-        if mask != a.populated:
-            updates["populated"] = mask
-        return a.model_copy(update=updates) if updates else a
-
-    def __and__(self, other: Result) -> Result:
-        """Intersection — observations present on both sides, left wins by mask."""
+    def __and__(self, other: Rows[R]) -> Rows[R]:
+        """Intersection — rows present on both sides, left wins by mask."""
         right = other._as_dict()
-        merged = [self._merge_observation(o, right[o.path]) for o in self.observations if o.path in right]
-        return Result(
-            ops=self._merged_ops(other),
-            observations=merged,
-            errors=self._combined_errors(other),
-        )
+        merged = tuple(row.fused_with(right[row.path]) for row in self.rows if row.path in right)
+        return self._plain(self._merged_ops(other), merged, self._combined_errors(other))
 
-    def __or__(self, other: Result) -> Result:
-        """Union — all observations; left wins by mask on overlap."""
+    def __or__(self, other: Rows[R]) -> Rows[R]:
+        """Union — all rows; left wins by mask on overlap."""
         right = other._as_dict()
-        left_paths = {o.path for o in self.observations}
-        merged = [self._merge_observation(o, right[o.path]) if o.path in right else o for o in self.observations]
-        merged += [o for o in other.observations if o.path not in left_paths]
-        return Result(
-            ops=self._merged_ops(other),
-            observations=merged,
-            errors=self._combined_errors(other),
-        )
+        left_paths = {row.path for row in self.rows}
+        merged = [row.fused_with(right[row.path]) if row.path in right else row for row in self.rows]
+        merged += [row for row in other.rows if row.path not in left_paths]
+        return self._plain(self._merged_ops(other), tuple(merged), self._combined_errors(other))
 
-    def __sub__(self, other: Result) -> Result:
-        """Difference — observations in left whose path is not in right.
+    def __sub__(self, other: Rows[Any]) -> Rows[R]:
+        """Difference — rows in left whose path is not in right.
 
         Only the right side's *paths* are consumed; its errors do not
-        propagate (subtracting a failed result is not a failure).
+        propagate (subtracting a failed answer is not a failure).
         """
         right_paths = set(other.paths)
-        remaining = [o for o in self.observations if o.path not in right_paths]
-        return Result(
-            ops=self.ops,
-            observations=remaining,
-            errors=self.errors,
-        )
+        remaining = tuple(row for row in self.rows if row.path not in right_paths)
+        return self._plain(self.ops, remaining, self.errors)
+
+    def _plain(self, ops: tuple[str, ...], rows: tuple[R, ...], errors: list[ResultError]) -> Rows[R]:
+        """A plain answer of this answer's row, which carries no field a subclass adds."""
+        made = cast("type[Rows[R]]", Rows.__class_getitem__(self._row_type()))
+        return made(ops=ops, rows=rows, errors=errors)
+
+    @classmethod
+    def _row_type(cls) -> type[R]:
+        """The row this answer is parametrized with, or the base row when it names none."""
+        (row, *_rest) = get_args(cls.model_fields["rows"].annotation)
+        return row if isinstance(row, type) else cast("type[R]", Row)
 
     # -------------------------------------------------------------------
     # Merge policy — the router's seams over the pure fold
@@ -662,73 +654,35 @@ class Result(Outcome):
         """
         branches = list(results)
         merged_ops, errors = _merged_envelope(branches, op)
-        rows: list[Observation] = []
+        rows: list[R] = []
         at: dict[str, list[int]] = {}
         for r in branches:
-            fresh = [o for o in r.observations if o.path not in at]
+            fresh = [row for row in r.rows if row.path not in at]
             for path, row in r._as_dict().items():
                 for index in at.get(path, ()):
-                    rows[index] = cls._merge_observation(rows[index], row)
-            for o in fresh:
-                at.setdefault(o.path, []).append(len(rows))
-                rows.append(o)
-        return cls(ops=merged_ops, observations=rows, errors=errors)
+                    rows[index] = rows[index].fused_with(row)
+            for row in fresh:
+                at.setdefault(row.path, []).append(len(rows))
+                rows.append(row)
+        return cls(ops=merged_ops, rows=tuple(rows), errors=errors)
 
     def _produced(self) -> bool:
         """A branch that holds a row has produced something."""
-        return bool(self.observations)
+        return bool(self.rows)
 
-    def _demoted(self) -> Result:
-        """Copy with every fatal entry demoted to warning severity."""
+    def _demoted(self) -> Self:
+        """A copy of the envelope, the rows and the listing's position, every fatal entry a warning."""
         errors = [e.model_copy(update={"severity": Severity.warning}) if e.is_fatal else e for e in self.errors]
-        return Result(ops=self.ops, observations=self.observations, errors=errors, next_after=self.next_after)
+        return type(self)(ops=self.ops, rows=self.rows, errors=errors, next_after=self.next_after)
 
     # -------------------------------------------------------------------
-    # Enrichment chains (local, no backend call)
+    # Choosing among the rows (local, no backend call)
     # -------------------------------------------------------------------
 
-    def _with_observations(self, observations: list[Observation]) -> Result:
-        """Return a new result with the given *observations*, preserving envelope."""
-        return Result(
-            ops=self.ops,
-            observations=observations,
-            errors=self.errors,
-            next_after=self.next_after,
-        )
-
-    def sort(
-        self,
-        *,
-        key: Callable[[Observation], Any] | None = None,
-        reverse: bool = True,
-    ) -> Result:
-        """Re-order observations. Default key is ``score`` (None/NaN treated as ``-inf``)."""
-        if key is None:
-
-            def key(o: Observation) -> float:
-                score = o.score
-                if score is None or math.isnan(score):
-                    return float("-inf")
-                return score
-
-        return self._with_observations(sorted(self.observations, key=key, reverse=reverse))
-
-    def top(self, k: int) -> Result:
-        """Top *k* observations by score. *k* must be >= 1."""
-        if k < 1:
-            msg = f"k must be >= 1, got {k}"
-            raise ValueError(msg)
-        sorted_result = self.sort()
-        return sorted_result._with_observations(sorted_result.observations[:k])
-
-    def filter(self, fn: Callable[[Observation], bool]) -> Result:
-        """Keep observations where *fn(observation)* is truthy."""
-        return self._with_observations([o for o in self.observations if fn(o)])
-
-    def kinds(self, *kinds: str) -> Result:
-        """Filter observations by kind."""
-        kind_set = set(kinds)
-        return self.filter(lambda o: o.kind in kind_set)
+    def filter(self, fn: Callable[[R], bool]) -> Rows[R]:
+        """A plain answer of the rows *fn* accepts, with this answer's envelope and listing position."""
+        kept = self._plain(self.ops, tuple(row for row in self.rows if fn(row)), self.errors)
+        return kept.model_copy(update={"next_after": self.next_after})
 
     # -------------------------------------------------------------------
     # Mount rebasing
@@ -760,15 +714,15 @@ class Result(Outcome):
         mount = Path(mount)
         errors = [e.with_mount(mount) for e in self.errors]
         if mount == "/":
-            return self.model_copy(update={"observations": list(self.observations), "errors": errors})
-        observations: list[Observation] = []
+            return self.model_copy(update={"errors": errors})
+        rows: list[R] = []
         overflowed: dict[str, int] = {}
-        for o in self.observations:
-            if rebase_overflows(mount, o.path):
-                overflowed[o.path] = len(errors)
-                errors.append(_unaddressable(mount, {"local_path": str(o.path)}))
+        for row in self.rows:
+            if rebase_overflows(mount, row.path):
+                overflowed[row.path] = len(errors)
+                errors.append(_unaddressable(mount, {"local_path": str(row.path)}))
                 continue
-            observations.append(o.with_mount(mount))
+            rows.append(row.with_mount(mount))
         key = self.next_after
         if key is not None and rebase_overflows(mount, key):
             # The listing ends loudly: the row the key names was dropped above, or never shown.
@@ -780,7 +734,7 @@ class Result(Outcome):
             key = None
         elif key is not None:
             key = key.with_mount(mount)
-        return self.model_copy(update={"observations": observations, "errors": errors, "next_after": key})
+        return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_after": key})
 
     def without_mount(self, mount: str) -> Self:
         """New result with the *mount* prefix stripped from every row and error.
@@ -793,7 +747,7 @@ class Result(Outcome):
             return self
         return self.model_copy(
             update={
-                "observations": [o.without_mount(mount) for o in self.observations],
+                "rows": tuple(row.without_mount(mount) for row in self.rows),
                 "errors": [e.without_mount(mount) for e in self.errors],
                 "next_after": None if self.next_after is None else self.next_after.without_mount(mount),
             }
@@ -806,7 +760,7 @@ class Result(Outcome):
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
         """Render to text via :func:`vfs.results.render.render_result`.
 
-        *projection* selects Observation columns; ``None`` uses the
+        *projection* selects the columns of a row; ``None`` uses the
         function's default. Arrangement is function-specific.
         """
         return render_result(self, projection=projection)
@@ -815,32 +769,29 @@ class Result(Outcome):
     # Internal helpers
     # -------------------------------------------------------------------
 
-    def _without_bytes(self) -> Result:
+    def _without_bytes(self) -> Self:
         """A copy with no row's bytes and no mask naming ``data``; ``self`` when no row has either."""
-        carrying = [o.data is not None or "data" in o.populated for o in self.observations]
-        if not any(carrying):
+        rows = tuple(row.without_bytes() for row in self.rows)
+        if all(bare is row for bare, row in zip(rows, self.rows, strict=True)):
             return self
-        rows = [
-            o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) if carries else o
-            for o, carries in zip(self.observations, carrying, strict=True)
-        ]
-        return self.model_copy(update={"observations": rows})
+        return self.model_copy(update={"rows": rows})
 
     @classmethod
     def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
         """The rows of *data* one at a time, a bad one quarantined as a warning, then the envelope's errors."""
-        observations: list[Observation] = []
+        row_type = cls._row_type()
+        rows: list[R] = []
         quarantined: list[ResultError] = []
-        raw_observations = data.pop("observations", None) or []
-        if not isinstance(raw_observations, list):
-            raw_observations = [raw_observations]
-        for item in raw_observations:
+        raw_rows = data.pop("rows", None) or []
+        if not isinstance(raw_rows, list | tuple):
+            raw_rows = [raw_rows]
+        for item in raw_rows:
             try:
-                observations.append(Observation.model_validate(item))
+                rows.append(row_type.model_validate(item))
             except Exception as exc:  # quarantine, never poison siblings
-                quarantined.append(_quarantine(item, exc, Severity.warning, "observation"))
+                quarantined.append(_quarantine(item, exc, Severity.warning, "row"))
         _, errors = super()._validated_items(data)
-        return {"observations": observations}, quarantined + errors
+        return {"rows": tuple(rows)}, quarantined + errors
 
 
 # ---------------------------------------------------------------------------

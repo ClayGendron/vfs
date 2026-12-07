@@ -39,9 +39,9 @@ from tests.support.tokens import (
 )
 from vfs.authority import MAX_TOKEN_BYTES, Authority, Principal, authority_from_token
 from vfs.mcp import PyJWTVerifier, TokenVerifier
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, ResultError, Rows, classified
 from vfs.storage.backends.database import DatabaseStorage
 
 if TYPE_CHECKING:
@@ -107,14 +107,14 @@ class _Edge:
             self.door_calls += 1
             return door(claims)
 
-        async def counted_read(**kwargs: Any) -> Result:
+        async def counted_read(**kwargs: Any) -> Rows[Observation]:
             self.dispatched.append(kwargs["authority"])
             return await read(**kwargs)
 
         monkeypatch.setattr(vfs.authority, "authority_from_token", counted_door)
         monkeypatch.setattr(storage, "read", counted_read)
 
-    async def serve(self, verifier: TokenVerifier, token: str) -> Result | ResultError:
+    async def serve(self, verifier: TokenVerifier, token: str) -> Rows[Observation] | ResultError:
         verified = await verifier.verify_token(token)
         if isinstance(verified, ResultError):
             return verified
@@ -142,7 +142,7 @@ async def test_a_bearer_reaches_only_its_expected_outcome(
         assert edge.dispatched == []
         assert edge.door_calls == (0 if expected == UNAUTHENTICATED else 1)
         return
-    assert isinstance(outcome, Result) and edge.door_calls == 1
+    assert isinstance(outcome, Rows) and edge.door_calls == 1
     [authority] = edge.dispatched
     assert authority.subjects == frozenset({expected}) and authority.actor == (actor or expected)
     assert (authority.provenance, authority.source_identity) == ("edge", "member-7")

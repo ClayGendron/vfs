@@ -111,7 +111,7 @@ async def test_a_healthy_multibyte_body_reads_back_equal(storage: DatabaseStorag
     body = "café ☃ \U0001f600"
     assert (await storage.write(entries=[Entry(path=Path("/m.txt"), content=body)])).success is True
     result = await storage.read(path=Path("/m.txt"))
-    assert ([row.content for row in result.observations], result.errors) == ([body], [])
+    assert ([row.content for row in result.rows], result.errors) == ([body], [])
 
 
 async def test_a_body_that_is_not_utf8_is_a_mismatch_never_a_driver_error(storage: DatabaseStorage) -> None:
@@ -130,7 +130,7 @@ async def test_a_restamped_body_that_is_not_utf8_is_unavailable_and_never_retrie
     statements = recorded(storage)
     result = await storage.read(observations=[Observation(path=Path("/ok.txt")), Observation(path=Path("/bad.txt"))])
     (error,) = result.errors
-    assert [row.content for row in result.observations] == ["fine"]
+    assert [row.content for row in result.rows] == ["fine"]
     assert (error.kind, error.path, error.retryable) == (ErrorKind.unavailable, "/bad.txt", False)
     assert "the stored text is not UTF-8" in error.message
     assert sum(1 for sql in statements if sql.startswith("SELECT") and "vfs_content" in sql) == 1
@@ -147,10 +147,10 @@ async def test_a_rendering_that_is_not_utf8_is_served_without_its_text(storage: 
         await session.execute(update(tables.entry).where(tables.entry.c.path == "/b.bin").values(render_status="ok"))
         await session.commit()
     rendered = await storage.read(path=Path("/b.bin"))
-    assert ([row.content for row in rendered.observations], rendered.errors) == (["x"], [])
+    assert ([row.content for row in rendered.rows], rendered.errors) == (["x"], [])
     await _plant_text_bytes(storage, "/b.bin", NOT_UTF8)
     result = await storage.read(path=Path("/b.bin"))
-    (row,) = result.observations
+    (row,) = result.rows
     (error,) = result.errors
     assert (row.content, error.kind, error.severity, error.retryable) == (
         None,
@@ -159,7 +159,7 @@ async def test_a_rendering_that_is_not_utf8_is_served_without_its_text(storage: 
         False,
     )
     both = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}))
-    (row,) = both.observations
+    (row,) = both.rows
     (error,) = both.errors
     assert (row.content, row.data) == (None, b"\x00bytes")
     assert (error.kind, error.severity, error.retryable) == (ErrorKind.unavailable, Severity.warning, False)
@@ -167,7 +167,7 @@ async def test_a_rendering_that_is_not_utf8_is_served_without_its_text(storage: 
     batch = [Observation(path=Path("/ok.txt")), Observation(path=Path("/b.bin"))]
     for columns in ({"path"}, {"path", "data"}, {"path", "content"}, {"path", "content", "data"}):
         result = await storage.read(observations=batch, columns=frozenset(columns))
-        rows = [(row.path, row.content, row.data) for row in result.observations]
+        rows = [(row.path, row.content, row.data) for row in result.rows]
         data = b"\x00bytes" if "data" in columns else None
         assert rows == [("/ok.txt", "fine" if "content" in columns else None, None), ("/b.bin", None, data)]
         assert [error.kind for error in result.errors] == [ErrorKind.unavailable] * ("content" in columns)
@@ -179,7 +179,7 @@ async def test_a_large_rendering_takes_no_hash_and_hops_once_a_read(
     assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
     await plant_rendering(storage, "/b.bin", "r" * 200_000)
     for columns in (None, frozenset({"path", "content", "data"})):
-        (row,) = (await storage.read(path=Path("/b.bin"), columns=columns)).observations
+        (row,) = (await storage.read(path=Path("/b.bin"), columns=columns)).rows
         assert row.content == "r" * 200_000
     assert (len(hashes), len(hops)) == (1, 2)
 
@@ -192,7 +192,7 @@ async def test_many_small_renderings_hop_once_together(
     for path in paths:
         await plant_rendering(storage, str(path), "r" * 40_000)
     result = await storage.read(observations=[Observation(path=path) for path in paths])
-    assert [row.content for row in result.observations] == ["r" * 40_000] * 3
+    assert [row.content for row in result.rows] == ["r" * 40_000] * 3
     assert (len(hashes), len(hops)) == (0, 1)
 
 
@@ -202,7 +202,7 @@ async def test_a_damaged_bytes_file_is_refused_with_no_word_about_its_rendering(
     await _plant_text_bytes(storage, "/b.bin", NOT_UTF8)
     await plant_blob_rewrite(storage, "/b.bin", b"\x00rotten")
     result = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}))
-    assert (result.observations, [error.kind for error in result.errors]) == ([], [ErrorKind.integrity])
+    assert (result.rows, [error.kind for error in result.errors]) == ((), [ErrorKind.integrity])
 
 
 async def test_a_rival_write_between_the_two_reads_is_served_fresh(storage: DatabaseStorage) -> None:
@@ -215,7 +215,7 @@ async def test_a_rival_write_between_the_two_reads_is_served_fresh(storage: Data
 
     with seams.installed("read:before-confirm", rival):
         result = await storage.read(path=Path("/f.txt"))
-    (row,) = result.observations
+    (row,) = result.rows
     assert (row.content, row.version, result.errors) == ("fresh", 2, [])
 
 
@@ -239,12 +239,12 @@ async def test_a_ten_thousand_path_read_adds_no_statement_and_one_hop(
     targets = [Observation(path=path) for path in paths]
     statements = recorded(storage)
     healthy = await storage.read(observations=targets)
-    assert (len(healthy.observations), len(statements.verbs()), len(hops)) == (10_000, 11, 1)
+    assert (len(healthy.rows), len(statements.verbs()), len(hops)) == (10_000, 11, 1)
     await plant_rewrite(storage, "/d/04321.txt", "rotten")
     hops.clear()
     statements = recorded(storage)
     damaged = await storage.read(observations=targets)
-    assert (len(damaged.observations), len(damaged.errors)) == (9_999, 1)
+    assert (len(damaged.rows), len(damaged.errors)) == (9_999, 1)
     assert (len(statements.verbs()), len(hops)) == (22, 2)
 
 

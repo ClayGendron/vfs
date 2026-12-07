@@ -59,7 +59,7 @@ from vfs.models import (
 )
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import call_offloaded, offloaded_per_call
-from vfs.results import ErrorKind, Result, ResultError, already_exists, classified, stale_vid, wrong_kind
+from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid, wrong_kind
 from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
@@ -149,13 +149,13 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     the call is hashed in one offloaded hop.
     """
     snapshots = [entry.model_copy() for entry in entries]
-    refused = [
+    refusals = [
         classified(ErrorKind.invalid, entry.path, detail=BODILESS_DETAIL)
         for entry in snapshots
         if entry.kind in CONTENT_KINDS and _body(entry) is None
     ]
-    if refused:
-        return [], refused
+    if refusals:
+        return [], refusals
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
     metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure, size=len)
     measured = list(snapshots)
@@ -177,7 +177,7 @@ async def write_rows(
     authority: Authority | None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Adjudicate and apply a batch of entry writes as a set.
 
     One snapshot read seeds the plan, then every entry runs the gate
@@ -242,7 +242,7 @@ async def mkdir_rows(
     exist_ok: bool,
     authority: Authority | None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Create one directory with POSIX mkdir semantics.
 
     An occupied site is ``exists`` whatever its kind — ``ENOTDIR`` is a
@@ -256,7 +256,7 @@ async def mkdir_rows(
     committed = await _fetch_committed(session, tables, profile, membership_budget, {path})
     plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
     if not plan.within_namespace(path):
-        return Result(ops=("mkdir",), errors=plan.errors)
+        return refused("mkdir", *plan.errors)
     occupant = plan.kind_of(path)
     if occupant is not None:
         if exist_ok and occupant == "directory":
@@ -264,10 +264,10 @@ async def mkdir_rows(
             return await _finish(
                 session, tables, profile, parameter_budget, membership_budget, plan, op="mkdir", overwrite=False
             )
-        return Result(ops=("mkdir",), errors=[already_exists(path)])
+        return refused("mkdir", already_exists(path))
     if not plan.within_budget(path) or not plan.parent_gate(path, parents=parents, target=path):
         errors = await hinted(session, tables.entry, plan.errors, profile, membership_budget)
-        return Result(ops=("mkdir",), errors=errors)
+        return refused("mkdir", *errors)
     minted = plan.mint_chain(path)
     plan.stage_create(path, kind="directory")
     plan.pending.extend((p, "created") for p in (*minted, path))
@@ -289,7 +289,7 @@ async def edit_rows(
     executor: Executor,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Apply the same edit sequence to every target's content.
 
     The snapshot read joins content; each target reads its current state
@@ -331,7 +331,7 @@ async def append_rows(
     executor: Executor,
     primary: Rung,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Add *entry*'s body to the end of the file at its path, in the caller's transaction.
 
     The row is locked first, so a rival appender waits for this
@@ -468,8 +468,8 @@ async def _finish(
     op: str,
     overwrite: bool,
     primary: Rung | None = None,
-) -> Result:
-    """Execute an error-free plan and assemble the batch's observations.
+) -> Rows[Observation]:
+    """Execute an error-free plan and assemble the batch's rows.
 
     *primary* is the rung a staged update is judged at, where it is not the verb's own.
     """
@@ -478,13 +478,13 @@ async def _finish(
     # equals the stored one, so only a caller who may change the row hears it.
     plan.settle()
     if plan.errors:
-        return Result(ops=(op,), errors=await hinted(session, tables.entry, plan.errors, profile, membership_budget))
+        return refused(op, *await hinted(session, tables.entry, plan.errors, profile, membership_budget))
     # The guard's window: snapshot read and staging behind us, no
     # mutation statement run yet. Tests stage rival commits here.
     await seam("write:before-apply")
     late = await _apply(session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite)
     if late:
-        return Result(ops=(op,), errors=late)
+        return refused(op, *late)
     rows: list[Observation] = []
     for path, status in plan.pending:
         staged = plan.staged.get(path)
@@ -499,7 +499,7 @@ async def _finish(
             row = plan.committed[str(path)]
             version = plan.bump_versions.get(str(path), row["version"])
             rows.append(observe_settled(path, status, row, version, plan.mint))
-    return Result(ops=(op,), observations=rows)
+    return Rows[Observation](ops=(op,), rows=rows)
 
 
 async def _apply(
@@ -1411,8 +1411,8 @@ def _stage_edits(
             plan.errors.append(missing[target])
             continue
         # A required vid is judged against the row before the call, and before anything else about it.
-        if (refused := required_refusal(plan.mint, target, row, required.get(target))) is not None:
-            plan.errors.append(refused)
+        if (refusal := required_refusal(plan.mint, target, row, required.get(target))) is not None:
+            plan.errors.append(refusal)
             continue
         if row["source"] == "bytes":
             plan.errors.append(_binary_target(target))

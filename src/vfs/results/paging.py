@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from vfs.models import Observation
     from vfs.paths import Path
-    from vfs.results.envelope import Result
+    from vfs.results.envelope import Rows
 
 T = TypeVar("T")
 
@@ -98,7 +98,9 @@ def resumes(op: Literal["ls", "tree"], target: str, key: Path) -> bool:
     return inside and held != stored
 
 
-def paged(result: Result, stream_keys: Iterable[Path | None], *, after: Path | None, limit: int | None) -> Result:
+def paged(
+    result: Rows[Observation], stream_keys: Iterable[Path | None], *, after: Path | None, limit: int | None
+) -> Rows[Observation]:
     """Return ``result`` cut to one page by :func:`frontier_page`, with the page's key as ``next_after``.
 
     A call that names neither ``after`` nor ``limit`` is no page, and
@@ -106,8 +108,8 @@ def paged(result: Result, stream_keys: Iterable[Path | None], *, after: Path | N
     """
     if after is None and limit is None:
         return result
-    rows, key = frontier_page(result.observations, stream_keys, after=after, limit=limit, path_of=_path)
-    return result.model_copy(update={"observations": rows, "next_after": key})
+    rows, key = frontier_page(result.rows, stream_keys, after=after, limit=limit, path_of=_path)
+    return result.model_copy(update={"rows": tuple(rows), "next_after": key})
 
 
 # ---------------------------------------------------------------------------

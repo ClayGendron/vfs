@@ -23,7 +23,7 @@ from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage.backends.database.dialects import PROFILES
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
@@ -99,14 +99,12 @@ async def _chain(storage: InMemoryStorage) -> None:
     assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
 
 
-def _nodes(result: Result) -> dict[str, int]:
-    return {str(o.path): o.depth or 0 for o in result.observations if o.edge_target is None}
+def _nodes(result: Rows[Observation]) -> dict[str, int]:
+    return {str(o.path): o.depth or 0 for o in result.rows if o.edge_target is None}
 
 
-def _edges(result: Result) -> set[tuple[str, str, str]]:
-    return {
-        (str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.observations if o.edge_target is not None
-    }
+def _edges(result: Rows[Observation]) -> set[tuple[str, str, str]]:
+    return {(str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.rows if o.edge_target is not None}
 
 
 # ---------------------------------------------------------------------------
@@ -183,15 +181,15 @@ class TestRights:
             assert (await storage.grant(path=Path(path), principal="bob", level=level, authority=SYSTEM)).success
         result = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=BOB)
         assert _nodes(result) == {CHAIN[0]: 0, CHAIN[1]: 1, CHAIN[2]: 2}
-        rows = {str(o.path): o for o in result.observations if o.edge_target is None}
+        rows = {str(o.path): o for o in result.rows if o.edge_target is None}
         assert rows[CHAIN[1]].populated == {"path", "kind", "depth"} and rows[CHAIN[1]].kind == "file"
         assert rows[CHAIN[0]].populated > {"path", "kind", "depth", "version"}
-        edges = {(str(o.path), str(o.edge_target)): o for o in result.observations if o.edge_target is not None}
+        edges = {(str(o.path), str(o.edge_target)): o for o in result.rows if o.edge_target is not None}
         for key in ((CHAIN[0], CHAIN[1]), (CHAIN[1], CHAIN[2])):
             assert edges[key].edge_weight is None and edges[key].edge_distance is None
             assert edges[key].populated == {"path", "edge_target", "edge_type"}
         whole = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=SYSTEM)
-        measured = next(o for o in whole.observations if o.edge_target == CHAIN[1])
+        measured = next(o for o in whole.rows if o.edge_target == CHAIN[1])
         assert measured.edge_weight == 1.0 and measured.edge_distance == 0.5
 
     async def test_a_road_directory_is_passed_as_a_bare_node(self, storage: InMemoryStorage) -> None:
@@ -208,12 +206,12 @@ class TestRights:
                 method="outbound", path=Path("/"), edge_types=("fs",), depth=None, authority=BOB
             )
         assert _nodes(walked) == {"/": 0, "/r": 1, "/r/deep": 2, "/r/deep/file.md": 3}
-        rows = {str(o.path): o for o in walked.observations if o.edge_target is None}
+        rows = {str(o.path): o for o in walked.rows if o.edge_target is None}
         assert rows["/r"].populated == rows["/r/deep"].populated == {"path", "kind", "depth"}
         assert rows["/r/deep/file.md"].populated > {"path", "kind", "depth"}
         assert _edges(walked) == {("/", "/r", "fs"), ("/r", "/r/deep", "fs"), ("/r/deep", "/r/deep/file.md", "fs")}
         treed = await storage.tree(path=Path("/"), authority=BOB)
-        assert {str(o.path) for o in treed.observations} | {"/"} == set(_nodes(walked))
+        assert {str(o.path) for o in treed.rows} | {"/"} == set(_nodes(walked))
         # one directories-only probe rides each of the four hops under the partial named view
         assert len(recorded.probes()) == 4 and len(recorded.hops()) == 8
 
@@ -226,7 +224,7 @@ class TestRights:
         with recording(storage) as recorded:
             bare = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=ANON)
         assert _nodes(bare) == {CHAIN[0]: 0, CHAIN[1]: 1, CHAIN[2]: 2}
-        assert all(o.populated == {"path", "kind", "depth"} for o in bare.observations if o.edge_target is None)
+        assert all(o.populated == {"path", "kind", "depth"} for o in bare.rows if o.edge_target is None)
         assert recorded.probes() == [] and len(recorded.hops()) == 3  # anonymous derives no road: no probe
         assert (await storage.write(entries=[Entry(path=Path("/x.md"), content="x")], authority=SYSTEM)).success
         refused = await storage.traverse(method="outbound", path=Path("/x.md"), authority=ANON)
@@ -443,6 +441,6 @@ async def test_an_observation_seed_contributes_its_path_and_columns_narrow_the_r
         method="outbound", observations=[seed], columns=frozenset({"size_bytes", "content"})
     )
     assert _nodes(result) == {CHAIN[0]: 0, CHAIN[1]: 1}
-    rows = [o for o in result.observations if o.edge_target is None]
+    rows = [o for o in result.rows if o.edge_target is None]
     assert all(o.populated == {"path", "kind", "version", "vid", "size_bytes", "depth"} for o in rows)
     assert all(o.content is None and o.size_bytes == 1 for o in rows)

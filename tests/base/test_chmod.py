@@ -18,7 +18,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry, Observation
 from vfs.ops import ALL_OPS, Op
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage import SupportsModes, SupportsMutation
 from vfs.storage.backends.memory import InMemoryStorage
@@ -159,6 +159,6 @@ def test_the_sync_facade_and_its_session_serve_chmod() -> None:
         assert _bits(blocking.chmod("/s.sh", executable=False)) == [("unchanged", False, 2)]
 
 
-def _bits(result: Result) -> list[tuple[str | None, bool | None, int | None]]:
+def _bits(result: Rows[Observation]) -> list[tuple[str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
-    return [(row.status, row.executable, row.version) for row in result.observations]
+    return [(row.status, row.executable, row.version) for row in result.rows]

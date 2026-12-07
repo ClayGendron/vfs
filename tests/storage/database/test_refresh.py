@@ -29,11 +29,11 @@ from tests.support.oracles.postings import decode_postings
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.statements import is_statistics_statement
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.models.chunking import chunk_generation
 from vfs.paths import Path
 from vfs.rendering.pdf import PdfRenderer
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import lexical as lexical_store
@@ -239,7 +239,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[Any]
     return results
 
 
-def _only(result: Result) -> Any:
+def _only(result: Rows[Observation]) -> Any:
     [error] = result.errors
     return error
 
@@ -557,8 +557,8 @@ class TestRefusals:
         assert await _gram_epochs(storage) == epochs
         await _written(storage, {"/two.txt": "heron two words"})
         found = await storage.search(query="heron")
-        assert found.success is True and sorted(str(o.path) for o in found.observations) == ["/one.txt", "/two.txt"]
-        assert all(o.score is not None and math.isfinite(o.score) for o in found.observations)
+        assert found.success is True and sorted(str(o.path) for o in found.rows) == ["/one.txt", "/two.txt"]
+        assert all(o.score is not None and math.isfinite(o.score) for o in found.rows)
         assert (await storage.rebuild()).success is True
         stats = storage._host.tables.lex_stats
         async with storage._host.engine.connect() as conn:
@@ -581,8 +581,8 @@ class TestRefusals:
         await _written(storage, {"/one.txt": "heron one words"})
         assert (await storage.refresh()).success is True
         found = await storage.search(query="heron")
-        assert found.success is True and [str(o.path) for o in found.observations] == ["/one.txt"], found.errors
-        assert all(o.score is not None and math.isfinite(o.score) for o in found.observations)
+        assert found.success is True and [str(o.path) for o in found.rows] == ["/one.txt"], found.errors
+        assert all(o.score is not None and math.isfinite(o.score) for o in found.rows)
         await storage.close()
 
     async def test_no_base_and_drift_refuse_naming_rebuild(self, tmp_path, monkeypatch) -> None:
@@ -934,8 +934,8 @@ class TestBuildAgreement:
         assert sum(1 for ids in live.values() if set(ids) & set(before)) == 1
         assert (await raced.restore(path=Path("/d"))).success is True
         assert (await raced.refresh()).success is True
-        assert [str(o.path) for o in (await raced.search(query="xylophone")).observations] == ["/d/x.txt"]
-        assert [str(o.path) for o in (await raced.grep(pattern="xylophone")).observations] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await raced.search(query="xylophone")).rows] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await raced.grep(pattern="xylophone")).rows] == ["/d/x.txt"]
         for storage in (raced, twin):
             await storage.close()
 
@@ -954,7 +954,7 @@ async def _agreement_store(tmp_path: Any) -> DatabaseStorage:
 async def _top_score(storage: DatabaseStorage, query: str) -> float | None:
     found = await storage.search(query=query)
     assert found.success is True, found.errors
-    return found.observations[0].score if found.observations else None
+    return found.rows[0].score if found.rows else None
 
 
 async def _posted_in(storage: DatabaseStorage, path: str, epoch: int) -> bool:
@@ -1227,7 +1227,7 @@ async def _pass_replay(tmp_path: Any, files: int, *, analyzed: bool, embedder: b
 
 async def _refresh_replayed(
     storage: DatabaseStorage, tmp_path: Any, options: dict[str, Any]
-) -> tuple[DatabaseStorage, Result, list[_Replayed]]:
+) -> tuple[DatabaseStorage, Rows[Observation], list[_Replayed]]:
     """*storage* closed and copied, reopened, refreshed with every statement recorded, and each statement replayed
     in order on the copy; the reopened store is the caller's to close."""
     path = str(storage._host.engine.url.database)
@@ -1386,7 +1386,7 @@ LEFT_FOR_REBUILD = "; the chunks this pass left without a vector are embedded by
 MODEL_CHANGED = "the embedding model changed since the last rebuild; run rebuild"
 
 
-def _embedding(result: Result) -> dict[str, Any]:
+def _embedding(result: Rows[Observation]) -> dict[str, Any]:
     assert result.success is True, result.errors
     return (result.model_extra or {})["embedding"]
 
@@ -1531,7 +1531,7 @@ class TestEmbed:
         async def taken() -> None:
             lost.set()
 
-        passed = Result(ops=("refresh",))
+        passed = Rows[Observation](ops=("refresh",))
         with installed("refresh:before-embed", taken):
             result = await maintenance_module._embedded(context, tables, lost, token, passed, cursor.resplit)
         assert maintenance_module.lease_lost(result), result.errors

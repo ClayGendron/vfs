@@ -18,8 +18,13 @@ a newer server's result still renders on an older client.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from vfs.models import Observation
 from vfs.ops import GRANT_OPS, MUTATING_OPS
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # ---------------------------------------------------------------------------
 # Field and function vocabularies
@@ -131,7 +136,7 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
 def resolve_projection(
     projection: tuple[str, ...] | None,
     function: str | None,
-    observations: list[Observation],
+    observations: Sequence[Observation],
 ) -> tuple[str, ...]:
     """Expand ``default`` / ``all`` sentinels into concrete Observation field names.
 

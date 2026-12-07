@@ -259,9 +259,9 @@ class TestAuthoredEdgeLifetime:
         assert len(await _authored(storage)) == 1
         edge = Edge(source=Path("/proj/c.md"), target=Path("/other/d.md"), edge_type="ref")
         hidden = await storage.rmedge(edges=[edge])
-        assert hidden.observations == [] and hidden.errors[0].kind == ErrorKind.not_found
+        assert hidden.rows == () and hidden.errors[0].kind == ErrorKind.not_found
         assert (await storage.restore(path=Path("/proj/c.md"))).success is True
-        assert [o.status for o in (await storage.rmedge(edges=[edge])).observations] == ["deleted"]
+        assert [o.status for o in (await storage.rmedge(edges=[edge])).rows] == ["deleted"]
         assert await _authored(storage) == set()
 
     async def test_a_move_is_not_a_delete(self, storage: DatabaseStorage) -> None:
@@ -314,7 +314,7 @@ class TestMkedgeArbitration:
                 )
             await session.commit()
         assert result.success is True
-        assert result.observations[0].status == "updated"
+        assert result.rows[0].status == "updated"
         assert await _authored(storage) == {(ids["/a.md"], ids["/b.md"], "ref")}
         assert await _weights(storage) == {(ids["/a.md"], ids["/b.md"], "ref"): 1.0}
         await _assert_mirror(storage)
@@ -350,7 +350,7 @@ class TestHubBoundedStatements:
 
         one = Edge(source=Path("/hub.py"), target=Path("/s007.py"), edge_type="imports", weight=2.0)
         touched = await storage.mkedge(edges=[one])
-        assert touched.success is True and touched.observations[0].status == "updated"
+        assert touched.success is True and touched.rows[0].status == "updated"
         (probe,) = [s for s in statements if s.startswith("SELECT") and "_edges" in s]
         assert all(term in probe for term in ("source_id IN", "target_id IN", "edge_type IN"))
         (touch,) = [s for s in statements if s.startswith("UPDATE")]
@@ -358,7 +358,7 @@ class TestHubBoundedStatements:
         assert (await _weights(storage))[(ids["/hub.py"], ids["/s007.py"], "imports")] == 2.0
         statements.clear()
         removed = await storage.rmedge(edges=[one])
-        assert removed.success is True and removed.observations[0].status == "deleted"
+        assert removed.success is True and removed.rows[0].status == "deleted"
         (deletion,) = [s for s in statements if s.startswith("DELETE")]
         assert "_edges.id IN" in deletion and "source_id" not in deletion
         assert len(await _authored(storage)) == 39
@@ -378,7 +378,7 @@ class TestHubBoundedStatements:
                 session, tables, storage._host.profile, 64, 6, edges=edges, provenance="user", authority=None
             )
             await session.commit()
-        assert result.success is True and {o.status for o in result.observations} == {"updated"}
+        assert result.success is True and {o.status for o in result.rows} == {"updated"}
         probes = [s for s in statements if s.startswith("SELECT") and "_edges" in s]
         # A budget of 6 binds is 2 triples a probe: 5 edges take 3 statements.
         assert len(probes) == 3
@@ -436,7 +436,7 @@ class TestEndpointLocks:
             with installed("mkedge:before-insert", handler):
                 created = await storage.mkedge(edges=[edge])
             assert created.success is True
-            assert created.observations[0].status == "created"
+            assert created.rows[0].status == "created"
             deleted = await pending["delete"]
             assert deleted.success is True
         finally:

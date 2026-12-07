@@ -68,6 +68,7 @@ from sqlalchemy import and_, bindparam, case, column, delete, func, insert, lite
 from sqlalchemy.exc import IntegrityError
 
 from vfs.batching import ByteBatcher, byte_chunked
+from vfs.models import Observation
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
 from vfs.models.code_grams import GRAM_SIZE, distinct_gram_count, folded_bytes, gram_fold_digest, normalize_content
@@ -77,7 +78,7 @@ from vfs.models.postings import postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT
 from vfs.offload import call_offloaded
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
@@ -271,7 +272,7 @@ async def chunk_dirty(
     carry_embeddings: bool = True,
     verb: str = "rebuild",
     seek: bool = False,
-) -> Result:
+) -> Rows[Observation]:
     """Re-derive per-entry state for the next slice of live content entries that are stale.
 
     *verb* names the running pass in the seams and the op; with *seek* the size read also pins ``NOT encoded``
@@ -323,7 +324,7 @@ async def chunk_dirty(
     cursor.next_resplit = []
     cursor.done, cursor.next_links = len(fresh) < wanted and not cursor.next_pending, cursor.links
     if not kept:
-        return Result(ops=(verb,))
+        return Rows[Observation](ops=(verb,))
     dirty = (
         select(
             entry.c.id,
@@ -376,7 +377,7 @@ async def chunk_dirty(
     links = await publish_links(session, tables, profile, membership_budget, work.links)
     cursor.next_links = LinkOutcome(*(total + count for total, count in zip(cursor.links, links, strict=True)))
     cursor.next_resplit = work.resplit_ids
-    return Result(ops=(verb,))
+    return Rows[Observation](ops=(verb,))
 
 
 # ---------------------------------------------------------------------------
@@ -384,7 +385,9 @@ async def chunk_dirty(
 # ---------------------------------------------------------------------------
 
 
-async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildState, executor: Executor) -> Result:
+async def build_epoch(
+    session: AsyncSession, tables: VFSTables, state: RebuildState, executor: Executor
+) -> Rows[Observation]:
     """Build the full posting set under a fresh epoch, or no-op.
 
     The no-op check: no live entry awaits encoding and the current
@@ -400,7 +403,7 @@ async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildSt
     rival building the same number concurrently collides on the posting
     PK; that collision is a stale snapshot, redriven whole, and an
     exhausted redrive leaves as a clean ``conflict`` — driver text never
-    reaches a public ``Result``.
+    reaches a public answer.
 
     Extraction and posting encode run in the active engine
     (:mod:`vfs.native`): content streams through in bounded batches in
@@ -425,7 +428,7 @@ async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildSt
     entry = tables.entry
     state.previous_epoch = await current_epoch(session, tables)
     if not await _work_pending(session, tables, state.previous_epoch):
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     built = (await session.execute(select(func.max(tables.gram_epochs.c.epoch)))).scalar_one()
     epoch = max(built or 0, state.previous_epoch or 0) + 1
     scan = (
@@ -446,7 +449,7 @@ async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildSt
     except IntegrityError as exc:
         raise StaleSnapshot(f"a rival rebuild already built epoch {epoch}") from exc
     state.epoch = epoch
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def build_delta(
@@ -456,7 +459,7 @@ async def build_delta(
     executor: Executor,
     profile: DialectProfile,
     membership_budget: int,
-) -> Result:
+) -> Rows[Observation]:
     """List the dirty entries a live segment already holds, and post the rest under a fresh delta on the base.
 
     A *kept* entry's stamp is at or above the base, so it is flipped at the publish and read for its
@@ -474,7 +477,7 @@ async def build_delta(
         posted = await _post_epoch(session, tables, posting, epoch, executor)
         state.posted = list(posted.items())
         if not posted:
-            return Result(ops=("refresh",))
+            return Rows[Observation](ops=("refresh",))
         await seam("refresh:before-lexical")
         lexical = partial(build_lexical_delta, session, tables, epoch, state.base, list(posted), executor)
         await lexical(profile, membership_budget)
@@ -483,7 +486,7 @@ async def build_delta(
     except IntegrityError as exc:
         raise StaleSnapshot(f"a rival refresh already built epoch {epoch}") from exc
     state.epoch = epoch
-    return Result(ops=("refresh",))
+    return Rows[Observation](ops=("refresh",))
 
 
 async def current_epoch(session: AsyncSession, tables: VFSTables) -> Epoch | None:
@@ -573,7 +576,7 @@ async def publish_epoch(
     parameter_budget: int,
     membership_budget: int,
     state: RebuildState,
-) -> Result:
+) -> Rows[Observation]:
     """Flip covered entries' ``encoded`` and the epoch pointer together.
 
     Both in one transaction: a flag flip published before the pointer
@@ -597,8 +600,8 @@ async def publish_epoch(
     result = cast("CursorResult[Any]", await session.execute(cas.values(**bumped)))
     if result.rowcount != 1:
         detail = f"rebuild lost the index publish race for epoch {state.epoch}"
-        return Result(ops=("rebuild",), errors=[classified(ErrorKind.conflict, detail=detail)])
-    return Result(ops=("rebuild",))
+        return refused("rebuild", classified(ErrorKind.conflict, detail=detail))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def publish_delta(
@@ -608,7 +611,7 @@ async def publish_delta(
     parameter_budget: int,
     membership_budget: int,
     state: DeltaState,
-) -> Result:
+) -> Rows[Observation]:
     """Make a delta live, or only its kept flips when nothing was posted, in one transaction.
 
     Kept entries flip version-guarded; posted ones flip the same way and are stamped with the delta whether or
@@ -631,11 +634,11 @@ async def publish_delta(
     cas = cas.where(index.c.lease_holder == state.token).values(index_generation=index.c.index_generation + 1)
     if cast("CursorResult[Any]", await session.execute(cas)).rowcount != 1:
         detail = f"refresh lost the index publish race for epoch {state.base if state.epoch is None else state.epoch}"
-        return Result(ops=("refresh",), errors=[classified(ErrorKind.conflict, detail=detail)])
-    return Result(ops=("refresh",))
+        return refused("refresh", classified(ErrorKind.conflict, detail=detail))
+    return Rows[Observation](ops=("refresh",))
 
 
-async def reclaim_epochs(session: AsyncSession, tables: VFSTables) -> Result:
+async def reclaim_epochs(session: AsyncSession, tables: VFSTables) -> Rows[Observation]:
     """Drop every epoch-scoped row — postings, lexical, fingerprint — strictly below the live pointer.
 
     The pointer is re-read inside this transaction, never taken from the
@@ -647,20 +650,20 @@ async def reclaim_epochs(session: AsyncSession, tables: VFSTables) -> Result:
     """
     current = await current_epoch(session, tables)
     if current is None:
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     for table in tables.epoch_scoped():
         await session.execute(delete(table).where(table.c.epoch < current))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
-async def reclaim_built_epoch(session: AsyncSession, tables: VFSTables, built: Epoch) -> Result:
+async def reclaim_built_epoch(session: AsyncSession, tables: VFSTables, built: Epoch) -> Rows[Observation]:
     """Drop a build that lost its publish — never rows the pointer names."""
     current = await current_epoch(session, tables)
     if current == built:
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     for table in tables.epoch_scoped():
         await session.execute(delete(table).where(table.c.epoch == built))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 # ---------------------------------------------------------------------------

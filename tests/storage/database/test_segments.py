@@ -21,7 +21,7 @@ from ulid import ULID
 from tests.support.database_helpers import _url, begin_as_writer, purge
 from vfs.models import Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -405,9 +405,9 @@ class TestSegmentPhaseBoundaries:
 
     async def test_a_failed_collect_returns_its_classification(self, storage: DatabaseStorage, monkeypatch) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
-        failed = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="collect broke")])
+        failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="collect broke"))
 
-        async def broken(session, tables, state) -> Result:
+        async def broken(session, tables, state) -> Rows[Observation]:
             return failed
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", broken)
@@ -423,10 +423,10 @@ class TestSegmentPhaseBoundaries:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
         lost = asyncio.Event()
 
-        async def poisoned(session, tables, state) -> Result:
+        async def poisoned(session, tables, state) -> Rows[Observation]:
             state.orphans = {str(ULID()): ["ghost"]}
             lost.set()
-            return Result(ops=("rebuild",))
+            return Rows[Observation](ops=("rebuild",))
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", poisoned)
         tables = storage._host.tables
@@ -445,9 +445,9 @@ class TestSegmentPhaseBoundaries:
             await begin_as_writer(session)
             await session.execute(insert(storage._host.tables.segments), [{"segment": "gone", "entry_id": str(ULID())}])
             await session.commit()
-        failed = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="repair broke")])
+        failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="repair broke"))
 
-        async def broken(session, tables, profile, membership_budget, state) -> Result:
+        async def broken(session, tables, profile, membership_budget, state) -> Rows[Observation]:
             return failed
 
         monkeypatch.setattr(maintenance_module, "repair_segment_drift", broken)

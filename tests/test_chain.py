@@ -17,7 +17,7 @@ from vfs.deadline import Deadline
 from vfs.models import Observation
 from vfs.paths import Path
 from vfs.pattern_matching import PatternError, compile_gates, compile_verifier
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Rows, classified
 
 if TYPE_CHECKING:
     from vfs.paths import ObjectKind
@@ -35,15 +35,15 @@ class _Source:
 
     async def read(
         self, *, observations: list[Observation], columns: frozenset[str], authority: Authority | None
-    ) -> Result:
+    ) -> Rows[Observation]:
         self.calls.append(("read", {"observations": observations, "columns": columns, "authority": authority}))
-        return Result(ops=("read",), observations=self._read)
+        return Rows[Observation](ops=("read",), rows=self._read)
 
     async def stat(
         self, *, observations: list[Observation], columns: frozenset[str], authority: Authority | None
-    ) -> Result:
+    ) -> Rows[Observation]:
         self.calls.append(("stat", {"observations": observations, "columns": columns, "authority": authority}))
-        return Result(ops=("stat",), observations=self._stat)
+        return Rows[Observation](ops=("stat",), rows=self._stat)
 
 
 def _row(path: str, *, kind: ObjectKind | None = None, content: str | None = None) -> Observation:
@@ -52,7 +52,7 @@ def _row(path: str, *, kind: ObjectKind | None = None, content: str | None = Non
     return Observation(path=Path(path), kind=kind, content=content, populated=frozenset(populated))
 
 
-async def _grep(source: _Source, rows: list[Observation], pattern: str) -> Result:
+async def _grep(source: _Source, rows: list[Observation], pattern: str) -> Rows[Observation]:
     """Chained grep for *pattern* with every other keyword at the verb's default."""
     return await grep_rows_in_hand(
         source,
@@ -88,7 +88,7 @@ async def test_chained_grep_reads_absent_content_through_the_source_only() -> No
     assert call["observations"] == [absent]
     assert call["columns"] == frozenset({"content"})
     assert call["authority"] is AUTHORITY
-    assert [str(row.path) for row in result.observations] == ["/a.txt", "/b.txt"]
+    assert [str(row.path) for row in result.rows] == ["/a.txt", "/b.txt"]
     assert result.errors == []
 
 
@@ -113,7 +113,7 @@ async def test_chained_glob_stats_only_the_rows_without_a_kind() -> None:
     assert call["observations"] == [rows[1], rows[3]]
     assert call["columns"] == frozenset()
     assert call["authority"] is AUTHORITY
-    assert result.observations == rows[:2]
+    assert result.rows == tuple(rows[:2])
     assert (result.ops, result.errors) == (("glob",), [])
 
 
@@ -123,7 +123,7 @@ async def test_an_invalid_pattern_is_refused_before_the_source_is_touched() -> N
     source = _Source()
     result = await _grep(source, [_row("/a.txt", kind="file")], "(")
     assert source.calls == []
-    assert (result.ops, result.observations) == (("grep",), [])
+    assert (result.ops, result.rows) == (("grep",), ())
     [error] = result.errors
     assert (error.kind, error.path) == (ErrorKind.invalid, None)
     with pytest.raises(PatternError) as cause:
@@ -147,7 +147,7 @@ async def test_chained_glob_past_its_deadline_serves_what_was_judged() -> None:
         authority=AUTHORITY,
     )
     assert source.calls == []
-    assert result.observations == []
+    assert result.rows == ()
     [error] = result.errors
     assert error.kind is ErrorKind.truncated
 
@@ -182,7 +182,7 @@ async def test_chained_glob_folds_case_and_reads_no_storage() -> None:
                 fold=case_mode == "insensitive",
             )
             assert source.calls == []
-            kept[case_mode, arms] = [str(row.path) for row in result.observations]
+            kept[case_mode, arms] = [str(row.path) for row in result.rows]
     assert kept["insensitive", ("readme.md",)] == ["/docs/readme.md", "/Docs/README.MD"]
     assert kept["sensitive", ("readme.md",)] == ["/docs/readme.md"]
     assert kept["insensitive", ("/.vfs/**",)] == ["/.VFS/x"]
@@ -213,6 +213,6 @@ async def test_chained_grep_and_search_filters_stay_case_exact() -> None:
         authority=AUTHORITY,
     )
     assert source.calls == []
-    assert [str(row.path) for row in grepped.observations] == ["/docs/readme.md"]
+    assert [str(row.path) for row in grepped.rows] == ["/docs/readme.md"]
     admitted, errors = await admit_rows_in_hand(rows, globs=("readme.md",), globs_not=(), ext=(), ext_not=())
     assert ([str(row.path) for row in admitted], errors) == (["/docs/readme.md"], [])

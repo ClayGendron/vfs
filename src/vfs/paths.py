@@ -196,10 +196,10 @@ class Path(str):
     exceeds ``MAX_PATH_LENGTH`` (1024 UTF-8 bytes — the BSD/macOS
     ``PATH_MAX``, the tightest major-OS floor) — including the outputs of
     ``with_mount`` / ``without_mount`` / ``joinpath``. This guarantees every
-    path a ``Result`` returns is valid input to the next request
+    path an answer returns is valid input to the next request
     (re-addressability). A rebase that would exceed the limit raises
     ``ValueError`` at the ``Path`` layer; the router's rebase seam
-    (``Result.with_mount``) converts that per row into a classified
+    (``Rows.with_mount``) converts that per row into a classified
     ``ResultError`` — an over-long global path can therefore never be
     observed, raised, or stored anywhere in the system. Byte denomination
     also bounds every engine's index key: a lawful path always fits under
@@ -307,7 +307,7 @@ class Path(str):
         concatenation is canonical, so the result is branded directly — except
         length, the one invariant concatenation can break, which is checked
         explicitly. Raises ``ValueError`` on overflow; the router's rebase seam
-        converts that into a classified per-row error (see ``Result.with_mount``).
+        converts that into a classified per-row error (see ``Rows.with_mount``).
         """
         mount = Path(mount)
         if mount == "/":

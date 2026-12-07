@@ -94,8 +94,8 @@ A preview exists for `write`, `edit`, `delete`, `move`, `copy`, `mkdir`, `restor
 ## Resume a Job
 
 ```python
-fs.resume(job_id, answer, *, authority) -> Result
-session.resume(answer, *, job=None, authority) -> Result
+fs.resume(job_id, answer, *, authority) -> Outcome
+session.resume(answer, *, job=None, authority) -> Outcome
 ```
 
 | Argument | Meaning |

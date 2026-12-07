@@ -40,7 +40,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
-from vfs.results import ErrorKind, Result, ResultError, classified, stale_vid
+from vfs.models import Observation
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid
 from vfs.storage import SupportsMutation, SupportsRead
 from vfs.storage.editing import edited_entry
 
@@ -48,7 +49,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from vfs.authority import Authority
-    from vfs.models import Observation
     from vfs.paths import Path
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -67,7 +67,7 @@ async def tree(
     limit: int | None = None,
     columns: frozenset[str] | None = None,
     authority: Authority | None = None,
-) -> Result:
+) -> Rows[Observation]:
     """``ls`` of *path* and of every directory beneath it, to *max_depth* levels, sorted by path.
 
     A refusal of any ``ls`` is the answer. ``ls`` of a file lists the file,
@@ -79,23 +79,23 @@ async def tree(
     """
     top = await _ls(storage, path, limit=limit, columns=columns, authority=authority)
     if not top.success:
-        return Result(ops=("tree",), errors=top.errors)
-    if [(row.path, row.kind == "directory") for row in top.observations] == [(path, False)]:
-        return Result(ops=("tree",), observations=top.observations)
+        return refused("tree", *top.errors)
+    if [(row.path, row.kind == "directory") for row in top.rows] == [(path, False)]:
+        return Rows[Observation](ops=("tree",), rows=top.rows)
     kept: list[Observation] = []
-    waiting = [(row, 1) for row in top.observations]
+    waiting = [(row, 1) for row in top.rows]
     while waiting:
         row, depth = waiting.pop()
         kept.append(row)
         if row.kind == "directory" and (max_depth is None or depth < max_depth):
             listed = await _ls(storage, row.path, limit=limit, columns=columns, authority=authority)
             if not listed.success:
-                return Result(ops=("tree",), errors=listed.errors)
-            waiting += [(child, depth + 1) for child in listed.observations]
-    return Result(ops=("tree",), observations=sorted(kept, key=lambda row: str(row.path)))
+                return refused("tree", *listed.errors)
+            waiting += [(child, depth + 1) for child in listed.rows]
+    return Rows[Observation](ops=("tree",), rows=sorted(kept, key=lambda row: str(row.path)))
 
 
-async def drain(listing: Callable[..., Awaitable[Result]], limit: int | None) -> Result:
+async def drain(listing: Callable[..., Awaitable[Rows[Observation]]], limit: int | None) -> Rows[Observation]:
     """*listing* asked whole when *limit* is ``None``, else page after page until ``next_after`` is ``None``.
 
     *listing* takes ``after`` and ``limit``. A refused page is the answer.
@@ -110,10 +110,10 @@ async def drain(listing: Callable[..., Awaitable[Result]], limit: int | None) ->
         page = await listing(after=after, limit=limit)
         if not page.success:
             return page
-        assert len(page.observations) <= limit, (after, len(page.observations))
-        rows += page.observations
+        assert len(page.rows) <= limit, (after, len(page.rows))
+        rows += page.rows
         if page.next_after is None:
-            return Result(ops=page.ops, observations=rows)
+            return Rows[Observation](ops=page.ops, rows=rows)
         assert after is None or page.next_after > after, (after, page.next_after)
         after = page.next_after
 
@@ -138,7 +138,7 @@ async def edit(
     if_vid: VidOrAbsent | None = None,
     between: Callable[[], Awaitable[object]] | None = None,
     authority: Authority | None = None,
-) -> Result:
+) -> Rows[Observation]:
     """``read`` of *path*, *edits* applied to its text, and a ``write`` that requires the vid the read returned.
 
     A refusal of the read is the answer. The vid required is *if_vid*, or
@@ -152,8 +152,8 @@ async def edit(
     """
     read = await storage.read(path=path, authority=authority)
     if not read.success:
-        return Result(ops=("edit",), errors=read.errors)
-    row = read.observations[0]
+        return refused("edit", *read.errors)
+    row = read.rows[0]
     assert row.vid is not None and row.kind is not None, row
     required = row.vid if if_vid is None else if_vid
     if required != row.vid:
@@ -207,15 +207,15 @@ async def _ls(
     limit: int | None,
     columns: frozenset[str] | None,
     authority: Authority | None,
-) -> Result:
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Result]:
+) -> Rows[Observation]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
         return storage.ls(path=path, after=after, limit=limit, columns=columns, authority=authority)
 
     return await drain(listing, limit)
 
 
-def _refused(error: ResultError) -> Result:
-    return Result(ops=("edit",), errors=[error])
+def _refused(error: ResultError) -> Rows[Observation]:
+    return refused("edit", error)
 
 
 def _beneath(row: Observation, rows: list[Observation]) -> list[Observation]:

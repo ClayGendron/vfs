@@ -34,7 +34,7 @@ from vfs.storage import (
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
-    from vfs.results import Result
+    from vfs.results import Rows
     from vfs.storage.grants import GrantLevel
 
 needs = pytest.mark.needs
@@ -84,14 +84,14 @@ async def _held(storage: ModeBackend, path: str, principal: str, level: GrantLev
     assert granted.success is True, granted.errors
 
 
-def _kind(result: Result) -> ErrorKind | str | None:
+def _kind(result: Rows[Observation]) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _rows(result: Result) -> list[tuple[str, str | None, bool | None, int | None]]:
+def _rows(result: Rows[Observation]) -> list[tuple[str, str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
-    return [(str(o.path), o.status, o.executable, o.version) for o in result.observations]
+    return [(str(o.path), o.status, o.executable, o.version) for o in result.rows]
 
 
 class ModeContract:
@@ -201,12 +201,12 @@ class ModeContract:
         assert await _bit(storage, "/a.sh") is False
         versions = await _versions(storage)
         same = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n", executable=True)])
-        assert [(o.status, o.version) for o in same.observations] == [("updated", 3)]
+        assert [(o.status, o.version) for o in same.rows] == [("updated", 3)]
         assert await _bit(storage, "/a.sh") is True
         assert await _versions(storage) == versions
         quiet = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n")])
         stated = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n", executable=True)])
-        assert [o.status for o in (*quiet.observations, *stated.observations)] == ["unchanged", "unchanged"]
+        assert [o.status for o in (*quiet.rows, *stated.rows)] == ["unchanged", "unchanged"]
 
     @needs("chmod", "write", "stat")
     async def test_a_batch_that_names_one_path_twice_leaves_the_bit_two_writes_in_turn_leave(
@@ -406,7 +406,7 @@ class ModeContract:
         rows = [Observation(path=p) for p in paths]
         result = await storage.chmod(observations=rows, executable=True)
         assert result.success is True, result.errors
-        assert sum(o.status == "updated" for o in result.observations) == TEN_THOUSAND
+        assert sum(o.status == "updated" for o in result.rows) == TEN_THOUSAND
         updates = [sql for sql in statements if sql.startswith("UPDATE") and "vfs_entries" in sql]
         locks = [sql for sql in statements if _is_lock(sql)]
         assert (len(updates), len(locks)) == (1, 1)

@@ -48,9 +48,10 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import bindparam, case, delete, func, or_, select, update
 
 from vfs.batching import byte_chunked
+from vfs.models import Observation
 from vfs.models.media import RENDERED_STATUSES, SETTLED_STATUSES
 from vfs.rendering.seam import UNSUPPORTED_GENERATION, Rendering, RenderSource, units_from_json, units_to_json
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.membership import membership, rare
@@ -326,7 +327,7 @@ async def land_renderings(
     membership_budget: int,
     rendered: Sequence[Rendered],
     report: RenderReport,
-) -> Result:
+) -> Rows[Observation]:
     """Stamp each rendering where its bytes still stand, then write the text for the rows stamped.
 
     One guarded UPDATE per row, its rowcount the proof of what this
@@ -343,7 +344,7 @@ async def land_renderings(
     values, with a RETURNING of the rows reached, is the direction.
     """
     if not rendered:
-        return Result(ops=("rebuild",))
+        return Rows[Observation](ops=("rebuild",))
     entry, content = tables.entry, tables.content
     b_id, b_hash, b_gen = bindparam("b_id"), bindparam("b_hash"), bindparam("b_gen")
     stamp = (
@@ -391,7 +392,7 @@ async def land_renderings(
         await bulk_insert(session, content, page)
     for item in landed:
         report.record(item)
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def count_unrendered(session: AsyncSession, tables: VFSTables, profile: DialectProfile) -> int:

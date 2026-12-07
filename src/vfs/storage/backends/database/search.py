@@ -92,7 +92,7 @@ from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_tr
 from vfs.paths import ROOT, TRASH_ROOT, Path
 from vfs.pattern_matching import PatternError, compile_gates, escape_glob
 from vfs.pattern_matching.grep import split_lines
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.results.preview import select_preview
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
@@ -263,7 +263,7 @@ async def search_rows(
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """One row per entry, best first: the legs fused, the index side unioned with the overlay.
 
     Scoping arrives in grep's one shape: the ``globs`` channels
@@ -291,17 +291,17 @@ async def search_rows(
     terms = list(dict.fromkeys(tokenize(query)))
     if not terms:
         detail = f"search query {query!r} has no searchable term after folding"
-        return Result(ops=("search",), errors=[classified(ErrorKind.invalid, detail=detail)])
+        return refused("search", classified(ErrorKind.invalid, detail=detail))
     if observations:
         held = tuple(escape_glob(str(row.path)) for row in observations if str(row.path) not in HEAD_ROWS)
         if not held and not globs:
-            return Result(ops=("search",))
+            return Rows[Observation](ops=("search",))
         globs = (*globs, *held)
     try:
         admissions, trashed = trash_scope(globs, scope)
         exclusions = scope_exclusions(globs_not, trashed=trashed)
     except PatternError as exc:
-        return Result(ops=("search",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
+        return refused("search", classified(ErrorKind.invalid, detail=str(exc)))
     side = side_scope(scope, trashed=trashed)
     entry = tables.entry
     channels = scope_channels(admissions, side, None if scope is None else scope.composed(trashed=trashed))
@@ -508,7 +508,7 @@ async def search_rows(
         "signals": signals.explain,
     }
     observed = reported_rows(observed, trashed=trashed)
-    return Result(ops=("search",), observations=observed, errors=errors, lexical_stats=export, legs=legs)
+    return Rows[Observation](ops=("search",), rows=observed, errors=errors, lexical_stats=export, legs=legs)
 
 
 async def _entries_for_chunks(

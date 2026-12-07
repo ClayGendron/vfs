@@ -22,7 +22,7 @@ from vfs.models import Entry, Observation
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.storage.backends.database import reads as reads_module
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ LIVE_PATHS = "ix_vfs_entries_live_path"
 class Page(NamedTuple):
     """One page and the statements it issued, statistics left out."""
 
-    result: Result
+    result: Rows[Observation]
     statements: list[tuple[str, Any]]
 
 
@@ -49,7 +49,7 @@ def files(root: str, count: int) -> list[Entry]:
     return [Entry(path=Path(f"{root}/f{index:05d}.txt"), content="x") for index in range(count)]
 
 
-def ok(result: Result) -> Result:
+def ok(result: Rows[Observation]) -> Rows[Observation]:
     assert result.success is True, result.error_message
     return result
 
@@ -72,7 +72,7 @@ def recorded(storage: DatabaseStorage) -> Iterator[list[tuple[str, Any]]]:
 
 
 async def drain(
-    storage: DatabaseStorage, call: Callable[..., Awaitable[Result]], limit: int, **kwargs: Any
+    storage: DatabaseStorage, call: Callable[..., Awaitable[Rows[Observation]]], limit: int, **kwargs: Any
 ) -> tuple[list[str], list[Page]]:
     """Every row of a storage listing read ``limit`` at a time, and every page with its statements."""
     pages: list[Page] = []
@@ -144,7 +144,8 @@ class CursorContract:
         assert storage.traits()["listing_cursor"] == "keyset"
 
     async def test_the_schema_holds_the_live_listing_indexes(self, storage: DatabaseStorage) -> None:
-        ok(await storage.first_touch())
+        touched = await storage.first_touch()
+        assert touched.success is True, touched.error_message
         names = {index.name for index in storage._host.tables.entry.indexes}
         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
         assert SCHEMA_FORMAT_VERSION == 32

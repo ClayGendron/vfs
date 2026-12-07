@@ -1,4 +1,4 @@
-"""``Result.next_after``: the listing key, what each operation on a result does to it, its wire shape and its text."""
+"""``Rows.next_after``: the listing key, what each operation on an answer does to it, its wire shape and its text."""
 
 from __future__ import annotations
 
@@ -8,17 +8,17 @@ import pytest
 
 from vfs.models import Observation
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Severity
 
 
-def page(*paths: str, key: str | None) -> Result:
+def page(*paths: str, key: str | None) -> Rows[Observation]:
     rows = [Observation(path=Path(path), kind="file") for path in paths]
-    return Result(ops=("ls",), observations=rows, next_after=None if key is None else Path(key))
+    return Rows[Observation](ops=("ls",), rows=rows, next_after=None if key is None else Path(key))
 
 
 class TestTheField:
     def test_a_result_has_no_key_by_default(self) -> None:
-        assert Result().next_after is None
+        assert Rows[Observation]().next_after is None
 
     def test_the_key_is_a_path(self) -> None:
         assert isinstance(page("/a", key="/a").next_after, Path)
@@ -29,10 +29,9 @@ class TestOperations:
         "operation",
         [
             lambda r: r.filter(lambda o: True),
-            lambda r: r.sort(key=lambda o: o.path),
-            lambda r: r.top(1),
-            lambda r: r.kinds("file"),
+            lambda r: r.filter(lambda o: o.kind == "file"),
             lambda r: r.model_copy(),
+            lambda r: r.model_copy(update={"rows": tuple(sorted(r.rows, key=lambda o: o.path))}),
             lambda r: r._demoted(),
         ],
     )
@@ -45,8 +44,8 @@ class TestOperations:
             lambda a, b: a | b,
             lambda a, b: a & b,
             lambda a, b: a - b,
-            lambda a, b: Result.merge([a, b]),
-            lambda a, b: Result.merge_branches([a, b]),
+            lambda a, b: Rows[Observation].merge([a, b]),
+            lambda a, b: Rows[Observation].merge_branches([a, b]),
         ],
     )
     def test_combining_two_listings_clears_the_key(self, operation) -> None:
@@ -82,7 +81,7 @@ class TestWire:
         result = page(key, key=key)
         payload = result.to_payload()
         assert payload["next_after"] == key
-        restored = Result.from_payload(json.loads(json.dumps(payload)))
+        restored = Rows[Observation].from_payload(json.loads(json.dumps(payload)))
         assert restored.next_after == key
         assert isinstance(restored.next_after, Path)
 
@@ -91,10 +90,10 @@ class TestWire:
         assert page("/a", key=None).to_payload(exclude_none=False)["next_after"] is None
 
     def test_a_peer_without_the_field_round_trips_with_no_key(self) -> None:
-        assert Result.from_payload({"success": True, "ops": ["ls"], "observations": []}).next_after is None
+        assert Rows[Observation].from_payload({"success": True, "ops": ["ls"], "rows": []}).next_after is None
 
     def test_a_malformed_key_quarantines_as_an_envelope_warning(self) -> None:
-        restored = Result.from_payload({"ops": ["ls"], "next_after": "/a\x00b"})
+        restored = Rows[Observation].from_payload({"ops": ["ls"], "next_after": "/a\x00b"})
         assert restored.next_after is None
         assert restored.success
         assert [error.severity for error in restored.errors] == [Severity.warning]

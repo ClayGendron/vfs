@@ -34,7 +34,7 @@ from vfs.models import Edge, Entry, Observation
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, Result, ResultError, Run, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Run, Severity
 from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
@@ -79,7 +79,7 @@ def test_error_attaches_structured_data() -> None:
 
 
 def test_error_never_raises_and_carries_the_op() -> None:
-    # The router has one failure channel: a returned Result. The op rides
+    # The router has one failure channel: a returned answer. The op rides
     # the envelope so a wire consumer can tell which verb failed.
     fs = AsyncVirtualFileSystem()
     r = fs._error(ErrorKind.not_found, op="read")
@@ -97,7 +97,7 @@ def test_error_severity_defaults_to_error_and_accepts_tiers() -> None:
 
 
 def test_raise_if_failed_passes_success_through() -> None:
-    ok = Result(ops=("read",), observations=[])
+    ok = Rows[Observation](ops=("read",), rows=[])
     assert raise_if_failed(ok) is ok
 
 
@@ -112,7 +112,7 @@ def test_raise_if_failed_maps_single_error_to_kind_exception() -> None:
 
 def test_raise_if_failed_groups_multiple_errors() -> None:
     # A fan-out failure reports every downed terminal, not just the first.
-    failed = Result(
+    failed = Rows[Observation](
         errors=[
             ResultError(kind=ErrorKind.not_found, message="gone"),
             ResultError(kind=ErrorKind.read_only, message="frozen"),
@@ -127,7 +127,7 @@ def test_raise_if_failed_groups_multiple_errors() -> None:
 def test_raise_if_failed_passes_warnings_and_info_through() -> None:
     # Warnings and info are loss on record, not failure — the boundary
     # adapter never turns them into exceptions.
-    result = Result(
+    result = Rows[Observation](
         ops=("glob",),
         errors=[
             ResultError(kind=ErrorKind.unaddressable, message="deep row", severity=Severity.warning),
@@ -363,7 +363,7 @@ async def test_a_dot_dot_point_call_into_a_sibling_without_a_grant_is_refused(
     result = await call(fs)
     assert [(e.kind, e.path) for e in result.errors] == [(kind, path)]
     system = Authority.system()
-    assert (await fs.read("/course/secret.md", authority=system)).observations[0].content == "secret"
+    assert (await fs.read("/course/secret.md", authority=system)).rows[0].content == "secret"
     assert (await fs.stat("/course/x.md", authority=system)).success is False
 
 
@@ -742,11 +742,11 @@ class _CountedRestores(InMemoryStorage):
 
     restores = 0
 
-    async def restore(self, *args: Any, **kwargs: Any) -> Result:
+    async def restore(self, *args: Any, **kwargs: Any) -> Rows[Observation]:
         type(self).restores += 1
         return await super().restore(*args, **kwargs)
 
-    async def destroy(self, *args: Any, **kwargs: Any) -> Result:
+    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Observation]:
         type(self).restores += 1
         return await super().destroy(*args, **kwargs)
 

@@ -592,7 +592,7 @@ class TestAbandonment:
         await _until(gated.started.is_set)
         task.cancel()
         result = await storage.grep(pattern="needle", allow_scan=True, output_mode="count")
-        assert [str(row.path) for row in result.observations] == ["/a.txt"]
+        assert [str(row.path) for row in result.rows] == ["/a.txt"]
         assert not task.done()
         gated.gate.set()
         with pytest.raises(asyncio.CancelledError):
@@ -700,10 +700,10 @@ async def test_every_hop_rides_the_process_pool(tmp_path: Any, monkeypatch: pyte
     monkeypatch.setattr(offload_module, "measure_text", measured)
     storage = await _needle_storage(tmp_path)
     found = await storage.grep(pattern="needle", allow_scan=True)
-    assert [str(row.path) for row in found.observations] == ["/a.txt"]
+    assert [str(row.path) for row in found.rows] == ["/a.txt"]
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     chained = await fs.grep("needle", observations=[_held("/b.txt", "a needle")])
-    assert [str(row.path) for row in chained.observations] == ["/b.txt"]
+    assert [str(row.path) for row in chained.rows] == ["/b.txt"]
     assert (await fs.write(path="/big.txt", content="x" * MEASURE_OFFLOAD_BYTES)).success is True
     await fs.close()
     for stage, threads in (("storage", storage_threads), ("router", router_threads), ("measure", measure_threads)):
@@ -718,7 +718,7 @@ async def test_close_leaves_the_process_pool_alone(tmp_path: Any, fresh_process_
     assert offload_module._pool is None
 
     built = await _needle_storage(tmp_path)
-    assert len((await built.grep(pattern="needle", allow_scan=True)).observations) == 1
+    assert len((await built.grep(pattern="needle", allow_scan=True)).rows) == 1
     pool = offload_module._pool
     assert pool is not None
     await built.close()
@@ -726,7 +726,7 @@ async def test_close_leaves_the_process_pool_alone(tmp_path: Any, fresh_process_
     assert pool.submit(_thread_name).result().startswith("vfs-offload")
 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    assert len((await fs.grep("needle", observations=[_held("/b.txt", "a needle")])).observations) == 1
+    assert len((await fs.grep("needle", observations=[_held("/b.txt", "a needle")])).rows) == 1
     await fs.close()
     assert offload_pool() is pool
     assert pool.submit(_thread_name).result().startswith("vfs-offload")
@@ -765,7 +765,7 @@ async def test_a_hop_captured_before_shutdown_is_served_inline(
     # Every match, and after a rebuild every chunk: the index tier answers with no scan.
     found = raced if verb == "grep" else await storage.grep(pattern="return")
     assert found.success is True, found.errors
-    assert sorted(str(row.path) for row in found.observations) == ["/f0.py", "/f1.py", "/f2.py"]
+    assert sorted(str(row.path) for row in found.rows) == ["/f0.py", "/f1.py", "/f2.py"]
 
 
 async def test_queued_work_at_shutdown_is_served_never_cancelled(
@@ -794,7 +794,7 @@ async def test_queued_work_at_shutdown_is_served_never_cancelled(
     gated.gate.set()
     result = await queued
     assert result.success is True, result.errors
-    assert [str(row.path) for row in result.observations] == ["/a.txt"]
+    assert [str(row.path) for row in result.rows] == ["/a.txt"]
     assert (await first).success is True
     await _until(lambda: gated.finished)
 

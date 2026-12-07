@@ -30,7 +30,7 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from vfs.results import Result, ResultError
+    from vfs.results import ResultError, Rows
     from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
@@ -65,10 +65,10 @@ class IntegrityContract:
     async def test_a_rewritten_body_reads_as_an_integrity_error(self, storage: DatabaseStorage) -> None:
         recorded_hash = await _seeded(storage, "/f.txt", "the body vfs wrote")
         await plant_rewrite(storage, "/f.txt", PLANTED)
-        stat = (await storage.stat(path=Path("/f.txt"))).observations[0]
+        stat = (await storage.stat(path=Path("/f.txt"))).rows[0]
         result = await storage.read(path=Path("/f.txt"))
         (error,) = result.errors
-        assert (result.success, result.observations) == (False, [])
+        assert (result.success, result.rows) == (False, ())
         assert (error.kind, error.path, error.retryable) == (ErrorKind.integrity, "/f.txt", False)
         assert error.data == {
             "reason": "mismatch",
@@ -89,7 +89,7 @@ class IntegrityContract:
         for path, columns in (("/t.txt", None), ("/b.bin", frozenset({"path", "data"}))):
             result = await storage.read(path=Path(path), columns=columns)
             (error,) = result.errors
-            assert (result.observations, error.kind) == ([], ErrorKind.integrity)
+            assert (result.rows, error.kind) == ((), ErrorKind.integrity)
             assert (_data(error)["reason"], _data(error)["actual_hash"]) == ("missing", None)
         await _seeded(storage, "/both.txt", "text")
         await plant_delete(storage, "/both.txt", "content")
@@ -114,7 +114,7 @@ class IntegrityContract:
         assert (await storage.write(entries=entries, parents=True)).success is True
         await plant_rewrite(storage, "/d/c.txt", PLANTED)
         result = await storage.read(observations=[Observation(path=path) for path in paths])
-        assert [row.path for row in result.observations] == ["/d/a.txt", "/d/b.txt", "/d/d.txt"]
+        assert [row.path for row in result.rows] == ["/d/a.txt", "/d/b.txt", "/d/d.txt"]
         assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.integrity, "/d/c.txt")]
 
     async def test_empty_bodies_read_clean(self, storage: DatabaseStorage) -> None:
@@ -122,8 +122,8 @@ class IntegrityContract:
         assert (await storage.write(entries=entries)).success is True
         text = await storage.read(path=Path("/e.txt"))
         data = await storage.read(path=Path("/e.bin"), columns=frozenset({"path", "data"}))
-        assert ([row.content for row in text.observations], text.errors) == ([""], [])
-        assert ([row.data for row in data.observations], data.errors) == ([b""], [])
+        assert ([row.content for row in text.rows], text.errors) == ([""], [])
+        assert ([row.data for row in data.rows], data.errors) == ([b""], [])
 
     async def test_a_rendering_is_unchecked_and_the_bytes_are_checked(self, storage: DatabaseStorage) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00\x01bytes")])).success is True
@@ -149,7 +149,7 @@ class IntegrityContract:
         projection = None if columns is None else frozenset(columns)
         targets = [Observation(path=entry.path) for entry in entries]
         result = await storage.read(observations=targets, columns=projection)
-        served = {str(row.path): (row.content, row.data) for row in result.observations}
+        served = {str(row.path): (row.content, row.data) for row in result.rows}
         content, data = projection is None or "content" in projection, projection is not None and "data" in projection
         want = {
             "/ht.txt": ("ht text" if content else None, None),
@@ -171,7 +171,7 @@ class IntegrityContract:
         await plant_rewrite(storage, "/x.txt", PLANTED)
         for path in ("/h.txt", "/x.txt"):
             result = await storage.read(path=Path(path), columns=frozenset({"data"}))
-            assert ([row.data for row in result.observations], result.errors) == ([None], [])
+            assert ([row.data for row in result.rows], result.errors) == ([None], [])
         assert counts == {"hashes": 0, "hops": 0}
 
     # -- every other verb ----------------------------------------------------
@@ -187,9 +187,9 @@ class IntegrityContract:
             await storage.glob(patterns=("/d/f.txt",)),
         ]
         for result in calls:
-            assert result.errors == [] and "/d/f.txt" in [row.path for row in result.observations]
+            assert result.errors == [] and "/d/f.txt" in [row.path for row in result.rows]
         assert _body_statements(statements) == 0
-        assert calls[0].observations[0].content_hash == recorded_hash
+        assert calls[0].rows[0].content_hash == recorded_hash
 
     async def test_a_damaged_file_is_deleted_and_restored_as_any_file(self, storage: DatabaseStorage) -> None:
         await _seeded(storage, "/f.txt", "body")
@@ -228,7 +228,7 @@ class IntegrityContract:
         created = await storage.write(entries=entries)
         assert created.success is True
         bodies = {"/d/a.txt": "alpha", "/b.bin": b"\x00\xffbytes", "/e.txt": "", "/r.txt": "second"}
-        assert [(str(row.path), row.content_hash) for row in created.observations] == [
+        assert [(str(row.path), row.content_hash) for row in created.rows] == [
             ("/d", None),
             *((path, _sha(bodies[path])) for path in ("/d/a.txt", "/b.bin", "/e.txt", "/r.txt", "/r.txt")),
         ]
@@ -245,7 +245,7 @@ class IntegrityContract:
             await _assert_recorded(storage, result)
         expected = [("unchanged", _sha("alpha")), ("updated", _sha("now full"))]
         expected += [("updated", _sha("beta")), ("updated", _sha("beta!"))]
-        assert [(row.status, row.content_hash) for result in answers for row in result.observations] == expected
+        assert [(row.status, row.content_hash) for result in answers for row in result.rows] == expected
 
     async def test_a_transfer_reports_the_hash_it_carried(
         self, storage: DatabaseStorage, counts: dict[str, int]
@@ -261,7 +261,7 @@ class IntegrityContract:
         copies = [("/damaged.txt", "/damaged-copy.txt"), ("/unhashed.txt", "/unhashed-copy.txt")]
         copied = await storage.copy(operations=[ResolvedPair(Path(a), Path(b)) for a, b in [*copies, ("/z.txt", "/w")]])
         assert (moved.success, copied.success, counts["hashes"]) == (True, True, 0)
-        assert [(str(row.path), row.content_hash) for row in [*moved.observations, *copied.observations]] == [
+        assert [(str(row.path), row.content_hash) for row in [*moved.rows, *copied.rows]] == [
             ("/moved", None),
             ("/y.txt", _sha("body /x.txt")),
             ("/z.txt", _sha("body /x.txt")),
@@ -274,8 +274,8 @@ class IntegrityContract:
             ("/w", _sha("body /x.txt")),
         ]
         await _assert_recorded(storage, copied)
-        assert "content_hash" not in moved.observations[0].populated
-        assert "content_hash" in copied.observations[1].populated
+        assert "content_hash" not in moved.rows[0].populated
+        assert "content_hash" in copied.rows[1].populated
         assert type(copied).from_payload(copied.to_payload()) == copied
 
     async def test_a_write_over_a_damaged_file_heals_it(self, storage: DatabaseStorage) -> None:
@@ -286,9 +286,9 @@ class IntegrityContract:
         await plant_null_hash(storage, "/unhashed.txt")
         for path in ("/rewritten.txt", "/missing.txt", "/unhashed.txt"):
             written = await storage.write(entries=[Entry(path=Path(path), content="healed")])
-            assert [row.status for row in written.observations] == ["updated"]
+            assert [row.status for row in written.rows] == ["updated"]
             healed = await storage.read(path=Path(path))
-            assert ([row.content for row in healed.observations], healed.errors) == (["healed"], [])
+            assert ([row.content for row in healed.rows], healed.errors) == (["healed"], [])
 
     async def test_grep_serves_a_hit_from_a_body_it_does_not_hash(
         self, storage: DatabaseStorage, counts: dict[str, int]
@@ -296,7 +296,7 @@ class IntegrityContract:
         await _seeded(storage, "/f.txt", "body")
         await plant_rewrite(storage, "/f.txt", PLANTED)
         result = await storage.grep(pattern="planted", allow_scan=True)
-        assert [row.path for row in result.observations] == ["/f.txt"]
+        assert [row.path for row in result.rows] == ["/f.txt"]
         assert (_integrity(result), counts["hashes"]) == ([], 0)
 
     # -- what a read costs ---------------------------------------------------
@@ -336,7 +336,7 @@ class IntegrityContract:
         statements = recorded(storage)
         narrowed = await storage.read(path=Path("/x.txt"), columns=frozenset({"path", "size_bytes"}))
         assert (narrowed.success, _body_statements(statements), counts) == (True, 0, {"hashes": 0, "hops": 0})
-        (row,) = (await storage.read(path=Path("/h.txt"), columns=frozenset({"path", "content"}))).observations
+        (row,) = (await storage.read(path=Path("/h.txt"), columns=frozenset({"path", "content"}))).rows
         assert row.populated == {"path", "kind", "version", "vid", "content"}
 
     async def test_a_body_that_keeps_changing_exhausts_the_redrive_as_a_conflict(
@@ -450,10 +450,10 @@ def _sha(body: str | bytes) -> str:
     return hashlib.sha256(body.encode() if isinstance(body, str) else body).hexdigest()
 
 
-async def _assert_recorded(storage: DatabaseStorage, result: Result) -> None:
+async def _assert_recorded(storage: DatabaseStorage, result: Rows[Observation]) -> None:
     """Each returned file's hash and mask equal a stat of its path; a directory reports none."""
-    for row in result.observations:
-        (stat,) = (await storage.stat(path=row.path)).observations
+    for row in result.rows:
+        (stat,) = (await storage.stat(path=row.path)).rows
         if row.kind == "directory":
             assert ("content_hash" in row.populated, row.content_hash) == (False, None)
         else:
@@ -468,7 +468,7 @@ def _body_statements(statements: list[str]) -> int:
     )
 
 
-def _integrity(result: Result) -> list[ResultError]:
+def _integrity(result: Rows[Observation]) -> list[ResultError]:
     return [error for error in result.errors if error.kind == ErrorKind.integrity]
 
 
@@ -477,10 +477,10 @@ def _data(error: ResultError) -> Mapping[str, Any]:
     return error.data
 
 
-def _kinds(result: Result) -> list[ErrorKind | str]:
+def _kinds(result: Rows[Observation]) -> list[ErrorKind | str]:
     return [error.kind for error in result.errors]
 
 
-def _answer(result: Result) -> tuple[ErrorKind | str, str, object]:
+def _answer(result: Rows[Observation]) -> tuple[ErrorKind | str, str, object]:
     (error,) = result.errors
     return error.kind, error.message, error.data

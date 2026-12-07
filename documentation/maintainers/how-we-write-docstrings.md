@@ -70,8 +70,8 @@ directory must already exist.
 ``authority`` names the caller. With none, the caller is the
 kernel's default authority, or else the anonymous caller.
 
-The call returns a :class:`Result`. A refusal raises nothing and
-is carried on the result.
+The call returns a :class:`Rows`. A refusal raises nothing and
+is carried on the answer.
 ```
 
 ## Where the rules come from

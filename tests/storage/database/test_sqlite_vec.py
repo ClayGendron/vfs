@@ -124,7 +124,7 @@ class TestInstallExtensions:
         # SQLite: sqlite-vec ships with vfs, so the verb installs nothing and runs the probe.
         storage = DatabaseStorage(url=_url(tmp_path))
         result = await storage.install_extensions()
-        assert result.success is True and result.observations == []
+        assert result.success is True and result.rows == ()
         assert storage._host.vector_version is not None
         assert (await storage.first_touch()).success is True
         await storage.close()

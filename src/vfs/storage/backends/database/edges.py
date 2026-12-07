@@ -44,7 +44,7 @@ from sqlalchemy.exc import IntegrityError
 from vfs.models import Observation
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.ops import VERB_RUNGS
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import classify_misses, tombstone_side
@@ -147,7 +147,7 @@ async def mkedge_rows(
     edges: list[Edge],
     provenance: str,
     authority: Authority | None,
-) -> Result:
+) -> Rows[Observation]:
     """Adjudicate and apply a batch of edge touches as a set.
 
     Endpoints resolve by path under row locks — the resolve is the
@@ -171,7 +171,7 @@ async def mkedge_rows(
     ids = _endpoint_ids(rows)
     if missing := _missing_endpoints(edges, ids):
         errors = await classify_misses(session, tables.entry, missing, profile, membership_budget)
-        return Result(ops=("mkedge",), errors=errors)
+        return refused("mkedge", *errors)
     existing = await _existing_triples(session, table, profile, membership_budget, _wanted_triples(edges, ids))
     creates: list[dict[str, object]] = []
     touches: list[tuple[int, dict[str, object]]] = []
@@ -208,7 +208,7 @@ async def mkedge_rows(
         _observe_edge(edge, status=status[(ids[str(edge.source)], ids[str(edge.target)], edge.edge_type)])
         for edge in edges
     ]
-    return Result(ops=("mkedge",), observations=rows)
+    return Rows[Observation](ops=("mkedge",), rows=rows)
 
 
 async def rmedge_rows(
@@ -220,7 +220,7 @@ async def rmedge_rows(
     edges: list[Edge],
     authority: Authority | None,
     unnamed: frozenset[str] | set[str] = frozenset(),
-) -> Result:
+) -> Rows[Observation]:
     """Remove edges by exact triple; what is absent is a per-row warning.
 
     A missing endpoint or identity is a warning-severity ``not_found``
@@ -262,7 +262,7 @@ async def rmedge_rows(
         rows.append(_observe_edge(edge, status="deleted"))
     for chunk in chunked(sorted(doomed), membership_budget):
         await session.execute(delete(table).where(membership(table.c.id, chunk, profile)))
-    return Result(ops=("rmedge",), observations=rows, errors=warnings)
+    return Rows[Observation](ops=("rmedge",), rows=rows, errors=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +292,7 @@ class EdgeRebuildState:
         return not self.deltas and not self.dangling
 
 
-async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Result:
+async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Rows[Observation]:
     """Diff the fs rows against ``parent_id`` and find dangling endpoints.
 
     A plain read — no writer is blocked. Each drifted entry's delta is
@@ -325,12 +325,12 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
         missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
         if wrong or missing:
             state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
-    return Result(ops=("rebuild",))
+    return Rows[Observation](ops=("rebuild",))
 
 
 async def repair_edge_drift(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, state: EdgeRebuildState
-) -> Result:
+) -> Rows[Observation]:
     """Apply the collected deltas, each guarded by the parent it was computed from.
 
     The guard re-read locks the entry rows (:func:`~vfs.storage.backends.database.membership.locked_lookup`), so a rival
@@ -358,7 +358,7 @@ async def repair_edge_drift(
     warnings = [_drift_warning(delta) for delta in confirmed]
     if state.dangling:
         warnings.append(_dangling_warning(len(state.dangling)))
-    return Result(ops=("rebuild",), errors=warnings)
+    return Rows[Observation](ops=("rebuild",), errors=warnings)
 
 
 # ---------------------------------------------------------------------------

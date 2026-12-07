@@ -61,7 +61,7 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 DAN = Authority.of(Principal("dan"))
 
@@ -79,7 +79,7 @@ _EDGES_AFTER = {
 _EFFECT_AT = {"write": "/g/new.txt", "mkdir": "/g/m", "restore": "/g/old.txt"}
 
 
-def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaitable[Result]]]]:
+def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaitable[Rows[Observation]]]]]:
     """Each verb bob runs in the grant world, and the seam its rival waits at."""
     written = [Entry(path=Path("/g/new.txt"), content="n")]
     edit = [EditOperation(old="alpha", new="beta")]
@@ -337,17 +337,19 @@ async def _agreement_world(storage: DatabaseStorage) -> None:
     assert (await storage.mkedge(edges=[road], authority=SYSTEM)).success is True
 
 
-async def _eves(storage: DatabaseStorage, *calls: Callable[[], Awaitable[Result]]) -> None:
+async def _eves(storage: DatabaseStorage, *calls: Callable[[], Awaitable[Rows[Observation]]]) -> None:
     for call in calls:
         assert (await call()).success is True
 
 
-def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Callable[[], Awaitable[Result]]]:
+def _agreement_calls(
+    storage: DatabaseStorage, case: str
+) -> tuple[list[Any], Callable[[], Awaitable[Rows[Observation]]]]:
     """For *case*: eve's setup calls, then the widest call her gate admits with nothing changing underneath."""
     s, f, sub = storage, Path("/drop/e/f.txt"), Path("/drop/e/sub")
     road = Edge(source=f, target=Path("/drop/h"), edge_type="in")
     new = Edge(source=Path("/drop/e/sub/g.txt"), target=Path("/drop/h"), edge_type="in")
-    cases: dict[str, tuple[list[Any], Callable[[], Awaitable[Result]]]] = {
+    cases: dict[str, tuple[list[Any], Callable[[], Awaitable[Rows[Observation]]]]] = {
         "write-overwrite": ([], lambda: s.write(entries=[Entry(path=f, content="e2")], authority=EVE)),
         "write-new-no-overwrite": (
             [],
@@ -563,7 +565,7 @@ class TestCost:
         statements = _statements(storage)
         counts = _while(monkeypatch, backend_module, "admit_destinations", statements)
 
-        async def calls(who: Authority) -> list[Result]:
+        async def calls(who: Authority) -> list[Rows[Observation]]:
             pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
             copied = await storage.copy(operations=pair, authority=who)
             return [copied, await storage.move(operations=pair, authority=who)]
@@ -807,9 +809,11 @@ class TestClosedWindows:
         world = {"landing": drop_world, "late-row": drop_world, "revoke": grant_world}[window]
         await world(storage)
         sessions = attempts(monkeypatch, storage)
-        tasks: list[asyncio.Future[Result]] = []
+        tasks: list[asyncio.Future[Rows[Observation]]] = []
         x, late, new = Path("/drop/x.txt"), Path("/drop/e/sub/late.txt"), Path("/g/new.txt")
-        windows: dict[str, tuple[str, Callable[[], Awaitable[Result]], Callable[[], Awaitable[Result]]]] = {
+        windows: dict[
+            str, tuple[str, Callable[[], Awaitable[Rows[Observation]]], Callable[[], Awaitable[Rows[Observation]]]]
+        ] = {
             "landing": (
                 "write:before-snapshot",
                 lambda: second.write(entries=[Entry(path=x, content="alice")], authority=ALICE),

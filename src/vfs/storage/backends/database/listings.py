@@ -26,9 +26,10 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import and_, func, or_, select
 
+from vfs.models import Observation
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
 from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
-from vfs.results import Result
+from vfs.results import Rows, refused
 from vfs.storage.backends.database.descent import (
     descendant_filter,
     liveness_filters,
@@ -57,7 +58,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.models import Observation
     from vfs.models.rows import EntryId, VFSTables
     from vfs.paths import Address
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -88,7 +88,7 @@ async def ls_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Each directory target's children, each file target itself; or one page of one directory.
 
     Under a partial view a road directory lists like any directory, a
@@ -139,7 +139,7 @@ async def ls_rows(
             if target == METADATA_ROOT:
                 listed = _with_trash_view(listed)
             rows.extend(listed)
-    return Result(ops=("ls",), observations=rows, errors=errors)
+    return Rows[Observation](ops=("ls",), rows=rows, errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +160,7 @@ async def tree_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Every row beneath *path*, in path order, to *max_depth* levels; or one page of them.
 
     Under a partial view the subtree read carries the visibility clauses
@@ -187,11 +187,11 @@ async def tree_rows(
     shown, road, missing = await screen(session, tables, profile, membership_budget, [path], found, view)
     target = shown.get(path)
     if target is None and path not in road and path != TRASH_ROOT:
-        return Result(ops=("tree",), errors=[missing[path]])
+        return refused("tree", missing[path])
     if target is not None and target["kind"] != "directory":
         rows = [observe_for(view, target, fetched, mint)]
         page = rows if after is None and limit is None else keyed(rows, None, after=after, limit=limit)[0]
-        return Result(ops=("tree",), observations=page)
+        return Rows[Observation](ops=("tree",), rows=page)
     address = address_of(str(path))
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
 
@@ -209,7 +209,7 @@ async def tree_rows(
     stmt = subtree(None, None)
     if view is None:
         rows = [observe(mapping, fetched, mint) for mapping in (await session.execute(stmt)).mappings()]
-        return Result(ops=("tree",), observations=rows)
+        return Rows[Observation](ops=("tree",), rows=rows)
     visible = await _visible_rows(session, stmt, view, address.stored)
     bare = {
         ancestor
@@ -219,7 +219,7 @@ async def tree_rows(
     }
     observed = {p: observe_for(view, m, fetched, mint) for p, m in visible.items()}
     observed |= {p: road_observation(trash_path_of(p) if address.trashed else p) for p in bare}
-    return Result(ops=("tree",), observations=[observed[p] for p in sorted(observed)])
+    return Rows[Observation](ops=("tree",), rows=[observed[p] for p in sorted(observed)])
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +238,7 @@ async def _ls_page(
     after: Path | None,
     limit: int | None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """One page of ``ls`` of one target: its children, the trash view's roots, or a file's own row."""
     fetched = effective_columns(columns, content=False)
     found = await mappings_by_path(
@@ -254,7 +254,7 @@ async def _ls_page(
         found_rows = await filled(streams, _shown_by(view, fetched, mint), after=after, limit=limit)
         rows, key = keyed(found_rows.rows, found_rows.frontier, after=after, limit=limit)
     elif mapping is None and target not in road:
-        return Result(ops=("ls",), errors=[missing[target]])
+        return refused("ls", missing[target])
     elif mapping is not None and mapping["kind"] != "directory":
         rows, key = keyed([observe_for(view, mapping, fetched, mint)], None, after=after, limit=limit)
     else:
@@ -265,7 +265,7 @@ async def _ls_page(
         found_rows = await filled([children], emit, after=after, limit=limit)
         extras = [road_observation(TRASH_ROOT)] if target == METADATA_ROOT else []
         rows, key = keyed([*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit)
-    return Result(ops=("ls",), observations=rows, next_after=key)
+    return Rows[Observation](ops=("ls",), rows=rows, next_after=key)
 
 
 def _children_page(
@@ -333,7 +333,7 @@ class _TreePage(NamedTuple):
     address: Address
     mint: VidMint
 
-    async def read(self, subtree: Build, after: Path | None, limit: int | None) -> Result:
+    async def read(self, subtree: Build, after: Path | None, limit: int | None) -> Rows[Observation]:
         """One page of the subtree: its rows after the key, and under a view the road directories in its range.
 
         A hidden directory shows on the page that holds its own path. It is
@@ -349,7 +349,7 @@ class _TreePage(NamedTuple):
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
         rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
         if view is None:
-            return Result(ops=("tree",), observations=rows, next_after=key)
+            return Rows[Observation](ops=("tree",), rows=rows, next_after=key)
         since = None if after is None else stored_order(after)
         have = {stored_order(row.path) for row in found.rows}
         roads = {
@@ -369,7 +369,7 @@ class _TreePage(NamedTuple):
                 if prefix not in have | roads | asked and (since is None or prefix > since)
             ]
             if not candidates:
-                return Result(ops=("tree",), observations=rows, next_after=key)
+                return Rows[Observation](ops=("tree",), rows=rows, next_after=key)
             asked |= set(candidates)
             roads |= await self._roads_among(subtree, candidates)
 

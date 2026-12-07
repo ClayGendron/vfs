@@ -34,7 +34,7 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
     )
     assert written.success is True
     await src._host.settle_statistics()  # the raw inserts below take the lock the first write's pass holds
-    expected_tree = [(str(o.path), o.kind, o.version) for o in (await src.tree(path=Path("/"))).observations]
+    expected_tree = [(str(o.path), o.kind, o.version) for o in (await src.tree(path=Path("/"))).rows]
     tables = src._host.tables
 
     # No verb authors the dependent stores yet: seed a version, a chunk,
@@ -101,11 +101,11 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
 
     dest = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/dest.sqlite")
     tree = await dest.tree(path=Path("/"))
-    assert [(str(o.path), o.kind, o.version) for o in tree.observations] == expected_tree
+    assert [(str(o.path), o.kind, o.version) for o in tree.rows] == expected_tree
     listing = await dest.ls(path=Path("/projects"))
-    assert {str(o.path) for o in listing.observations} == {"/projects/docs", "/projects/notes.txt"}
+    assert {str(o.path) for o in listing.rows} == {"/projects/docs", "/projects/notes.txt"}
     read = await dest.read(path=Path("/projects/docs/a.md"))
-    assert read.observations[0].content == "alpha"
+    assert read.rows[0].content == "alpha"
 
     # The dependent stores joined through the copy: version history, chunk
     # rows, and the edge triple all resolve by entry_id alone.
@@ -150,5 +150,5 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
     appended = await dest.write(entries=[Entry(path=Path("/projects/docs/b.md"), content="gamma")])
     assert appended.success is True  # new children wire to copied parents by entry_id
     docs = await dest.ls(path=Path("/projects/docs"))
-    assert sorted(str(o.path) for o in docs.observations) == ["/projects/docs/a.md", "/projects/docs/b.md"]
+    assert sorted(str(o.path) for o in docs.rows) == ["/projects/docs/a.md", "/projects/docs/b.md"]
     await dest.close()

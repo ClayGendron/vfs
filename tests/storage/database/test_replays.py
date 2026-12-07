@@ -50,10 +50,11 @@ from tests.support.replay_contract import (
 from tests.support.server_schemas import DRIVER_LEGS, server_storage, sibling
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Match, Observation
+from vfs.models import Edge, Entry, Match, Observation, Row
 from vfs.models.rows import build_vfs_tables
+from vfs.ops import KEYED_OPS
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, Rows, Severity, classified
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -128,14 +129,16 @@ def _installed(stack: AsyncExitStack, *handlers: Seam) -> None:
         stack.enter_context(seams.installed(handler.name, handler))
 
 
-def _started(stack: AsyncExitStack, call: Awaitable[Result], *holds: Seam) -> asyncio.Future[Result]:
+def _started(
+    stack: AsyncExitStack, call: Awaitable[Rows[Observation]], *holds: Seam
+) -> asyncio.Future[Rows[Observation]]:
     """*call* as a task that, however the test ends, has *holds* released and is ended under the deadline."""
     task = asyncio.ensure_future(call)
     stack.push_async_callback(_ended, task, holds)
     return task
 
 
-async def _ended(task: asyncio.Future[Result], holds: tuple[Seam, ...]) -> None:
+async def _ended(task: asyncio.Future[Rows[Observation]], holds: tuple[Seam, ...]) -> None:
     """Release *holds*, then wait for *task* under the deadline and cancel it past that, so teardown never waits."""
     for held in holds:
         held.release.set()
@@ -155,7 +158,7 @@ def _file(path: str, body: str) -> Entry:
     return Entry(path=Path(path), content=body)
 
 
-def _append(storage: DatabaseStorage, key: str = KEY) -> Awaitable[Result]:
+def _append(storage: DatabaseStorage, key: str = KEY) -> Awaitable[Rows[Observation]]:
     return storage.write(entries=[_file("/f.txt", "tail\n")], append=True, request_key=key, authority=ALICE)
 
 
@@ -381,7 +384,7 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
 _TARGETED = {"edit", "delete", "restore"}
 _NOT_FINGERPRINTED = {"self", "authority", "request_key"}
 
-_KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[Result]]] = {
+_KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[Rows[Observation]]]] = {
     "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),
     "edit": lambda s: s.edit(path=Path("/a.txt"), edits=[EditOperation("a", "b")], request_key="e", authority=ALICE),
     "mkdir": lambda s: s.mkdir(path=Path("/m"), request_key="m", authority=ALICE),
@@ -454,7 +457,7 @@ class Wide(float):
     __slots__ = ()
 
 
-async def _lawful_answers() -> list[tuple[str, Result]]:
+async def _lawful_answers() -> list[tuple[str, Rows[Observation]]]:
     """The successful answers of the eleven verbs to keyless calls, their corner cases among them.
 
     Written from a read of every success path of the eleven verbs and every warning or info record they
@@ -467,7 +470,7 @@ async def _lawful_answers() -> list[tuple[str, Result]]:
     def edge(weight: float | None = None, distance: float | None = None, kind: str = "cites") -> Edge:
         return Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type=kind, weight=weight, distance=distance)
 
-    calls: list[tuple[str, Callable[[], Awaitable[Result]]]] = [
+    calls: list[tuple[str, Callable[[], Awaitable[Rows[Observation]]]]] = [
         ("write one", lambda: storage.write(entries=[_file("/a.txt", "one\n")], authority=system)),
         (
             "write two",
@@ -520,7 +523,7 @@ async def _lawful_answers() -> list[tuple[str, Result]]:
         ("revoke missing", lambda: storage.revoke(path=Path("/m"), principal="alice")),
         ("revoke missing subclass", lambda: storage.revoke(path=Path("/m"), principal=Name("alice"))),
     ]
-    answers: list[tuple[str, Result]] = []
+    answers: list[tuple[str, Rows[Observation]]] = []
     try:
         for label, call in calls:
             result = await call()
@@ -533,20 +536,20 @@ async def _lawful_answers() -> list[tuple[str, Result]]:
     return answers
 
 
-def _built_answers() -> list[tuple[str, Result]]:
+def _built_answers() -> list[tuple[str, Rows[Observation]]]:
     """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain."""
     when = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
     nan_row = Observation(path=Path("/a"), score=math.nan, matches=[Match(start=1, end=2, score=math.nan)])
     warning = classified(ErrorKind.not_found, severity=Severity.warning, data={"x": math.inf, "y": -0.0})
     subclasses = {"level": Level.READ, "path": Path("/p"), "name": Name("n"), "kind": Kind.ONE}
     return [
-        ("nan score", Result(ops=("write",), observations=[nan_row])),
-        ("free-form floats", Result(ops=("write",), floats=[math.inf, -math.inf, math.nan, -0.0])),
-        ("error data float", Result(ops=("write",), errors=[warning])),
-        ("datetime in a list", Result(ops=("write",), times=[{"at": [when, "x"]}])),
+        ("nan score", Rows[Observation](ops=("write",), rows=[nan_row])),
+        ("free-form floats", Rows[Observation](ops=("write",), floats=[math.inf, -math.inf, math.nan, -0.0])),
+        ("error data float", Rows[Observation](ops=("write",), errors=[warning])),
+        ("datetime in a list", Rows[Observation](ops=("write",), times=[{"at": [when, "x"]}])),
         (
             "datetime in an extra and in error data",
-            Result(
+            Rows[Observation](
                 ops=("write",),
                 stamp=when,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data={"at": [when]})],
@@ -554,7 +557,7 @@ def _built_answers() -> list[tuple[str, Result]]:
         ),
         (
             "subclasses",
-            Result(
+            Rows[Observation](
                 ops=("write",),
                 kept=subclasses,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data=subclasses)],
@@ -568,9 +571,10 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
     for label, answer in [*await _lawful_answers(), *_built_answers()]:
         packed = encode_answer(answer)
         back = decode_answer(answer.ops[0], [(0, packed)])
-        assert back is not None, label
+        assert isinstance(back, Rows), label
         assert same_answer(answer, back), label
-        assert [o.populated for o in back.observations] == [o.populated for o in answer.observations], label
+        masks = [o.populated for o in cast("Rows[Observation]", back).rows]
+        assert masks == [o.populated for o in answer.rows], label
     _label, built = _built_answers()[1]
     back = decode_answer("write", [(0, encode_answer(built))])
     assert back is not None
@@ -601,18 +605,18 @@ async def test_a_keyed_write_that_sets_the_executable_bit_is_kept_with_its_bit(t
         first = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
         again = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
         assert first.success is True and [e.kind for e in again.errors] == [ErrorKind.replayed]
-        assert again.observations == first.observations
+        assert again.rows == first.rows
         cleared = script.model_copy(update={"executable": False})
         other = await storage.write(entries=[cleared], request_key=KEY, authority=ALICE)
         assert other.success is False and ErrorKind.replayed not in [e.kind for e in other.errors]
-        [kept] = (await storage.stat(path=Path("/s.sh"), authority=ALICE)).observations
+        [kept] = (await storage.stat(path=Path("/s.sh"), authority=ALICE)).rows
         assert (kept.executable, kept.version) == (True, 1)
 
 
 def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
     """Breaks if the tests' equality calls two answers equal across a model, a float's type, a key or a length."""
     unequal = [
-        (Result(ops=("write",)), Observation(path=Path("/a"))),
+        (Rows[Observation](ops=("write",)), Observation(path=Path("/a"))),
         (1.0, 1),
         ({"a": 1}, {"b": 1}),
         ([1, 2], [1]),
@@ -622,25 +626,32 @@ def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
     assert same_answer({"n": [math.nan, -0.0]}, {"n": [math.nan, -0.0]})
 
 
-_REFUSED: list[tuple[str, Result, str, list[Any]]] = [
-    ("model subclass", Result(ops=("write",), observations=[Special(path=Path("/a"))]), "Special", ["observations", 0]),
-    ("tuple in an extra", Result(ops=("write",), bad=("x",)), "tuple", ["bad"]),
+_REFUSED: list[tuple[str, Outcome, str, list[Any]]] = [
+    ("model subclass", Rows[Observation](ops=("write",), rows=[Special(path=Path("/a"))]), "Special", ["rows", 0]),
+    ("unparametrized rows", Rows(ops=("write",), rows=[Observation(path=Path("/a"))]), "Rows", []),
+    ("the bare envelope", Outcome(ops=("write",)), "Outcome", []),
+    ("tuple in an extra", Rows[Observation](ops=("write",), bad=("x",)), "tuple", ["bad"]),
     (
         "tuple in error data",
-        Result(
+        Rows[Observation](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"t": (1,)})],
         ),
         "tuple",
         ["errors", 0, "data", "t"],
     ),
-    ("datetime in a tuple", Result(ops=("write",), bad=[(datetime(2026, 1, 1, tzinfo=UTC),)]), "tuple", ["bad", 0]),
-    ("frozenset", Result(ops=("write",), bad=frozenset({"x"})), "frozenset", ["bad"]),
-    ("set", Result(ops=("write",), bad={"x"}), "set", ["bad"]),
-    ("int key", Result(ops=("write",), bad={1: "x"}), "a dict key of type int", ["bad"]),
+    (
+        "datetime in a tuple",
+        Rows[Observation](ops=("write",), bad=[(datetime(2026, 1, 1, tzinfo=UTC),)]),
+        "tuple",
+        ["bad", 0],
+    ),
+    ("frozenset", Rows[Observation](ops=("write",), bad=frozenset({"x"})), "frozenset", ["bad"]),
+    ("set", Rows[Observation](ops=("write",), bad={"x"}), "set", ["bad"]),
+    ("int key", Rows[Observation](ops=("write",), bad={1: "x"}), "a dict key of type int", ["bad"]),
     (
         "None key",
-        Result(
+        Rows[Observation](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"n": {None: 1}})],
         ),
@@ -649,7 +660,7 @@ _REFUSED: list[tuple[str, Result, str, list[Any]]] = [
     ),
     (
         "float subclass",
-        Result(
+        Rows[Observation](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"w": Wide(1.5)})],
         ),
@@ -658,22 +669,22 @@ _REFUSED: list[tuple[str, Result, str, list[Any]]] = [
     ),
     (
         "plain enum",
-        Result(
+        Rows[Observation](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"e": Plain.ONE})],
         ),
         "Plain",
         ["errors", 0, "data", "e"],
     ),
-    ("object", Result(ops=("write",), bad=object()), "object", ["bad"]),
+    ("object", Rows[Observation](ops=("write",), bad=object()), "object", ["bad"]),
 ]
 
 
 @pytest.mark.parametrize(("label", "answer", "shape", "place"), _REFUSED, ids=[case[0] for case in _REFUSED])
 def test_the_codec_refuses_a_shape_no_verb_can_produce(
-    label: str, answer: Result, shape: str, place: list[Any]
+    label: str, answer: Outcome, shape: str, place: list[Any]
 ) -> None:
-    """Breaks if a shape JSON gives back as another type or value is kept, or the refusal shows a value."""
+    """Breaks if a shape JSON gives back as another type or value, or a type no verb names, is kept."""
     with pytest.raises(UnkeptAnswerError) as refused:
         encode_answer(answer)
     assert (refused.value.shape, refused.value.place) == (shape, place), label
@@ -682,11 +693,19 @@ def test_the_codec_refuses_a_shape_no_verb_can_produce(
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.
 _RULES = {
-    ("Result", "ops"): "text list",
-    ("Result", "observations"): "Observation list",
-    ("Result", "errors"): "ResultError list",
-    ("Result", "next_after"): "text",
-    ("Result", "(extras)"): "free-form",
+    ("Rows[Observation]", "ops"): "text list",
+    ("Rows[Observation]", "errors"): "ResultError list",
+    ("Rows[Observation]", "rows"): "Observation list",
+    ("Rows[Observation]", "next_after"): "text",
+    ("Rows[Observation]", "(extras)"): "free-form",
+    ("Run", "ops"): "text list",
+    ("Run", "errors"): "ResultError list",
+    ("Run", "stdout"): "text",
+    ("Run", "stderr"): "text",
+    ("Run", "exit_code"): "integer",
+    ("Run", "statuses"): "integer list list",
+    ("Run", "fuel_used"): "integer",
+    ("Run", "(extras)"): "free-form",
     ("Observation", "path"): "text",
     ("Observation", "kind"): "text",
     ("Observation", "content"): "text",
@@ -742,16 +761,52 @@ class _TwoRules(BaseModel):
     either: int | str
 
 
+class _Ratios(BaseModel):
+    ratios: list[float]
+
+
+class _Stamps(BaseModel):
+    stamps: tuple[tuple[datetime, ...], ...]
+
+
 class _Numbers(BaseModel):
     counts: list[int]
+    nested: tuple[tuple[int, ...], ...]
+    names: frozenset[str]
 
 
 def test_the_codec_has_a_rule_for_every_field_an_answer_can_carry() -> None:
-    """Breaks for a field added to an answer's models, or retyped, until the codec is read for it."""
-    assert answer_rules(Result) == _RULES
-    for model, field in ((_Complex, "ratio"), (_TwoRules, "either"), (_Numbers, "counts")):
+    """Breaks for a field added to the models of any verb's answer, or retyped, until the codec is read for it."""
+    rules: dict[tuple[str, str], str] = {}
+    for answer in set(ANSWERS.values()):
+        rules |= answer_rules(answer)
+    assert rules == _RULES
+    # A list holds what JSON gives back as itself; a float or a datetime in one has no place to be recorded.
+    listed = {("_Numbers", "counts"): "integer list", ("_Numbers", "nested"): "integer list list"}
+    assert answer_rules(_Numbers) == listed | {("_Numbers", "names"): "text list"}
+    for model, field in ((_Complex, "ratio"), (_TwoRules, "either"), (_Ratios, "ratios"), (_Stamps, "stamps")):
         with pytest.raises(TypeError, match=rf"{model.__name__}\.{field}"):
             answer_rules(model)
+
+
+async def test_a_stored_answer_reads_back_as_its_verbs_type() -> None:
+    """Breaks if a stored answer is read by a type that does not name its row, or by another verb's type."""
+    seen: set[str] = set()
+    for label, answer in await _lawful_answers():
+        [op] = answer.ops
+        seen.add(op)
+        back = decode_answer(op, [(0, encode_answer(answer))])
+        assert back is not None, label
+        assert type(back) is ANSWERS[op] is type(answer), label
+        assert isinstance(back, Rows) and same_answer(answer, back), label
+        assert [type(row) for row in back.rows] == [Observation] * len(answer.rows), label
+    assert seen == KEYED_OPS
+    # Read as an unparametrized Rows, the same record's rows hold a path alone: the verb's type is the reader.
+    _label, written = (await _lawful_answers())[0]
+    bare = Rows.model_validate_json(written.model_dump_json())
+    assert [type(row) for row in bare.rows] == [Row] and set(Row.model_fields) == {"path"}
+    assert decode_answer("cli", [(0, encode_answer(written))]) is None
+    assert decode_answer("no such verb", [(0, encode_answer(written))]) is None
 
 
 # ---------------------------------------------------------------------------
@@ -811,7 +866,7 @@ def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
         return [update(pages).where(where, pages.c.page == 1).values(payload=b"\x00" * 16)]
     if case == "byte-appended":
         return [update(pages).where(where, pages.c.page == last.page).values(payload=last.payload + b"\x00")]
-    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":1', b'"format":2', 1)
+    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":2', b'"format":3', 1)
     return [
         delete(pages).where(where),
         insert(pages).values(
@@ -820,21 +875,25 @@ def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
     ]
 
 
-_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
+_ANSWER = '{"ops":["write"],"rows":[],"errors":[]}'
+_OLD_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
 _NO_PLACES = '{"datetimes":[],"floats":[]}'
 _BAD_RECORDS = {
-    "no result": f'{{"format":1,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
+    "no result": f'{{"format":2,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
     "a float spelled as a number": (
-        f'{{"format":1,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
+        f'{{"format":2,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
     ),
     "a datetime in a declared field": (
-        f'{{"format":1,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
+        f'{{"format":2,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
     ),
-    "another op": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
+    "another op": f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
     "a failure": (
-        f'{{"format":1,"places":{_NO_PLACES},"result":'
+        f'{{"format":2,"places":{_NO_PLACES},"result":'
         '{"ops":["write"],"errors":[{"kind":"vfs.internal","message":"m","severity":"error"}]}}'
     ),
+    "the format before this one": f'{{"format":1,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
+    "the old shape under this format": f'{{"format":2,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
+    "this shape under the format before": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}',
 }
 
 
@@ -842,7 +901,7 @@ _BAD_RECORDS = {
 def test_a_record_out_of_the_codecs_layout_decodes_to_nothing(record: str) -> None:
     """Breaks if a record the encoder cannot have written is served as an answer of the op that asks for it."""
     assert decode_answer("write", [(0, zlib.compress(record.encode(), 1))]) is None
-    good = f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}'
+    good = f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER}}}'
     assert decode_answer("write", [(0, zlib.compress(good.encode(), 1))]) is not None
 
 
@@ -852,8 +911,44 @@ _DAMAGES = [
     "last-page-deleted",
     "bytes-replaced",
     "byte-appended",
-    "format-2",
+    "format-3",
 ]
+_DAMAGED = (
+    "the answer kept for this request_key is damaged; the first send committed its change, "
+    "so the call must not be sent again under a new key"
+)
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_record_of_the_old_format_is_refused_and_changes_nothing(
+    env_var: str | None, tmp_path: pathlib.Path
+) -> None:
+    """Breaks if an answer kept in the format before this one is served, read as empty, or run again."""
+    async with _storage(env_var, tmp_path) as storage:
+        pages = storage._host.tables.replay_pages
+        entries = [_file("/kept.txt", "one\n")]
+        first = await storage.write(entries=entries, request_key=KEY, authority=ALICE)
+        assert first.success
+        [head] = [row for row in await heads(storage) if row["request_id"] == request_id_of(ALICE, KEY)]
+        # The record the codec wrote before this format: the same answer, its rows under `observations`.
+        row = first.rows[0].model_dump_json()
+        old = f'{{"format":1,"places":{_NO_PLACES},"result":{{"ops":["write"],"observations":[{row}],"errors":[]}}}}'
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            where = pages.c.answer_id == head["answer_id"]
+            await session.execute(update(pages).where(where).values(payload=zlib.compress(old.encode(), 1)))
+            await session.commit()
+        before = await answer_rows(storage)
+        statements = recorded(storage)
+        again = await storage.write(entries=entries, request_key=KEY, authority=ALICE)
+        [error] = again.errors
+        assert (again.success, error.kind, len(again.rows)) == (False, ErrorKind.internal, 0)
+        assert error.message.endswith(_DAMAGED)
+        assert "the first send committed" in error.message and "new key" in error.message
+        assert counted(statements) == ["SELECT"], statements
+        assert await answer_rows(storage) == before
+        [kept] = (await storage.stat(path=Path("/kept.txt"), authority=ALICE)).rows
+        assert kept.version == first.rows[0].version
 
 
 @pytest.mark.parametrize("env_var", LEGS)
@@ -889,7 +984,7 @@ async def test_a_damaged_answer_is_internal_and_runs_nothing(
             again = await storage.write(entries=entries, request_key=key, authority=ALICE)
             [error] = again.errors
             assert (error.kind, error.path) == (ErrorKind.internal, None), case
-            assert error.message.endswith("the answer kept for this request_key is damaged"), case
+            assert error.message.endswith(_DAMAGED), case
             assert counted(statements) == ["SELECT"], (case, statements)
             assert await answer_rows(storage) == before, case
 
@@ -937,7 +1032,12 @@ def _begins(storage: DatabaseStorage) -> list[str]:
 
 
 async def _until_the_second_waits(
-    storage: DatabaseStorage, second: asyncio.Future[Result], writer: Seam, claim: Seam, begins: list[str], seen: int
+    storage: DatabaseStorage,
+    second: asyncio.Future[Rows[Observation]],
+    writer: Seam,
+    claim: Seam,
+    begins: list[str],
+    seen: int,
 ) -> None:
     """Return once the second send waits where its engine holds it: SQLite's writer lock, or Postgres's claim."""
     if storage._host.profile.name == "sqlite":
@@ -1154,7 +1254,7 @@ async def _settings_seen(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPat
     at_claim: list[str] = []
     write_rows, claimed = backend_module.write_rows, storage._replays._claimed
 
-    async def body(session: Any, *args: Any, **kwargs: Any) -> Result:
+    async def body(session: Any, *args: Any, **kwargs: Any) -> Rows[Observation]:
         in_body.append((await session.execute(_SETTING)).scalar_one())
         return await write_rows(session, *args, **kwargs)
 
@@ -1321,9 +1421,9 @@ async def test_a_claim_that_answers_ends_the_call_with_its_answer(
 ) -> None:
     """Breaks if a claim's answer, another send still running, is dropped and the body runs anyway."""
     detail = "write request_key: another send of this request_key is still running"
-    running = Result(ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
+    running = Rows[Observation](ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
 
-    async def answering(session: Any, miss: Any) -> Result:
+    async def answering(session: Any, miss: Any) -> Rows[Observation]:
         return running
 
     async with _storage(None, tmp_path) as storage:

@@ -44,7 +44,7 @@ async def merged_ranking(
     result = await vfs.search(query, limit=k)
     assert result.success is True, result.errors
     ranked: list[tuple[str, float]] = []
-    for row in result.observations:
+    for row in result.rows:
         assert row.score is not None
         ranked.append((_unmounted(str(row.path), mounts), row.score))
     return ranked

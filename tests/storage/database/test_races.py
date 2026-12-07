@@ -60,7 +60,7 @@ from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -105,7 +105,7 @@ async def _audit(storage: DatabaseStorage) -> None:
 def _self_clearing(name: str, storage_call):
     """A seam handler that uninstalls itself, then drives the rival verb."""
 
-    results: list[Result] = []
+    results: list[Rows[Observation]] = []
 
     async def handler() -> None:
         seams.clear(name)
@@ -129,7 +129,7 @@ class TestForwardOrdering:
             assert (await storage.mkdir(path=Path("/d"), parents=True)).success
             gates = attempts(monkeypatch, storage)
 
-            async def rival() -> Result:
+            async def rival() -> Rows[Observation]:
                 if carrier == "delete":
                     return await storage.delete(path=Path("/d"))
                 if carrier == "move":
@@ -169,7 +169,7 @@ class TestForwardOrdering:
             assert victim.success is False
             assert {e.kind for e in victim.errors} <= _RACE_KINDS
             assert (await storage.stat(path=Path("/d/f.txt"))).success is False
-            assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).observations[0].content == "old"
+            assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).rows[0].content == "old"
             # Retention purges the root's whole set: no child survives its parent.
             assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
             await _audit(storage)
@@ -192,9 +192,9 @@ class TestForwardOrdering:
             assert await _sides_at(storage, "/d/f.txt") == (1, 0)
             if not victim.success:
                 assert {e.kind for e in victim.errors} <= _RACE_KINDS
-            body = (await storage.read(path=Path("/d/f.txt"))).observations[0].content
+            body = (await storage.read(path=Path("/d/f.txt"))).rows[0].content
             assert body == ("mine" if victim.success else "old")
-            assert (await storage.ls(path=Path("/.vfs/trash"))).observations == []
+            assert (await storage.ls(path=Path("/.vfs/trash"))).rows == ()
             await _audit(storage)
 
 
@@ -206,7 +206,7 @@ class TestMkedgeEndpointLocks:
         async with server_storage(env_var) as storage:
             entries = [Entry(path=Path("/src.py"), content="x"), Entry(path=Path("/dst.py"), content="x")]
             assert (await storage.write(entries=entries)).success is True
-            pending: dict[str, asyncio.Task[Result]] = {}
+            pending: dict[str, asyncio.Task[Rows[Observation]]] = {}
 
             async def handler() -> None:
                 pending["delete"] = asyncio.ensure_future(storage.delete(path=Path("/dst.py")))
@@ -217,13 +217,13 @@ class TestMkedgeEndpointLocks:
             with seams.installed("mkedge:before-insert", handler):
                 created = await storage.mkedge(edges=[edge])
             assert created.success is True
-            assert created.observations[0].status == "created"
+            assert created.rows[0].status == "created"
             deleted = await pending["delete"]
             assert deleted.success is True
             # Converged: the cascade swept the edge the lock let land first,
             # proven by absence through the public verb.
             gone = await storage.rmedge(edges=[edge])
-            assert gone.observations == []
+            assert gone.rows == ()
             assert gone.errors[0].kind == ErrorKind.not_found
             await _audit(storage)
 
@@ -248,11 +248,11 @@ class TestMkedgeEndpointLocks:
                     entries = [Entry(path=hub, content="h")] + [Entry(path=spoke, content="s") for spoke in spokes]
                     assert (await writer.write(entries=entries)).success
 
-                    async def edge_burst(edges: list[Edge]) -> Result:
+                    async def edge_burst(edges: list[Edge]) -> Rows[Observation]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         return await writer.mkedge(edges=edges)
 
-                    async def topology_hit(path: Path) -> Result:
+                    async def topology_hit(path: Path) -> Rows[Observation]:
                         await asyncio.sleep(rng.uniform(0, 0.05))
                         return await rival.delete(path=path)
 
@@ -383,7 +383,7 @@ class TestCascadeAfterALateCreate:
                 seeded.append(Entry(path=Path("/0/x.md"), content="x"))
             assert (await storage.write(entries=seeded, parents=True)).success
             made = "/a/b/new.md" if create == "write" else "/a/b/c/d/new.md"
-            rivals: list[asyncio.Future[Result]] = []
+            rivals: list[asyncio.Future[Rows[Observation]]] = []
             bump = writes_module._bump_parents
 
             async def cascade_waits_on_the_bump(*args: Any, **kwargs: Any) -> list[ResultError]:
@@ -446,7 +446,7 @@ class TestTransferCollision:
             assert error.kind == ErrorKind.exists
             lowered = error.message.lower()
             assert not any(t in lowered for t in ("unique", "duplicate", "ora-", "sqlstate", "constraint"))
-            assert (await storage.read(path=Path("/dest/a.txt"))).observations[0].content == "rival"
+            assert (await storage.read(path=Path("/dest/a.txt"))).rows[0].content == "rival"
             await _audit(storage)
 
 
@@ -478,7 +478,7 @@ class TestAncestorMintConvergence:
                     # The adopted parent is affirmed: the minter leaves 1,
                     # the adopter's attach bumps exactly once — parity.
                     parent = await writer.stat(path=Path(f"/g{i}"))
-                    assert parent.observations[0].version == 2, (i, parent.observations)
+                    assert parent.rows[0].version == 2, (i, parent.rows)
                 await _audit(writer)
             finally:
                 await rival.close()
@@ -518,11 +518,11 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             assert len(gates) == 3  # the call's two attempts and the rival's one
             if rival == "wrote":
-                now = {"version": 2, "vid": (await storage.stat(path=target)).observations[0].vid}
+                now = {"version": 2, "vid": (await storage.stat(path=target)).rows[0].vid}
                 assert [(e.kind, e.path, e.data, e.retryable) for e in victim.errors] == [
                     (ErrorKind.conflict, "/a.txt", now, False)
                 ]
-                assert (await storage.read(path=target)).observations[0].content == "rival"
+                assert (await storage.read(path=target)).rows[0].content == "rival"
             else:
                 trashed = [(e.data or {}).get("vfs.trashed") for e in victim.errors]
                 assert [(e.kind, e.path) for e in victim.errors] == [(ErrorKind.not_found, "/a.txt")]
@@ -543,7 +543,7 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=target))}
             assert [(e.kind, e.data, e.retryable) for e in victim.errors] == [(ErrorKind.conflict, now, False)]
-            assert (await storage.read(path=target)).observations[0].content == "alpha rival"
+            assert (await storage.read(path=target)).rows[0].content == "alpha rival"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -564,7 +564,7 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=target))}
             assert [(e.kind, e.data) for e in victim.errors] == [(ErrorKind.conflict, now)]
-            assert (await storage.read(path=target)).observations[0].content == "rival"
+            assert (await storage.read(path=target)).rows[0].content == "rival"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -584,7 +584,7 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=covered))}
             assert [(e.kind, e.path, e.data) for e in victim.errors] == [(ErrorKind.conflict, "/d/f.txt", now)]
-            assert (await storage.read(path=covered)).observations[0].content == "rival"
+            assert (await storage.read(path=covered)).rows[0].content == "rival"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -600,7 +600,7 @@ class TestRequiredVidRivals:
                 victim = await storage.write(entries=[Entry(path=target, content="same")], if_vids={target: seen})
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
-            assert [(o.status, o.version) for o in victim.observations] == [("unchanged", 2)]
+            assert [(o.status, o.version) for o in victim.rows] == [("unchanged", 2)]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -635,8 +635,8 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
             assert len(gates) == 3  # the call's two attempts and the rival's one
-            assert [(o.status, o.version) for o in victim.observations] == [("updated", 3)]
-            assert (await storage.read(path=target)).observations[0].content == "mine"
+            assert [(o.status, o.version) for o in victim.rows] == [("updated", 3)]
+            assert (await storage.read(path=target)).rows[0].content == "mine"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -654,7 +654,7 @@ class TestRequiredVidRivals:
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
             assert len(gates) == 3
-            assert (await storage.read(path=target)).observations[0].content == "ONE\nTWO\n"
+            assert (await storage.read(path=target)).rows[0].content == "ONE\nTWO\n"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -664,7 +664,7 @@ class TestRequiredVidRivals:
             target = Path("/a.txt")
             assert (await storage.write(entries=[Entry(path=target, content="one")])).success
             gates = attempts(monkeypatch, storage)
-            rivals: list[Result] = []
+            rivals: list[Rows[Observation]] = []
             inside: list[bool] = []
 
             async def rival() -> None:
@@ -683,7 +683,7 @@ class TestRequiredVidRivals:
             assert [result.success for result in rivals] == [True] * budget
             assert len(gates) == 2 * budget  # each of the call's attempts, and the rival committed inside each
             assert [(e.kind, e.retryable) for e in victim.errors] == [(ErrorKind.conflict, True)]
-            assert (await storage.read(path=target)).observations[0].content == f"rival {budget}"
+            assert (await storage.read(path=target)).rows[0].content == f"rival {budget}"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -737,7 +737,7 @@ class TestReadConfirmation:
             with seams.installed("read:before-confirm", handler):
                 result = await storage.read(path=target)
             assert rivals and rivals[0].success is True
-            (row,) = result.observations
+            (row,) = result.rows
             assert (row.content, row.version, result.errors) == ("fresh", 2, [])
 
 
@@ -776,7 +776,7 @@ class TestAppendLock:
                     grown = await storage.write(entries=[Entry(path=Path("/log.txt"), content="two\n")], append=True)
                 assert grown.success is True, grown.errors
                 assert returned == [True, True, True, True]
-                assert (await storage.read(path=Path("/log.txt"))).observations[0].content == "needle one\ntwo\n"
+                assert (await storage.read(path=Path("/log.txt"))).rows[0].content == "needle one\ntwo\n"
             finally:
                 await beside.close()
             await _audit(storage)
@@ -813,7 +813,7 @@ class TestObservationHonesty:
                 assert victim.errors[0].retryable is True
             # The relocated row is untouched at its real address.
             after = await storage.read(path=Path("/e/f.txt"))
-            assert after.observations[0].content == "old"
+            assert after.rows[0].content == "old"
             await _audit(storage)
 
 
@@ -879,13 +879,13 @@ class TestAddressRaceClassification:
             )
             with seams.installed("restore:post-resolve", handler):
                 victim = await storage.restore(path=Path("/d/f.txt"))
-            assert rival_results and [o.status for o in rival_results[0].observations] == ["created"]
+            assert rival_results and [o.status for o in rival_results[0].rows] == ["created"]
             assert [error.kind for error in victim.errors] == [ErrorKind.exists]
             # No raw driver text on the public surface; detail is machine data.
             lowered = victim.errors[0].message.lower()
             assert not any(t in lowered for t in ("unique", "duplicate", "ora-", "sqlstate", "constraint"))
             assert await _sides_at(storage, "/d/f.txt") == (1, 1)
-            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "rival"
+            assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "rival"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -900,7 +900,7 @@ class TestAddressRaceClassification:
                 return storage.write(entries=[Entry(path=Path("/d/f.txt"), content=f"caller {n}")], if_absent=True)
 
             results = await asyncio.gather(*(create(n) for n in range(20)))
-            made = [o.status for result in results for o in result.observations]
+            made = [o.status for result in results for o in result.rows]
             assert made == ["created"]
             refused = {error.kind for result in results for error in result.errors}
             assert refused <= {ErrorKind.exists, ErrorKind.conflict}, refused
@@ -930,8 +930,8 @@ class TestPurgeWindows:
                 victim = await storage.destroy(path=Path("/.vfs/trash"))
             assert rival_results and rival_results[0].success is True
             assert victim.success is True, victim.errors
-            assert [(str(o.path), o.status) for o in victim.observations] == [("/.vfs/trash/d/f.txt", "destroyed")]
-            assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "made"
+            assert [(str(o.path), o.status) for o in victim.rows] == [("/.vfs/trash/d/f.txt", "destroyed")]
+            assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "made"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -995,7 +995,7 @@ class TestNaturalTimingStorm:
                     base = f"/storm{round_no}"
                     assert (await writer.mkdir(path=Path(base), parents=True)).success
 
-                    async def write_burst(base: str = base, round_no: int = round_no) -> Result:
+                    async def write_burst(base: str = base, round_no: int = round_no) -> Rows[Observation]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         entries = [
                             Entry(path=Path(f"{base}/f{i:04d}.txt"), content=f"body {round_no}/{i}")
@@ -1003,7 +1003,7 @@ class TestNaturalTimingStorm:
                         ]
                         return await writer.write(entries=entries)
 
-                    async def topology_hit(base: str = base) -> Result:
+                    async def topology_hit(base: str = base) -> Rows[Observation]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         return await rival.delete(path=Path(base))
 
@@ -1057,7 +1057,7 @@ class TestAdoptAffirmation:
                     if child.success:
                         listing = await writer.ls(path=Path(f"/z{i}"))
                         assert listing.success is True, (i, listing.errors)
-                        assert any(str(o.path) == f"/z{i}/a.txt" for o in listing.observations), i
+                        assert any(str(o.path) == f"/z{i}/a.txt" for o in listing.rows), i
                     await _audit(writer)
             finally:
                 await rival.close()
@@ -1084,7 +1084,7 @@ class TestExhaustionClassification:
                     # Two attempts, not four: a write that loses twice has exhausted, so every storm has conflicts.
                     instance._host._retry_attempts = 2
 
-                async def hammer(instance: DatabaseStorage, tag: int) -> list[Result]:
+                async def hammer(instance: DatabaseStorage, tag: int) -> list[Rows[Observation]]:
                     outcomes = []
                     for n in range(per_writer):
                         entries = [Entry(path=Path("/hot.txt"), content=f"{tag}-{n}")]
@@ -1129,7 +1129,7 @@ class TestGrepEpochConsistency:
                 raced = await storage.grep(pattern="needle")
             assert rival_results and rival_results[0].success is True
             assert raced.success is True, raced.errors
-            assert sorted(str(o.path) for o in raced.observations) == ["/new.txt", "/old.txt"]
+            assert sorted(str(o.path) for o in raced.rows) == ["/new.txt", "/old.txt"]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -1143,7 +1143,7 @@ class TestGrepEpochConsistency:
                 assert (await storage.write(entries=[Entry(path=Path(path), content=content)])).success
             assert (await storage.rebuild()).success is True
 
-            async def demote() -> Result:
+            async def demote() -> Rows[Observation]:
                 entries = [Entry(path=Path("/b.txt"), content="needle beta v2")]
                 return await storage.write(entries=entries)
 
@@ -1152,7 +1152,7 @@ class TestGrepEpochConsistency:
                 raced = await storage.grep(pattern="needle")
             assert rival_results and rival_results[0].success is True, rival_results
             assert raced.success is True, raced.errors
-            assert sorted(str(o.path) for o in raced.observations) == ["/a.txt", "/b.txt", "/c.txt"]
+            assert sorted(str(o.path) for o in raced.rows) == ["/a.txt", "/b.txt", "/c.txt"]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -1202,7 +1202,7 @@ class TestSearchChunkConsistency:
             assert (await storage.write(entries=entries, parents=True)).success
             assert (await storage.rebuild()).success is True
 
-            async def commit_rival() -> Result:
+            async def commit_rival() -> Rows[Observation]:
                 if rival == "destroy":
                     return await purge(storage, "/notes.txt")
                 rewritten = [Entry(path=Path("/notes.txt"), content="A stream of tokens, rewritten.\n")]
@@ -1222,14 +1222,14 @@ class TestSearchChunkConsistency:
                 raced = await storage.search(query="tokens")
             assert rival_results and rival_results[0].success is True, rival_results
             assert raced.success is True, raced.errors
-            answered = sorted(str(o.path) for o in raced.observations)
+            answered = sorted(str(o.path) for o in raced.rows)
             if storage._host.profile.op_isolation is not None:
                 assert (answered, len(reads)) == (sorted(self.FILES), 1)  # the snapshot hides the rival
             elif rival == "destroy":
                 assert (answered, len(reads)) == (sorted(set(self.FILES) - {"/notes.txt"}), 2)
             else:
                 assert (answered, len(reads)) == (sorted(self.FILES), 1)
-                [notes] = [o for o in raced.observations if str(o.path) == "/notes.txt"]
+                [notes] = [o for o in raced.rows if str(o.path) == "/notes.txt"]
                 [match] = notes.matches or []
                 assert match.content is None and match.preview == "A stream of **tokens**, rewritten."
             await _audit(storage)
@@ -1351,7 +1351,7 @@ class TestBuildAgreement:
             received: dict[str, int] = {}
             real_publish = maintenance_module.publish_epoch
 
-            async def capturing(session: Any, *args: Any) -> Result:
+            async def capturing(session: Any, *args: Any) -> Rows[Observation]:
                 received.update(args[-1].covered)
                 return await real_publish(session, *args)
 
@@ -1375,8 +1375,8 @@ class TestBuildAgreement:
             assert (await _row(storage, "/d/x.txt")).encoded is False
             assert (await storage.restore(path=Path("/d"))).success
             for path, word in words.items():
-                assert [str(o.path) for o in (await storage.grep(pattern=word)).observations] == [path], word
-                assert [str(o.path) for o in (await storage.search(query=word)).observations] == [path], word
+                assert [str(o.path) for o in (await storage.grep(pattern=word)).rows] == [path], word
+                assert [str(o.path) for o in (await storage.search(query=word)).rows] == [path], word
             await _audit(storage)
 
 
@@ -1427,7 +1427,7 @@ class TestLeaseFence:
             row = await _row(storage, "/n.txt")
             assert (row.chunked, row.encoded) == (True, True)
             assert await _lexical_chunk_ids(storage, "/n.txt") == await _chunk_ids(storage, "/n.txt")
-            assert [str(o.path) for o in (await storage.search(query="narwhal")).observations] == ["/n.txt"]
+            assert [str(o.path) for o in (await storage.search(query="narwhal")).rows] == ["/n.txt"]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -1529,16 +1529,16 @@ class TestLeaseFence:
             attempts = _counted(monkeypatch, "chunk_dirty" if phase == "chunk" else "publish_epoch")
             relabels: list[int] = []
             holding = asyncio.Event()
-            started: list[asyncio.Task[Result]] = []
+            started: list[asyncio.Task[Rows[Observation]]] = []
 
-            async def relabel(session: Any) -> Result:
+            async def relabel(session: Any) -> Rows[Observation]:
                 relabels.append(len(relabels))
                 tables = writer._host.tables
                 await hold_revision(session, tables)
                 holding.set()
                 stmt = update(tables.entry).where(tables.entry.c.entry_id == target).values(everyone_level=level)
                 await session.execute(stmt)
-                return Result(ops=("set_posture",))
+                return Rows[Observation](ops=("set_posture",))
 
             real_flip = indexing._flip_flags
 
@@ -1577,16 +1577,16 @@ class TestLeaseFence:
             passes = _counted(monkeypatch, "chunk_dirty")
             writes: list[int] = []
             holding = asyncio.Event()
-            started: list[asyncio.Task[Result]] = []
+            started: list[asyncio.Task[Rows[Observation]]] = []
 
-            async def crossing(session: Any) -> Result:
+            async def crossing(session: Any) -> Rows[Observation]:
                 writes.append(len(writes))
                 entry = writer._host.tables.entry
                 relabelled = update(entry).values(everyone_level=level)
                 await session.execute(relabelled.where(entry.c.entry_id == ids["/y.txt"]))
                 holding.set()
                 await session.execute(relabelled.where(entry.c.entry_id == ids["/x.txt"]))
-                return Result(ops=("write",))
+                return Rows[Observation](ops=("write",))
 
             real_flip = indexing._flip_flags
 
@@ -1708,7 +1708,7 @@ class TestGenerationConsistency:
                     after = await _generation(storage)
                     assert (after[0], after[1]) == (before[0], before[1] + 1)
                     assert len(seen) == (2 if _unpinned(storage) else 1), verb
-                    assert path in [str(o.path) for o in result.observations], verb
+                    assert path in [str(o.path) for o in result.rows], verb
             finally:
                 await rival.close()
 
@@ -1782,7 +1782,7 @@ class TestGenerationConsistency:
             rival = sibling(env_var, storage)
             attempts: list[int] = []
             held, release = asyncio.Event(), asyncio.Event()
-            background: list[asyncio.Task[Result]] = []
+            background: list[asyncio.Task[Rows[Observation]]] = []
             windows: list[int] = []
 
             async def at_pointer() -> None:
@@ -1826,12 +1826,12 @@ class TestGenerationConsistency:
                         await task
             finally:
                 await rival.close()
-            paths = [str(o.path) for o in result.observations]
+            paths = [str(o.path) for o in result.rows]
             if not _unpinned(storage):
                 assert len(attempts) == 1, (case, attempts)
             elif case == "a":
                 assert len(attempts) == 1 and result.success, result.errors
-                [notes] = [o for o in result.observations if str(o.path) == "/notes.txt"]
+                [notes] = [o for o in result.rows if str(o.path) == "/notes.txt"]
                 assert len(notes.matches or []) == 1 and (notes.matches or [])[0].content is None
             elif case == "b":
                 assert len(attempts) == 3 and "/notes.txt" not in paths and "/new.txt" in paths, (attempts, paths)
@@ -1890,7 +1890,7 @@ class TestGenerationConsistency:
             async with storage._host.engine.connect() as conn:
                 named = set((await conn.execute(stmt)).scalars())
             assert named == await _chunk_ids(storage, "/n.txt")
-            assert [str(o.path) for o in (await storage.search(query="narwhal")).observations] == ["/n.txt"]
+            assert [str(o.path) for o in (await storage.search(query="narwhal")).rows] == ["/n.txt"]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -1932,11 +1932,11 @@ class TestGenerationConsistency:
                     assert grams and lexical, path
             assert (await storage.refresh()).success is True
             assert len(await _segments_of(storage, "/b.txt")) == 1
-            assert [str(o.path) for o in (await storage.search(query="apricot")).observations] == ["/a.txt"]
+            assert [str(o.path) for o in (await storage.search(query="apricot")).rows] == ["/a.txt"]
             assert (await storage.restore(path=Path("/d"))).success
             assert (await storage.refresh()).success is True
-            assert [str(o.path) for o in (await storage.search(query="xylophone")).observations] == ["/d/x.txt"]
-            assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).observations] == ["/d/x.txt"]
+            assert [str(o.path) for o in (await storage.search(query="xylophone")).rows] == ["/d/x.txt"]
+            assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).rows] == ["/d/x.txt"]
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -2020,7 +2020,7 @@ async def _liveness(storage: DatabaseStorage) -> dict[str, bool]:
         return {row.path: row.deleted_at is None for row in found}
 
 
-def _kinds_and_paths(result: Result) -> list[tuple[str, str | None]]:
+def _kinds_and_paths(result: Rows[Observation]) -> list[tuple[str, str | None]]:
     return [(error.kind, error.path) for error in result.errors]
 
 
@@ -2102,7 +2102,7 @@ async def _stored_labels(storage: DatabaseStorage, paths: tuple[str, ...]) -> di
 
 
 async def _minted_under_the_standing_posture(
-    storage: DatabaseStorage, result: Result, minted: tuple[str, ...], target: str, level: int
+    storage: DatabaseStorage, result: Rows[Observation], minted: tuple[str, ...], target: str, level: int
 ) -> bool:
     """Whether *result* minted: refused lawfully and left no row, or every row carries the standing posture's label."""
     leg = storage._host.profile.name
@@ -2130,7 +2130,7 @@ async def _hidden_from(storage: DatabaseStorage, reader: Authority, target: str,
     # Anonymous is refused a scope everyone holds nothing at; that refusal hides the row too.
     hidden = {ErrorKind.not_found, ErrorKind.unauthenticated}
     assert {error.kind for error in (*globbed.errors, *found.errors)} <= hidden, globbed.errors
-    seen = {str(row.path) for row in (*globbed.observations, *found.observations)}
+    seen = {str(row.path) for row in (*globbed.rows, *found.rows)}
     assert not seen & set(minted), f"{leg}: {reader} found {sorted(seen & set(minted))}"
 
 
@@ -2192,7 +2192,7 @@ class TestRightsAtCommit:
             body = "alice text\n" if verb == "edit-matching" else "alice"
             alices = [Entry(path=Path(target), content=body)]
 
-            async def rival() -> Result:
+            async def rival() -> Rows[Observation]:
                 if verb != "write":
                     assert (await purge(storage, target)).success is True
                 return await storage.write(entries=alices, authority=ALICE)
@@ -2432,7 +2432,7 @@ class TestRightsAtCommit:
             none = LEVEL_RANK["none"]
             if await _minted_under_the_standing_posture(storage, result, change.minted, change.target, none):
                 control = await storage.grep(pattern="minted probe", allow_scan=True)
-                assert {str(row.path) for row in control.observations} == {change.target}
+                assert {str(row.path) for row in control.rows} == {change.target}
                 for reader in (CAROL, DAVE, ANONYMOUS):
                     await _hidden_from(storage, reader, change.target, change.minted)
             await _audit(storage)
@@ -2540,11 +2540,11 @@ class TestRightsAtCommit:
             admin, callers = sibling(env_var, storage), sibling(env_var, storage)
             existing, other = Path("/p/d/f.txt"), Path("/p/d/sub/g.txt")
             created = ("/p/new-system.txt", "/p/new-granted.txt")
-            creates: list[asyncio.Future[Result]] = []
-            returned: list[Result] = []
+            creates: list[asyncio.Future[Rows[Observation]]] = []
+            returned: list[Rows[Observation]] = []
             still_waiting: list[bool] = []
 
-            async def beside_the_open_posture_write() -> Result:
+            async def beside_the_open_posture_write() -> Rows[Observation]:
                 for path, minter in zip(created, (None, BOB), strict=True):
                     entries = [Entry(path=Path(path), content="minted probe\n")]
                     creates.append(asyncio.ensure_future(callers.write(entries=entries, authority=minter)))
@@ -2559,7 +2559,7 @@ class TestRightsAtCommit:
                 creates.append(asyncio.ensure_future(callers.delete(path=sibling_file, authority=BOB)))
                 returned.extend([await callers.read(path=existing, authority=r) for r in (None, BOB, CAROL, ANONYMOUS)])
                 still_waiting.append(not creates[-1].done())
-                return Result(ops=("set_posture",))
+                return Rows[Observation](ops=("set_posture",))
 
             handler, _ = _self_clearing("posture:after-stamp", beside_the_open_posture_write)
             try:
@@ -2600,7 +2600,7 @@ class TestRightsAtCommit:
             outcomes: set[tuple[str, bool]] = set()
             landed: list[bool] = []
 
-            def tally(result: Result) -> None:
+            def tally(result: Rows[Observation]) -> None:
                 outcomes.update((error.kind, error.retryable) for error in result.errors)
 
             async def writer(index: int) -> None:
@@ -2628,7 +2628,7 @@ class TestRightsAtCommit:
                     await handle.close()
             assert outcomes <= {(ErrorKind.conflict, True)}, outcomes
             # A posture call that lost a chunk leaves its mark for the next call; run what that call would.
-            assert (await storage._settled(Result(ops=("set_posture",)))).success is True
+            assert (await storage._settled(Rows[Observation](ops=("set_posture",)))).success is True
             assert await _relabel_marks(storage) == 0
             entry = storage._host.tables.entry
             async with storage._host.session_factory() as session:
@@ -2660,7 +2660,7 @@ class TestRightsAtCommit:
             second = sibling(env_var, storage)
             sessions = attempts(monkeypatch, storage)
             fired: list[int] = []
-            granted: list[Result] = []
+            granted: list[Rows[Observation]] = []
 
             async def rival() -> None:
                 fired.append(len(sessions))

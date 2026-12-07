@@ -1,16 +1,30 @@
 # Results
 
-Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass: a `Result` holds rows, and a `Run` holds what a program printed.
+Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass: a `Rows` holds rows, and a `Run` holds what a program printed.
 
 An answer has no truth of its own. `bool()` of one raises `TypeError`, so `if answer:` cannot be written by mistake: `answer.success` says whether the call failed, and `len(answer)` says what an answer of rows found.
 
 ```python
-from vfs import Outcome, Result, ResultError
+from vfs import Outcome, ResultError, Row, Rows
 ```
 
 ::: vfs.Outcome
 
-::: vfs.Result
+## An Answer of Rows
+
+A verb that finds entries answers with `Rows`, named with the row it holds: `Rows[Observation]`. Its `rows` is a tuple, so `sorted`, a slice and a comprehension order, cut and choose among them, and `filter` keeps the rows a function accepts. Two answers of rows join with `&`, `|` and `-`, by path.
+
+```python
+found = fs.glob("/docs/**/*.md")
+newest = sorted(found.rows, key=lambda row: row.path)[:3]
+files = found.filter(lambda row: row.kind == "file")
+```
+
+A payload is read back by the verb's own type, since that type names the row. A payload of the shape before this one, which held its rows under `observations`, is refused by name.
+
+::: vfs.Rows
+
+::: vfs.Row
 
 ::: vfs.ResultError
 

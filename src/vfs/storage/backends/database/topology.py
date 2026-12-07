@@ -37,10 +37,10 @@ from ulid import ULID
 
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
-from vfs.models import encoded_at_creation
+from vfs.models import Observation, encoded_at_creation
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
-from vfs.results import ErrorKind, Result, ResultError, already_exists, classified
+from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
 from vfs.storage.backends.database.authorized import (
     admit,
     admit_created,
@@ -136,7 +136,7 @@ async def transfer_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Observation]:
     """Adjudicate and apply a batch of moves or copies, pair by pair.
 
     Batch-shape refusals — duplicate move sources, a source inside
@@ -158,8 +158,8 @@ async def transfer_rows(
     """
     entry = tables.entry
     await serialize(session, tables.lock)
-    if gate is not None and (refused := await gate(session)):
-        return Result(ops=(op,), errors=refused)
+    if gate is not None and (refusals := await gate(session)):
+        return refused(op, *refusals)
     move_srcs = Counter(pair.src for pair in operations) if op == "move" else Counter[Path]()
     committed: dict[str, RowMapping] = {}
     if op == "move":
@@ -189,8 +189,8 @@ async def transfer_rows(
             errors.append(classified(ErrorKind.invalid, src, target=dest, detail=detail))
             continue
         # A required vid names the source, judged before any fact about the destination.
-        if (refused := required_refusal(mint, src, src_row, required.get(src))) is not None:
-            errors.append(refused)
+        if (stale := required_refusal(mint, src, src_row, required.get(src))) is not None:
+            errors.append(stale)
             continue
         if dest == src:
             # POSIX rename-to-self: a successful no-op, never a refusal.
@@ -266,10 +266,10 @@ async def transfer_rows(
             version, carried = 1, next(row for row in subtree if row["path"] == str(src))
         pending.append(_pending(dest, "created", carried, version, landed))
     if errors:
-        return Result(ops=(op,), errors=errors)
+        return refused(op, *errors)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in pending]
-    return Result(ops=(op,), observations=rows)
+    return Rows[Observation](ops=(op,), rows=rows)
 
 
 # ---------------------------------------------------------------------------

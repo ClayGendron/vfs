@@ -59,7 +59,7 @@ from vfs.embedding import EmbeddingProvider
 from vfs.models import MEASURED_BODY, BodyMetrics, Edge, Entry, Observation, measure_bytes, measure_text
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.results.projection import OBSERVATION_FIELDS
 from vfs.storage import (
     TRAIT_KEYS,
@@ -202,14 +202,14 @@ async def _fs_sources_of(storage: ConformanceBackend, path: str) -> list[str]:
 
 async def _revision_of(storage: ConformanceBackend, path: str) -> int:
     result = await storage.stat(path=Path(path))
-    version = result.observations[0].version
+    version = result.rows[0].version
     assert version is not None
     return version
 
 
 async def _vid_of(storage: ConformanceBackend, path: str) -> str:
     """The vid a ``stat`` of *path* returns now; a row with a version always has one."""
-    vid = (await storage.stat(path=Path(path))).observations[0].vid
+    vid = (await storage.stat(path=Path(path))).rows[0].vid
     assert vid is not None
     return vid
 
@@ -284,15 +284,13 @@ async def _graph_world(storage: ConformanceBackend) -> None:
     assert (await storage.mkedge(edges=edges)).success is True
 
 
-def _nodes(result: Result) -> dict[str, int]:
+def _nodes(result: Rows[Observation]) -> dict[str, int]:
     """``path → depth`` over the node rows (an edge row has a target)."""
-    return {str(o.path): o.depth or 0 for o in result.observations if o.edge_target is None}
+    return {str(o.path): o.depth or 0 for o in result.rows if o.edge_target is None}
 
 
-def _edges(result: Result) -> set[tuple[str, str, str]]:
-    return {
-        (str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.observations if o.edge_target is not None
-    }
+def _edges(result: Rows[Observation]) -> set[tuple[str, str, str]]:
+    return {(str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.rows if o.edge_target is not None}
 
 
 # The scope channel's equivalence battery: each root, one at a time, under
@@ -369,9 +367,9 @@ def _skip_a_proven_engine(contract: StorageContract) -> None:
         pytest.skip(f"the engine is proven by {proven}; this leg re-runs the same SQL")
 
 
-def _scoped_paths(result: Result) -> list[str]:
+def _scoped_paths(result: Rows[Observation]) -> list[str]:
     assert result.success is True, result.errors
-    return [str(row.path) for row in result.observations]
+    return [str(row.path) for row in result.rows]
 
 
 def _hold_prefilter_plan(monkeypatch: pytest.MonkeyPatch, plan: str) -> None:
@@ -414,18 +412,18 @@ class StorageContract:
     async def test_write_with_parents_mints_the_missing_chain(self, storage: ConformanceBackend) -> None:
         result = await storage.write(entries=[Entry(path=Path("/a/b/c.txt"), content="hi")], parents=True)
         assert result.success is True
-        assert result.observations[0].status == "created"
+        assert result.rows[0].status == "created"
         # The minted ancestors are not echoed on this result, but they now exist.
         ancestor = await storage.stat(path=Path("/a/b"))
         assert ancestor.success is True
-        assert ancestor.observations[0].kind == "directory"
+        assert ancestor.rows[0].kind == "directory"
 
     @needs("mkdir")
     async def test_mkdir_with_parents_reports_every_created_ancestor(self, storage: ConformanceBackend) -> None:
         result = await storage.mkdir(path=Path("/a/b/c"), parents=True)
         assert result.success is True
-        assert [o.path for o in result.observations] == ["/a", "/a/b", "/a/b/c"]
-        assert all(o.status == "created" for o in result.observations)
+        assert [o.path for o in result.rows] == ["/a", "/a/b", "/a/b/c"]
+        assert all(o.status == "created" for o in result.rows)
 
     @needs("mkdir")
     async def test_mkdir_without_parents_missing_ancestor_is_not_found(self, storage: ConformanceBackend) -> None:
@@ -464,24 +462,24 @@ class StorageContract:
     ) -> None:
         # The create leaf table: existence outranks everything else at the leaf.
         await storage.write(entries=[_file("/a.txt", "first")])
-        stored = (await storage.stat(path=Path("/a.txt"))).observations[0]
+        stored = (await storage.stat(path=Path("/a.txt"))).rows[0]
         result = await storage.write(entries=[_file("/a.txt", "second")], if_absent=True)
-        assert result.success is False and result.observations == []
+        assert result.success is False and result.rows == ()
         (error,) = result.errors
         assert (error.kind, error.path, error.retryable) == (ErrorKind.exists, "/a.txt", False)
         assert error.data == {"version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
         # The same body is refused too, or two callers that create one lock file would both hold it.
         same = await storage.write(entries=[_file("/a.txt", "first")], if_absent=True)
         assert [e.kind for e in same.errors] == [ErrorKind.exists]
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "first"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "first"
         assert await _revision_of(storage, "/a.txt") == 1
 
     @needs("write", "read")
     async def test_a_create_only_write_of_an_absent_file_creates_it(self, storage: ConformanceBackend) -> None:
         result = await storage.write(entries=[_file("/d/a.txt", "body")], if_absent=True, parents=True)
         assert result.success is True, result.errors
-        assert [(o.path, o.status, o.version) for o in result.observations] == [("/d/a.txt", "created", 1)]
-        assert (await storage.read(path=Path("/d/a.txt"))).observations[0].content == "body"
+        assert [(o.path, o.status, o.version) for o in result.rows] == [("/d/a.txt", "created", 1)]
+        assert (await storage.read(path=Path("/d/a.txt"))).rows[0].content == "body"
 
     @needs("write", "mkdir", "stat")
     async def test_a_create_only_write_is_exists_over_any_occupant(self, storage: ConformanceBackend) -> None:
@@ -514,7 +512,7 @@ class StorageContract:
         won = [n for n, result in enumerate(results) if result.success]
         assert len(won) == 1, [result.errors for result in results]
         assert {error.kind for result in results for error in result.errors} == {ErrorKind.exists}
-        assert (await storage.read(path=Path("/lock"))).observations[0].content == f"holder {won[0]}"
+        assert (await storage.read(path=Path("/lock"))).rows[0].content == f"holder {won[0]}"
 
     @needs("write", "mkdir")
     async def test_write_entries_creates_and_forgives_directories(self, storage: ConformanceBackend) -> None:
@@ -523,7 +521,7 @@ class StorageContract:
             entries=[Entry(path=Path("/existing"), kind="directory"), Entry(path=Path("/new"), kind="directory")]
         )
         assert result.success is True
-        assert {o.path: o.status for o in result.observations} == {"/existing": "unchanged", "/new": "created"}
+        assert {o.path: o.status for o in result.rows} == {"/existing": "unchanged", "/new": "created"}
 
     @needs("write")
     async def test_write_entries_classifies_directory_failures_per_entry(self, storage: ConformanceBackend) -> None:
@@ -551,7 +549,7 @@ class StorageContract:
         await storage.mkdir(path=Path("/a"))
         result = await storage.mkdir(path=Path("/a"), exist_ok=True)
         assert result.success is True
-        assert result.observations[0].status == "unchanged"
+        assert result.rows[0].status == "unchanged"
 
     @needs("write", "mkdir")
     async def test_mkdir_exist_ok_on_a_file_occupant_still_exists(self, storage: ConformanceBackend) -> None:
@@ -570,21 +568,21 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")])
         result = await storage.ls(path=Path("/a"))
         assert result.success is True
-        assert [o.path for o in result.observations] == ["/a/f.txt"]
+        assert [o.path for o in result.rows] == ["/a/f.txt"]
 
     @needs("write", "ls")
     async def test_ls_file_lists_itself(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.ls(path=Path("/a.txt"))
         assert result.success is True
-        assert result.observations[0].path == "/a.txt"
+        assert result.rows[0].path == "/a.txt"
 
     @needs("write", "ls")
     async def test_ls_without_a_target_defaults_to_the_root(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.ls()
         assert result.success is True
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
 
     @needs("ls")
     async def test_ls_missing_is_not_found(self, storage: ConformanceBackend) -> None:
@@ -597,23 +595,23 @@ class StorageContract:
         await storage.mkdir(path=Path("/empty"))
         result = await storage.ls(path=Path("/empty"))
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
 
     @needs("mkdir", "tree")
     async def test_tree_of_an_empty_directory_is_an_empty_success(self, storage: ConformanceBackend) -> None:
         await storage.mkdir(path=Path("/empty"))
         result = await storage.tree(path=Path("/empty"))
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
 
     @needs("write", "read", "stat")
     async def test_repeated_batch_targets_observe_per_occurrence(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         twice = [Observation(path=Path("/a.txt")), Observation(path=Path("/a.txt"))]
         read = await storage.read(observations=twice)
-        assert [str(o.path) for o in read.observations] == ["/a.txt", "/a.txt"]
+        assert [str(o.path) for o in read.rows] == ["/a.txt", "/a.txt"]
         stat = await storage.stat(observations=twice)
-        assert [str(o.path) for o in stat.observations] == ["/a.txt", "/a.txt"]
+        assert [str(o.path) for o in stat.rows] == ["/a.txt", "/a.txt"]
 
     @needs("mkdir", "read")
     async def test_read_on_a_directory_is_wrong_kind(self, storage: ConformanceBackend) -> None:
@@ -628,19 +626,19 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a/b/c/d.txt"), content="x")])
 
         shallow = await storage.tree(path=Path("/a"), max_depth=1)
-        assert [o.path for o in shallow.observations] == ["/a/b"]
+        assert [o.path for o in shallow.rows] == ["/a/b"]
 
         deeper = await storage.tree(path=Path("/a"), max_depth=2)
-        assert [o.path for o in deeper.observations] == ["/a/b", "/a/b/c"]
+        assert [o.path for o in deeper.rows] == ["/a/b", "/a/b/c"]
 
         full = await storage.tree(path=Path("/a"))
-        assert [o.path for o in full.observations] == ["/a/b", "/a/b/c", "/a/b/c/d.txt"]
+        assert [o.path for o in full.rows] == ["/a/b", "/a/b/c", "/a/b/c/d.txt"]
 
     @needs("write", "tree")
     async def test_tree_on_a_file_returns_just_that_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.tree(path=Path("/a.txt"))
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
 
     @needs("tree")
     async def test_tree_rejects_a_sub_one_max_depth(self, storage: ConformanceBackend) -> None:
@@ -657,13 +655,13 @@ class StorageContract:
     @needs("write", "mkdir", "stat")
     async def test_stat_row_shapes(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="hello")])
-        file_row = (await storage.stat(path=Path("/a.txt"))).observations[0]
+        file_row = (await storage.stat(path=Path("/a.txt"))).rows[0]
         assert file_row.kind == "file"
         assert file_row.content is None  # stat never carries content
         assert file_row.size_bytes == len(b"hello")
 
         await storage.mkdir(path=Path("/d"))
-        dir_row = (await storage.stat(path=Path("/d"))).observations[0]
+        dir_row = (await storage.stat(path=Path("/d"))).rows[0]
         assert dir_row.kind == "directory"
         assert dir_row.size_bytes is None
 
@@ -742,8 +740,8 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="keep")])
         result = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/a.txt"))])
         assert result.success is True
-        assert result.observations[0].status == "unchanged"
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "keep"
+        assert result.rows[0].status == "unchanged"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "keep"
 
     @needs("write", "move")
     async def test_move_source_missing_wins_over_occupied_destination(self, storage: ConformanceBackend) -> None:
@@ -893,7 +891,7 @@ class StorageContract:
         edits = [EditOperation(old="hello", new="hi"), EditOperation(old="hi world", new="hi there")]
         result = await storage.edit(edits=edits, path=Path("/a.txt"))
         assert result.success is True
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "hi there"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "hi there"
 
     @needs("write", "edit", "read")
     async def test_edit_batch_is_atomic_on_a_failed_match(self, storage: ConformanceBackend) -> None:
@@ -902,7 +900,7 @@ class StorageContract:
         result = await storage.edit(edits=edits, path=Path("/a.txt"))
         assert result.success is False
         # The first edit's effect never lands either.
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "hello world"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "hello world"
 
     @needs("write", "edit", "read")
     async def test_edit_result_reenters_entry_validation(self, storage: ConformanceBackend) -> None:
@@ -912,7 +910,7 @@ class StorageContract:
         result = await storage.edit(edits=[EditOperation(old="clean", new="cl\x00ean")], path=Path("/a.txt"))
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.invalid
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "clean text"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "clean text"
 
     @needs("mkdir", "edit")
     async def test_edit_on_a_directory_is_wrong_kind(self, storage: ConformanceBackend) -> None:
@@ -962,13 +960,13 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="body")])
         result = await storage.delete(path=Path("/a.txt"))
         assert result.success is True
-        obs = result.observations[0]
+        obs = result.rows[0]
         assert obs.status == "deleted" and obs.deleted_at is not None and "deleted_at" in obs.populated
         missing = await storage.stat(path=Path("/a.txt"))
         assert missing.success is False and missing.errors[0].kind == ErrorKind.not_found
         assert (missing.errors[0].data or {}).get("vfs.trashed") is True
         assert (await storage.restore(path=Path("/a.txt"))).success is True
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "body"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "body"
 
     @needs("write", "mkdir", "delete", "read", "stat")
     async def test_a_covered_target_rides_with_its_root_and_only_the_root_restores(
@@ -981,14 +979,14 @@ class StorageContract:
         targets = [Observation(path=Path("/d/f.txt")), Observation(path=Path("/d"))]
         result = await storage.delete(observations=targets)
         assert result.success is True
-        assert all(o.deleted_at is not None for o in result.observations)
-        assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).observations[0].content == "deep"
+        assert all(o.deleted_at is not None for o in result.rows)
+        assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).rows[0].content == "deep"
         refused = await storage.restore(path=Path("/d/f.txt"))
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.not_found
         assert (refused.errors[0].data or {}).get("vfs.trash_root") is not None
         assert (await storage.restore(path=Path("/d"))).success is True
-        assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "deep"
+        assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "deep"
 
     @needs("write", "delete", "stat")
     async def test_the_trash_view_is_never_a_write_target(self, storage: ConformanceBackend) -> None:
@@ -1002,7 +1000,7 @@ class StorageContract:
             assert made.success is False and made.errors[0].kind == ErrorKind.invalid
         # The deleted row is untouched and still listed by the view.
         listed = await storage.ls(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in listed.observations] == ["/.vfs/trash/keep.txt"]
+        assert [str(o.path) for o in listed.rows] == ["/.vfs/trash/keep.txt"]
 
     @needs("write", "delete", "stat")
     async def test_a_delete_under_a_deleted_directory_is_not_found_at_the_directory(
@@ -1030,10 +1028,10 @@ class StorageContract:
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         result = await storage.restore(path=Path("/a.txt"))
         assert result.success is True
-        assert result.observations[0].path == "/a.txt"
-        assert result.observations[0].status == "created"
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "body"
-        assert (await storage.ls(path=Path("/.vfs/trash"))).observations == []
+        assert result.rows[0].path == "/a.txt"
+        assert result.rows[0].status == "created"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "body"
+        assert (await storage.ls(path=Path("/.vfs/trash"))).rows == ()
 
     @needs("write", "delete", "read", "restore", "ls")
     async def test_a_write_at_a_deleted_path_makes_a_new_file(self, storage: ConformanceBackend) -> None:
@@ -1041,10 +1039,10 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="one")])
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         made = await storage.write(entries=[Entry(path=Path("/a.txt"), content="two")], if_absent=True)
-        assert [(o.status, o.version) for o in made.observations] == [("created", 1)]
+        assert [(o.status, o.version) for o in made.rows] == [("created", 1)]
         assert await _rows_at(storage, "/a.txt") == (1, 1)
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "two"
-        listed = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "two"
+        listed = (await storage.ls(path=Path("/.vfs/trash"))).rows
         assert [str(o.path) for o in listed] == ["/.vfs/trash/a.txt"]
         held = await storage.restore(path=Path("/a.txt"))
         assert held.success is False and held.errors[0].kind == ErrorKind.exists
@@ -1055,7 +1053,7 @@ class StorageContract:
         """Four forms make a new row beside the deleted one; a required vid makes nothing and hears the hint."""
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="old")])
         assert (await storage.delete(path=Path("/a.txt"))).success is True
-        listed = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        listed = (await storage.ls(path=Path("/.vfs/trash"))).rows
         trashed_vid = listed[0].vid
         assert trashed_vid is not None
         entry = [Entry(path=Path("/a.txt"), content="new")]
@@ -1073,16 +1071,16 @@ class StorageContract:
             assert [(e.kind, (e.data or {}).get("vfs.trashed")) for e in result.errors] == [(ErrorKind.not_found, True)]
             assert await _rows_at(storage, "/a.txt") == (0, 1)
             return
-        assert [(o.status, o.version) for o in result.observations] == [("created", 1)]
+        assert [(o.status, o.version) for o in result.rows] == [("created", 1)]
         assert await _rows_at(storage, "/a.txt") == (1, 1)
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "new"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "new"
 
     @needs("write", "mkdir", "delete", "stat")
     async def test_a_directory_is_made_again_at_a_deleted_name(self, storage: ConformanceBackend) -> None:
         assert (await storage.mkdir(path=Path("/d"))).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
         again = await storage.mkdir(path=Path("/d"))
-        assert [o.status for o in again.observations] == ["created"]
+        assert [o.status for o in again.rows] == ["created"]
         assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")])).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
         beneath = await storage.write(entries=[Entry(path=Path("/d/g.txt"), content="y")], parents=True)
@@ -1092,7 +1090,7 @@ class StorageContract:
         assert (await storage.mkdir(path=Path("/e"))).success is True
         assert (await storage.delete(path=Path("/e"))).success is True
         file = await storage.write(entries=[Entry(path=Path("/e"), content="z")])
-        assert [o.status for o in file.observations] == ["created"]
+        assert [o.status for o in file.rows] == ["created"]
 
     @needs("write", "delete", "move", "copy", "read")
     async def test_a_transfer_lands_on_a_deleted_name(self, storage: ConformanceBackend) -> None:
@@ -1101,7 +1099,7 @@ class StorageContract:
         moved = await storage.move(operations=[ResolvedPair(src=Path("/b.txt"), dest=Path("/a.txt"))])
         assert moved.success is True
         assert await _rows_at(storage, "/a.txt") == (1, 1)
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "moved"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "moved"
         assert (await storage.delete(path=Path("/b.txt"))).success is False
         await storage.write(entries=[_file("/x.txt", "gone")])
         assert (await storage.delete(path=Path("/x.txt"))).success is True
@@ -1128,17 +1126,17 @@ class StorageContract:
         transfer = storage.copy if verb == "copy" else storage.move
         assert (await transfer(operations=[ResolvedPair(src=Path("/src"), dest=Path("/d"))])).success is True
         assert await _rows_at(storage, "/d/x.txt") == (1, 1)
-        assert (await storage.read(path=Path("/d/x.txt"))).observations[0].content == "new"
-        assert [o.content for o in (await storage.stat(path=Path("/d/x.txt"))).observations] == [None]
-        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).observations] == ["/d/x.txt"]
+        assert (await storage.read(path=Path("/d/x.txt"))).rows[0].content == "new"
+        assert [o.content for o in (await storage.stat(path=Path("/d/x.txt"))).rows] == [None]
+        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).rows] == ["/d/x.txt"]
         assert (await storage.delete(path=Path("/d/x.txt"))).success is True
         assert await _rows_at(storage, "/d/x.txt") == (0, 2)
-        viewed = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        viewed = (await storage.ls(path=Path("/.vfs/trash"))).rows
         assert [str(o.path) for o in viewed] == ["/.vfs/trash/d/x.txt"]
-        globbed = (await storage.glob(patterns=("/.vfs/trash/**",))).observations
+        globbed = (await storage.glob(patterns=("/.vfs/trash/**",))).rows
         assert [str(o.path) for o in globbed] == ["/.vfs/trash/d/x.txt"]
         assert (await storage.restore(path=Path("/d/x.txt"))).success is True
-        assert (await storage.read(path=Path("/d/x.txt"))).observations[0].content == "new"
+        assert (await storage.read(path=Path("/d/x.txt"))).rows[0].content == "new"
         assert await _rows_at(storage, "/d/x.txt") == (1, 1)
 
     @needs("write", "delete", "restore", "move", "read")
@@ -1150,7 +1148,7 @@ class StorageContract:
         aside = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/newest.txt"))])
         assert aside.success is True
         assert (await storage.restore(path=Path("/a.txt"))).success is True
-        bodies = [(await storage.read(path=Path(path))).observations[0].content for path in ("/newest.txt", "/a.txt")]
+        bodies = [(await storage.read(path=Path(path))).rows[0].content for path in ("/newest.txt", "/a.txt")]
         assert bodies == ["second", "first"]
         assert await _rows_at(storage, "/a.txt") == (1, 0)
 
@@ -1159,12 +1157,12 @@ class StorageContract:
         assert (await storage.write(entries=[_file("/a.txt", "old")])).success is True
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         assert (await storage.write(entries=[_file("/a.txt", "new")])).success is True
-        occupant = (await storage.stat(path=Path("/a.txt"))).observations[0]
+        occupant = (await storage.stat(path=Path("/a.txt"))).rows[0]
         refused = await storage.restore(path=Path("/a.txt"))
         assert [error.kind for error in refused.errors] == [ErrorKind.exists]
         assert (refused.errors[0].data or {}).get("version") == occupant.version
         assert await _rows_at(storage, "/a.txt") == (1, 1)
-        assert (await storage.stat(path=Path("/a.txt"))).observations[0].version == occupant.version
+        assert (await storage.stat(path=Path("/a.txt"))).rows[0].version == occupant.version
 
     @needs("write", "delete", "restore", "move", "mkdir", "ls")
     async def test_restore_lands_under_the_directory_now_at_its_parent_path(self, storage: ConformanceBackend) -> None:
@@ -1173,7 +1171,7 @@ class StorageContract:
         assert (await storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/away"))])).success is True
         assert (await storage.mkdir(path=Path("/d"))).success is True
         assert (await storage.restore(path=Path("/d/a.txt"))).success is True
-        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).observations] == ["/d/a.txt"]
+        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).rows] == ["/d/a.txt"]
         host = cast("Any", storage)._host
         entry, edges = host.tables.entry, host.tables.edges
         parent = select(entry.c.entry_id).where(entry.c.path == "/d", entry.c.deleted_at.is_(None))
@@ -1220,19 +1218,19 @@ class StorageContract:
         target = own if spelling == "own" else trash
         assert (await storage.write(entries=[_file("/a.txt", "first")])).success is True
         assert (await storage.delete(path=own)).success is True
-        first = (await storage.stat(path=trash)).observations[0].vid
+        first = (await storage.stat(path=trash)).rows[0].vid
         assert first is not None
         assert (await storage.write(entries=[_file("/a.txt", "second")])).success is True
-        reported = (await storage.delete(path=own)).observations[0].vid
+        reported = (await storage.delete(path=own)).rows[0].vid
         assert reported is not None
         for stale in (first, reported):
             refused = await storage.restore(path=target, if_vids={target: stale})
             assert [error.kind for error in refused.errors] == [ErrorKind.conflict]
             assert await _rows_at(storage, "/a.txt") == (0, 2)
-        newest = (await storage.stat(path=trash)).observations[0].vid
+        newest = (await storage.stat(path=trash)).rows[0].vid
         assert newest is not None
         assert (await storage.restore(path=target, if_vids={target: newest})).success is True
-        assert (await storage.read(path=own)).observations[0].content == "second"
+        assert (await storage.read(path=own)).rows[0].content == "second"
         assert await _rows_at(storage, "/a.txt") == (1, 1)
 
     @needs("write", "delete", "restore", "move", "ls", "tree", "glob")
@@ -1247,7 +1245,7 @@ class StorageContract:
                 storage.tree(path=Path("/.vfs/trash")),
                 storage.glob(patterns=("/.vfs/trash/**",)),
             )
-            return [tuple(str(o.path) for o in (await call).observations) for call in calls]
+            return [tuple(str(o.path) for o in (await call).rows) for call in calls]
 
         assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
         assert (await storage.restore(path=Path("/d/a.txt"))).success is True
@@ -1269,12 +1267,12 @@ class StorageContract:
         assert (await storage.delete(path=Path("/d"))).success is True
         expected = ["/.vfs/trash/d/a.txt", "/.vfs/trash/d/b.txt", "/.vfs/trash/d/sub"]
         whole = await storage.ls(path=Path("/.vfs/trash/d"))
-        assert [str(o.path) for o in whole.observations] == expected
+        assert [str(o.path) for o in whole.rows] == expected
         paged: list[str] = []
         after: Path | None = None
         while True:
             page = await storage.ls(path=Path("/.vfs/trash/d"), after=after, limit=1)
-            paged += [str(o.path) for o in page.observations]
+            paged += [str(o.path) for o in page.rows]
             if page.next_after is None:
                 break
             after = page.next_after
@@ -1296,7 +1294,7 @@ class StorageContract:
             storage.grep(pattern="needle", globs=("/.vfs/trash/**",)),
         )
         for call in calls:
-            rows = (await call).observations
+            rows = (await call).rows
             assert rows and all(str(o.path).startswith("/.vfs/trash/") for o in rows), rows
 
     @needs("write", "delete", "ls")
@@ -1315,7 +1313,7 @@ class StorageContract:
         assert (await storage.write(entries=[_file(f"/d/{n}.txt", n) for n in "abc"], parents=True)).success
         listed = await storage.ls(path=Path("/d"))
         deleted = await storage.delete(path=Path("/d/b.txt"))
-        assert sorted(str(o.path) for o in (listed - deleted).observations) == ["/d/a.txt", "/d/c.txt"]
+        assert sorted(str(o.path) for o in (listed - deleted).rows) == ["/d/a.txt", "/d/c.txt"]
 
     @needs("write", "delete", "grep")
     async def test_a_scoped_grep_at_a_path_with_deleted_rows_keeps_its_side(self, storage: ConformanceBackend) -> None:
@@ -1325,11 +1323,11 @@ class StorageContract:
                 assert (await storage.delete(path=Path("/a.txt"))).success is True
         assert (await _rebuilder_of(storage).rebuild()).success is True
         live = await storage.grep(pattern="needle", globs=("/a.txt",), output_mode="lines")
-        assert [str(o.path) for o in live.observations] == ["/a.txt"]
-        assert [match.content for match in live.observations[0].matches or []] == ["needle live"]
+        assert [str(o.path) for o in live.rows] == ["/a.txt"]
+        assert [match.content for match in live.rows[0].matches or []] == ["needle live"]
         trashed = await storage.grep(pattern="needle", globs=("/.vfs/trash/a.txt",), output_mode="lines")
-        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a.txt"]
-        assert [match.content for match in trashed.observations[0].matches or []] == ["needle two"]
+        assert [str(o.path) for o in trashed.rows] == ["/.vfs/trash/a.txt"]
+        assert [match.content for match in trashed.rows[0].matches or []] == ["needle two"]
 
     @needs("write", "delete", "move", "mkdir", "restore", "read")
     async def test_a_move_leaves_deleted_rows_where_they_were_deleted(self, storage: ConformanceBackend) -> None:
@@ -1353,7 +1351,7 @@ class StorageContract:
         assert await _rows_at(storage, "/d/gone000.txt") == (0, 1)
         assert (await storage.mkdir(path=Path("/d"))).success is True
         assert (await storage.restore(path=Path("/d/gone000.txt"))).success is True
-        assert (await storage.read(path=Path("/d/gone000.txt"))).observations[0].content == "gone 0"
+        assert (await storage.read(path=Path("/d/gone000.txt"))).rows[0].content == "gone 0"
 
     @needs("write", "delete", "move", "mkdir")
     async def test_a_move_beside_another_directorys_deleted_rows_tears_no_set(
@@ -1384,16 +1382,16 @@ class StorageContract:
             assert (await storage.write(entries=[_file("/d/a.txt", f"body {n}")])).success is True
             assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         assert await _rows_at(storage, "/d/a.txt") == (0, 50)
-        assert (await storage.ls(path=Path("/d"))).observations == []
+        assert (await storage.ls(path=Path("/d"))).rows == ()
         last = await storage.write(entries=[_file("/d/a.txt", "fifty-first")])
-        assert [(o.status, o.version) for o in last.observations] == [("created", 1)]
+        assert [(o.status, o.version) for o in last.rows] == [("created", 1)]
 
     @needs("write", "delete", "stat", "mkdir")
     async def test_a_miss_carries_the_newest_deleted_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[_file("/a.txt", "one")])
-        first = (await storage.delete(path=Path("/a.txt"))).observations[0].deleted_at
+        first = (await storage.delete(path=Path("/a.txt"))).rows[0].deleted_at
         await storage.write(entries=[_file("/a.txt", "two")])
-        second = (await storage.delete(path=Path("/a.txt"))).observations[0].deleted_at
+        second = (await storage.delete(path=Path("/a.txt"))).rows[0].deleted_at
         assert first is not None and second is not None and second >= first
         missed = await storage.stat(path=Path("/a.txt"))
         assert [e.kind for e in missed.errors] == [ErrorKind.not_found]
@@ -1402,7 +1400,7 @@ class StorageContract:
         assert datetime.fromisoformat(hint).replace(tzinfo=None) == second.replace(tzinfo=None)
         # A mkdir under a deleted directory is refused at that directory with its hint.
         assert (await storage.mkdir(path=Path("/x"))).success is True
-        gone = (await storage.delete(path=Path("/x"))).observations[0].deleted_at
+        gone = (await storage.delete(path=Path("/x"))).rows[0].deleted_at
         made = await storage.mkdir(path=Path("/x/y"))
         assert [(e.kind, str(e.path)) for e in made.errors] == [(ErrorKind.not_found, "/x")]
         mkdir_hint = (made.errors[0].data or {}).get("vfs.deleted_at")
@@ -1457,7 +1455,7 @@ class StorageContract:
         refused = await storage.restore(path=Path("/a.txt"))
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.exists
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "live"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "live"
 
     async def test_restore_with_no_row_is_not_found(self, storage: ConformanceBackend) -> None:
         result = await storage.restore(path=Path("/ghost.txt"))
@@ -1487,7 +1485,7 @@ class StorageContract:
         refused = await storage.restore(path=Path("/d/f.txt"))
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.not_found and refused.errors[0].path == "/d"
-        assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).observations[0].content == "x"
+        assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).rows[0].content == "x"
 
     # ------------------------------------------------------------------
     # destroy — reclamation
@@ -1503,11 +1501,11 @@ class StorageContract:
         assert (await impatient.delete(path=Path("/a.txt"))).success is True
         result = await impatient.destroy(path=Path("/.vfs/trash"))
         assert result.success is True
-        assert [str(o.path) for o in result.observations] == ["/.vfs/trash/a.txt", "/.vfs/trash/d"]
-        assert all(o.status == "destroyed" and o.deleted_at is not None for o in result.observations)
+        assert [str(o.path) for o in result.rows] == ["/.vfs/trash/a.txt", "/.vfs/trash/d"]
+        assert all(o.status == "destroyed" and o.deleted_at is not None for o in result.rows)
         for path in ("/.vfs/trash/d", "/.vfs/trash/d/f.txt", "/.vfs/trash/a.txt"):
             assert (await impatient.stat(path=Path(path))).success is False
-        assert (await impatient.ls(path=Path("/.vfs/trash"))).observations == []
+        assert (await impatient.ls(path=Path("/.vfs/trash"))).rows == ()
 
     @needs("write", "delete", "stat")
     async def test_destroy_retains_young_roots(self, storage: ConformanceBackend) -> None:
@@ -1515,14 +1513,14 @@ class StorageContract:
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         assert (await storage.stat(path=Path("/.vfs/trash/a.txt"))).success is True
 
     async def test_destroy_of_a_never_used_trash_is_an_idempotent_no_op(self, storage: ConformanceBackend) -> None:
         for _ in range(2):
             result = await storage.destroy(path=Path("/.vfs/trash"))
             assert result.success is True
-            assert result.observations == []
+            assert result.rows == ()
             assert result.errors == []
 
     @pytest.mark.parametrize("address", ["live-file", "live-dir", "deleted-own-path", "live-above-deleted", "root"])
@@ -1547,9 +1545,9 @@ class StorageContract:
         assert (await storage.delete(path=Path("/f.txt"))).success is True
         await storage.write(entries=[_file("/f.txt", "new")])
         result = await storage.destroy(path=Path("/.vfs/trash/f.txt"))
-        assert [(str(o.path), o.status) for o in result.observations] == [("/.vfs/trash/f.txt", "destroyed")]
+        assert [(str(o.path), o.status) for o in result.rows] == [("/.vfs/trash/f.txt", "destroyed")]
         assert await _rows_at(storage, "/f.txt") == (1, 0)
-        assert (await storage.read(path=Path("/f.txt"))).observations[0].content == "new"
+        assert (await storage.read(path=Path("/f.txt"))).rows[0].content == "new"
 
     @needs("write", "delete", "mkdir", "ls", "mkedge")
     async def test_destroy_at_a_trash_path_removes_the_newest_deleted_root_and_its_set(
@@ -1564,7 +1562,7 @@ class StorageContract:
         ids = await _set_ids(storage, "/d")
         result = await storage.destroy(path=Path("/.vfs/trash/d"))
         assert result.success is True, result.errors
-        observed = sorted((str(o.path), o.status, o.deleted_at is not None) for o in result.observations)
+        observed = sorted((str(o.path), o.status, o.deleted_at is not None) for o in result.rows)
         assert observed == [(f"/.vfs/trash{p}", "destroyed", True) for p in ("/d", "/d/a.txt", "/d/b.txt", "/d/c.txt")]
         assert len(ids) == 4
         assert await _family_rows(storage, ids) == 0
@@ -1576,7 +1574,7 @@ class StorageContract:
             assert (await storage.delete(path=Path("/e"))).success is True
         assert (await storage.destroy(path=Path("/.vfs/trash/e"))).success is True
         assert await _rows_at(storage, "/e") == (0, 1)
-        shown = (await storage.read(path=Path("/.vfs/trash/e/f.txt"))).observations
+        shown = (await storage.read(path=Path("/.vfs/trash/e/f.txt"))).rows
         assert [o.content for o in shown] == ["first"]
 
     @needs("write", "delete")
@@ -1600,7 +1598,7 @@ class StorageContract:
         assert (await storage.destroy(path=Path("/.vfs/trash/d"))).success is True
         assert (await storage.mkdir(path=Path("/d"))).success is True
         assert (await storage.restore(path=Path("/d/f.txt"))).success is True
-        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).observations] == ["/d/f.txt"]
+        assert [str(o.path) for o in (await storage.ls(path=Path("/d"))).rows] == ["/d/f.txt"]
         assert await _fs_sources_of(storage, "/d/f.txt") == [await _live_id(storage, "/d")]
 
     @needs("write", "delete")
@@ -1616,9 +1614,9 @@ class StorageContract:
     async def test_destroy_bumps_no_parent(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[_file("/d/f.txt", "x")], parents=True)).success is True
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
-        before = (await storage.stat(path=Path("/d"))).observations[0].version
+        before = (await storage.stat(path=Path("/d"))).rows[0].version
         assert (await storage.destroy(path=Path("/.vfs/trash/d/f.txt"))).success is True
-        assert (await storage.stat(path=Path("/d"))).observations[0].version == before
+        assert (await storage.stat(path=Path("/d"))).rows[0].version == before
 
     async def test_destroy_of_the_root_is_invalid(self, storage: ConformanceBackend) -> None:
         result = await storage.destroy(path=Path("/"))
@@ -1635,14 +1633,14 @@ class StorageContract:
         await storage.mkdir(path=Path("/a/b"), parents=True)
         await storage.write(entries=[Entry(path=Path("/a/b/x.py"), content="x")])
         result = await storage.glob(patterns=("x.py",))
-        assert [o.path for o in result.observations] == ["/a/b/x.py"]
+        assert [o.path for o in result.rows] == ["/a/b/x.py"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_matches_full_path_when_pattern_has_a_slash(self, storage: ConformanceBackend) -> None:
         await storage.mkdir(path=Path("/a/b"), parents=True)
         await storage.write(entries=[Entry(path=Path("/a/b/x.py"), content="x")])
         result = await storage.glob(patterns=("**/x.py",))
-        assert [o.path for o in result.observations] == ["/a/b/x.py"]
+        assert [o.path for o in result.rows] == ["/a/b/x.py"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_segment_semantics_acceptance_table(self, storage: ConformanceBackend) -> None:
@@ -1653,7 +1651,7 @@ class StorageContract:
             await storage.write(entries=[Entry(path=Path(path), content="x")])
 
         async def paths(pattern: str) -> list[str]:
-            return [str(o.path) for o in (await storage.glob(patterns=(pattern,))).observations]
+            return [str(o.path) for o in (await storage.glob(patterns=(pattern,))).rows]
 
         assert await paths("/docs/*.txt") == ["/docs/a.txt"]
         assert await paths("*/b.txt") == []  # depth one, not any depth
@@ -1704,7 +1702,7 @@ class StorageContract:
         """Guards: a case-bearing SQL fact that drops a row the fold admits, on any engine leg."""
         entries = [Entry(path=Path(path), content="x") for path in self.FOLDED_TREE]
         assert (await storage.write(entries=entries, parents=True)).success is True
-        rows = [(str(o.path), o.path.name) for o in (await storage.glob(patterns=("**",))).observations]
+        rows = [(str(o.path), o.path.name) for o in (await storage.glob(patterns=("**",))).rows]
         assert len(rows) > len(self.FOLDED_TREE)
         for pattern in self.FOLDED_PATTERNS:
             canonical = [canonical_pattern(pattern)]
@@ -1725,9 +1723,9 @@ class StorageContract:
                 )
             )
             result = await storage.glob(patterns=(pattern,), case_mode="insensitive")
-            assert result.success is True and sorted(str(o.path) for o in result.observations) == expected, pattern
+            assert result.success is True and sorted(str(o.path) for o in result.rows) == expected, pattern
         dropped = await storage.glob(patterns=("*.md",), globs_not=("README*",), case_mode="insensitive")
-        assert not any(o.path.name.lower().startswith("readme") for o in dropped.observations)
+        assert not any(o.path.name.lower().startswith("readme") for o in dropped.rows)
 
     @needs("write", "glob")
     async def test_glob_case_insensitive_issues_one_fan_statement(self, storage: ConformanceBackend) -> None:
@@ -1735,7 +1733,7 @@ class StorageContract:
         assert (await storage.write(entries=entries, parents=True)).success is True
         statements = recorded_statements(cast("Any", storage))
         result = await storage.glob(patterns=("readme.md",), case_mode="insensitive")
-        assert len(result.observations) == 3
+        assert len(result.rows) == 3
         assert len([sql for sql in statements if sql.startswith("SELECT") and "lower(" in sql]) == 1
 
     @needs("write", "glob")
@@ -1744,11 +1742,11 @@ class StorageContract:
         assert (await storage.write(entries=written, parents=True)).success is True
         scope = ScopeChannel(roots=(Path("/Repo"),), arms=("*.MD",))
         rooted = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
-        assert [str(o.path) for o in rooted.observations] == ["/Repo/b.md"]
+        assert [str(o.path) for o in rooted.rows] == ["/Repo/b.md"]
         meta = await storage.glob(patterns=("/.vfs/**",), case_mode="insensitive")
-        assert not any(str(o.path).startswith("/.VFS") for o in meta.observations)
+        assert not any(str(o.path).startswith("/.VFS") for o in meta.rows)
         upper = await storage.glob(patterns=("/.VFS/**",), case_mode="insensitive")
-        assert [str(o.path) for o in upper.observations] == ["/.VFS/c.md"]
+        assert [str(o.path) for o in upper.rows] == ["/.VFS/c.md"]
 
     @needs("write", "glob")
     async def test_glob_stays_case_sensitive_by_default(self, storage: ConformanceBackend) -> None:
@@ -1758,7 +1756,7 @@ class StorageContract:
             await storage.glob(patterns=("readme.md",)),
             await storage.glob(patterns=("readme.md",), case_mode="sensitive"),
         ):
-            assert [str(o.path) for o in result.observations] == ["/docs/readme.md"]
+            assert [str(o.path) for o in result.rows] == ["/docs/readme.md"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_double_star_zero_depth_match_is_not_lost(self, storage: ConformanceBackend) -> None:
@@ -1767,7 +1765,7 @@ class StorageContract:
         await storage.mkdir(path=Path("/docs"))
         await storage.write(entries=[Entry(path=Path("/docs/a.txt"), content="x")])
         result = await storage.glob(patterns=("/docs/**/*.txt",))
-        assert [str(o.path) for o in result.observations] == ["/docs/a.txt"]
+        assert [str(o.path) for o in result.rows] == ["/docs/a.txt"]
 
     @needs("write", "glob")
     async def test_glob_mid_component_double_star_classifies_invalid(self, storage: ConformanceBackend) -> None:
@@ -1776,7 +1774,7 @@ class StorageContract:
             result = await storage.glob(patterns=(pattern,))
             assert result.success is False
             assert result.errors[0].kind == ErrorKind.invalid
-            assert result.observations == []
+            assert result.rows == ()
 
     @needs("write", "glob")
     async def test_glob_empty_component_classifies_invalid(self, storage: ConformanceBackend) -> None:
@@ -1787,7 +1785,7 @@ class StorageContract:
             result = await storage.glob(patterns=(pattern,))
             assert result.success is False, pattern
             assert result.errors[0].kind == ErrorKind.invalid
-            assert result.observations == []
+            assert result.rows == ()
 
     @needs("write", "glob")
     async def test_glob_bare_double_star_name_pattern_behaves_as_star(self, storage: ConformanceBackend) -> None:
@@ -1795,14 +1793,14 @@ class StorageContract:
             await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
         starred = await storage.glob(patterns=("*",))
         doubled = await storage.glob(patterns=("**",))
-        assert [o.path for o in doubled.observations] == [o.path for o in starred.observations]
+        assert [o.path for o in doubled.rows] == [o.path for o in starred.rows]
 
     @needs("write", "glob")
     async def test_glob_dotfiles_match_wildcards(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/.env"), content="x")])
         await storage.write(entries=[Entry(path=Path("/real.txt"), content="x")])
         result = await storage.glob(patterns=("*",))
-        assert [str(o.path) for o in result.observations] == ["/.env", "/real.txt"]
+        assert [str(o.path) for o in result.rows] == ["/.env", "/real.txt"]
 
     @needs("write", "glob")
     async def test_glob_pure_dotfile_matches_the_pattern_but_not_the_ext_filter(
@@ -1813,9 +1811,9 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/.txt"), content="x")])
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         matched = await storage.glob(patterns=("*.txt",))
-        assert [str(o.path) for o in matched.observations] == ["/.txt", "/a.txt"]
+        assert [str(o.path) for o in matched.rows] == ["/.txt", "/a.txt"]
         filtered = await storage.glob(patterns=("*.txt",), ext=("txt",))
-        assert [str(o.path) for o in filtered.observations] == ["/a.txt"]
+        assert [str(o.path) for o in filtered.rows] == ["/a.txt"]
 
     @needs("write", "glob")
     async def test_glob_ext_filter_agrees_with_a_divergent_explicit_ext(self, storage: ConformanceBackend) -> None:
@@ -1824,9 +1822,9 @@ class StorageContract:
         result = await storage.write(entries=[Entry(path=Path("/b.txt"), content="x", ext="png")])
         assert result.success is True
         kept = await storage.glob(patterns=("*",), ext=("txt",))
-        assert [str(o.path) for o in kept.observations] == ["/b.txt"]
+        assert [str(o.path) for o in kept.rows] == ["/b.txt"]
         dropped = await storage.glob(patterns=("*",), ext=("png",))
-        assert dropped.observations == []
+        assert dropped.rows == ()
 
     @needs("write", "move", "glob")
     async def test_move_rederives_the_stored_ext_at_the_new_name(self, storage: ConformanceBackend) -> None:
@@ -1836,8 +1834,8 @@ class StorageContract:
         moved = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/b.png"))])
         assert moved.success is True
         kept = await storage.glob(patterns=("*",), ext=("png",))
-        assert [str(o.path) for o in kept.observations] == ["/b.png"]
-        assert (await storage.glob(patterns=("*",), ext=("txt",))).observations == []
+        assert [str(o.path) for o in kept.rows] == ["/b.png"]
+        assert (await storage.glob(patterns=("*",), ext=("txt",))).rows == ()
 
     @needs("write", "copy", "glob")
     async def test_copy_rederives_the_stored_ext_at_the_new_name(self, storage: ConformanceBackend) -> None:
@@ -1846,7 +1844,7 @@ class StorageContract:
         copied = await storage.copy(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/b.png"))])
         assert copied.success is True
         fresh = await storage.glob(patterns=("*",), ext=("png",))
-        assert [str(o.path) for o in fresh.observations] == ["/b.png"]
+        assert [str(o.path) for o in fresh.rows] == ["/b.png"]
 
     @needs("write", "mkdir", "copy", "glob")
     async def test_copy_keeps_interior_row_ext_under_a_renamed_root(self, storage: ConformanceBackend) -> None:
@@ -1856,7 +1854,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/src/x.py"), content="x")])
         assert (await storage.copy(operations=[ResolvedPair(src=Path("/src"), dest=Path("/d.png"))])).success is True
         kept = await storage.glob(patterns=("**",), ext=("py",))
-        assert [str(o.path) for o in kept.observations] == ["/d.png/x.py", "/src/x.py"]
+        assert [str(o.path) for o in kept.rows] == ["/d.png/x.py", "/src/x.py"]
 
     @needs("write", "mkdir", "move", "glob")
     async def test_move_keeps_interior_row_ext_under_a_renamed_root(self, storage: ConformanceBackend) -> None:
@@ -1864,42 +1862,42 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/src/x.py"), content="x")])
         assert (await storage.move(operations=[ResolvedPair(src=Path("/src"), dest=Path("/d.png"))])).success is True
         kept = await storage.glob(patterns=("**",), ext=("py",))
-        assert [str(o.path) for o in kept.observations] == ["/d.png/x.py"]
+        assert [str(o.path) for o in kept.rows] == ["/d.png/x.py"]
 
     @needs("write", "glob")
     async def test_glob_filters_by_extension(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.py"), content="x")])
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.glob(patterns=("a.*",), ext=("py",))
-        assert [o.path for o in result.observations] == ["/a.py"]
+        assert [o.path for o in result.rows] == ["/a.py"]
 
     @needs("write", "glob")
     async def test_glob_respects_max_count(self, storage: ConformanceBackend) -> None:
         for name in ("a.py", "b.py", "c.py"):
             await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
         result = await storage.glob(patterns=("*.py",), max_count=2)
-        assert len(result.observations) == 2
+        assert len(result.rows) == 2
 
     @needs("write", "glob")
     async def test_glob_max_count_takes_the_first_n_in_path_order(self, storage: ConformanceBackend) -> None:
         for name in ("a.py", "b.py", "c.py", "d.py"):
             await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
         result = await storage.glob(patterns=("*.py",), max_count=2)
-        assert [o.path for o in result.observations] == ["/a.py", "/b.py"]
+        assert [o.path for o in result.rows] == ["/a.py", "/b.py"]
 
     @needs("write", "glob")
     async def test_glob_question_mark_matches_exactly_one_character(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.py"), content="x")])
         await storage.write(entries=[Entry(path=Path("/ab.py"), content="x")])
         result = await storage.glob(patterns=("?.py",))
-        assert [o.path for o in result.observations] == ["/a.py"]
+        assert [o.path for o in result.rows] == ["/a.py"]
 
     @needs("write", "glob")
     async def test_glob_ext_filter_normalizes_dot_and_case(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/notes.md"), content="x")])
         await storage.write(entries=[Entry(path=Path("/a.py"), content="x")])
         result = await storage.glob(patterns=("*",), ext=(".MD",))
-        assert [o.path for o in result.observations] == ["/notes.md"]
+        assert [o.path for o in result.rows] == ["/notes.md"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_ext_matches_the_path_derived_extension(self, storage: ConformanceBackend) -> None:
@@ -1908,7 +1906,7 @@ class StorageContract:
         await storage.mkdir(path=Path("/v1.py"))
         await storage.write(entries=[Entry(path=Path("/v1.py/a.py"), content="x")])
         result = await storage.glob(patterns=("*",), ext=("py",))
-        assert [o.path for o in result.observations] == ["/v1.py", "/v1.py/a.py"]
+        assert [o.path for o in result.rows] == ["/v1.py", "/v1.py/a.py"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_batches_patterns_as_one_any_match_call(self, storage: ConformanceBackend) -> None:
@@ -1918,14 +1916,14 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/docs/b.md"), content="x")])
         await storage.write(entries=[Entry(path=Path("/other.py"), content="x")])
         result = await storage.glob(patterns=("/docs/**/*.txt", "/docs/*.md", "*.txt"))
-        assert [str(o.path) for o in result.observations] == ["/docs/a.txt", "/docs/b.md"]
+        assert [str(o.path) for o in result.rows] == ["/docs/a.txt", "/docs/b.md"]
 
     @needs("write", "glob")
     async def test_glob_one_defective_pattern_refuses_the_batch_whole(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.glob(patterns=("*.txt", "a**b"))
         assert result.success is False
-        assert result.observations == []
+        assert result.rows == ()
         assert [e.kind for e in result.errors] == [ErrorKind.invalid]
 
     @needs("write", "mkdir", "glob")
@@ -1936,25 +1934,25 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/src/a.py"), content="x")])
         await storage.write(entries=[Entry(path=Path("/src/tests/b.py"), content="x")])
         result = await storage.glob(patterns=("/src/**/*.py",), globs_not=("/src/tests/**",))
-        assert [str(o.path) for o in result.observations] == ["/src/a.py"]
+        assert [str(o.path) for o in result.rows] == ["/src/a.py"]
         by_name = await storage.glob(patterns=("*.py",), globs_not=("b.*",))
-        assert [str(o.path) for o in by_name.observations] == ["/src/a.py"]
+        assert [str(o.path) for o in by_name.rows] == ["/src/a.py"]
 
     @needs("write", "glob")
     async def test_glob_ext_not_drops_the_derived_extension(self, storage: ConformanceBackend) -> None:
         for name in ("a.py", "b.txt"):
             await storage.write(entries=[Entry(path=Path(f"/{name}"), content="x")])
         result = await storage.glob(patterns=("*",), ext_not=(".PY",))
-        assert [str(o.path) for o in result.observations] == ["/b.txt"]
+        assert [str(o.path) for o in result.rows] == ["/b.txt"]
 
     @needs("write", "mkdir", "glob")
     async def test_glob_kind_filters_rows_exactly(self, storage: ConformanceBackend) -> None:
         await storage.mkdir(path=Path("/dir"))
         await storage.write(entries=[Entry(path=Path("/file.txt"), content="x")])
         directories = await storage.glob(patterns=("*",), kind="directory")
-        assert [str(o.path) for o in directories.observations] == ["/dir"]
+        assert [str(o.path) for o in directories.rows] == ["/dir"]
         files = await storage.glob(patterns=("*",), kind="file")
-        assert [str(o.path) for o in files.observations] == ["/file.txt"]
+        assert [str(o.path) for o in files.rows] == ["/file.txt"]
 
     @needs("write", "glob")
     async def test_glob_seam_admits_the_full_language_braces_expand(self, storage: ConformanceBackend) -> None:
@@ -1964,9 +1962,9 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/{a,b}.txt"), content="z")])
         result = await storage.glob(patterns=("*.{txt,md}",), globs_not=("{a,b}.txt",))
         assert result.success is True
-        assert sorted(str(o.path) for o in result.observations) == ["/b.md", "/{a,b}.txt"]
+        assert sorted(str(o.path) for o in result.rows) == ["/b.md", "/{a,b}.txt"]
         literal = await storage.glob(patterns=("*.txt",), globs_not=(escape_glob("{a,b}.txt"),))
-        assert sorted(str(o.path) for o in literal.observations) == ["/a.txt"]
+        assert sorted(str(o.path) for o in literal.rows) == ["/a.txt"]
         over_cap = await storage.glob(patterns=("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}",))
         assert over_cap.success is False
         assert [e.kind for e in over_cap.errors] == [ErrorKind.invalid]
@@ -1977,7 +1975,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])
         result = await storage.glob(patterns=("*.txt",), globs_not=("a**b",))
         assert result.success is False
-        assert result.observations == []
+        assert result.rows == ()
         assert [e.kind for e in result.errors] == [ErrorKind.invalid]
 
     # ------------------------------------------------------------------
@@ -2167,7 +2165,7 @@ class StorageContract:
         await _mint_metachar_tree(storage)
         for name in METACHAR_DIRS:
             result = await storage.read(path=Path(f"/{name}/inner.txt"))
-            assert result.observations[0].content == name
+            assert result.rows[0].content == name
 
     @needs("write", "tree")
     async def test_tree_under_a_metachar_name_excludes_like_near_misses(self, storage: ConformanceBackend) -> None:
@@ -2176,7 +2174,7 @@ class StorageContract:
         await _mint_metachar_tree(storage)
         for name in METACHAR_DIRS:
             result = await storage.tree(path=Path(f"/{name}"))
-            assert [str(o.path) for o in result.observations] == [f"/{name}/inner.txt"]
+            assert [str(o.path) for o in result.rows] == [f"/{name}/inner.txt"]
 
     @needs("write", "glob")
     async def test_glob_pattern_prefix_with_metachars_stays_inside_its_subtree(
@@ -2189,7 +2187,7 @@ class StorageContract:
         await _mint_metachar_tree(storage)
         for name in METACHAR_DIRS:
             result = await storage.glob(patterns=(escape_glob(f"/{name}") + "/**/*",))
-            assert [str(o.path) for o in result.observations] == [f"/{name}/inner.txt"]
+            assert [str(o.path) for o in result.rows] == [f"/{name}/inner.txt"]
 
     @needs("write", "glob")
     async def test_glob_pattern_with_literal_metachars_matches_literally(self, storage: ConformanceBackend) -> None:
@@ -2197,9 +2195,9 @@ class StorageContract:
             result = await storage.write(entries=[Entry(path=Path(f"/m/{name}"), content="x")], parents=True)
             assert result.success is True
         percent = await storage.glob(patterns=("100%*",))
-        assert [str(o.path) for o in percent.observations] == ["/m/100%.txt"]
+        assert [str(o.path) for o in percent.rows] == ["/m/100%.txt"]
         underscore = await storage.glob(patterns=("x_y*",))
-        assert [str(o.path) for o in underscore.observations] == ["/m/x_y.txt"]
+        assert [str(o.path) for o in underscore.rows] == ["/m/x_y.txt"]
 
     @needs("write", "delete", "tree", "stat")
     async def test_cascade_delete_of_a_metachar_directory_takes_only_its_subtree(
@@ -2213,7 +2211,7 @@ class StorageContract:
         for name in (*(n for n in METACHAR_DIRS if n != "a%b"), *DECOY_DIRS):
             assert (await storage.stat(path=Path(f"/{name}/inner.txt"))).success is True
         trashed = await storage.tree(path=Path("/.vfs/trash/a%b"))
-        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a%b/inner.txt"]
+        assert [str(o.path) for o in trashed.rows] == ["/.vfs/trash/a%b/inner.txt"]
 
     @needs("write", "delete", "tree", "stat")
     async def test_cascade_delete_of_a_bracket_directory_leaves_no_orphans(self, storage: ConformanceBackend) -> None:
@@ -2224,7 +2222,7 @@ class StorageContract:
         assert result.success is True
         assert (await storage.stat(path=Path("/a[1]b/inner.txt"))).success is False
         trashed = await storage.tree(path=Path("/.vfs/trash/a[1]b"))
-        assert [str(o.path) for o in trashed.observations] == ["/.vfs/trash/a[1]b/inner.txt"]
+        assert [str(o.path) for o in trashed.rows] == ["/.vfs/trash/a[1]b/inner.txt"]
         for name in (*(n for n in METACHAR_DIRS if n != "a[1]b"), *DECOY_DIRS):
             assert (await storage.stat(path=Path(f"/{name}/inner.txt"))).success is True
 
@@ -2248,9 +2246,9 @@ class StorageContract:
     async def test_default_enumeration_hides_the_meta_subtree(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/real.txt"), content="x")])
         await storage.write(entries=[Entry(path=Path("/.vfs/state/s.txt"), content="m")], parents=True)
-        assert [o.path for o in (await storage.ls(path=Path("/"))).observations] == ["/real.txt"]
-        assert [o.path for o in (await storage.tree(path=Path("/"))).observations] == ["/real.txt"]
-        assert [o.path for o in (await storage.glob(patterns=("*",))).observations] == ["/real.txt"]
+        assert [o.path for o in (await storage.ls(path=Path("/"))).rows] == ["/real.txt"]
+        assert [o.path for o in (await storage.tree(path=Path("/"))).rows] == ["/real.txt"]
+        assert [o.path for o in (await storage.glob(patterns=("*",))).rows] == ["/real.txt"]
 
     @needs("write", "ls", "glob")
     async def test_meta_addressing_serves_its_own_subtree(self, storage: ConformanceBackend) -> None:
@@ -2259,12 +2257,12 @@ class StorageContract:
         # never does.
         await storage.write(entries=[Entry(path=Path("/.vfs/state/s.txt"), content="m")], parents=True)
         listing = await storage.ls(path=Path("/.vfs/state"))
-        assert [o.path for o in listing.observations] == ["/.vfs/state/s.txt"]
+        assert [o.path for o in listing.rows] == ["/.vfs/state/s.txt"]
         literal = await storage.glob(patterns=("/.vfs/state/**/*",))
-        assert [o.path for o in literal.observations] == ["/.vfs/state/s.txt"]
+        assert [o.path for o in literal.rows] == ["/.vfs/state/s.txt"]
         wildcard = await storage.glob(patterns=("/.v*/state/**/*",))
         assert wildcard.success is True
-        assert wildcard.observations == []
+        assert wildcard.rows == ()
 
     @needs("write", "grep")
     async def test_default_grep_hides_the_meta_subtree(self, storage: ConformanceBackend) -> None:
@@ -2273,24 +2271,24 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/real.txt"), content="needle in the open")])
         await storage.write(entries=[Entry(path=Path("/.vfs/state/s.txt"), content="needle hidden")], parents=True)
         default = await storage.grep(pattern="needle")
-        assert [o.path for o in default.observations] == ["/real.txt"]
+        assert [o.path for o in default.rows] == ["/real.txt"]
         literal = await storage.grep(pattern="needle", globs=("/.vfs/state/**",))
-        assert [o.path for o in literal.observations] == ["/.vfs/state/s.txt"]
+        assert [o.path for o in literal.rows] == ["/.vfs/state/s.txt"]
         wildcard = await storage.grep(pattern="needle", globs=("/.v*/state/**",))
         assert wildcard.success is True
-        assert wildcard.observations == []
+        assert wildcard.rows == ()
 
     @needs("write", "grep")
     async def test_grep_default_case_mode_is_sensitive(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="hello world")])
         result = await storage.grep(pattern="Hello")
-        assert result.observations == []
+        assert result.rows == ()
 
     @needs("write", "grep")
     async def test_grep_insensitive_case_mode_ignores_case(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="hello world")])
         result = await storage.grep(pattern="HELLO", case_mode="insensitive")
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
 
     @needs("write", "grep")
     async def test_grep_smart_case_mode_is_insensitive_for_a_lowercase_pattern(
@@ -2298,27 +2296,27 @@ class StorageContract:
     ) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="Hello World")])
         result = await storage.grep(pattern="hello", case_mode="smart")
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
 
     @needs("write", "grep")
     async def test_grep_fixed_strings_treats_the_pattern_literally(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/dot.txt"), content="a.b")])
         await storage.write(entries=[Entry(path=Path("/any.txt"), content="axb")])
         result = await storage.grep(pattern="a.b", fixed_strings=True)
-        assert [o.path for o in result.observations] == ["/dot.txt"]
+        assert [o.path for o in result.rows] == ["/dot.txt"]
 
     @needs("write", "grep")
     async def test_grep_word_regexp_matches_whole_words_only(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/whole.txt"), content="cat scratched")])
         await storage.write(entries=[Entry(path=Path("/sub.txt"), content="concatenate")])
         result = await storage.grep(pattern="cat", word_regexp=True)
-        assert [o.path for o in result.observations] == ["/whole.txt"]
+        assert [o.path for o in result.rows] == ["/whole.txt"]
 
     @needs("write", "grep")
     async def test_grep_invert_match_returns_non_matching_lines(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="keep\nmatch")])
         result = await storage.grep(pattern="match", invert_match=True)
-        matches = result.observations[0].matches
+        matches = result.rows[0].matches
         assert matches is not None
         assert len(matches) == 1
         assert matches[0].content == "keep"
@@ -2327,7 +2325,7 @@ class StorageContract:
     async def test_grep_output_mode_files_omits_content(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")])
         result = await storage.grep(pattern="needle", output_mode="files")
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.content is None
         assert row.matches is None
 
@@ -2335,7 +2333,7 @@ class StorageContract:
     async def test_grep_output_mode_count_reports_match_count(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle\nneedle\nneedle")])
         result = await storage.grep(pattern="needle", output_mode="count")
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.score == 3.0
         assert row.content is None
 
@@ -2343,7 +2341,7 @@ class StorageContract:
     async def test_grep_max_count_limits_matches_per_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle\nneedle\nneedle")])
         result = await storage.grep(pattern="needle", output_mode="count", max_count=1)
-        assert result.observations[0].score == 1.0
+        assert result.rows[0].score == 1.0
 
     @needs("grep")
     async def test_grep_rejects_an_uncompilable_pattern_as_invalid(self, storage: ConformanceBackend) -> None:
@@ -2359,7 +2357,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle here")])
         result = await storage.grep(pattern="needle", allow_scan=True)
         assert result.success is True
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
 
     # ------------------------------------------------------------------
     # Grep pattern-class taxonomy — fully / partially / unindexable
@@ -2374,9 +2372,9 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha line")])
         await storage.write(entries=[Entry(path=Path("/b.txt"), content="beta line")])
         literal = await storage.grep(pattern="alpha")
-        assert [o.path for o in literal.observations] == ["/a.txt"]
+        assert [o.path for o in literal.rows] == ["/a.txt"]
         alternation = await storage.grep(pattern="alpha|beta")
-        assert sorted(o.path for o in alternation.observations) == ["/a.txt", "/b.txt"]
+        assert sorted(o.path for o in alternation.rows) == ["/a.txt", "/b.txt"]
 
     @needs("write", "grep")
     async def test_grep_partially_indexable_pattern_serves_under_the_default_gate(
@@ -2387,7 +2385,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/hit.txt"), content="alpha bridge omega")])
         await storage.write(entries=[Entry(path=Path("/half.txt"), content="alpha only")])
         result = await storage.grep(pattern="alpha.*omega")
-        assert [o.path for o in result.observations] == ["/hit.txt"]
+        assert [o.path for o in result.rows] == ["/hit.txt"]
 
     @needs("write", "grep")
     async def test_grep_unindexable_patterns_refuse_loudly_on_the_indexed_tier(
@@ -2403,7 +2401,7 @@ class StorageContract:
             assert result.success is False, pattern
             assert result.errors[0].kind == ErrorKind.unindexable_pattern
             assert "allow_scan" in result.errors[0].message and "=True" not in result.errors[0].message
-            assert result.observations == []
+            assert result.rows == ()
 
     @needs("write", "grep")
     async def test_grep_fold_shortening_flips_indexable_to_refused(self, storage: ConformanceBackend) -> None:
@@ -2417,7 +2415,7 @@ class StorageContract:
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.unindexable_pattern
         scanned = await storage.grep(pattern="ẞ", allow_scan=True)
-        assert [o.path for o in scanned.observations] == ["/sharp.txt"]
+        assert [o.path for o in scanned.rows] == ["/sharp.txt"]
 
     # ------------------------------------------------------------------
     # Rebuild — the index tier actually builds and serves, per engine
@@ -2431,7 +2429,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/idx.txt"), content="magnet needle here")])
         assert (await rebuilder.rebuild()).success is True
         found = await storage.grep(pattern="magnet")
-        assert [o.path for o in found.observations] == ["/idx.txt"]
+        assert [o.path for o in found.rows] == ["/idx.txt"]
 
     async def test_a_rebuilder_declares_refresh(self, storage: ConformanceBackend) -> None:
         # A backend that exposes the full pass exposes the incremental one beside it.
@@ -2443,7 +2441,7 @@ class StorageContract:
         refreshed = await rebuilder.refresh()
         assert (refreshed.success, refreshed.ops) == (True, ("refresh",)), refreshed.errors
         found = await storage.grep(pattern="magnet")
-        assert sorted(str(o.path) for o in found.observations) == ["/base.txt", "/late.txt"]
+        assert sorted(str(o.path) for o in found.rows) == ["/base.txt", "/late.txt"]
 
     @needs("write", "grep")
     async def test_grep_posting_blobs_reach_the_engine_as_bytes(
@@ -2465,7 +2463,7 @@ class StorageContract:
 
         monkeypatch.setattr(_native, "candidate_ids", spy)
         found = await storage.grep(pattern="magnet")
-        assert [o.path for o in found.observations] == ["/idx.txt"]
+        assert [o.path for o in found.rows] == ["/idx.txt"]
         assert seen and set(seen) == {bytes}
 
     @needs("write", "grep")
@@ -2481,10 +2479,10 @@ class StorageContract:
             assert written.success is True
         expected = ["/docs/readme.md", "/src/a.py"]
         scanned = await storage.grep(pattern="needle", globs=("*.py", "docs/**"))
-        assert [o.path for o in scanned.observations] == expected
+        assert [o.path for o in scanned.rows] == expected
         assert (await rebuilder.rebuild()).success is True
         indexed = await storage.grep(pattern="needle", globs=("*.py", "docs/**"))
-        assert [o.path for o in indexed.observations] == expected
+        assert [o.path for o in indexed.rows] == expected
 
     @needs("write", "grep")
     async def test_grep_a_wide_ext_channel_survives_a_saturated_fetch(self, storage: ConformanceBackend) -> None:
@@ -2498,7 +2496,7 @@ class StorageContract:
         wanted = tuple(f"x{i:02d}" for i in range(40))
         found = await storage.grep(pattern="needle", ext=wanted, output_mode="files")
         assert found.success is True, found.errors
-        assert len(found.observations) == 2_200
+        assert len(found.rows) == 2_200
 
     @needs("write", "grep")
     async def test_rebuild_twice_then_a_rewrite_advances_the_epoch(self, storage: ConformanceBackend) -> None:
@@ -2512,9 +2510,9 @@ class StorageContract:
         assert (await storage.write(entries=[rewrite])).success is True
         assert (await rebuilder.rebuild()).success is True
         stale = await storage.grep(pattern="magnet")
-        assert stale.success is True and stale.observations == []
+        assert stale.success is True and stale.rows == ()
         fresh = await storage.grep(pattern="lodestone")
-        assert [o.path for o in fresh.observations] == ["/idx.txt"]
+        assert [o.path for o in fresh.rows] == ["/idx.txt"]
 
     @needs("write", "grep", "delete", "restore")
     async def test_restored_content_stays_greppable_after_a_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2528,10 +2526,10 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True  # a rebuild without the deleted row
         assert (await storage.restore(path=Path("/gone.txt"))).success is True
         found = await storage.grep(pattern="buried")
-        assert [o.path for o in found.observations] == ["/gone.txt"]
+        assert [o.path for o in found.rows] == ["/gone.txt"]
         assert (await rebuilder.rebuild()).success is True  # and the next build re-covers it
         found = await storage.grep(pattern="buried")
-        assert [o.path for o in found.observations] == ["/gone.txt"]
+        assert [o.path for o in found.rows] == ["/gone.txt"]
 
     @needs("write", "grep", "delete")
     async def test_trash_scoped_grep_serves_a_trashed_root_after_a_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2540,9 +2538,9 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
         assert (await rebuilder.rebuild()).success is True
-        assert (await storage.grep(pattern="buried")).observations == []  # default scope hides the deleted
+        assert (await storage.grep(pattern="buried")).rows == ()  # default scope hides the deleted
         found = await storage.grep(pattern="buried", globs=("/.vfs/trash/gone.txt",))
-        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in found.rows] == ["/.vfs/trash/gone.txt"]
 
     @needs("write", "grep")
     async def test_a_needle_straddling_the_split_cut_is_served_after_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2553,7 +2551,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/cut.txt"), content=body)])
         assert (await rebuilder.rebuild()).success is True
         found = await storage.grep(pattern="straddle_needle")
-        assert [o.path for o in found.observations] == ["/cut.txt"]
+        assert [o.path for o in found.rows] == ["/cut.txt"]
 
     @needs("write", "grep")
     async def test_long_single_line_bodies_stay_greppable_after_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2565,8 +2563,8 @@ class StorageContract:
         entries = [Entry(path=Path("/data.json"), content=minified), Entry(path=Path("/app.log"), content=log_line)]
         await storage.write(entries=entries)
         assert (await rebuilder.rebuild()).success is True
-        assert [o.path for o in (await storage.grep(pattern="key_59")).observations] == ["/data.json"]
-        assert [o.path for o in (await storage.grep(pattern="marker_after_4k")).observations] == ["/app.log"]
+        assert [o.path for o in (await storage.grep(pattern="key_59")).rows] == ["/data.json"]
+        assert [o.path for o in (await storage.grep(pattern="marker_after_4k")).rows] == ["/app.log"]
 
     # ------------------------------------------------------------------
     # search — ranked search, one row per entry, in both worlds
@@ -2587,11 +2585,11 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/long.md"), content=sections)])
         await storage.write(entries=[Entry(path=Path("/short.md"), content="one lantern here\n")])
         overlay = await storage.search(query="lantern")
-        assert sorted(str(o.path) for o in overlay.observations) == ["/long.md", "/short.md"]
+        assert sorted(str(o.path) for o in overlay.rows) == ["/long.md", "/short.md"]
         assert (await rebuilder.rebuild()).success is True
         indexed = await storage.search(query="lantern")
-        assert sorted(str(o.path) for o in indexed.observations) == ["/long.md", "/short.md"]
-        [long_row] = [o for o in indexed.observations if str(o.path) == "/long.md"]
+        assert sorted(str(o.path) for o in indexed.rows) == ["/long.md", "/short.md"]
+        [long_row] = [o for o in indexed.rows if str(o.path) == "/long.md"]
         bounds = [(m.start, m.end) for m in long_row.matches or []]
         assert len(bounds) >= 2 and len(set(bounds)) == len(bounds)
 
@@ -2603,9 +2601,9 @@ class StorageContract:
         for _world in ("overlay", "indexed"):
             result = await storage.search(query="same words")
             assert result.success is True, result.errors
-            scores = [o.score for o in result.observations]
+            scores = [o.score for o in result.rows]
             assert scores[0] == 1.0 and scores == sorted(scores, reverse=True)
-            assert [str(o.path) for o in result.observations][1:] == ["/a.txt", "/b.txt"]  # the tie breaks by path
+            assert [str(o.path) for o in result.rows][1:] == ["/a.txt", "/b.txt"]  # the tie breaks by path
             assert (await rebuilder.rebuild()).success is True
 
     @needs("write", "search")
@@ -2617,11 +2615,11 @@ class StorageContract:
             await storage.write(entries=[Entry(path=Path(path), content="needle body")], parents=True)
         for _world in ("overlay", "indexed"):
             scoped = await storage.search(query="needle", globs=("src/**",))
-            assert sorted(str(o.path) for o in scoped.observations) == ["/src/a.txt", "/src/d.md", "/src/deep/c.txt"]
+            assert sorted(str(o.path) for o in scoped.rows) == ["/src/a.txt", "/src/d.md", "/src/deep/c.txt"]
             narrowed = await storage.search(query="needle", globs=("src/**",), ext=("txt",), globs_not=("src/deep/**",))
-            assert [str(o.path) for o in narrowed.observations] == ["/src/a.txt"]
+            assert [str(o.path) for o in narrowed.rows] == ["/src/a.txt"]
             excluded = await storage.search(query="needle", ext_not=("txt",))
-            assert [str(o.path) for o in excluded.observations] == ["/src/d.md"]
+            assert [str(o.path) for o in excluded.rows] == ["/src/d.md"]
             assert (await rebuilder.rebuild()).success is True
 
     @needs("write", "search")
@@ -2630,10 +2628,10 @@ class StorageContract:
         for path in ("/a.txt", "/b.txt", "/c.txt"):
             await storage.write(entries=[Entry(path=Path(path), content="needle body")])
         assert (await rebuilder.rebuild()).success is True
-        rows = (await storage.search(query="needle")).observations
+        rows = (await storage.search(query="needle")).rows
         assert len(rows) == 3
-        piped = await storage.search(query="needle", observations=rows[:2])
-        assert sorted(str(o.path) for o in piped.observations) == sorted(str(o.path) for o in rows[:2])
+        piped = await storage.search(query="needle", observations=list(rows[:2]))
+        assert sorted(str(o.path) for o in piped.rows) == sorted(str(o.path) for o in rows[:2])
 
     @needs("write", "search")
     async def test_search_renders_rank_ordered_bolded_previews_in_both_worlds(
@@ -2646,11 +2644,11 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path(path), content=body) for path, body in files.items()])
         for _world in ("overlay", "indexed"):
             result = await storage.search(query="beacon")
-            assert [str(o.path) for o in result.observations] == ["/z.txt", "/a.txt"]
+            assert [str(o.path) for o in result.rows] == ["/z.txt", "/a.txt"]
             text = result.to_str()
             assert text.index("/z.txt") < text.index("/a.txt")
             assert "> **beacon** **beacon** **beacon**" in text and "/z.txt:1-1" in text
-            for row in result.observations:
+            for row in result.rows:
                 for match in row.matches or []:
                     assert match.preview is not None and "**beacon**" in match.preview
                     assert match.preview_start is not None and match.preview_end is not None
@@ -2666,19 +2664,19 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         await storage.write(entries=[Entry(path=Path("/fresh.txt"), content="late magnet")])
         found = await storage.search(query="magnet")
-        assert sorted(str(o.path) for o in found.observations) == ["/fresh.txt", "/idx.txt"]
+        assert sorted(str(o.path) for o in found.rows) == ["/fresh.txt", "/idx.txt"]
         assert (await rebuilder.rebuild()).success is True
         found = await storage.search(query="magnet")
-        assert sorted(str(o.path) for o in found.observations) == ["/fresh.txt", "/idx.txt"]
+        assert sorted(str(o.path) for o in found.rows) == ["/fresh.txt", "/idx.txt"]
         rewrite = Entry(path=Path("/idx.txt"), content="second lodestone")
         assert (await storage.write(entries=[rewrite])).success is True
         stale = await storage.search(query="magnet")
-        assert [str(o.path) for o in stale.observations] == ["/fresh.txt"]
+        assert [str(o.path) for o in stale.rows] == ["/fresh.txt"]
         fresh = await storage.search(query="lodestone")
         # The rewritten row answers first from its fresh text; a hybrid
         # mount's vector leg may rank other neighbours below it.
-        assert str(fresh.observations[0].path) == "/idx.txt" and fresh.observations[0].score == 1.0
-        assert "/fresh.txt" not in [str(o.path) for o in fresh.observations if o.score == 1.0]
+        assert str(fresh.rows[0].path) == "/idx.txt" and fresh.rows[0].score == 1.0
+        assert "/fresh.txt" not in [str(o.path) for o in fresh.rows if o.score == 1.0]
 
     @needs("write", "search")
     async def test_search_counts_the_pending_binaries_in_its_scope_until_a_pass_settles_them(
@@ -2693,7 +2691,7 @@ class StorageContract:
         expected = {"reason": "pending_rendering", "unrendered": 2, "exact": True}
         for columns in (None, frozenset({"path"})):
             found = await storage.search(query="magnet", columns=columns)
-            assert [str(o.path) for o in found.observations] == ["/idx.txt"]
+            assert [str(o.path) for o in found.rows] == ["/idx.txt"]
             assert [e.data for e in found.errors if (e.data or {}).get("unrendered")] == [expected], found.errors
         assert (await rebuilder.rebuild()).success is True
         settled = await storage.search(query="magnet")
@@ -2711,10 +2709,10 @@ class StorageContract:
         dirty.append(Entry(path=Path("/dirty/last.txt"), content="the zymurgy sentinel"))
         assert (await storage.write(entries=dirty, parents=True)).success is True
         grepped = await storage.grep(pattern="zymurgy")
-        assert [str(o.path) for o in grepped.observations] == ["/dirty/last.txt"]
+        assert [str(o.path) for o in grepped.rows] == ["/dirty/last.txt"]
         searched = await storage.search(query="zymurgy")
         # The sentinel ranks first from its live text; a hybrid mount's vector leg may rank neighbours below it.
-        assert str(searched.observations[0].path) == "/dirty/last.txt" and searched.observations[0].score == 1.0
+        assert str(searched.rows[0].path) == "/dirty/last.txt" and searched.rows[0].score == 1.0
         assert not any("overlay budget" in e.message for e in searched.errors), searched.errors
 
     @needs("write", "search")
@@ -2722,12 +2720,12 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/real.txt"), content="needle in the open")])
         await storage.write(entries=[Entry(path=Path("/.vfs/state/s.txt"), content="needle hidden")], parents=True)
         default = await storage.search(query="needle")
-        assert [str(o.path) for o in default.observations] == ["/real.txt"]
+        assert [str(o.path) for o in default.rows] == ["/real.txt"]
         literal = await storage.search(query="needle", globs=("/.vfs/state/**",))
-        assert [str(o.path) for o in literal.observations] == ["/.vfs/state/s.txt"]
+        assert [str(o.path) for o in literal.rows] == ["/.vfs/state/s.txt"]
         wildcard = await storage.search(query="needle", globs=("/.v*/state/**",))
         assert wildcard.success is True
-        assert wildcard.observations == []
+        assert wildcard.rows == ()
 
     @needs("write", "search", "delete")
     async def test_trash_scoped_search_serves_a_trashed_root_after_a_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2736,9 +2734,9 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
         assert (await rebuilder.rebuild()).success is True
-        assert (await storage.search(query="buried")).observations == []  # default scope hides the deleted
+        assert (await storage.search(query="buried")).rows == ()  # default scope hides the deleted
         found = await storage.search(query="buried", globs=("/.vfs/trash/gone.txt",))
-        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in found.rows] == ["/.vfs/trash/gone.txt"]
 
     @needs("write", "grep", "search", "delete")
     async def test_a_literal_glob_beneath_a_directory_finds_its_row(self, storage: ConformanceBackend) -> None:
@@ -2754,17 +2752,17 @@ class StorageContract:
         )
         for globs, rows in cases:
             grepped = await storage.grep(pattern="buried", globs=globs)
-            assert sorted(str(o.path) for o in grepped.observations) == rows, globs
+            assert sorted(str(o.path) for o in grepped.rows) == rows, globs
             searched = await storage.search(query="buried", globs=globs)
-            assert sorted(str(o.path) for o in searched.observations) == rows, globs
+            assert sorted(str(o.path) for o in searched.rows) == rows, globs
         assert (await storage.delete(path=Path("/lit/dir/a.txt"))).success is True
         assert (await rebuilder.rebuild()).success is True
-        assert (await storage.grep(pattern="buried", globs=("/lit/dir/a.txt",))).observations == []
+        assert (await storage.grep(pattern="buried", globs=("/lit/dir/a.txt",))).rows == ()
         trashed = ("/.vfs/trash/lit/dir/a.txt",)
         grepped = await storage.grep(pattern="buried", globs=trashed)
-        assert [str(o.path) for o in grepped.observations] == ["/.vfs/trash/lit/dir/a.txt"]
+        assert [str(o.path) for o in grepped.rows] == ["/.vfs/trash/lit/dir/a.txt"]
         searched = await storage.search(query="buried", globs=trashed)
-        assert [str(o.path) for o in searched.observations] == ["/.vfs/trash/lit/dir/a.txt"]
+        assert [str(o.path) for o in searched.rows] == ["/.vfs/trash/lit/dir/a.txt"]
 
     @needs("write", "search")
     async def test_search_accepts_an_authority_and_applies_no_grant(self, storage: ConformanceBackend) -> None:
@@ -2774,7 +2772,7 @@ class StorageContract:
         anonymous = await storage.search(query="needle")
         named = await storage.search(query="needle", authority=Authority.of(Principal("someone-else")))
         assert named.success is True
-        assert [str(o.path) for o in named.observations] == [str(o.path) for o in anonymous.observations] == ["/a.txt"]
+        assert [str(o.path) for o in named.rows] == [str(o.path) for o in anonymous.rows] == ["/a.txt"]
 
     @needs("write", "grep")
     async def test_a_needle_with_interior_whitespace_survives_a_rebuild(self, storage: ConformanceBackend) -> None:
@@ -2785,7 +2783,7 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/mod.py"), content=body)])
         assert (await rebuilder.rebuild()).success is True
         found = await storage.grep(pattern="left_anchor      right_anchor")
-        assert [o.path for o in found.observations] == ["/mod.py"]
+        assert [o.path for o in found.rows] == ["/mod.py"]
 
     # ------------------------------------------------------------------
     # mkedge
@@ -2809,7 +2807,7 @@ class StorageContract:
         edge = Edge(source=Path("/src.py"), target=Path("/dst.py"), edge_type="imports", weight=0.5)
         result = await storage.mkedge(edges=[edge])
         assert result.success is True
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.path == "/src.py"
         assert row.edge_target == "/dst.py"
         assert row.edge_type == "imports"
@@ -2824,8 +2822,8 @@ class StorageContract:
         await storage.mkedge(edges=[edge])
         touched = Edge(source=Path("/src.py"), target=Path("/dst.py"), edge_type="imports", weight=2.0)
         result = await storage.mkedge(edges=[touched])
-        assert result.observations[0].status == "updated"
-        assert result.observations[0].edge_weight == 2.0
+        assert result.rows[0].status == "updated"
+        assert result.rows[0].edge_weight == 2.0
 
     @needs("write", "mkedge", "rmedge")
     async def test_rmedge_removes_by_triple_and_missing_is_a_warning(self, storage: ConformanceBackend) -> None:
@@ -2837,10 +2835,10 @@ class StorageContract:
         assert (await storage.mkedge(edges=[edge])).success is True
         removed = await storage.rmedge(edges=[edge])
         assert removed.success is True
-        assert removed.observations[0].status == "deleted"
+        assert removed.rows[0].status == "deleted"
         again = await storage.rmedge(edges=[edge])
         assert again.success is True
-        assert again.observations == []
+        assert again.rows == ()
         assert again.errors[0].kind == ErrorKind.not_found
         assert again.errors[0].severity == Severity.warning
 
@@ -2854,7 +2852,7 @@ class StorageContract:
         assert (await storage.mkedge(edges=[edge])).success is True
         assert (await storage.delete(path=Path("/src.py"))).success is True
         gone = await storage.rmedge(edges=[edge])
-        assert gone.observations == []
+        assert gone.rows == ()
         assert gone.errors[0].kind == ErrorKind.not_found
 
     @needs("write", "mkedge", "rmedge", "delete")
@@ -2865,7 +2863,7 @@ class StorageContract:
         assert (await storage.mkedge(edges=[edge])).success is True
         assert (await storage.delete(path=Path("/dst.py"))).success is True
         gone = await storage.rmedge(edges=[edge])
-        assert gone.observations == []
+        assert gone.rows == ()
         assert gone.errors[0].kind == ErrorKind.not_found
 
     @needs("write", "mkedge", "rmedge", "delete", "restore")
@@ -2880,10 +2878,10 @@ class StorageContract:
         assert (await storage.mkedge(edges=[edge])).success is True
         assert (await storage.delete(path=Path("/src.py"))).success is True
         hidden = await storage.rmedge(edges=[edge])
-        assert hidden.observations == [] and hidden.errors[0].kind == ErrorKind.not_found
+        assert hidden.rows == () and hidden.errors[0].kind == ErrorKind.not_found
         assert (await storage.restore(path=Path("/src.py"))).success is True
         gone = await storage.rmedge(edges=[edge])
-        assert [o.status for o in gone.observations] == ["deleted"] and gone.errors == []
+        assert [o.status for o in gone.rows] == ["deleted"] and gone.errors == []
 
     # ------------------------------------------------------------------
     # traverse — the frontier walk and the meeting subgraph
@@ -2921,9 +2919,9 @@ class StorageContract:
         # An unknown seed, a tombstoned seed and a seed under /.vfs: the
         # first two yield nothing, the third is invalid at the backend.
         await _graph_world(storage)
-        assert (await storage.traverse(method="outbound", path=Path("/g/nope.md"))).observations == []
+        assert (await storage.traverse(method="outbound", path=Path("/g/nope.md"))).rows == ()
         assert (await storage.delete(path=Path("/g/a.md"))).success is True
-        assert (await storage.traverse(method="outbound", path=Path("/g/a.md"))).observations == []
+        assert (await storage.traverse(method="outbound", path=Path("/g/a.md"))).rows == ()
         meta = await storage.traverse(method="outbound", path=Path("/.vfs/trash/g/a.md"))
         assert meta.success is False and meta.errors[0].kind == ErrorKind.invalid
 
@@ -2965,10 +2963,10 @@ class StorageContract:
         edges = _edges(result)
         assert {("/g/c.md", "/g/b.md", "imports"), ("/g/d.md", "/g/a.md", "imports")} <= edges
         assert ("/g/d.md", "/g/e.md", "imports") not in edges  # e is beyond depth 2
-        row = next(o for o in result.observations if o.edge_target == "/g/b.md" and o.path == "/g/a.md")
+        row = next(o for o in result.rows if o.edge_target == "/g/b.md" and o.path == "/g/a.md")
         assert row.edge_type == "imports" and row.edge_weight == 0.5 and row.status is None
         assert row.populated == {"path", "edge_target", "edge_type", "edge_weight"}
-        nodes = [o for o in result.observations if o.edge_target is None]
+        nodes = [o for o in result.rows if o.edge_target is None]
         assert [o.depth for o in nodes] == sorted(o.depth or 0 for o in nodes)
         assert all(o.populated >= {"path", "kind", "depth"} for o in nodes)
 
@@ -3060,7 +3058,7 @@ class StorageContract:
         ]
         result = await storage.read(observations=observations)
         assert result.success is False
-        assert {o.path: o.content for o in result.observations} == {"/a.txt": "a", "/b.txt": "b"}
+        assert {o.path: o.content for o in result.rows} == {"/a.txt": "a", "/b.txt": "b"}
         assert len(result.errors) == 1
         assert result.errors[0].kind == ErrorKind.not_found
         assert result.errors[0].path == "/missing.txt"
@@ -3073,7 +3071,7 @@ class StorageContract:
         await storage.mkdir(path=Path("/d"))
         result = await storage.read(observations=[Observation(path=Path("/a.txt")), Observation(path=Path("/d"))])
         assert result.success is False
-        assert len(result.observations) == 1
+        assert len(result.rows) == 1
         assert result.errors[0].kind == ErrorKind.wrong_kind
         assert result.errors[0].path == "/d"
 
@@ -3081,7 +3079,7 @@ class StorageContract:
     async def test_read_single_path_keeps_the_fail_whole_shape(self, storage: ConformanceBackend) -> None:
         result = await storage.read(path=Path("/missing.txt"))
         assert result.success is False
-        assert result.observations == []
+        assert result.rows == ()
         assert len(result.errors) == 1
 
     @needs("write", "stat")
@@ -3090,7 +3088,7 @@ class StorageContract:
         observations = [Observation(path=Path("/a.txt")), Observation(path=Path("/missing.txt"))]
         result = await storage.stat(observations=observations)
         assert result.success is False
-        assert [o.path for o in result.observations] == ["/a.txt"]
+        assert [o.path for o in result.rows] == ["/a.txt"]
         assert len(result.errors) == 1
         assert result.errors[0].path == "/missing.txt"
 
@@ -3107,18 +3105,16 @@ class StorageContract:
         assert (await storage.write(entries=entries, parents=True)).success is True
         stats = await storage.stat(observations=[Observation(path=Path(path)) for path in paths])
         assert stats.success is True, stats.errors[:3]
-        assert sorted(o.path for o in stats.observations) == sorted(paths)
+        assert sorted(o.path for o in stats.rows) == sorted(paths)
         read = await storage.read(observations=[Observation(path=Path(path)) for path in canaries])
         assert read.success is True, read.errors[:3]
-        assert {o.path: o.content for o in read.observations} == {
-            path: f"body {paths.index(path)}" for path in canaries
-        }
+        assert {o.path: o.content for o in read.rows} == {path: f"body {paths.index(path)}" for path in canaries}
 
     @needs("stat")
     async def test_stat_single_path_keeps_the_fail_whole_shape(self, storage: ConformanceBackend) -> None:
         result = await storage.stat(path=Path("/missing.txt"))
         assert result.success is False
-        assert result.observations == []
+        assert result.rows == ()
 
     @needs("write", "ls")
     async def test_ls_batch_groups_children_under_their_own_parents(self, storage: ConformanceBackend) -> None:
@@ -3135,7 +3131,7 @@ class StorageContract:
         assert result.success is True
         # Each child under its own anchor, anchors in target order,
         # children name-ordered within each parent.
-        assert [str(o.path) for o in result.observations] == ["/b/y.txt", "/b/z.txt", "/a/m.txt", "/a/n.txt"]
+        assert [str(o.path) for o in result.rows] == ["/b/y.txt", "/b/z.txt", "/a/m.txt", "/a/n.txt"]
 
     @needs("write", "mkdir", "ls")
     async def test_ls_batch_classifies_each_row(self, storage: ConformanceBackend) -> None:
@@ -3144,7 +3140,7 @@ class StorageContract:
         observations = [Observation(path=Path("/a")), Observation(path=Path("/missing"))]
         result = await storage.ls(observations=observations)
         assert result.success is False
-        assert [o.path for o in result.observations] == ["/a/f.txt"]
+        assert [o.path for o in result.rows] == ["/a/f.txt"]
         assert len(result.errors) == 1
         assert result.errors[0].path == "/missing"
 
@@ -3152,7 +3148,7 @@ class StorageContract:
     async def test_ls_single_path_keeps_the_fail_whole_shape(self, storage: ConformanceBackend) -> None:
         result = await storage.ls(path=Path("/missing"))
         assert result.success is False
-        assert result.observations == []
+        assert result.rows == ()
 
     # ------------------------------------------------------------------
     # Version stamping and the populated mask
@@ -3170,7 +3166,7 @@ class StorageContract:
             await storage.glob(patterns=("*.txt",)),
             await storage.grep(pattern="x"),
         ):
-            for o in result.observations:
+            for o in result.rows:
                 assert o.version is not None
                 assert {"path", "kind", "version"} <= o.populated
 
@@ -3191,14 +3187,14 @@ class StorageContract:
             await storage.search(query="needle", columns=frozenset({"path"})),
         )
         for result in pattern_results:
-            assert result.observations, result.errors  # a vacuous row referees nothing
+            assert result.rows, result.errors  # a vacuous row referees nothing
         for result in (
             await storage.stat(path=Path("/a.txt")),
             await storage.read(path=Path("/a.txt")),
             await storage.ls(path=Path("/")),
             *pattern_results,
         ):
-            for o in result.observations:
+            for o in result.rows:
                 valued = {f for f in OBSERVATION_FIELDS if getattr(o, f) is not None}
                 assert valued <= o.populated, f"mask omits populated fields: {valued - o.populated}"
 
@@ -3291,11 +3287,11 @@ class StorageContract:
     ) -> None:
         entry = _file("/a.dat", body)
         assert (await storage.write(entries=[entry])).success is True
-        before = (await storage.stat(path=Path("/a.dat"))).observations[0]
+        before = (await storage.stat(path=Path("/a.dat"))).rows[0]
         again = await storage.write(entries=[_file("/a.dat", body)])
         assert again.success is True
-        assert [(str(o.path), o.status, o.version) for o in again.observations] == [("/a.dat", "unchanged", 1)]
-        after = (await storage.stat(path=Path("/a.dat"))).observations[0]
+        assert [(str(o.path), o.status, o.version) for o in again.rows] == [("/a.dat", "unchanged", 1)]
+        after = (await storage.stat(path=Path("/a.dat"))).rows[0]
         assert (after.version, after.content_hash, after.updated_at) == (1, before.content_hash, before.updated_at)
 
     @needs("write", "stat", "read")
@@ -3305,10 +3301,10 @@ class StorageContract:
         bodies = ["new", "old", "new", "old", "new", "old"]
         result = await storage.write(entries=[_file(path, body) for path, body in zip(paths, bodies, strict=True)])
         assert result.success is True
-        assert [o.status for o in result.observations] == ["updated", "unchanged"] * 3
-        assert [o.version for o in result.observations] == [2, 1] * 3
+        assert [o.status for o in result.rows] == ["updated", "unchanged"] * 3
+        assert [o.version for o in result.rows] == [2, 1] * 3
         for path, body in zip(paths, bodies, strict=True):
-            assert (await storage.read(path=Path(path))).observations[0].content == body
+            assert (await storage.read(path=Path(path))).rows[0].content == body
             assert await _revision_of(storage, path) == (2 if body == "new" else 1)
 
     @needs("write", "stat", "read")
@@ -3316,18 +3312,18 @@ class StorageContract:
         assert (await storage.write(entries=[_file("/a.txt", "stored")])).success is True
         result = await storage.write(entries=[_file("/a.txt", "other"), _file("/a.txt", "stored")])
         assert result.success is True
-        assert [(o.status, o.version) for o in result.observations] == [("unchanged", 1)] * 2
+        assert [(o.status, o.version) for o in result.rows] == [("unchanged", 1)] * 2
         assert await _revision_of(storage, "/a.txt") == 1
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "stored"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "stored"
 
     @needs("write", "stat")
     async def test_the_same_body_under_a_new_type_or_source_is_an_update(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[_file("/a.txt", "body")])).success is True
         typed = await storage.write(entries=[Entry(path=Path("/a.txt"), content="body", mime_type="text/x-log")])
-        assert [(o.status, o.version) for o in typed.observations] == [("updated", 2)]
+        assert [(o.status, o.version) for o in typed.rows] == [("updated", 2)]
         as_bytes = await storage.write(entries=[Entry(path=Path("/a.txt"), data=b"body", mime_type="text/x-log")])
-        assert [(o.status, o.version) for o in as_bytes.observations] == [("updated", 3)]
-        assert (await storage.stat(path=Path("/a.txt"))).observations[0].source == "bytes"
+        assert [(o.status, o.version) for o in as_bytes.rows] == [("updated", 3)]
+        assert (await storage.stat(path=Path("/a.txt"))).rows[0].source == "bytes"
 
     @needs("write", "edit", "stat", "read")
     async def test_an_edit_whose_steps_cancel_out_is_unchanged(self, storage: ConformanceBackend) -> None:
@@ -3335,9 +3331,9 @@ class StorageContract:
         there_and_back = [EditOperation(old="two", new="2"), EditOperation(old="2", new="two")]
         result = await storage.edit(path=Path("/a.txt"), edits=there_and_back)
         assert result.success is True
-        assert [(o.status, o.version) for o in result.observations] == [("unchanged", 1)]
+        assert [(o.status, o.version) for o in result.rows] == [("unchanged", 1)]
         assert await _revision_of(storage, "/a.txt") == 1
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "one two"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "one two"
 
     # ------------------------------------------------------------------
     # A write that requires the vid of what it replaces
@@ -3349,13 +3345,13 @@ class StorageContract:
         seen = await _vid_of(storage, "/a.txt")
         assert (await storage.write(entries=[_file("/a.txt", "two")])).success is True
         result = await storage.write(entries=[_file("/a.txt", "three")], if_vids={Path("/a.txt"): seen})
-        assert result.success is False and result.observations == []
+        assert result.success is False and result.rows == ()
         (error,) = result.errors
         now = {"version": 2, "vid": await _vid_of(storage, "/a.txt")}
         assert (error.kind, error.path, error.data, error.retryable) == (ErrorKind.conflict, "/a.txt", now, False)
         assert error.message.endswith("the vid required is not the vid of what is stored")
         assert await _revision_of(storage, "/a.txt") == 2
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "two"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "two"
 
     @needs("write", "stat", "read")
     async def test_a_matching_vid_updates(self, storage: ConformanceBackend) -> None:
@@ -3363,9 +3359,9 @@ class StorageContract:
         seen = await _vid_of(storage, "/a.txt")
         result = await storage.write(entries=[_file("/a.txt", "two")], if_vids={Path("/a.txt"): seen})
         assert result.success is True, result.errors
-        assert [(o.status, o.version) for o in result.observations] == [("updated", 2)]
-        assert result.observations[0].vid == await _vid_of(storage, "/a.txt") != seen
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "two"
+        assert [(o.status, o.version) for o in result.rows] == [("updated", 2)]
+        assert result.rows[0].vid == await _vid_of(storage, "/a.txt") != seen
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "two"
 
     @needs("write", "stat")
     async def test_a_write_with_a_vid_sent_twice_is_unchanged(self, storage: ConformanceBackend) -> None:
@@ -3375,7 +3371,7 @@ class StorageContract:
         # The reply was lost and the call is sent again: it meets its own body.
         replay = await storage.write(entries=[_file("/a.txt", "two")], if_vids=seen)
         assert replay.success is True, replay.errors
-        assert [(o.status, o.version) for o in replay.observations] == [("unchanged", 2)]
+        assert [(o.status, o.version) for o in replay.rows] == [("unchanged", 2)]
         other = await storage.write(entries=[_file("/a.txt", "three")], if_vids=seen)
         now = {"version": 2, "vid": await _vid_of(storage, "/a.txt")}
         assert [(e.kind, e.data) for e in other.errors] == [(ErrorKind.conflict, now)]
@@ -3394,7 +3390,7 @@ class StorageContract:
         assert [(e.kind, e.path) for e in orphan.errors] == [(ErrorKind.not_found, "/no")]
         assert (await storage.stat(path=Path("/no"))).success is False
         assert (await storage.delete(path=Path("/a.txt"))).success is True
-        tombstone = (await storage.stat(path=Path("/.vfs/trash/a.txt"))).observations[0].vid
+        tombstone = (await storage.stat(path=Path("/.vfs/trash/a.txt"))).rows[0].vid
         assert tombstone is not None
         for required in (seen, tombstone):
             gone = await storage.write(entries=[_file("/a.txt", "two")], if_vids={Path("/a.txt"): required})
@@ -3411,13 +3407,13 @@ class StorageContract:
         moved_on = [_file("/b.txt", "rival"), _file("/d.txt", "rival")]
         assert (await storage.write(entries=moved_on)).success is True
         result = await storage.write(entries=[_file(path, "new") for path in paths], if_vids=seen)
-        assert result.success is False and result.observations == []
+        assert result.success is False and result.rows == ()
         named = [(e.kind, e.path, e.data) for e in sorted(result.errors, key=lambda e: e.path or "")]
         assert named == [
             (ErrorKind.conflict, "/b.txt", {"version": 2, "vid": await _vid_of(storage, "/b.txt")}),
             (ErrorKind.conflict, "/d.txt", {"version": 2, "vid": await _vid_of(storage, "/d.txt")}),
         ]
-        bodies = [(await storage.read(path=Path(path))).observations[0].content for path in paths]
+        bodies = [(await storage.read(path=Path(path))).rows[0].content for path in paths]
         assert bodies == ["old", "rival", "old", "rival"]
 
     @needs("write", "stat")
@@ -3430,7 +3426,7 @@ class StorageContract:
             entries=[_file("/a.txt", "new"), _file("/b.txt", "new")], if_vids={Path("/a.txt"): seen}
         )
         assert result.success is True, result.errors
-        assert [(o.status, o.version) for o in result.observations] == [("updated", 2), ("updated", 3)]
+        assert [(o.status, o.version) for o in result.rows] == [("updated", 2), ("updated", 3)]
 
     # ------------------------------------------------------------------
     # An append adds to the end of one file, and loses no line to a rival
@@ -3444,7 +3440,7 @@ class StorageContract:
         appends = [storage.write(entries=[_file("/log.txt", f"{n}\n")], append=True) for n in range(20)]
         results = await asyncio.gather(*appends)
         assert [result.errors for result in results] == [[]] * 20
-        body = (await storage.read(path=Path("/log.txt"))).observations[0].content
+        body = (await storage.read(path=Path("/log.txt"))).rows[0].content
         assert body is not None
         lines = body.splitlines()
         assert sorted(lines) == sorted((["line0"] if seeded else []) + [str(n) for n in range(20)])
@@ -3453,13 +3449,13 @@ class StorageContract:
     @needs("write", "read", "stat")
     async def test_an_append_reports_what_it_did_to_the_row(self, storage: ConformanceBackend) -> None:
         made = await storage.write(entries=[_file("/d/log.txt", "one\n")], append=True, parents=True)
-        assert [(o.path, o.status, o.version) for o in made.observations] == [("/d/log.txt", "created", 1)]
+        assert [(o.path, o.status, o.version) for o in made.rows] == [("/d/log.txt", "created", 1)]
         grown = await storage.write(entries=[_file("/d/log.txt", "two\n")], append=True)
-        assert [(o.status, o.version, o.size_bytes) for o in grown.observations] == [("updated", 2, 8)]
-        assert (await storage.read(path=Path("/d/log.txt"))).observations[0].content == "one\ntwo\n"
+        assert [(o.status, o.version, o.size_bytes) for o in grown.rows] == [("updated", 2, 8)]
+        assert (await storage.read(path=Path("/d/log.txt"))).rows[0].content == "one\ntwo\n"
         # An empty tail leaves the body as it is.
         same = await storage.write(entries=[_file("/d/log.txt", "")], append=True)
-        assert [(o.status, o.version) for o in same.observations] == [("unchanged", 2)]
+        assert [(o.status, o.version) for o in same.rows] == [("unchanged", 2)]
 
     @needs("write", "read", "stat")
     async def test_an_append_keeps_the_rows_source_when_the_body_allows(self, storage: ConformanceBackend) -> None:
@@ -3474,9 +3470,9 @@ class StorageContract:
             path = f"/f{n}"
             assert (await storage.write(entries=[_file(path, stored)])).success is True
             assert (await storage.write(entries=[_file(path, tail)], append=True)).success is True
-            row = (await storage.read(path=Path(path), columns=both)).observations[0]
+            row = (await storage.read(path=Path(path), columns=both)).rows[0]
             assert (row.content, row.data) == (content, data), (stored, tail)
-            stat = (await storage.stat(path=Path(path))).observations[0]
+            stat = (await storage.stat(path=Path(path))).rows[0]
             assert (stat.source, stat.version) == (source, 2), (stored, tail)
             body = stored if isinstance(stored, bytes) else stored.encode()
             body += tail if isinstance(tail, bytes) else tail.encode()
@@ -3488,7 +3484,7 @@ class StorageContract:
         assert (await storage.write(entries=[typed])).success is True
         tail = Entry(path=Path("/log.txt"), content="two\n", mime_type="text/plain")
         assert (await storage.write(entries=[tail], append=True)).success is True
-        stat = (await storage.stat(path=Path("/log.txt"))).observations[0]
+        stat = (await storage.stat(path=Path("/log.txt"))).rows[0]
         assert (stat.mime_type, stat.version) == ("text/x-log", 2)
 
     @needs("write", "mkdir", "delete", "read")
@@ -3502,8 +3498,8 @@ class StorageContract:
         assert (await storage.write(entries=[_file("/gone.txt", "old ")])).success is True
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
         back = await storage.write(entries=[_file("/gone.txt", "new")], append=True)
-        assert back.success is True and back.observations[0].status == "created"
-        assert (await storage.read(path=Path("/gone.txt"))).observations[0].content == "new"
+        assert back.success is True and back.rows[0].status == "created"
+        assert (await storage.read(path=Path("/gone.txt"))).rows[0].content == "new"
 
     @needs("write", "read", "stat")
     async def test_an_append_with_a_vid_lands_at_most_once(self, storage: ConformanceBackend) -> None:
@@ -3515,7 +3511,7 @@ class StorageContract:
         again = await storage.write(entries=[_file("/log.txt", "two\n")], append=True, if_vids=seen)
         now = {"version": 2, "vid": await _vid_of(storage, "/log.txt")}
         assert [(e.kind, e.data) for e in again.errors] == [(ErrorKind.conflict, now)]
-        assert (await storage.read(path=Path("/log.txt"))).observations[0].content == "one\ntwo\n"
+        assert (await storage.read(path=Path("/log.txt"))).rows[0].content == "one\ntwo\n"
         elsewhere = {Path("/none.txt"): seen[Path("/log.txt")]}
         absent = await storage.write(entries=[_file("/none.txt", "x")], append=True, if_vids=elsewhere)
         assert [e.kind for e in absent.errors] == [ErrorKind.not_found]
@@ -3547,8 +3543,8 @@ class StorageContract:
             ]
         )
         assert result.success is True
-        for o in result.observations:
-            committed = (await storage.stat(path=o.path)).observations[0]
+        for o in result.rows:
+            committed = (await storage.stat(path=o.path)).rows[0]
             assert o.version == committed.version
 
     @needs("write", "stat", "read")
@@ -3557,9 +3553,9 @@ class StorageContract:
             entries=[Entry(path=Path("/f.txt"), content="first"), Entry(path=Path("/f.txt"), content="second")]
         )
         assert result.success is True
-        committed = (await storage.stat(path=Path("/f.txt"))).observations[0]
-        assert all(o.version == committed.version for o in result.observations)
-        assert (await storage.read(path=Path("/f.txt"))).observations[0].content == "second"
+        committed = (await storage.stat(path=Path("/f.txt"))).rows[0]
+        assert all(o.version == committed.version for o in result.rows)
+        assert (await storage.read(path=Path("/f.txt"))).rows[0].content == "second"
 
     @needs("write", "mkdir", "move", "stat")
     async def test_batch_move_observations_match_the_committed_state(self, storage: ConformanceBackend) -> None:
@@ -3575,8 +3571,8 @@ class StorageContract:
             ]
         )
         assert result.success is True
-        for o in result.observations:
-            committed = (await storage.stat(path=o.path)).observations[0]
+        for o in result.rows:
+            committed = (await storage.stat(path=o.path)).rows[0]
             assert o.version == committed.version
 
     @needs("write", "mkdir", "copy", "stat")
@@ -3591,8 +3587,8 @@ class StorageContract:
             ]
         )
         assert result.success is True
-        for o in result.observations:
-            committed = (await storage.stat(path=o.path)).observations[0]
+        for o in result.rows:
+            committed = (await storage.stat(path=o.path)).rows[0]
             assert o.version == committed.version
 
     @needs("write", "mkdir", "stat")
@@ -3605,9 +3601,9 @@ class StorageContract:
             entries=[Entry(path=Path("/d"), kind="directory"), Entry(path=Path("/d/child.txt"), content="x")]
         )
         assert result.success is True
-        unchanged = next(o for o in result.observations if str(o.path) == "/d")
+        unchanged = next(o for o in result.rows if str(o.path) == "/d")
         assert unchanged.status == "unchanged"
-        committed = (await storage.stat(path=Path("/d"))).observations[0]
+        committed = (await storage.stat(path=Path("/d"))).rows[0]
         assert unchanged.version == committed.version
 
     @needs("write", "edit", "stat")
@@ -3616,8 +3612,8 @@ class StorageContract:
         targets = [Observation(path=Path("/f.txt")), Observation(path=Path("/f.txt"))]
         result = await storage.edit(edits=[EditOperation(old="a", new="aa", replace_all=True)], observations=targets)
         assert result.success is True
-        committed = (await storage.stat(path=Path("/f.txt"))).observations[0]
-        assert all(o.version == committed.version for o in result.observations)
+        committed = (await storage.stat(path=Path("/f.txt"))).rows[0]
+        assert all(o.version == committed.version for o in result.rows)
 
     # ------------------------------------------------------------------
     # Overlapping batch targets are order-independent
@@ -3638,7 +3634,7 @@ class StorageContract:
             await storage.write(entries=[Entry(path=Path("/a/b/c.txt"), content="x")])
             result = await storage.delete(observations=[Observation(path=Path(p)) for p in order])
             assert result.success is True
-            assert {str(o.path) for o in result.observations} == {"/a", "/a/b/c.txt"}
+            assert {str(o.path) for o in result.rows} == {"/a", "/a/b/c.txt"}
             assert (await storage.stat(path=Path("/a"))).success is False
 
     @needs("mkdir", "delete", "stat")
@@ -3658,7 +3654,7 @@ class StorageContract:
         targets = [Observation(path=Path("/f.txt")), Observation(path=Path("/f.txt"))]
         result = await storage.delete(observations=targets)
         assert result.success is True
-        assert [str(o.path) for o in result.observations] == ["/f.txt", "/f.txt"]
+        assert [str(o.path) for o in result.rows] == ["/f.txt", "/f.txt"]
         assert (await storage.stat(path=Path("/f.txt"))).success is False
 
     @needs("delete")
@@ -3729,8 +3725,8 @@ class StorageContract:
             ]
         )
         assert result.success is True
-        assert (await storage.read(path=Path("/c1.txt"))).observations[0].content == "x"
-        assert (await storage.read(path=Path("/c2.txt"))).observations[0].content == "x"
+        assert (await storage.read(path=Path("/c1.txt"))).rows[0].content == "x"
+        assert (await storage.read(path=Path("/c2.txt"))).rows[0].content == "x"
 
     # ------------------------------------------------------------------
     # Occupant identity, delete observations, unicode round trips
@@ -3739,10 +3735,10 @@ class StorageContract:
     @needs("write", "delete", "stat")
     async def test_delete_observes_the_pre_delete_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/obs.txt"), content="12345")])
-        before = (await storage.stat(path=Path("/obs.txt"))).observations[0]
+        before = (await storage.stat(path=Path("/obs.txt"))).rows[0]
         result = await storage.delete(path=Path("/obs.txt"))
         assert result.success is True
-        observed = result.observations[0]
+        observed = result.rows[0]
         assert str(observed.path) == "/obs.txt"
         assert observed.status == "deleted"
         assert observed.kind == "file"
@@ -3785,8 +3781,8 @@ class StorageContract:
         result = await storage.move(operations=[ResolvedPair(src=Path("/a.txt"), dest=Path("/b.txt"))])
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.exists
-        assert (await storage.read(path=Path("/b.txt"))).observations[0].content == "beta"
-        assert (await storage.read(path=Path("/a.txt"))).observations[0].content == "alpha"
+        assert (await storage.read(path=Path("/b.txt"))).rows[0].content == "beta"
+        assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "alpha"
 
     @needs("write", "copy", "read", "stat")
     async def test_copy_file_over_an_occupied_file_touches_nothing(self, storage: ConformanceBackend) -> None:
@@ -3799,7 +3795,7 @@ class StorageContract:
         assert result.success is False
         assert result.errors[0].kind == ErrorKind.exists
         assert await _revision_of(storage, "/b.txt") == before
-        assert (await storage.read(path=Path("/b.txt"))).observations[0].content == "beta"
+        assert (await storage.read(path=Path("/b.txt"))).rows[0].content == "beta"
 
     @needs("write", "read", "stat", "move", "copy", "delete")
     async def test_non_latin1_names_round_trip_through_every_verb(self, storage: ConformanceBackend) -> None:
@@ -3811,12 +3807,12 @@ class StorageContract:
         written = await storage.write(entries=[Entry(path=source, content="unicode ✓ содержимое")], parents=True)
         assert written.success is True, written.errors
         assert (await storage.stat(path=source)).success is True
-        assert (await storage.read(path=source)).observations[0].content == "unicode ✓ содержимое"
+        assert (await storage.read(path=source)).rows[0].content == "unicode ✓ содержимое"
         assert (await storage.move(operations=[ResolvedPair(src=source, dest=moved)])).success is True
-        assert (await storage.read(path=moved)).observations[0].content == "unicode ✓ содержимое"
+        assert (await storage.read(path=moved)).rows[0].content == "unicode ✓ содержимое"
         assert (await storage.copy(operations=[ResolvedPair(src=moved, dest=copied)])).success is True
         listing = await storage.ls(path=Path("/名前"))
-        assert sorted(str(o.path) for o in listing.observations) == sorted([str(moved), str(copied)])
+        assert sorted(str(o.path) for o in listing.rows) == sorted([str(moved), str(copied)])
         assert (await storage.delete(path=copied)).success is True
         assert (await storage.stat(path=copied)).success is False
 
@@ -3827,7 +3823,7 @@ class StorageContract:
     @needs("write", "glob", "grep")
     async def test_pattern_search_serves_after_close(self, storage: ConformanceBackend) -> None:
         """A verb called after ``close()`` re-establishes what it needs and
-        returns a classified Result — grep exactly like its siblings,
+        returns a classified answer — grep exactly like its siblings,
         whatever hidden pools it holds. Durability across close is the
         backend's own story; the contract here is service: both verbs
         succeed, and their answers agree with each other."""
@@ -3839,7 +3835,7 @@ class StorageContract:
         assert globbed.success is True, globbed.errors
         grepped = await storage.grep(pattern="needle")
         assert grepped.success is True, grepped.errors
-        assert sorted(str(o.path) for o in grepped.observations) == sorted(str(o.path) for o in globbed.observations)
+        assert sorted(str(o.path) for o in grepped.rows) == sorted(str(o.path) for o in globbed.rows)
 
     # ------------------------------------------------------------------
     # rebuild — the embed step, on every leg through the hashing provider
@@ -3928,15 +3924,15 @@ class StorageContract:
         body = bytes(range(256)) * 40 + b"\x00\xff"
         written = await storage.write(entries=[Entry(path=Path("/docs/r.pdf"), data=body)], parents=True)
         assert written.success is True
-        assert written.observations[0].status == "created"
-        assert written.observations[0].size_bytes == len(body)
+        assert written.rows[0].status == "created"
+        assert written.rows[0].size_bytes == len(body)
         back = await storage.read(path=Path("/docs/r.pdf"), columns=frozenset({"data", "content_hash", "size_bytes"}))
         assert back.success is True
-        [row] = back.observations
+        [row] = back.rows
         assert row.data == body
         assert row.size_bytes == len(body)
         assert row.content_hash == Entry(path=Path("/x"), data=body).content_hash
-        stat = (await storage.stat(path=Path("/docs/r.pdf"))).observations[0]
+        stat = (await storage.stat(path=Path("/docs/r.pdf"))).rows[0]
         assert (stat.source, stat.render_status, stat.kind) == ("bytes", "pending", "file")
         assert stat.mime_type == "application/octet-stream"
         assert "data" not in stat.populated
@@ -3948,7 +3944,7 @@ class StorageContract:
         assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=b"%PDF-1.4\n")])).success is True
         result = await storage.read(path=Path("/r.pdf"))
         assert result.success is True
-        [row] = result.observations
+        [row] = result.rows
         assert row.content is None and "content" in row.populated
         assert row.mime_type == "application/pdf"
         [note] = result.errors
@@ -3959,15 +3955,15 @@ class StorageContract:
     async def test_a_write_switches_the_source_both_ways(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/f"), content="text")])).success is True
         assert (await storage.write(entries=[Entry(path=Path("/f"), data=b"\x00\x01")])).success is True
-        stat = (await storage.stat(path=Path("/f"))).observations[0]
+        stat = (await storage.stat(path=Path("/f"))).rows[0]
         assert (stat.source, stat.render_status, stat.version) == ("bytes", "pending", 2)
-        assert (await storage.read(path=Path("/f"), columns=frozenset({"data"}))).observations[0].data == b"\x00\x01"
-        assert (await storage.read(path=Path("/f"))).observations[0].content is None
+        assert (await storage.read(path=Path("/f"), columns=frozenset({"data"}))).rows[0].data == b"\x00\x01"
+        assert (await storage.read(path=Path("/f"))).rows[0].content is None
         assert (await storage.write(entries=[Entry(path=Path("/f"), content="again")])).success is True
-        stat = (await storage.stat(path=Path("/f"))).observations[0]
+        stat = (await storage.stat(path=Path("/f"))).rows[0]
         assert (stat.source, stat.render_status, stat.version) == ("text", None, 3)
         read = await storage.read(path=Path("/f"), columns=frozenset({"data", "content"}))
-        assert (read.observations[0].content, read.observations[0].data) == ("again", None)
+        assert (read.rows[0].content, read.rows[0].data) == ("again", None)
         assert read.errors == []
 
     @needs("write", "edit")
@@ -3978,7 +3974,7 @@ class StorageContract:
         assert result.errors[0].kind == ErrorKind.wrong_kind
         assert result.errors[0].message == "Wrong kind: binary body; replace the bytes through write"
         back = await storage.read(path=Path("/r.pdf"), columns=frozenset({"data"}))
-        assert back.observations[0].data == b"%PDF-1.4"
+        assert back.rows[0].data == b"%PDF-1.4"
 
     @needs("write", "read", "copy", "stat")
     async def test_copy_carries_the_bytes_and_the_render_state(self, storage: ConformanceBackend) -> None:
@@ -3987,9 +3983,9 @@ class StorageContract:
         copied = await storage.copy(operations=[ResolvedPair(src=Path("/img/a.png"), dest=Path("/img/b.png"))])
         assert copied.success is True
         twin = await storage.read(path=Path("/img/b.png"), columns=frozenset({"data", "mime_type"}))
-        assert twin.observations[0].data == body
-        assert twin.observations[0].mime_type == "image/png"
-        stat = (await storage.stat(path=Path("/img/b.png"))).observations[0]
+        assert twin.rows[0].data == body
+        assert twin.rows[0].mime_type == "image/png"
+        stat = (await storage.stat(path=Path("/img/b.png"))).rows[0]
         assert (stat.source, stat.render_status) == ("bytes", "pending")
 
     @needs("write", "read", "delete", "restore")
@@ -4001,17 +3997,17 @@ class StorageContract:
         restored = await storage.restore(path=Path("/g.gif"))
         assert restored.success is True
         back = await storage.read(path=Path("/g.gif"), columns=frozenset({"data"}))
-        assert back.observations[0].data == body
+        assert back.rows[0].data == body
 
     @needs("write", "ls")
     async def test_listings_show_the_source_and_render_state_without_bodies(self, storage: ConformanceBackend) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/d/t.md"), content="t")], parents=True)).success
         assert (await storage.write(entries=[Entry(path=Path("/d/b.bin"), data=b"\x00")], parents=True)).success
         listing = await storage.ls(path=Path("/d"))
-        by_name = {row.path.name: row for row in listing.observations}
+        by_name = {row.path.name: row for row in listing.rows}
         assert (by_name["t.md"].source, by_name["t.md"].render_status) == ("text", None)
         assert (by_name["b.bin"].source, by_name["b.bin"].render_status) == ("bytes", "pending")
-        assert all(row.data is None and "data" not in row.populated for row in listing.observations)
+        assert all(row.data is None and "data" not in row.populated for row in listing.rows)
 
     @needs("write", "read", "stat", "grep")
     async def test_rebuild_renders_binaries_and_grep_hits_inside_them(self, storage: ConformanceBackend) -> None:
@@ -4027,20 +4023,20 @@ class StorageContract:
         assert written.success is True
         for path, (data, needle, _) in documents.items():
             back = await storage.read(path=Path(path), columns=frozenset({"data"}))
-            assert back.observations[0].data == data
-            assert (await storage.stat(path=Path(path))).observations[0].render_status == "pending"
-            assert (await storage.grep(pattern=needle)).observations == []
+            assert back.rows[0].data == data
+            assert (await storage.stat(path=Path(path))).rows[0].render_status == "pending"
+            assert (await storage.grep(pattern=needle)).rows == ()
         assert (await rebuilder.rebuild()).success is True
         for path, (_, needle, marker) in documents.items():
             hits = await storage.grep(pattern=needle)
-            assert [str(row.path) for row in hits.observations] == [path]
-            text = (await storage.read(path=Path(path))).observations[0].content
+            assert [str(row.path) for row in hits.rows] == [path]
+            text = (await storage.read(path=Path(path))).rows[0].content
             assert text is not None and needle in text
-            matches = hits.observations[0].matches
+            matches = hits.rows[0].matches
             assert matches is not None and matches[0].match is not None
             if marker is not None:
                 assert marker in text.splitlines()[: matches[0].match - 1]
-            assert (await storage.stat(path=Path(path))).observations[0].render_status == "ok"
+            assert (await storage.stat(path=Path(path))).rows[0].render_status == "ok"
 
     # ------------------------------------------------------------------
     # Storage measures the body it stores
@@ -4088,7 +4084,7 @@ class StorageContract:
         row = (await storage.stat(path=Path("/c.pdf"))).one()
         assert row.content_hash == measure_bytes(original).content_hash
         back = await storage.read(path=Path("/c.pdf"), columns=frozenset({"data"}))
-        assert back.observations[0].data == original
+        assert back.rows[0].data == original
 
     @needs("write", "stat", "mkdir")
     async def test_each_file_of_a_mixed_batch_stores_its_own_measurement(self, storage: ConformanceBackend) -> None:

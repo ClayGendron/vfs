@@ -11,13 +11,13 @@ from vfs.exceptions import (
     VFSError,
     WriteConflictError,
 )
-from vfs.models import ContentHash, Edge, Entry, Match, Observation, RenderStatus, Source
+from vfs.models import ContentHash, Edge, Entry, Match, Observation, RenderStatus, Row, Source
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
 from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import PermissionMap, PermissionsPayload
-from vfs.results import ErrorKind, Outcome, Result, ResultError, RetryClass, Run, Severity
+from vfs.results import ErrorKind, Outcome, ResultError, RetryClass, Rows, Run, Severity
 from vfs.session import AsyncSession
 from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
 from vfs.storage.backends.database.backend import DatabaseStorage
@@ -71,9 +71,10 @@ __all__ = [
     "RecordPlace",
     "RenderStatus",
     "ResolvedPair",
-    "Result",
     "ResultError",
     "RetryClass",
+    "Row",
+    "Rows",
     "Run",
     "Rung",
     "SQLiteStorage",

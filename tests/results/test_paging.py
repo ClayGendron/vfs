@@ -8,7 +8,7 @@ import pytest
 
 from vfs.models import Observation
 from vfs.paths import Path
-from vfs.results import Result
+from vfs.results import Rows
 from vfs.results.paging import frontier_page, paged
 
 
@@ -84,12 +84,12 @@ class TestFrontierPage:
 
 class TestPaged:
     def test_paged_sets_the_rows_and_the_key_and_keeps_the_errors(self) -> None:
-        result = Result(ops=("ls",), observations=[row("/c"), row("/a"), row("/b")])
+        result = Rows[Observation](ops=("ls",), rows=[row("/c"), row("/a"), row("/b")])
         page = paged(result, [None], after=None, limit=2)
         assert page.paths == ("/a", "/b")
         assert page.next_after == "/b"
         assert page.ops == ("ls",)
 
     def test_paged_with_no_cursor_leaves_the_result_alone(self) -> None:
-        result = Result(ops=("ls",), observations=[row("/c"), row("/a")])
+        result = Rows[Observation](ops=("ls",), rows=[row("/c"), row("/a")])
         assert paged(result, [], after=None, limit=None) is result

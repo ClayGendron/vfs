@@ -16,9 +16,9 @@ from sqlalchemy import func, select
 
 from tests.support.database_helpers import _url
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import signals as phase
@@ -78,7 +78,7 @@ async def _count(storage: DatabaseStorage, table) -> int:
 
 
 def _order(result) -> list[str]:
-    return [str(row.path) for row in result.observations]
+    return [str(row.path) for row in result.rows]
 
 
 def _legs(result) -> dict:
@@ -188,8 +188,8 @@ class TestPhase:
         await storage.close()
 
     async def test_a_failed_publish_fails_the_rebuild(self, tmp_path, monkeypatch) -> None:
-        async def broken(session, tables, signal, generation, values) -> Result:
-            return Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="publish broke")])
+        async def broken(session, tables, signal, generation, values) -> Rows[Observation]:
+            return refused("rebuild", ResultError(kind=ErrorKind.internal, message="publish broke"))
 
         monkeypatch.setattr(maintenance_module, "publish_signal", broken)
         storage = _mount(tmp_path)
@@ -227,7 +227,7 @@ class TestProbe:
         assert _legs(before)["signals"]["centrality"]["reason"] == "not computed yet; run rebuild"
         assert (await storage.rebuild()).success is True
         after = await storage.search(query="needle")
-        assert _order(after)[0] == "/deep/b.md" and after.observations[0].score == 1.0
+        assert _order(after)[0] == "/deep/b.md" and after.rows[0].score == 1.0
         assert _signal_records(after) == []
         explain = _legs(after)["signals"]["centrality"]
         # The lowest file scales to zero and stores no row: two of three carry a factor.
@@ -270,7 +270,7 @@ class TestProbe:
         assert (await storage.rebuild()).success is True
         result = await storage.search(query="needle")
         assert _order(result) == ["/a.md", "/deep/b.md", "/deep/c.md"]
-        assert [row.score for row in result.observations] == [1.0, 1.0, 1.0]
+        assert [row.score for row in result.rows] == [1.0, 1.0, 1.0]
         await storage.close()
 
     async def test_the_probe_is_chunked_and_applies_the_transform(self, tmp_path) -> None:

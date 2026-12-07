@@ -19,6 +19,7 @@ from vfs.models.entry import (
     Entry,
     Match,
     Observation,
+    Row,
     encoded_at_creation,
 )
 from vfs.models.media import RENDER_STATUSES, RENDERED_STATUSES, SOURCES, RenderStatus, Source, sniff_mime
@@ -51,6 +52,7 @@ __all__ = [
     "Match",
     "Observation",
     "RenderStatus",
+    "Row",
     "Source",
     "Version",
     "content_digest",

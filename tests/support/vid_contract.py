@@ -36,7 +36,7 @@ from vfs.vid import ABSENT, is_vid
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 needs = pytest.mark.needs
 
@@ -59,7 +59,7 @@ class VidBackend(
 
 
 # Each call the contract makes, unpaged and paged, on the world `_world` seeds; each returns rows with a version.
-CALLS: dict[str, Callable[[VidBackend], Awaitable[Result]]] = {
+CALLS: dict[str, Callable[[VidBackend], Awaitable[Rows[Observation]]]] = {
     "read": lambda s: s.read(path=Path("/d/a.txt")),
     "stat": lambda s: s.stat(observations=None, path=Path("/d")),
     "ls": lambda s: s.ls(path=Path("/d")),
@@ -98,7 +98,9 @@ async def _world(storage: VidBackend) -> None:
     assert (await storage.mkedge(edges=[edge])).success is True
 
 
-async def _deleted_then(storage: VidBackend, path: str, then: Callable[[Path], Awaitable[Result]]) -> Result:
+async def _deleted_then(
+    storage: VidBackend, path: str, then: Callable[[Path], Awaitable[Rows[Observation]]]
+) -> Rows[Observation]:
     assert (await storage.delete(path=Path(path))).success is True
     return await then(Path(path))
 
@@ -119,7 +121,7 @@ class VidContract:
         await _world(storage)
         result = await CALLS[call](storage)
         assert result.success is True, result.errors
-        rows = result.observations
+        rows = result.rows
         assert sum((row.version is None) != (row.vid is None) for row in rows) == 0
         assert sum(("version" in row.populated) != ("vid" in row.populated) for row in rows) == 0
         named = [row.vid for row in rows if row.vid is not None]
@@ -145,7 +147,7 @@ class VidContract:
         await _world(storage)
         result = await CALLS[call](storage)
         assert result.success is True, result.errors
-        rows = [row for row in result.observations if row.vid is not None]
+        rows = [row for row in result.rows if row.vid is not None]
         assert rows
         assert [row.vid for row in rows] == [await _vid(storage, str(row.path)) for row in rows]
 
@@ -153,7 +155,7 @@ class VidContract:
         await _world(storage)
         before = await _vid(storage, "/d/b.txt")
         deleted = await storage.delete(path=Path("/d/b.txt"))
-        assert [row.vid for row in deleted.observations] == [before]
+        assert [row.vid for row in deleted.rows] == [before]
 
     @needs("set_posture", "stat", "ls")
     async def test_a_bare_row_carries_no_vid(self, storage: VidBackend) -> None:
@@ -161,7 +163,7 @@ class VidContract:
         assert (await storage.set_posture(path=Path("/"), posture="list", authority=SYSTEM)).success is True
         stat = await storage.stat(path=Path("/d/a.txt"), authority=ANON)
         listed = await storage.ls(path=Path("/d"), authority=ANON)
-        rows = [*stat.observations, *listed.observations]
+        rows = [*stat.rows, *listed.rows]
         assert len(rows) == 4
         assert sum(row.vid is not None or "vid" in row.populated for row in rows) == 0
 
@@ -171,8 +173,8 @@ class VidContract:
         read = await storage.read(path=Path("/d/a.txt"))
         listed = await storage.ls(path=Path("/d"))
         globbed = await storage.glob(patterns=("/d/a.txt",))
-        rows = [*stat.observations, *read.observations, *globbed.observations]
-        rows += [row for row in listed.observations if row.path == "/d/a.txt"]
+        rows = [*stat.rows, *read.rows, *globbed.rows]
+        rows += [row for row in listed.rows if row.path == "/d/a.txt"]
         assert len(rows) == 4
         assert len({row.vid for row in rows}) == 1
 
@@ -277,7 +279,7 @@ class VidContract:
         batch = [Entry(path=Path(path), content="new") for path in ("/keyed.txt", "/marked.txt", "/plain.txt")]
         marks = {Path("/keyed.txt"): keyed, Path("/marked.txt"): ABSENT}
         landed = await storage.write(entries=batch, if_vids=marks)
-        assert [(row.path, row.status) for row in landed.observations] == [
+        assert [(row.path, row.status) for row in landed.rows] == [
             ("/keyed.txt", "updated"),
             ("/marked.txt", "created"),
             ("/plain.txt", "created"),
@@ -286,7 +288,7 @@ class VidContract:
         again = [Entry(path=Path(path), content="newer") for path in ("/marked.txt", "/plain.txt")]
         refused = await storage.write(entries=again, if_vids={Path("/marked.txt"): ABSENT})
         named = {"version": occupant.version, "content_hash": occupant.content_hash, "vid": occupant.vid}
-        assert refused.observations == []
+        assert refused.rows == ()
         assert [(error.kind, error.path, error.data) for error in refused.errors] == [
             (ErrorKind.exists, "/marked.txt", named)
         ]
@@ -295,7 +297,7 @@ class VidContract:
         made = await storage.write(
             entries=[Entry(path=Path("/marked.txt"), content="back")], if_vids={Path("/marked.txt"): ABSENT}
         )
-        assert [(row.status, row.version) for row in made.observations] == [("created", 1)]
+        assert [(row.status, row.version) for row in made.rows] == [("created", 1)]
 
     async def test_the_mark_over_a_live_directory_is_exists_and_over_a_deleted_one_makes_a_file(
         self, storage: VidBackend
@@ -314,14 +316,14 @@ class VidContract:
             entries=[Entry(path=Path("/gone"), content="x")], if_vids={Path("/gone"): ABSENT}
         )
         assert over_gone.errors == []
-        assert [(row.status, row.kind != "directory") for row in over_gone.observations] == [("created", True)]
-        assert len((await storage.ls(path=Path("/.vfs/trash"))).observations) == 1
+        assert [(row.status, row.kind != "directory") for row in over_gone.rows] == [("created", True)]
+        assert len((await storage.ls(path=Path("/.vfs/trash"))).rows) == 1
 
     async def test_twenty_marked_creates_of_one_path_land_once(self, storage: VidBackend) -> None:
         own = [Entry(path=Path(f"/own{n}.txt"), content="seed") for n in range(20)]
         assert (await storage.write(entries=own)).success is True
 
-        def batch(n: int) -> Awaitable[Result]:
+        def batch(n: int) -> Awaitable[Rows[Observation]]:
             entries = [
                 Entry(path=Path("/lock"), content=f"holder {n}"),
                 Entry(path=Path(f"/own{n}.txt"), content="mine"),
@@ -340,7 +342,7 @@ class VidContract:
         )
         assert edited.success is True, edited.errors
         assert (await storage.read(path=Path("/a.txt"))).one().content == "beta"
-        assert edited.observations[0].vid == await _vid(storage, "/a.txt") != seen
+        assert edited.rows[0].vid == await _vid(storage, "/a.txt") != seen
 
     async def test_an_edit_with_a_stale_vid_is_conflict_before_any_text_is_matched(self, storage: VidBackend) -> None:
         """Mutation guarded: the vid judged after the edits run, so a missing text answers in its place."""
@@ -414,7 +416,7 @@ class VidContract:
         assert (await storage.write(entries=[Entry(path=Path("/d/b.txt"), content="x")])).success is True
         child = await storage.delete(path=Path("/d"), if_vids={Path("/d"): seen["/d"]})
         assert [error.kind for error in child.errors] == [ErrorKind.conflict]
-        assert len((await storage.ls(path=Path("/d"))).observations) == 2
+        assert len((await storage.ls(path=Path("/d"))).rows) == 2
         assert (await storage.write(entries=[Entry(path=Path("/g/sub/b.txt"), content="x")])).success is True
         assert (await storage.delete(path=Path("/g"), if_vids={Path("/g"): seen["/g"]})).success is True
         # An empty directory with a child removed since is the directory changed, and only a plain delete lands.
@@ -435,7 +437,7 @@ class VidContract:
         # /d/c.txt is covered by /d's cascade, and its key is judged all the same.
         deleted = await storage.delete(observations=rows, if_vids=seen)
         assert [(error.kind, error.path) for error in deleted.errors] == [(ErrorKind.conflict, "/d/c.txt")]
-        assert len((await storage.glob(patterns=("/**/*.txt",))).observations) == 3
+        assert len((await storage.glob(patterns=("/**/*.txt",))).rows) == 3
 
     async def test_a_move_requires_its_source(self, storage: VidBackend) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
@@ -449,7 +451,7 @@ class VidContract:
         current = await _vid(storage, "/a.txt")
         moved = await storage.move(operations=pair, if_vids={Path("/a.txt"): current})
         assert moved.success is True, moved.errors
-        assert moved.observations[0].vid not in (None, current)
+        assert moved.rows[0].vid not in (None, current)
         assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="z")])).success is True
         onto = [ResolvedPair(Path("/c.txt"), Path("/b.txt"))]
         for required in ({Path("/c.txt"): await _vid(storage, "/c.txt")}, None):
@@ -469,7 +471,7 @@ class VidContract:
         """Mutation guarded: a restore that judges the vid the delete returned, not the tombstone's own."""
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="x")])).success is True
         deleted = await storage.delete(path=Path("/a.txt"))
-        before = deleted.observations[0].vid
+        before = deleted.rows[0].vid
         assert before is not None
         tombstone = await _vid(storage, "/.vfs/trash/a.txt")
         refused = await storage.restore(path=Path("/a.txt"), if_vids={Path("/a.txt"): before})
@@ -548,7 +550,7 @@ async def _append(storage: VidBackend) -> str:
     return "/d/sub/c.txt"
 
 
-async def _delete_and(storage: VidBackend, path: str, then: Callable[[], Awaitable[Result]]) -> str:
+async def _delete_and(storage: VidBackend, path: str, then: Callable[[], Awaitable[Rows[Observation]]]) -> str:
     assert (await storage.delete(path=Path(path))).success is True
     assert (await then()).success is True
     return "/d/sub/c.txt"
@@ -565,7 +567,7 @@ async def _copy(storage: VidBackend) -> str:
     return "/d/sub/copy.txt"
 
 
-async def _free_by_moving(storage: VidBackend, then: Callable[[], Awaitable[Result]]) -> None:
+async def _free_by_moving(storage: VidBackend, then: Callable[[], Awaitable[Rows[Observation]]]) -> None:
     """Move ``/x/p`` away, then let *then* put another file at the path."""
     assert (await storage.move(operations=[ResolvedPair(Path("/x/p"), Path("/w/p"))])).success is True
     assert (await then()).success is True

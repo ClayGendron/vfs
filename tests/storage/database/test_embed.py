@@ -17,10 +17,10 @@ from tests.support.database_helpers import _url, writer_engine
 from tests.support.embedding_doubles import InputRefusedError, RateLimitedError, ResponseStatusError, ScriptedProvider
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.embedding import Embedded, HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import embed as embed_module
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -189,9 +189,9 @@ class TestStep:
     async def test_a_failed_write_back_ends_the_step_with_its_failure(self, tmp_path: Any, monkeypatch) -> None:
         provider = ScriptedProvider()
         storage = await _fresh(tmp_path, embedder=provider)
-        failure = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="write broke")])
+        failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="write broke"))
 
-        async def failing(session: Any, **_kwargs: Any) -> Result:
+        async def failing(session: Any, **_kwargs: Any) -> Rows[Observation]:
             return failure
 
         monkeypatch.setattr(maintenance_module, "write_vectors", failing)
@@ -204,9 +204,9 @@ class TestStep:
         assert (await storage.rebuild()).success is True
         await storage.close()
         other = DatabaseStorage(url=_url(tmp_path), embedder=ScriptedProvider(model="two"))
-        failure = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="clear broke")])
+        failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="clear broke"))
 
-        async def failing(session: Any, tables: Any) -> Result:
+        async def failing(session: Any, tables: Any) -> Rows[Observation]:
             return failure
 
         monkeypatch.setattr(maintenance_module, "clear_embeddings", failing)
@@ -394,7 +394,7 @@ class TestStep:
         storage = await _fresh(tmp_path, embedder=provider)
 
         async def broken(session, tables, profile, parameter_budget, membership_budget, executor, **_kw):
-            return Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="chunk broke")])
+            return refused("rebuild", ResultError(kind=ErrorKind.internal, message="chunk broke"))
 
         monkeypatch.setattr(maintenance_module, "chunk_dirty", broken)
         result = await storage.rebuild()
@@ -562,7 +562,7 @@ def _sent(provider: ScriptedProvider) -> list[str]:
     return [text for call in provider.calls for text in call]
 
 
-def _refusal_warnings(result: Result) -> list[ResultError]:
+def _refusal_warnings(result: Rows[Observation]) -> list[ResultError]:
     return [e for e in result.errors if e.kind is ErrorKind.invalid]
 
 

@@ -29,7 +29,7 @@ field to a column. Database identifiers never appear on these models.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, field_validator, model_validator
 
@@ -385,6 +385,42 @@ class Entry(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Row — what every row of an answer holds
+# ---------------------------------------------------------------------------
+
+
+class Row(BaseModel):
+    """One frozen row of an answer of rows: a path, and how the row crosses a mount.
+
+    Every row an answer holds is a subclass. An answer keys its rows by
+    ``path``, moves them across a mount boundary with the rebase pair,
+    joins two rows of one path with :meth:`fused_with`, and sends them
+    without their bytes with :meth:`without_bytes`. A row that holds
+    nothing but its path is left whole by each of the four.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    path: Path
+
+    def with_mount(self, mount: str) -> Self:
+        """Frozen copy re-rooted under *mount* — the router's outbound rebase."""
+        return self.model_copy(update={"path": self.path.with_mount(mount)})
+
+    def without_mount(self, mount: str) -> Self:
+        """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
+        return self.model_copy(update={"path": self.path.without_mount(mount)})
+
+    def fused_with(self, other: Self) -> Self:
+        """This row joined with *other*, a row of the same path: the left row wins whole."""
+        return self
+
+    def without_bytes(self) -> Self:
+        """A copy that carries no bytes; a row that holds none is returned as it is."""
+        return self
+
+
+# ---------------------------------------------------------------------------
 # Observation — one row of what an operation returned
 # ---------------------------------------------------------------------------
 
@@ -438,7 +474,7 @@ class Match(BaseModel):
         return self
 
 
-class Observation(BaseModel):
+class Observation(Row):
     """One frozen row describing what an operation returned about an entry.
 
     The read-side counterpart of the domain models: operations construct
@@ -543,7 +579,7 @@ class Observation(BaseModel):
     # Mount rebasing
     # -----------------------------------------------------------------------
 
-    def with_mount(self, mount: str) -> Observation:
+    def with_mount(self, mount: str) -> Self:
         """Frozen copy re-rooted under *mount* — the router's outbound rebase.
 
         ``edge_target`` names the same mount-local namespace as ``path``,
@@ -554,12 +590,57 @@ class Observation(BaseModel):
             update["edge_target"] = self.edge_target.with_mount(mount)
         return self.model_copy(update=update)
 
-    def without_mount(self, mount: str) -> Observation:
+    def without_mount(self, mount: str) -> Self:
         """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
         update: dict[str, Any] = {"path": self.path.without_mount(mount)}
         if self.edge_target is not None:
             update["edge_target"] = self.edge_target.without_mount(mount)
         return self.model_copy(update=update)
+
+    # -----------------------------------------------------------------------
+    # Joining two rows of one path, and leaving the bytes behind
+    # -----------------------------------------------------------------------
+
+    def fused_with(self, other: Self) -> Self:  # ty: ignore[invalid-method-override]
+        """Mask-driven fill: this row wins every field it fetched; *other*
+        fills only fields absent from this row's mask; masks union.
+
+        Presence is the ``populated`` mask, never value-nullness — a left
+        field fetched-and-null is a fact and is never overwritten (the
+        statx/NFS discipline; a null check would be the 9P wstat sentinel
+        conflation the mask exists to kill). Filled list fields are copied
+        so frozen rows never share a mutable list across answers.
+
+        ``version`` is the row's snapshot coordinate, not fillable state:
+        when both sides carry differing versions the merged row stamps
+        ``version=None`` (still masked) — a composite of two snapshots
+        claims no single one, and a version-guarded consumer must re-stat.
+        Same-version and one-sided merges keep the value, so the rule is
+        agree-or-null: associative, commutative, idempotent. ``vid`` rides
+        with it: a vid both sides agree on is kept, and either one's
+        disagreement nulls both, since one path at one version under two
+        vids is two entries and the version names neither.
+        """
+        updates: dict[str, Any] = {}
+        for name in type(self).model_fields:
+            if name == "populated" or name in self.populated or name not in other.populated:
+                continue
+            value = getattr(other, name)
+            updates[name] = list(value) if isinstance(value, list) else value
+        # Two vids of one path at one version are two entries, so either disagreement nulls both.
+        both = {"version", "vid"} & self.populated & other.populated
+        if any(getattr(self, name) != getattr(other, name) for name in both):
+            updates |= dict.fromkeys({"version", "vid"} & (self.populated | other.populated), None)
+        mask = self.populated | other.populated
+        if mask != self.populated:
+            updates["populated"] = mask
+        return self.model_copy(update=updates) if updates else self
+
+    def without_bytes(self) -> Self:
+        """A copy with no bytes and no mask naming ``data``; this row when it has neither."""
+        if self.data is None and "data" not in self.populated:
+            return self
+        return self.model_copy(update={"data": None, "populated": self.populated - {"data"}})
 
 
 # Mirror/query partition of Observation's fields. The drift test pins every

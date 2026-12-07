@@ -37,7 +37,8 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 ## Results
 
 - [`Outcome`](results.md#vfs.Outcome): the envelope every answer shares.
-- [`Result`](results.md#vfs.Result): an answer of rows.
+- [`Rows`](results.md#vfs.Rows): an answer of rows.
+- [`Row`](results.md#vfs.Row): what every row of an answer holds.
 - [`ResultError`](results.md#vfs.ResultError): one failure carried on an answer.
 - [`Run`](results.md#vfs.Run): what a line of the shell, or the thing at a path, printed and exited with.
 - [`ErrorKind`](results.md#vfs.ErrorKind): what went wrong.

@@ -356,9 +356,9 @@ class TestPlannerStatistics:
         selects = _recorded_selects(storage._host.engine)
         roots = tuple(f"/d{index:05d}" for index in range(50))
         fan = await storage.glob(patterns=_fan_patterns(50))
-        assert fan.success is True and len(fan.observations) > 0
+        assert fan.success is True and len(fan.rows) > 0
         kind = await storage.glob(patterns=tuple(f"{root}/**" for root in roots), kind="file")
-        assert kind.success is True and len(kind.observations) == 50 * 25
+        assert kind.success is True and len(kind.rows) == 50 * 25
         assert len(selects) >= 2
         searches: list[str] = []
         for statement, parameters in selects:
@@ -502,8 +502,8 @@ class TestPlannerStatistics:
         assert (await storage.stat(path=Path("/d00000/a/f00.py"))).success is True
         assert forced["pending"] is False and invalidations == []
         read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
-        assert read.success is True and {o.content for o in read.observations} == {"x"}
-        assert len(read.observations) == len(entries)
+        assert read.success is True and {o.content for o in read.rows} == {"x"}
+        assert len(read.rows) == len(entries)
         traced = _trace(engine)
         assert (await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])).success is True
         assert _count(traced, SCHEMA_RELOAD) == 1
@@ -519,7 +519,7 @@ class TestPlannerStatistics:
         assert failing["seen"] == 2
         assert invalidations == []
         read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
-        assert read.success is True and len(read.observations) == len(entries)
+        assert read.success is True and len(read.rows) == len(entries)
         await storage.close()
 
     async def test_a_failed_fingerprint_read_keeps_the_checkout(self, tmp_path, monkeypatch) -> None:
@@ -574,7 +574,7 @@ class TestPlannerStatistics:
         failing = fail_analyze(engine, ordinal=2)
         entries = plan_shaped_entries(CROSSING_ROOTS)
         written = await storage.write(entries=entries, parents=True)
-        assert written.success is True and len(written.observations) == len(entries) and written.errors == []
+        assert written.success is True and len(written.rows) == len(entries) and written.errors == []
         await storage._host.settle_statistics()
         assert failing["seen"] == 2
         failing["armed"] = False
@@ -649,7 +649,7 @@ class TestPlannerStatistics:
         with pytest.raises(asyncio.CancelledError):
             await task
         read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
-        assert read.success is True and len(read.observations) == len(entries)
+        assert read.success is True and len(read.rows) == len(entries)
         await storage._host.settle_statistics()
         rows = len(entries) + CROSSING_ROOTS * 3 + 1
         assert await _trash_root_stat(storage) == f"{rows} {rows}"
@@ -920,7 +920,7 @@ class TestPlannerStatistics:
         await storage._host.settle_statistics()
         selects = _recorded_selects(storage._host.engine)
         found = await storage.grep(pattern="alpha", globs=tuple(f"/d{index:05d}/**" for index in range(20)))
-        assert found.success is True and len(found.observations) > 0
+        assert found.success is True and len(found.rows) > 0
         overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
         assert len(overlay) >= 1, [statement for statement, _ in selects]
         for statement, parameters in overlay:
@@ -957,7 +957,7 @@ class TestPlannerStatistics:
         group = str(clause.predicate.compile(dialect=host.engine.sync_engine.dialect))
         selects = _recorded_selects(host.engine)
         found = await storage.grep(pattern="alpha", globs=tuple(f"{root}/**" for root in roots), authority=reader)
-        assert found.success is True and len(found.observations) > 0
+        assert found.success is True and len(found.rows) > 0
         overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
         assert len(overlay) >= 1, [statement for statement, _ in selects]
         for statement, parameters in overlay:
@@ -1117,7 +1117,7 @@ class TestPlannerStatistics:
         traced = _trace(engine)
         failing = _fail_statement(engine, LISTING)
         written = await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])
-        assert written.success is True and len(written.observations) == 1
+        assert written.success is True and len(written.rows) == 1
         [error] = written.errors
         assert error.kind == ErrorKind.unavailable and error.severity == Severity.warning and error.retryable is False
         assert "planner-statistics detection inside a write" in error.message
@@ -1128,7 +1128,7 @@ class TestPlannerStatistics:
         assert _count(traced, f"RELEASE {STATISTICS_NAME}") == 1
         assert _count(traced, PASS_BEGIN) == 0
         read = await storage.read(observations=[Observation(path=Path("/one.txt"))])
-        assert read.success is True and read.observations[0].content == "x"
+        assert read.success is True and read.rows[0].content == "x"
         failing["armed"] = False
         again = await storage.write(entries=[Entry(path=Path("/two.txt"), content="x")])
         assert again.success is True and again.errors == []

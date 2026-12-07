@@ -38,7 +38,7 @@ from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
-from vfs.results import ErrorKind, Result, ResultError, RetryClass, Severity
+from vfs.results import ErrorKind, ResultError, RetryClass, Rows, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
@@ -441,10 +441,7 @@ async def test_mkedge_rejects_bad_edge_type() -> None:
 
 async def test_mkedge_missing_endpoints_is_not_found() -> None:
     # The funnel surfaces the backend's own classification untranslated.
-    miss = Result(
-        ops=("mkedge",),
-        errors=[ResultError(kind=ErrorKind.not_found, message="No such entry: /nope/a.py")],
-    )
+    miss = refused("mkedge", ResultError(kind=ErrorKind.not_found, message="No such entry: /nope/a.py"))
     root = AsyncVirtualFileSystem(storage=CannedStorage({"mkedge": miss}))
     result = await root.mkedge(source="/nope/a.py", target="/nope/b.py", edge_type="imports")
     assert result.success is False
@@ -544,7 +541,7 @@ async def test_mkedge_empty_batch_is_a_no_op() -> None:
     fs = RecorderFS()
     result = await fs.mkedge(edges=[])
     assert result.success is True
-    assert result.observations == []
+    assert result.rows == ()
     assert fs.calls == []
 
 
@@ -914,7 +911,7 @@ async def test_glob_row_cap_applies_once_across_residual_dispatches() -> None:
     await root.add_mount(BindableEchoStorage(), "/data")
     await root.add_mount(EchoStorage(), "/data/api")
     result = await root.glob("/data/**/api/*", max_count=1)
-    assert len(result.observations) == 1
+    assert len(result.rows) == 1
 
 
 async def test_glob_invalid_pattern_refuses_before_any_routing() -> None:
@@ -1053,8 +1050,8 @@ async def test_glob_trim_keeps_merge_order_despite_scores() -> None:
     # A stray score on a later mount's row must not jump it past earlier
     # rows at the trim — glob's cap is order-preserving, never ranked.
     root = AsyncVirtualFileSystem()
-    plain = CannedStorage({"glob": Result(ops=("glob",), observations=[Observation(path=Path("/f1"))])})
-    scored = CannedStorage({"glob": Result(ops=("glob",), observations=[Observation(path=Path("/s1"), score=9.9)])})
+    plain = CannedStorage({"glob": Rows[Observation](ops=("glob",), rows=[Observation(path=Path("/f1"))])})
+    scored = CannedStorage({"glob": Rows[Observation](ops=("glob",), rows=[Observation(path=Path("/s1"), score=9.9)])})
     await root.add_mount(plain, "/a")
     await root.add_mount(scored, "/b")
     result = await root.glob("*", paths=("/a", "/b"), max_count=1)
@@ -1073,7 +1070,7 @@ async def test_grep_observations_match_in_memory_fetching_absent_content() -> No
     result = await root.grep("needle", observations=[held, absent])
     assert a.calls == []  # content in hand: no call at all
     assert [op for op, _ in b.calls] == ["read"]  # fetch, never grep
-    assert [str(o.path) for o in result.observations] == ["/a/f.py"]
+    assert [str(o.path) for o in result.rows] == ["/a/f.py"]
 
 
 # ----------------------------------------------------------------------
@@ -1082,11 +1079,11 @@ async def test_grep_observations_match_in_memory_fetching_absent_content() -> No
 
 
 async def test_grouped_read_partial_rows_and_error_both_surface() -> None:
-    # Reads classify per-row: a backend may answer some observations AND an
+    # Reads classify per-row: a backend may answer some rows AND an
     # error for the same call, and the router merges both through as-is.
-    partial = Result(
+    partial = Rows[Observation](
         ops=("stat",),
-        observations=[Observation(path=Path("/ok.txt"), kind="file")],
+        rows=[Observation(path=Path("/ok.txt"), kind="file")],
         errors=[ResultError(kind=ErrorKind.not_found, message="gone", path=Path("/missing.txt"))],
     )
     root = AsyncVirtualFileSystem()
@@ -1261,7 +1258,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
             storage.calls.clear()
             storage.authorities.clear()
 
-    async def on_the_async_faces() -> Result:
+    async def on_the_async_faces() -> Rows[Observation]:
         fs = AsyncVirtualFileSystem(storage=root)
         await fs.add_mount(child, "/b")
         reset()
@@ -1332,7 +1329,7 @@ class _BarrierStorage(BindableStorage):
         self.both_in = asyncio.Event()
         self.entered = 0
 
-    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.entered += 1
         if self.entered == 2:
             self.both_in.set()
@@ -1435,14 +1432,14 @@ async def test_a_mount_whose_storage_issues_no_vid_refuses_a_required_change() -
 
 
 # The single and the batch form of each verb that takes a required vid, called at the router.
-SINGLE: dict[str, Callable[..., Awaitable[Result]]] = {
+SINGLE: dict[str, Callable[..., Awaitable[Rows[Observation]]]] = {
     "write": lambda root, path, **kw: root.write(path=path, content="x", **kw),
     "edit": lambda root, path, **kw: root.edit(path, old="a", new="b", **kw),
     "delete": lambda root, path, **kw: root.delete(path, **kw),
     "move": lambda root, path, **kw: root.move(path, path + ".moved", **kw),
     "restore": lambda root, path, **kw: root.restore(path, **kw),
 }
-BATCH: dict[str, Callable[..., Awaitable[Result]]] = {
+BATCH: dict[str, Callable[..., Awaitable[Rows[Observation]]]] = {
     "write": lambda root, paths, **kw: root.write([Entry(path=Path(p), content="x") for p in paths], **kw),
     "edit": lambda root, paths, **kw: root.edit(
         observations=[Observation(path=Path(p)) for p in paths], edits=[EditOperation("a", "b")], **kw
@@ -1532,12 +1529,12 @@ async def test_write_a_stale_key_on_one_mount_refuses_that_mount_and_lands_the_o
     stale = vid_in(await root.stat(path="/a/f.txt"))
     assert (await root.write(path="/a/f.txt", content="v3")).success is True
     result = await root.write(both, if_vids={"/a/f.txt": stale, "/b/g.txt": first})
-    stored = (await root.stat(path="/a/f.txt")).observations[0]
+    stored = (await root.stat(path="/a/f.txt")).rows[0]
     assert [(error.kind, error.path, error.data) for error in result.errors] == [
         (ErrorKind.conflict, "/a/f.txt", {"version": 3, "vid": stored.vid})
     ]
-    assert [(o.path, o.status, o.version) for o in result.observations] == [("/b/g.txt", "updated", 2)]
-    bodies = [(await root.read(path=path)).observations[0].content for path in ("/a/f.txt", "/b/g.txt")]
+    assert [(o.path, o.status, o.version) for o in result.rows] == [("/b/g.txt", "updated", 2)]
+    bodies = [(await root.read(path=path)).rows[0].content for path in ("/a/f.txt", "/b/g.txt")]
     assert bodies == ["v3", "new"]
     await root.close()
 
@@ -1567,7 +1564,7 @@ async def test_write_entries_child_before_parent_adjudicates_as_a_set() -> None:
     ]
     result = await root.write(entries)
     assert result.success is True
-    statuses = {str(o.path): o.status for o in result.observations}
+    statuses = {str(o.path): o.status for o in result.rows}
     assert statuses == {"/data": "created", "/data/new.csv": "created"}
 
 
@@ -1723,7 +1720,7 @@ async def test_a_two_mount_write_in_doubt_on_one_mount_keeps_the_other_mounts_ro
     with seams.installed("mutate:after-commit", first_reply_lost):
         result = await root.write(both)
     assert result.success is False
-    [row] = result.observations
+    [row] = result.rows
     [error] = result.errors
     assert error.kind is ErrorKind.in_doubt
     assert {Path("/" + str(row.path).split("/")[1]), error.source} == {Path("/a"), Path("/b")}
@@ -1739,8 +1736,10 @@ async def test_a_two_mount_write_in_doubt_on_one_mount_keeps_the_other_mounts_ro
 
 async def test_dispatch_reaches_the_backend_method() -> None:
     class PathEchoStorage(RecorderStorage):
-        async def read(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
-            return Result(ops=("read",), observations=[Observation(path=Path(str(path)))])
+        async def read(
+            self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
+        ) -> Rows[Observation]:
+            return Rows[Observation](ops=("read",), rows=[Observation(path=Path(str(path)))])
 
     result = await AsyncVirtualFileSystem(storage=PathEchoStorage()).read("/f.txt")
     assert result.paths == ("/f.txt",)
@@ -1850,7 +1849,7 @@ async def test_grouped_observations_capability_error_is_rebased() -> None:
 
 
 async def test_merge_of_nothing_is_empty() -> None:
-    merged = Result.merge([], op="glob")
+    merged = Rows[Observation].merge([], op="glob")
     assert merged.success is True
     assert len(merged) == 0
     assert merged.op == "glob"
@@ -1890,7 +1889,7 @@ async def test_observation_dispatch_unroutable_path_is_not_found() -> None:
 
 
 async def test_gated_denial_is_a_result_until_the_boundary() -> None:
-    # A read-only mount denies as a classified Result; only the
+    # A read-only mount denies as a classified answer; only the
     # caller-applied boundary adapter turns it into an exception.
     root = AsyncVirtualFileSystem()
     child = RecorderStorage()
@@ -1917,7 +1916,7 @@ async def test_grouped_observations_reject_non_observation_element() -> None:
 async def test_merge_preserves_distinct_but_equal_errors_from_different_mounts() -> None:
     # Two mounts failing identically are two real failures: the rebase seam
     # stamps each with its own source, so value-equality dedup keeps both.
-    fail = Result(ops=("grep",), errors=[ResultError(kind=ErrorKind.unavailable, message="down")])
+    fail = refused("grep", ResultError(kind=ErrorKind.unavailable, message="down"))
     merged = fail.with_mount("/a") | fail.with_mount("/b")
     assert len(merged.errors) == 2
     assert {e.source for e in merged.errors} == {"/a", "/b"}
@@ -1925,8 +1924,8 @@ async def test_merge_preserves_distinct_but_equal_errors_from_different_mounts()
 
 async def test_merge_still_dedups_the_same_error_object_in_a_diamond() -> None:
     err = ResultError(kind=ErrorKind.unavailable, message="down")
-    a = Result(ops=("grep",), observations=[Observation(path=Path("/a"))], errors=[err])
-    b = Result(ops=("grep",), errors=[err])
+    a = Rows[Observation](ops=("grep",), rows=[Observation(path=Path("/a"))], errors=[err])
+    b = refused("grep", err)
     diamond = (a | b) & b  # same err instance flows down both arms
     assert len(diamond.errors) == 1
 
@@ -2032,7 +2031,7 @@ async def test_edit_rejects_malformed_edits(bad: object) -> None:
 
 
 async def test_sibling_writes_settle_before_failure_is_reported() -> None:
-    # One terminal fails fast, the other writes slowly: the returned Result
+    # One terminal fails fast, the other writes slowly: the returned answer
     # must already contain the slow sibling's outcome — never a write that
     # lands behind a caller who has already seen the failure.
     root = AsyncVirtualFileSystem()
@@ -2066,7 +2065,7 @@ async def test_cancellation_reraises_untouched() -> None:
     # Cancellation is not an impl bug: it re-raises as-is, never collected
     # into an ExceptionGroup, so task teardown semantics stay intact.
     class CancelledWriteStorage(RecorderStorage):
-        async def write(self, **_: Any) -> Result:
+        async def write(self, **_: Any) -> Rows[Observation]:
             raise asyncio.CancelledError
 
     root = AsyncVirtualFileSystem()
@@ -2128,12 +2127,12 @@ async def test_closed_filesystem_fails_every_verb_as_backend_unavailable(verb: s
 # ----------------------------------------------------------------------
 
 
-def _live(op: str, path: str) -> Result:
-    return Result(ops=(op,), observations=[Observation(path=Path(path), kind="file")])
+def _live(op: str, path: str) -> Rows[Observation]:
+    return Rows[Observation](ops=(op,), rows=[Observation(path=Path(path), kind="file")])
 
 
-def _dead(op: str) -> Result:
-    return Result(ops=(op,), errors=[ResultError(kind=ErrorKind.backend_unavailable, message="dead peer")])
+def _dead(op: str) -> Rows[Observation]:
+    return refused(op, ResultError(kind=ErrorKind.backend_unavailable, message="dead peer"))
 
 
 def test_merge_fanout_pinned_failure_stays_fatal() -> None:
@@ -2300,8 +2299,8 @@ async def test_edit_passes_a_native_edits_list_through() -> None:
     assert child.calls == [("edit", {"path": "/f.txt", "edits": edits})]
 
 
-def _served(result: Result) -> list[tuple[str | None, int | None, int | None]]:
-    return [(row.content, row.range_start, row.range_length) for row in result.observations]
+def _served(result: Rows[Observation]) -> list[tuple[str | None, int | None, int | None]]:
+    return [(row.content, row.range_start, row.range_length) for row in result.rows]
 
 
 def test_all_read_faces_serve_the_same_range() -> None:
@@ -2350,27 +2349,27 @@ async def test_a_trash_listing_handed_back_reaches_the_deleted_rows() -> None:
         assert (await root.write(path=f"/d/{name}.txt", content=f"deleted {name}")).success is True
         assert (await root.delete(f"/d/{name}.txt")).success is True
     assert (await root.write(path="/d/a.txt", content="live a")).success is True
-    listed = list((await root.ls("/.vfs/trash")).observations)
+    listed = list((await root.ls("/.vfs/trash")).rows)
     assert [str(row.path) for row in listed] == [f"/.vfs/trash/d/{name}.txt" for name in "abc"]
 
     async def live_version() -> int | None:
         return (await root.stat("/d/a.txt")).one().version
 
     read = await root.read(observations=listed)
-    assert sorted(row.content or "" for row in read.observations) == [f"deleted {name}" for name in "abc"]
+    assert sorted(row.content or "" for row in read.rows) == [f"deleted {name}" for name in "abc"]
     version = await live_version()
     edited = await root.edit(observations=listed, old="deleted", new="changed")
     deleted = await root.delete(observations=listed)
-    for refused in (edited, deleted):
-        assert [error.kind for error in refused.errors] == [ErrorKind.invalid]
-        assert refused.observations == []
+    for refusal in (edited, deleted):
+        assert [error.kind for error in refusal.errors] == [ErrorKind.invalid]
+        assert refusal.rows == ()
     assert await live_version() == version
     blocked = await root.restore(observations=listed)
     assert [error.kind for error in blocked.errors] == [ErrorKind.exists]
-    assert len((await root.ls("/.vfs/trash")).observations) == 3
+    assert len((await root.ls("/.vfs/trash")).rows) == 3
     assert (await root.move("/d/a.txt", "/d/aside.txt")).success is True
     restored = await root.restore(observations=listed)
-    assert restored.success is True and len(restored.observations) == 3
+    assert restored.success is True and len(restored.rows) == 3
     assert (await root.read("/d/a.txt")).one().content == "deleted a"
 
 
@@ -2382,7 +2381,7 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         own, trash = f"{mount}/f.txt", f"{mount}/.vfs/trash/f.txt"
 
         async def alive(path: str = own, face: AsyncVirtualFileSystem = root) -> int:
-            return len((await face.stat(path)).observations)
+            return len((await face.stat(path)).rows)
 
         assert (await root.write(path=own, content="body")).success is True
         deleted = await root.delete(own)

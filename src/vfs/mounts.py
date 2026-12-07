@@ -25,7 +25,7 @@ from vfs.exceptions import MountError
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
 from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
 from vfs.permissions import check_writable_composed
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
 from vfs.storage.request_keys import keeps_answers
@@ -33,6 +33,7 @@ from vfs.storage.request_keys import keeps_answers
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
 
+    from vfs.models import Observation
     from vfs.ops import Op
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
     from vfs.storage.grants import Posture
@@ -369,13 +370,13 @@ def require_gate_allows(
         refusal = check_writable_composed(above, op)
         if op not in owner.caps:
             detail = f"operation {op!r} is not declared by the storage that holds the mount point"
-            refusal = Result(ops=(op,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
+            refusal = refused(op, classified(ErrorKind.unsupported, owner.path, detail=detail))
         if refusal is not None:
             msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
             raise MountError(msg, result=refusal)
 
 
-async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Result | None:
+async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Rows[Observation] | None:
     """Return why ``who`` may not change the :term:`mount` at ``mount_path``, or ``None`` when they may.
 
     ``owner`` is the mount that stores the mount-point directory. Its storage says, through ``holds``,
@@ -390,11 +391,11 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Resu
             answer = await storage.holds(path=rel, level="read_write", authority=who)
         except TransportError as exc:
             fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
-            answer = Result(ops=(HOLDS,), errors=[fact])
+            answer = refused(HOLDS, fact)
         return None if answer.success else answer.with_mount(owner.path)
     if owner.declared_caps & GRANT_OPS:
         detail = "the storage that holds the mount point keeps grants and cannot say what the caller holds"
-        return Result(ops=(HOLDS,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
+        return refused(HOLDS, classified(ErrorKind.unsupported, owner.path, detail=detail))
     return None
 
 
@@ -420,7 +421,9 @@ async def require_mount_rights(
     return judged
 
 
-def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Result | None:
+def posture_refusal(
+    storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path
+) -> Rows[Observation] | None:
     """Return why no posture can be set on ``storage`` mounted at ``mount_path``, or ``None`` when one can.
 
     A storage keeps a posture when ``declared_caps`` holds ``set_posture`` and it has the grant methods.
@@ -430,7 +433,7 @@ def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], moun
     if "set_posture" in declared_caps and isinstance(storage, SupportsGrants):
         return None
     detail = "the storage keeps no posture, so add_mount cannot set one"
-    return Result(ops=("set_posture",), errors=[classified(ErrorKind.unsupported, mount_path, detail=detail)])
+    return refused("set_posture", classified(ErrorKind.unsupported, mount_path, detail=detail))
 
 
 def require_posture_kept(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> None:
@@ -446,7 +449,7 @@ class AskStorage(Protocol):
 
     def __call__(
         self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Coroutine[Any, Any, Result]:
+    ) -> Coroutine[Any, Any, Rows[Observation]]:
         """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it."""
         ...
 
@@ -471,7 +474,7 @@ async def mount_site_refusal(ask: AskStorage, owner: Mount | None, mount_path: P
         if blocker is None:
             return advice
         return blocker.message or f"could not stat the mount point: {mount_path}"
-    row = next((o for o in stat.observations if o.path == rel), None)
+    row = next((o for o in stat.rows if o.path == rel), None)
     if row is None:
         return advice
     if row.kind != "directory":
@@ -479,7 +482,7 @@ async def mount_site_refusal(ask: AskStorage, owner: Mount | None, mount_path: P
     listed = await ask(owner, "ls", path=rel, authority=_SYSTEM_AUTHORITY)
     if not listed.success:
         return listed.error_message or f"could not list the mount point: {mount_path}"
-    if any(o.path != rel for o in listed.observations):
+    if any(o.path != rel for o in listed.rows):
         return f"the mount-point directory is not empty: {mount_path}"
     return None
 
@@ -521,7 +524,7 @@ def mount_table_refusal(
     return None
 
 
-def everyone_holds(answer: Result, posture: Posture) -> bool:
+def everyone_holds(answer: Rows[Observation], posture: Posture) -> bool:
     """Return whether ``answer``, a read of the grants at a storage's root, gives everyone ``posture`` there.
 
     That needs a row for ``*`` at ``/`` whose level is ``posture``. A failed read never does.
@@ -627,7 +630,7 @@ def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
 # ---------------------------------------------------------------------------
 
 
-def rebase_grant_rows(result: Result, mount: Path) -> Result:
+def rebase_grant_rows(result: Rows[Observation], mount: Path) -> Rows[Observation]:
     """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
 
     Grant rows travel as an extra field, which the usual step that restores paths does not reach. A

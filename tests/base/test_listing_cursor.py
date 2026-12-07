@@ -16,7 +16,7 @@ from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage import TransportError
 from vfs.sync import Session, VirtualFileSystem
@@ -30,7 +30,7 @@ ANONYMOUS = Authority.anonymous()
 LISTING_OPS = ("ls", "tree", "glob")
 
 
-def ok(result: Result) -> Result:
+def ok(result: Rows[Observation]) -> Rows[Observation]:
     assert result.success is True, result.error_message
     return result
 
@@ -42,15 +42,15 @@ class Spied(InMemoryStorage):
         super().__init__()
         self.listings: list[tuple[str, dict[str, Any]]] = []
 
-    async def ls(self, **kwargs: Any) -> Result:
+    async def ls(self, **kwargs: Any) -> Rows[Observation]:
         self.listings.append(("ls", kwargs))
         return await super().ls(**kwargs)
 
-    async def tree(self, **kwargs: Any) -> Result:
+    async def tree(self, **kwargs: Any) -> Rows[Observation]:
         self.listings.append(("tree", kwargs))
         return await super().tree(**kwargs)
 
-    async def glob(self, **kwargs: Any) -> Result:
+    async def glob(self, **kwargs: Any) -> Rows[Observation]:
         self.listings.append(("glob", kwargs))
         return await super().glob(**kwargs)
 
@@ -65,13 +65,15 @@ class Plain(Spied):
 class FailingGlob(InMemoryStorage):
     """A storage whose ``glob`` finds its far side dead."""
 
-    async def glob(self, **kwargs: Any) -> Result:
+    async def glob(self, **kwargs: Any) -> Rows[Observation]:
         raise TransportError("gone")
 
 
-async def drain(call: Callable[..., Awaitable[Result]], limit: int, **kwargs: Any) -> tuple[list[str], list[Result]]:
+async def drain(
+    call: Callable[..., Awaitable[Rows[Observation]]], limit: int, **kwargs: Any
+) -> tuple[list[str], list[Rows[Observation]]]:
     """Every row of a listing read ``limit`` at a time, and every page."""
-    pages: list[Result] = []
+    pages: list[Rows[Observation]] = []
     after: Path | None = None
     while True:
         page = ok(await call(after=after, limit=limit, **kwargs))
@@ -336,7 +338,7 @@ async def test_a_named_caller_with_a_grant_on_some_files_pages_only_what_it_may_
 STORAGES = [Spied, Plain]
 
 
-def listing_of(fs: AsyncVirtualFileSystem, op: str) -> Callable[..., Awaitable[Result]]:
+def listing_of(fs: AsyncVirtualFileSystem, op: str) -> Callable[..., Awaitable[Rows[Observation]]]:
     """The paged call of ``op`` over the files of ``/d``, taking ``after``, ``limit`` and ``authority``."""
     if op == "ls":
         return functools.partial(fs.ls, "/d")
@@ -345,7 +347,9 @@ def listing_of(fs: AsyncVirtualFileSystem, op: str) -> Callable[..., Awaitable[R
     return functools.partial(fs.glob, "/d/*.txt")
 
 
-async def rest_of(call: Callable[..., Awaitable[Result]], after: Path | None, limit: int, **kwargs: Any) -> list[str]:
+async def rest_of(
+    call: Callable[..., Awaitable[Rows[Observation]]], after: Path | None, limit: int, **kwargs: Any
+) -> list[str]:
     """Every row of a listing after ``after``, read ``limit`` at a time."""
     rows: list[str] = []
     while after is not None:

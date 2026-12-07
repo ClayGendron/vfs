@@ -71,7 +71,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy import Connection, Table
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 
 @pytest.mark.slow
@@ -337,7 +337,7 @@ async def test_a_ten_thousand_file_write_on_psycopg_lands_through_core() -> None
         files = _ten_thousand_files()
         result = await storage.write(entries=files, parents=True)
         assert result.success is True
-        assert {entry.path for entry in files} <= {o.path for o in result.observations}
+        assert {entry.path for entry in files} <= {o.path for o in result.rows}
         assert _taken_mode(storage) == "core"
         assert inserts.pages[tables.entry.name] >= 2
         assert inserts.pages[tables.content.name] >= 1
@@ -402,7 +402,7 @@ def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
     return inserts
 
 
-async def _one_increment_race(storage: DatabaseStorage) -> Result:
+async def _one_increment_race(storage: DatabaseStorage) -> Rows[Observation]:
     """Stage a rival one increment ahead inside the guard's window.
 
     The rival lands through the write path's declared seam — after the
@@ -438,7 +438,7 @@ class TestPostgresRivalRedrive:
             result = await _one_increment_race(storage)
             assert result.success is True
             read = await storage.read(path=Path("/race.txt"), columns=frozenset({"content", "version"}))
-            after = read.observations[0]
+            after = read.rows[0]
             assert after.content == "mine"
             assert after.version == 3
 
@@ -494,7 +494,7 @@ class ConcurrentFileWrites:
             assert await _version(storage, "/r") == before + callers
 
 
-async def _burst(storage: DatabaseStorage, paths: list[str], *, parents: bool) -> list[Result]:
+async def _burst(storage: DatabaseStorage, paths: list[str], *, parents: bool) -> list[Rows[Observation]]:
     """One write per path, all started together."""
     calls = (storage.write(entries=[Entry(path=Path(path), content=path)], parents=parents) for path in paths)
     return list(await asyncio.gather(*calls))
@@ -562,7 +562,7 @@ async def _purge_leaves_no_row_beside_a_mid_purge_rival(env_var: str) -> None:
         assert (await storage.mkdir(path=Path("/d"))).success
         assert (await storage.write(entries=[Entry(path=Path("/d/base.txt"), content="x")])).success
         assert (await storage.delete(path=Path("/d"))).success is True
-        rival_results: list[Result] = []
+        rival_results: list[Rows[Observation]] = []
 
         async def rival() -> None:
             seams.clear("purge:post-collect")
@@ -592,7 +592,7 @@ async def _serialization_point_blocks_a_rival_topology_verb(env_var: str) -> Non
     """
     async with _server_storage(env_var) as storage:
         assert (await storage.write(entries=[Entry(path=Path("/x.txt"), content="x")])).success
-        tasks: list[asyncio.Task[Result]] = []
+        tasks: list[asyncio.Task[Rows[Observation]]] = []
 
         async def rival() -> None:
             seams.clear("delete:post-snapshot")
@@ -621,7 +621,9 @@ _WAITING = text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid")
 """What the backend with ``:pid`` waits on; ``Lock`` while it queues behind another transaction's lock."""
 
 
-async def _waits_on_a_lock_or_ends(storage: DatabaseStorage, backends: list[int], task: asyncio.Task[Result]) -> None:
+async def _waits_on_a_lock_or_ends(
+    storage: DatabaseStorage, backends: list[int], task: asyncio.Task[Rows[Observation]]
+) -> None:
     """Return once *task* has ended or the server backend it writes on waits for a lock, whichever comes first."""
     async with storage._host.engine.connect() as probe:
         await probe.execution_options(isolation_level="AUTOCOMMIT")
@@ -703,10 +705,10 @@ async def _encoded_kind_index_serves_the_overlay(env_var: str) -> None:
         entries = [Entry(path=Path(f"/src/f{i}.txt"), content=f"needle_{i} haystack") for i in range(3)]
         assert (await storage.write(entries=entries, parents=True)).success is True
         fresh = await storage.grep(pattern="haystack")
-        assert sum(len(o.matches or ()) for o in fresh.observations) == 3
+        assert sum(len(o.matches or ()) for o in fresh.rows) == 3
         assert (await storage.rebuild()).success is True
         encoded = await storage.grep(pattern="haystack")
-        assert sum(len(o.matches or ()) for o in encoded.observations) == 3
+        assert sum(len(o.matches or ()) for o in encoded.rows) == 3
         # Reflection runs inside the schema's lifetime, before teardown drops it.
         table = storage._host.tables.entry
         engine = create_async_engine(os.environ[env_var])
@@ -880,8 +882,8 @@ async def _content_bytes_audit(env_var: str, cast_sql: str | None) -> None:
         assert storage._host.profile.content_bytes is False
         assert (await storage.write(entries=[Entry(path=Path("/u.txt"), content=body)], parents=True)).success is True
         result = await storage.grep(pattern="needle", columns=frozenset({"content"}))
-        assert [str(o.path) for o in result.observations] == ["/u.txt"]
-        assert result.observations[0].content == body
+        assert [str(o.path) for o in result.rows] == ["/u.txt"]
+        assert result.rows[0].content == body
         if cast_sql is not None:
             # The audit SQL names the content table inside the test's schema.
             statement = cast_sql.format(content=storage._host.tables.content.fullname)

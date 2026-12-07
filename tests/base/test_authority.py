@@ -17,10 +17,10 @@ import vfs.authority
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry
+from vfs.models import Entry, Observation
 from vfs.ops import ALL_OPS, Op
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import Session, VirtualFileSystem
@@ -75,19 +75,19 @@ class RecordingMemory(InMemoryStorage):
         super().__init__()
         self.seen: list[tuple[str, Authority | None]] = []
 
-    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.seen.append(("stat", authority))
         return await super().stat(authority=authority, **kwargs)
 
-    async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.seen.append(("ls", authority))
         return await super().ls(authority=authority, **kwargs)
 
-    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.seen.append(("mkdir", authority))
         return await super().mkdir(authority=authority, **kwargs)
 
-    async def delete(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def delete(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
         self.seen.append(("delete", authority))
         return await super().delete(authority=authority, **kwargs)
 
@@ -342,7 +342,7 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
-        assert returns in {"Result", "Run", "Authority", "str"}, name
+        assert returns in {"Rows[Observation]", "Run", "Authority", "str"}, name
     lifecycle = {"close", "closed", "__enter__", "__exit__", "__aenter__", "__aexit__"}
     assert lifecycle.isdisjoint(dir(face))
 

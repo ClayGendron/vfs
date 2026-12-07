@@ -167,14 +167,14 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         if not listing and (not result.success or result.errors):
             return None
         facts.extend(fact for fact in result.errors if fact.severity != "info")
-        found = {str(row.path): row for row in result.observations}
+        found = {str(row.path): row for row in result.rows}
         dirs = tuple(dict.fromkeys(root.path for root in roots if root.directory))
         if listed_beneath and dirs:
             beneath = await caller.fs.glob("*", paths=dirs, kind=None, max_count=None, authority=caller.authority)
             if not listing and (not beneath.success or beneath.errors):
                 return None
             facts.extend(fact for fact in beneath.errors if fact.severity != "info")
-            every = [row for row in beneath.observations if row.kind != "directory"]
+            every = [row for row in beneath.rows if row.kind != "directory"]
     selected = _grep_print(out, form, roots, mode, found, every if listed_beneath else None)
     if quiet and selected:
         return out.done(0)
@@ -199,7 +199,7 @@ async def _grep_roots(
     kinds: dict[str, str | None] = {}
     if rows:
         stat = await caller.fs.stat(None, rows, authority=caller.authority)
-        kinds = {str(row.path): row.kind for row in stat.observations}
+        kinds = {str(row.path): row.kind for row in stat.rows}
     roots: list[_GrepRoot] = []
     trouble = False
     for one in named:
@@ -421,7 +421,7 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
             out.err(f"find: {quoted(start)}: No such file or directory\n")
             status = 1
             continue
-        directory = stat.observations[0].kind == "directory"
+        directory = stat.rows[0].kind == "directory"
         visits = [(start, directory, 0)]
         if directory and (maxdepth is None or maxdepth > 0):
             listing = await caller.fs.glob(
@@ -431,7 +431,7 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
                 return None
             beneath = sorted(
                 (tuple(_relative(path, str(row.path)).split("/")), row.kind == "directory")
-                for row in listing.observations
+                for row in listing.rows
                 if _under(path, str(row.path))
             )
             visits.extend(

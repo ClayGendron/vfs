@@ -31,7 +31,7 @@ from vfs.models import Entry, Match, Observation
 from vfs.mounts import Kernel
 from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -84,7 +84,7 @@ def _row(path: str, score: float, text: str) -> Observation:
 
 
 def _mount(rows: list[Observation]) -> CannedStorage:
-    return CannedStorage({"search": Result(ops=("search",), observations=rows, lexical_stats=STATS, legs={"m": 1})})
+    return CannedStorage({"search": Rows[Observation](ops=("search",), rows=rows, lexical_stats=STATS, legs={"m": 1})})
 
 
 def _loop_threads() -> list[threading.Thread]:
@@ -113,22 +113,22 @@ class HangingReadStorage(RecorderStorage):
         super().__init__(name="hanging", description="Hanging read storage double")
         self.started = threading.Event()
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Result:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
         self.started.set()
         await asyncio.Event().wait()
-        return Result(ops=("read",), observations=[])
+        return Rows[Observation](ops=("read",), rows=[])
 
 
 class RespawningReadStorage(HangingReadStorage):
     """A read that, when cancelled, leaves a new task behind: the orphan only the runner's own sweep can end."""
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Result:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
         self.started.set()
         try:
             await asyncio.Event().wait()
         finally:
             asyncio.get_running_loop().create_task(asyncio.Event().wait())
-        return Result(ops=("read",), observations=[])
+        return Rows[Observation](ops=("read",), rows=[])
 
 
 class DrainOrderStorage(HangingReadStorage):
@@ -145,7 +145,7 @@ class DrainOrderStorage(HangingReadStorage):
         self.background: asyncio.Task[Any] | None = None
         self.record: tuple[bool, bool] | None = None
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Result:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
         self.reading = asyncio.current_task()
         self.background = asyncio.get_running_loop().create_task(asyncio.Event().wait())
         try:
@@ -378,7 +378,7 @@ def test_a_verb_from_the_loop_thread_is_refused_not_hung() -> None:
         merged = fs.search("lease")
     assert merged.success is True
     refusal = stage.seen[0]
-    assert isinstance(refusal, Result)
+    assert isinstance(refusal, Rows)
     assert refusal.ops == ("read",)
     assert refusal.errors[0].kind is ErrorKind.invalid
     assert "loop thread" in refusal.errors[0].message
@@ -472,7 +472,7 @@ def test_close_cancels_the_calls_other_threads_are_waiting_on() -> None:
     """A pooled worker mid-call sees a cancellation; dropping the drain and the runner's sweep hangs the join."""
     storage = HangingReadStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Result] = []
+    outcome: list[BaseException | Rows[Observation]] = []
 
     def worker() -> None:
         try:
@@ -494,7 +494,7 @@ def test_the_runner_sweeps_a_task_born_during_shutdown() -> None:
     """A task spawned as the drain cancels its parent outlives the drain; without the runner's sweep the join hangs."""
     storage = RespawningReadStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Result] = []
+    outcome: list[BaseException | Rows[Observation]] = []
 
     def worker() -> None:
         try:
@@ -547,7 +547,7 @@ def test_the_drain_cancels_the_launched_call_and_leaves_the_background_task() ->
     """
     storage = DrainOrderStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Result] = []
+    outcome: list[BaseException | Rows[Observation]] = []
 
     def worker() -> None:
         try:
@@ -574,13 +574,13 @@ def test_close_under_load_on_a_real_storage_returns_cleanly() -> None:
     """
     for _ in range(5):
         fs = VirtualFileSystem(storage=InMemoryStorage())
-        outcomes: list[Result | BaseException] = []
+        outcomes: list[Rows[Observation] | BaseException] = []
         served: list[int] = []
         warm = threading.Event()
 
         def worker(
             fs: VirtualFileSystem = fs,
-            outcomes: list[Result | BaseException] = outcomes,
+            outcomes: list[Rows[Observation] | BaseException] = outcomes,
             served: list[int] = served,
             warm: threading.Event = warm,
         ) -> None:
@@ -606,7 +606,7 @@ def test_close_under_load_on_a_real_storage_returns_cleanly() -> None:
             thread.join()
         assert len(outcomes) == 4
         for outcome in outcomes:
-            if isinstance(outcome, Result):
+            if isinstance(outcome, Rows):
                 assert [error.kind for error in outcome.errors] == [ErrorKind.backend_unavailable]
             else:
                 assert isinstance(outcome, concurrent.futures.CancelledError)
@@ -767,7 +767,7 @@ def test_wrap_serves_a_router_touched_on_another_loop(tmp_path: FsPath) -> None:
     """The SQLite case ruling D27 allows: touched by one loop, then served and closed by the facade's."""
     router = AsyncVirtualFileSystem(storage=DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/wrapped.sqlite"))
 
-    async def touch() -> Result:
+    async def touch() -> Rows[Observation]:
         return await router.write(path="/a.txt", content="x")
 
     assert asyncio.run(touch()).success is True
@@ -818,7 +818,7 @@ def test_a_ten_thousand_entry_write_costs_what_the_async_path_costs(tmp_path: Fs
     with VirtualFileSystem(storage=sync_storage) as fs:
         assert fs.write(entries=entries, parents=True).success is True
 
-    async def through_the_router() -> Result:
+    async def through_the_router() -> Rows[Observation]:
         router = AsyncVirtualFileSystem(storage=async_storage)
         try:
             return await router.write(entries=entries, parents=True)
@@ -886,7 +886,7 @@ def test_the_sync_face_and_a_session_filter_rows_in_hand() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         for path in ("/a.md", "/b.txt"):
             assert fs.write(path=path, content="a lantern").success is True
-        rows = list(fs.glob("/*").observations)
+        rows = list(fs.glob("/*").rows)
         assert fs.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
         s = fs.session(ALICE)
         assert s.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
@@ -1018,7 +1018,7 @@ def test_the_own_loop_refusal_comes_before_the_warning() -> None:
         fs.add_mount(_mount([_row("/h1", 0.9, "lease")]), "/high")
         assert fs.search("lease").success is True
     refusal = stage.seen[0]
-    assert isinstance(refusal, Result) and refusal.errors[0].kind is ErrorKind.invalid
+    assert isinstance(refusal, Rows) and refusal.errors[0].kind is ErrorKind.invalid
     assert caught == []
 
 

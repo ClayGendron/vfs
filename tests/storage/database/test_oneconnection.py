@@ -195,5 +195,5 @@ class TestASecondConnectionIsANewDatabase:
         assert host._ready is False
         result = await storage.stat(path=Path("/"))  # next op re-provisions
         assert result.success is True
-        assert result.observations[0].kind == "directory"
+        assert result.rows[0].kind == "directory"
         await storage.close()

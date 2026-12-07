@@ -524,7 +524,7 @@ class TestFirstTouch:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.stat(path=Path("/"))
         assert result.success is True
-        assert result.observations[0].kind == "directory"
+        assert result.rows[0].kind == "directory"
         assert storage.mount_identity is not None
         await storage.close()
 

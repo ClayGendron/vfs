@@ -207,7 +207,7 @@ async def test_each_served_pattern_selects_the_lines_gnus_form_selects() -> None
             translated.regex, paths=("/t/lines.txt",), case_mode=case_mode, allow_scan=True, authority=ADA
         )
         assert verb.success, (pattern, verb.error_message)
-        lines = [match.match for row in verb.observations for match in row.matches or []]
+        lines = [match.match for row in verb.rows for match in row.matches or []]
         expected = [int(line.split(":", 1)[0]) for line in gnu.stdout.splitlines()]
         assert lines == expected, (pattern, translated.regex, gnu.stdout)
     await fs.close()
@@ -222,5 +222,5 @@ async def test_an_interval_with_no_lower_bound_counts_from_zero_as_gnu_grep_does
     translated = verb_regex("ab{,1} ", "extended")
     assert translated is not None
     verb = await fs.grep(translated.regex, paths=("/t/lines.txt",), allow_scan=True, authority=SYSTEM)
-    assert [match.match for row in verb.observations for match in row.matches or []] == [2, 8]
+    assert [match.match for row in verb.rows for match in row.matches or []] == [2, 8]
     await fs.close()
