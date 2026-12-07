@@ -28,7 +28,7 @@ from tests.support.partial_callers import BOB, SYSTEM, partial_store
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
 from vfs.base import AsyncVirtualFileSystem
-from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE
+from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
 from vfs.models.lexical import OverlayPostings, encode_block, term_weight
@@ -1047,6 +1047,38 @@ class TestBudgets:
         result = await storage.search(query="tokens")
         assert scans == [0]
         assert result.success is True and _paths(result) == []
+        assert len(_walls(result)) == 1
+        await storage.close()
+
+    async def test_a_wall_that_passes_after_its_read_does_not_skip_the_scan_unrecorded(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a second read of the clock deciding the skip: the wall passing between the two reads
+        would leave the scan out with no record."""
+        storage = await _indexed(tmp_path)
+        made: list[Deadline] = []
+        reads: list[int] = []
+        real = search_module.pointer_with_overlay
+
+        class Kept:
+            @staticmethod
+            def after(seconds: float) -> Deadline:
+                made.append(Deadline.after(seconds))
+                return made[-1]
+
+        async def passed(*args: Any, **kwargs: Any) -> Any:
+            again = await real(*args, **kwargs)
+            reads.append(1)
+            if len(reads) < 2:
+                return again
+            # During the second read the clock passes the wall and a write lands, so the scan is owed.
+            object.__setattr__(made[-1], "at", -1.0)
+            return again._replace(overlay_empty=False)
+
+        monkeypatch.setattr(search_module, "Deadline", Kept)
+        monkeypatch.setattr(search_module, "pointer_with_overlay", passed)
+        result = await storage.search(query="tokens")
+        assert len(reads) == 2 and result.success is True
         assert len(_walls(result)) == 1
         await storage.close()
 
