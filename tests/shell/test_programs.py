@@ -836,8 +836,11 @@ async def test_a_traverse_whose_starts_are_all_there_makes_no_stat(monkeypatch: 
     )
     assert calls == ["traverse"]
     assert (await _ran(fs, "traverse inbound /d/b.md /nope"))[2] == 2
-    await fs.close()
     assert calls == ["traverse", "traverse", "stat"]
+    # A walk the verb refuses found no node, and its starts are not asked after.
+    assert (await _ran(fs, "traverse -d 0 inbound /d/b.md"))[2] == 2
+    await fs.close()
+    assert calls == ["traverse", "traverse", "stat", "traverse"]
 
 
 @pytest.mark.parametrize(
@@ -1005,7 +1008,7 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
         patched.setattr(fs, "grep", cut)
         out, err, status = await _ran(fs, source)
         assert out.count("\n") == 2 and out.startswith("/d/a.md:1:refund policy\n")
-        assert (err, status) == ("grep: the search was cut short by its time budget; narrow the list\n", 2)
+        assert (err, status) == ("grep: the answer is incomplete: the stage's time budget\n", 2)
         quiet = source.replace("-n refund", "-q refund")
         assert await _ran(fs, quiet) == ("", "", 0)
     filtered = source.replace("/d\\n", "/d/a.md\\n").replace("-n refund", "--include='*.md' refund")
@@ -1018,6 +1021,113 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
     )
     await fs.close()
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("line", "verb"),
+    [
+        ("search refund /d", "search"),
+        ("printf '/d\\n/e\\n' | search refund --files-from=-", "search"),
+        ("glob '*.md' /d", "glob"),
+        ("printf '/d\\n/e\\n' | glob '*.md' --files-from=-", "glob"),
+    ],
+)
+async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, line: str, verb: str
+) -> None:
+    fs = await _steps()
+    whole = await _ran(fs, line)
+    assert whole[0].count("\n") > 1 and whole[1:] == ("", 0)
+    said = f"{verb}: the answer is incomplete: the stage's time budget\n"
+
+    async def nothing(*args: Any, **kwargs: Any) -> Result:
+        cut = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
+        return Result(ops=(verb,), errors=[cut])
+
+    with monkeypatch.context() as patched:
+        _truncating(fs, verb, patched)
+        out, err, status = await _ran(fs, line)
+        assert out.count("\n") == 1 and out in whole[0]
+        assert (err, status) == (said, 2)
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, verb, nothing)
+        result = await fs.cli(line, authority=AGENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == ("", said, 2)
+    assert [error.kind for error in result.errors] == [ErrorKind.truncated]
+
+
+async def test_a_long_list_is_split_and_gated_in_one_hop_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    hops: list[str] = []
+    real = invocation_module.call_offloaded
+
+    async def counted(executor: Any, work: Any) -> Any:
+        hops.append(work.func.__name__)
+        return await real(executor, work)
+
+    monkeypatch.setattr(invocation_module, "call_offloaded", counted)
+    lines = [
+        "printf '/d\\n/e\\n' | search refund --files-from=-",
+        "printf '/d\\n/e\\n' | glob '*.md' --files-from=-",
+        "printf '/d\\n/e\\n' | grep -l refund --files-from=-",
+        "printf '/d\\n/e\\n' | traverse outbound --files-from=-",
+    ]
+    inline = [await _ran(fs, line) for line in lines]
+    assert hops == []
+    monkeypatch.setattr(invocation_module, "LIST_OFFLOAD_BYTES", 7)
+    assert [await _ran(fs, line) for line in lines] == inline
+    assert hops == []
+    monkeypatch.setattr(invocation_module, "LIST_OFFLOAD_BYTES", 6)
+    assert [await _ran(fs, line) for line in lines] == inline
+    await fs.close()
+    assert hops == ["gathered"] * 4
+
+
+async def test_a_refusal_names_the_list_as_the_line_wrote_it_and_a_hidden_directory_once() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/a.md", content="refund\n", parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/secret/list", content="/d\n", parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/secret/s.md", content="refund\n", authority=SYSTEM))
+    ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.grant("/d", "agent", "read", authority=SYSTEM))
+    absent = "No such file or directory\n"
+    for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound"), ("grep", "-l refund")):
+        assert await _ran(fs, f"{name} {words} --files-from=/secret/list") == ("", f"{name}: /secret/list: {absent}", 2)
+        assert await _ran(fs, f"{name} {words} --files-from=secret/list") == ("", f"{name}: secret/list: {absent}", 2)
+    for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound")):
+        got = await _ran(fs, f"{name} {words} /secret/s.md /secret/nothing")
+        assert got == ("", f"{name}: /secret: {absent}", 2)
+    await fs.close()
+
+
+async def test_a_listed_path_that_repeats_a_typed_one_is_read_once() -> None:
+    fs = await _steps()
+    want = await _ran(fs, "grep -rc refund /d/a.md")
+    assert want == ("/d/a.md:1\n", "", 0)
+    assert await _ran(fs, "printf '/d/a.md\\n./d//a.md\\n' | grep -c refund /d/a.md --files-from=-") == want
+    assert await _ran(fs, "printf '/d/a.md\\n' | search -n 5 policy /d/a.md --files-from=-") == ("/d/a.md\n", "", 0)
+    await fs.close()
+
+
+async def test_a_walk_its_own_limit_cut_is_not_trouble() -> None:
+    fs = await _steps()
+    assert await _ran(fs, "traverse -n 2 inbound /d/b.md") == ("/d/b.md\n/d/a.md\n", "", 0)
+    await fs.close()
+
+
+async def test_a_note_that_is_not_a_warning_is_not_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    real = fs.search
+
+    async def noted(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
+    monkeypatch.setattr(fs, "search", noted)
+    assert await _ran(fs, "search -n 1 zeta /e") == ("/e/z.md\n", "", 0)
+    await fs.close()
 
 
 async def test_a_list_from_a_file_is_one_read_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:

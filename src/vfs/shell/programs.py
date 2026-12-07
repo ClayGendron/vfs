@@ -28,8 +28,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.models import Observation
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
-from vfs.paths import resolve_path
-from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, quoted, read_list, report
+from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, named_paths, quoted, report
 from vfs.shell.served import find, grep
 
 if TYPE_CHECKING:
@@ -195,7 +194,8 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         limit=TRAVERSE_LIMIT_DEFAULT if limit is None else limit,
         authority=caller.authority,
     )
-    trouble = report(caller, out, "traverse", result, roots.named) or roots.refused
+    # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
+    trouble = report(caller, out, "traverse", result, roots.named, limited=True) or roots.refused
     nodes = {str(row.path) for row in result.observations if row.edge_type is None}
     absent = [row for row in starting if str(row.path) not in nodes]
     if absent and result.success:
@@ -466,21 +466,17 @@ async def _roots(
     source = given[0] if given else None
     if asked.piped and source != "-":
         return Ran(((2, f"{name}: {UNREAD_INPUT}\n".encode()),), 2)
-    named = [(absolute(asked.cwd, path), path) for path in typed]
-    if source is not None:
-        more = await read_list(caller, name, asked, source)
-        if isinstance(more, (Ran, Reads)):
-            return more
-        named.extend(more)
+    named = await named_paths(caller, name, asked, typed, source)
+    if isinstance(named, (Ran, Reads)):
+        return named
     admitted: dict[str, str] = {}
     refused = False
-    for path, written in named:
-        resolved = resolve_path(path)
-        if resolved.path is None:
-            out.err(f"{name}: {written}: {resolved.error}\n")
+    for one in named:
+        if one.path is None:
+            out.err(f"{name}: {one.written}: {one.refusal}\n")
             refused = True
         else:
-            admitted.setdefault(str(resolved.path), written)
+            admitted.setdefault(one.path, one.written)
     if not admitted and (named or source is not None):
         return out.done(2 if refused else 1)
     return _Roots(admitted, refused)

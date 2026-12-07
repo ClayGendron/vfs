@@ -32,16 +32,14 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.models import Observation
-from vfs.paths import resolve_path
-from vfs.results import ErrorKind
-from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, quoted, read_list, reason
+from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered, named_paths, quoted, reason
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
 if TYPE_CHECKING:
     from vfs.ops import GrepOutputMode
     from vfs.paths import ObjectKind
     from vfs.results import ResultError
-    from vfs.shell.invocation import Caller, Invocation
+    from vfs.shell.invocation import Caller, Invocation, Named
     from vfs.shell.patterns import Dialect, Translated
 
 GREP_USAGE: Final = "Usage: grep [OPTION]... PATTERNS [FILE]...\n"
@@ -89,9 +87,6 @@ _GREP_LIST_TWICE: Final = (
     f"grep: option '--{FILES_FROM}' given more than once\n{GREP_USAGE}Try 'grep --help' for more information.\n"
 )
 
-_CUT_SHORT: Final = "the search was cut short by its time budget; narrow the list"
-"""What a served ``grep`` over a list prints for an answer its time budget ended."""
-
 
 # ---------------------------------------------------------------------------
 # grep -r from the grep verb
@@ -132,18 +127,14 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     translated = _grep_pattern(form)
     if translated is None:
         return None
-    named = [(absolute(asked.cwd, operand), operand) for operand in form.operands]
     listing = form.files_from is not None
-    if form.files_from is not None:
-        more = await read_list(caller, "grep", asked, form.files_from)
-        if isinstance(more, (Ran, Reads)):
-            return more
-        typed = {path for path, _ in named}
-        named.extend(pair for pair in more if pair[0] not in typed)
-        if not named:
-            return Ran((), 1)
+    named = await named_paths(caller, "grep", asked, form.operands, form.files_from)
+    if isinstance(named, (Ran, Reads)):
+        return named
+    if listing and not named:
+        return Ran((), 1)
     out = Out("grep")
-    roots, trouble = await _grep_roots(caller, form, out, named or [(absolute(asked.cwd, "."), ".")], bool(named))
+    roots, trouble = await _grep_roots(caller, form, out, named or gathered((".",), None, asked.cwd), bool(named))
     if (form.includes or form.excludes) and not all(root.directory for root in roots):
         if not listing:
             return None
@@ -191,37 +182,35 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         if fact.severity == "error":
             caller.keep(fact)
         where = shown_as.get(str(fact.path), str(fact.path)) if fact.path is not None else None
-        why = _CUT_SHORT if fact.kind == ErrorKind.truncated else reason(fact)
-        out.err(f"grep: {where}: {why}\n" if where is not None else f"grep: {why}\n")
+        out.err(f"grep: {where}: {reason(fact)}\n" if where is not None else f"grep: {reason(fact)}\n")
     if trouble or facts:
         return out.done(2)
     return out.done(0 if selected else 1)
 
 
 async def _grep_roots(
-    caller: Caller, form: _GrepForm, out: Out, named: list[tuple[str, str]], explicit: bool
+    caller: Caller, form: _GrepForm, out: Out, named: list[Named], explicit: bool
 ) -> tuple[list[_GrepRoot], bool]:
     """The named paths that are there, told apart by one ``stat`` of them all, and whether one was not.
 
     A path the path gate refuses is not there, as it was when each operand had a ``stat`` of its own.
     """
-    gated = [(resolve_path(path).path, written) for path, written in named]
-    rows = [Observation(path=path) for path in dict.fromkeys(path for path, _ in gated if path is not None)]
+    rows = [Observation(path=path) for path in dict.fromkeys(one.path for one in named if one.path is not None)]
     kinds: dict[str, str | None] = {}
     if rows:
         stat = await caller.fs.stat(None, rows, authority=caller.authority)
         kinds = {str(row.path): row.kind for row in stat.observations}
     roots: list[_GrepRoot] = []
     trouble = False
-    for path, written in gated:
-        if path is None or str(path) not in kinds:
+    for one in named:
+        if one.path is None or one.path not in kinds:
             if "silent" not in form.options:
-                out.err(f"grep: {written}: No such file or directory\n")
+                out.err(f"grep: {one.written}: No such file or directory\n")
             trouble = True
             continue
-        directory = kinds[str(path)] == "directory"
-        shown = "" if directory and not explicit and written == "." else written
-        roots.append(_GrepRoot(str(path), shown, directory))
+        directory = kinds[one.path] == "directory"
+        shown = "" if directory and not explicit and one.written == "." else one.written
+        roots.append(_GrepRoot(one.path, shown, directory))
     return roots, trouble
 
 

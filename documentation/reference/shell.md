@@ -93,7 +93,7 @@ vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large t
 
 Any other form runs as the shell's own program, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own program prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
 
-The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory.
+The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `unrecognized option`.
 
 A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
 
@@ -142,7 +142,8 @@ glob -t d migrations |
 | A list is lines | Each line is one path. Text after the first tab of a line is ignored, an empty line is skipped, and a path named twice counts once. A relative path is read from the directory the program runs in. |
 | A listed path counts as a typed one | For `glob`, `search` and `grep` it is a place to look: a file is that file, and a directory is everything beneath it. For `traverse` it is a start. Paths typed on the line come first, then the list. |
 | An empty list finds nothing | The program calls no verb, prints nothing and exits 1. A step never looks at every mount because the step before it found nothing. |
-| A path that is not there is reported | The program prints `name: path: No such file or directory` on standard error, answers for the other paths, and exits 2. A path the file system cannot hold, such as one with a control character, is reported the same way with its reason. This holds for a typed path too. |
+| A path that is not there is reported | The program prints `name: path: No such file or directory` on standard error, answers for the other paths, and exits 2. A path the file system cannot hold, such as one with a control character, is reported the same way with its reason, and by `grep` as `No such file or directory`. A path beneath a directory the caller cannot see is reported once, by that directory. This holds for a typed path too. |
+| An answer cut short says so | A verb that stops at a budget before its answer is whole returns the rows it has. The program prints them, then `name: the answer is incomplete:` and the verb's words for what would shrink the work, and exits 2. It never prints a part as the whole. This holds without a list too. `traverse` says nothing when its own `-n` cut the walk. |
 | A pipe nobody asked for is refused | `glob`, `search` and `traverse` refuse a pipe or a redirected input they were not told to read. They print `name: standard input was not read; add --files-from=- to read paths from it`, call no verb and exit 2. |
 | A list is at most 16 MiB | A longer list ends the program with `name: the list of paths is larger than 16 MiB; narrow the step before it` and status 2. That is about 280,000 paths of 60 bytes. |
 
@@ -159,6 +160,14 @@ done
 An input from `/dev/null`, a closed input and an input opened only for writing are not pipes. `grep` is never refused, since its standard input is text to search.
 
 **A list is read whole, and a step with a list is one call of its verb.** One ranking and one walk need every path at once, so a list is never split into several runs. A program that splits a long list, as `xargs` does on other systems, would rank each part alone. A served `grep` adds its one `stat`, and a `traverse` adds one `stat` when a start is not among the nodes it reached. On a database the verb reads the listed paths 200 to a statement, so a list of 10,000 paths costs about 50 statements for each table the verb reads, never one for each path.
+
+**A long list over a large store is slow, and says so when it is cut short.** Each of those statements of `search` and `grep` reads past every text file of the store, so the time of a step grows with the length of its list times the size of the store. Measured on SQLite on a laptop, 1,000 listed files took about 1 second over a store of 6,000 files and about 3 seconds over 30,000, and 6,000 listed files over 60,000 passed the verb's time budget of 10 seconds. A step that reaches the budget prints what it found and this line, and exits 2:
+
+```text
+search: the answer is incomplete: at the wall-time budget; narrow the query, add globs or ext filters, or scope with paths
+```
+
+To shorten a step, hand it fewer paths, or name a directory in place of the files beneath it: a directory is one path, however many files it holds. A list of 64 KiB or more is split and checked off the event loop, so a long list does not stall the process's other callers while it is read.
 
 ### `rm` and `sed`
 

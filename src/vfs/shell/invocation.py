@@ -8,7 +8,8 @@ and its status (:class:`Ran`), with ``None`` to hand its line to the shell's lib
 
 No program guesses that its input is a list of paths. A program reads one when its line names
 it with ``--files-from=FILE``, where ``-`` is standard input (:func:`read_list`), and a list is
-lines, each a path (:func:`listed`).
+lines, each a path (:func:`listed`). The paths a line types and the paths of its list are read
+in one place (:func:`named_paths`), which passes each through the path gate.
 
     async def here(caller: Caller, asked: Invocation) -> Ran:
         out = Out("here")
@@ -19,12 +20,17 @@ lines, each a path (:func:`listed`).
 from __future__ import annotations
 
 import posixpath
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
+from vfs.offload import call_offloaded, offload_pool
+from vfs.paths import resolve_path
 from vfs.results import ErrorKind
 from vfs.results.kinds import KIND_CONTRACTS
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from vfs.authority import Authority
     from vfs.models import Observation
     from vfs.ops import CaseMode, GrepOutputMode, Rung
@@ -37,6 +43,10 @@ FILES_FROM: Final = "files-from"
 FILES_FROM_BYTES: Final = 16 << 20
 """The most bytes of one list of paths. A list is held whole, since one ranking or one walk needs
 every path at once; this is a line's default ``output_bytes``, the most one line may print."""
+
+LIST_OFFLOAD_BYTES: Final = 64 << 10
+"""The size of a list from which its splitting and gating leave the event loop. Measured at about
+22 microseconds a path of 60 bytes, a list under this holds the loop for about 20 milliseconds."""
 
 _LIST_TOO_LONG: Final = f"the list of paths is larger than {FILES_FROM_BYTES >> 20} MiB; narrow the step before it"
 
@@ -52,6 +62,9 @@ _UNIX_ERRORS: Final[dict[str, str]] = {
     ErrorKind.not_empty: "Directory not empty",
 }
 """The ``strerror`` text a refusal reads as, by its kind."""
+
+INCOMPLETE: Final = "the answer is incomplete"
+"""What a program prints before a verb's own words for an answer that a budget cut short."""
 
 
 # ---------------------------------------------------------------------------
@@ -229,24 +242,47 @@ class Out:
             self._writes.append((stream, bytearray(text.encode())))
 
 
-def report(caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str]) -> bool:
-    """Print each error of ``result`` as ``name: path: reason`` and keep it; whether there was one."""
-    failures = [error for error in result.errors if error.severity == "error"]
-    for fact in failures:
+def report(
+    caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str], *, limited: bool = False
+) -> bool:
+    """Print each trouble of ``result`` as ``name: path: reason`` and keep it; whether there was one.
+
+    Trouble is an error, and a warning that the answer was cut short: the rows printed are then
+    not all there are, so a program that dropped the warning would print a part as the whole.
+    ``limited`` leaves that warning out, for a verb whose one cut is the limit its line set. A
+    line printed once is not printed again.
+    """
+    printed: set[str] = set()
+    for fact in result.errors:
+        if fact.severity != "error" and (limited or not cut_short(fact)):
+            continue
         caller.keep(fact)
         where = typed.get(str(fact.path), str(fact.path)) if fact.path is not None else None
-        out.err(f"{name}: {where}: {reason(fact)}\n" if where is not None else f"{name}: {reason(fact)}\n")
-    return bool(failures)
+        line = f"{name}: {where}: {reason(fact)}\n" if where is not None else f"{name}: {reason(fact)}\n"
+        if line not in printed:
+            out.err(line)
+        printed.add(line)
+    return bool(printed)
+
+
+def cut_short(fact: ResultError) -> bool:
+    """Whether ``fact`` warns that a verb's answer stopped at a budget before it was whole."""
+    return fact.kind == ErrorKind.truncated and fact.severity == "warning"
 
 
 def reason(fact: ResultError) -> str:
-    """A refusal as a Unix tool would word it: ``strerror``'s text where there is one, else the detail."""
+    """A refusal as a Unix tool would word it: ``strerror``'s text where there is one, else the detail.
+
+    An answer cut short reads ``the answer is incomplete:`` and then the verb's own words, which
+    name the budget it stopped at and what would shrink the work.
+    """
     if fact.kind == ErrorKind.wrong_kind:
         return "Is a directory" if (fact.data or {}).get("kind") == "directory" else "Not a directory"
     if fact.path is not None and fact.kind in _UNIX_ERRORS:
         return _UNIX_ERRORS[fact.kind]
     contract = KIND_CONTRACTS.get(fact.kind)
-    return fact.message.removeprefix(f"{contract.phrase}: " if contract is not None else "")
+    detail = fact.message.removeprefix(f"{contract.phrase}: " if contract is not None else "")
+    return f"{INCOMPLETE}: {detail}" if fact.kind == ErrorKind.truncated else detail
 
 
 def quoted(word: str) -> str:
@@ -281,29 +317,85 @@ def listed(data: bytes, cwd: str) -> list[tuple[str, str]]:
     return list(paths.items())
 
 
-async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -> list[tuple[str, str]] | Ran | Reads:
-    """The paths of the list ``source`` names, as :func:`listed` reads them.
+class Named(NamedTuple):
+    """One path a line names: as the line or its list wrote it, and what the path gate made of it."""
+
+    written: str
+    path: str | None
+    """The canonical path, or ``None`` for a path the gate refuses."""
+    refusal: str | None
+    """The gate's reason for a refused path."""
+
+
+def gathered(typed: Sequence[str], data: bytes | None, cwd: str) -> list[Named]:
+    """The paths a line names, in order: its typed operands, then the paths of its list ``data``.
+
+    A listed path that repeats a typed one is dropped. Each path then passes the path gate, which
+    never raises, so no verb is handed a path its model refuses. This is the whole of the work
+    that grows with a list before a verb is called, and it touches nothing but its arguments, so
+    :func:`named_paths` can run it on a worker.
+    """
+    pairs = [(absolute(cwd, path), path) for path in typed]
+    if data is not None:
+        seen = {path for path, _ in pairs}
+        pairs.extend(pair for pair in listed(data, cwd) if pair[0] not in seen)
+    named: list[Named] = []
+    for path, written in pairs:
+        resolved = resolve_path(path)
+        refused = resolved.path is None
+        named.append(Named(written, None if refused else str(resolved.path), str(resolved.error) if refused else None))
+    return named
+
+
+async def named_paths(
+    caller: Caller, name: str, asked: Invocation, typed: Sequence[str], source: str | None
+) -> list[Named] | Ran | Reads:
+    """The paths a program looks at, as :func:`gathered` reads them, with its list read from ``source``.
+
+    A list of :data:`LIST_OFFLOAD_BYTES` or more is split and gated in one hop to the process
+    pool, so a long list does not hold the event loop against every other caller. The work is
+    pure Python, which holds the interpreter in turns; a kernel in the engine is the direction.
+    """
+    data: bytes | None = None
+    if source is not None:
+        read = await read_list(caller, name, asked, source)
+        if not isinstance(read, bytes):
+            return read
+        data = read
+    work = partial(gathered, typed, data, asked.cwd)
+    if data is None or len(data) < LIST_OFFLOAD_BYTES:
+        return work()
+    return await call_offloaded(offload_pool(), work)
+
+
+async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -> bytes | Ran | Reads:
+    """The bytes of the list ``source`` names, which :func:`listed` reads as paths.
 
     ``-`` is standard input: a program that has not been handed it answers :data:`READS`, before
     any verb is called. Any other source is a file, read as the caller with one ``read`` of the
-    bound and one byte. A list past :data:`FILES_FROM_BYTES` ends the program.
+    bound and one byte; a refusal names the source as the line wrote it, whatever path the verb
+    refused. A list past :data:`FILES_FROM_BYTES` ends the program.
     """
     if source == "-":
         if asked.stdin is None:
             return READS
         data = asked.stdin
     else:
-        path = absolute(asked.cwd, source)
         result = await caller.fs.read(
-            path, columns=_LIST_COLUMNS, authority=caller.authority, range=(0, FILES_FROM_BYTES + 1)
+            absolute(asked.cwd, source),
+            columns=_LIST_COLUMNS,
+            authority=caller.authority,
+            range=(0, FILES_FROM_BYTES + 1),
         )
-        out = Out(name)
-        if report(caller, out, name, result, {path: source}):
-            return out.done(2)
+        failures = [fact for fact in result.errors if fact.severity == "error"]
+        for fact in failures:
+            caller.keep(fact)
+        if failures:
+            return Ran(((2, f"{name}: {source}: {reason(failures[0])}\n".encode()),), 2)
         content = result.observations[0].content if result.observations else None
         if content is None:
             return Ran(((2, f"{name}: {source}: not a text file\n".encode()),), 2)
         data = content.encode()
     if len(data) > FILES_FROM_BYTES:
         return Ran(((2, f"{name}: {_LIST_TOO_LONG}\n".encode()),), 2)
-    return listed(data, asked.cwd)
+    return data
