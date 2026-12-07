@@ -28,8 +28,11 @@ backends assume the branded type and may fail on anything else arbitrarily
 (string-holding callers go through the router, which resolves them). Every
 path a backend *returns* is likewise terminal-relative and normalized — the
 funnel validates and rebases on the way out.  Every op method returns an answer
-— the single classified failure channel.  A raw exception from an
-in-process backend is a bug and propagates as one; a *wire* backend
+— the single classified failure channel.  The answer is of the type its verb
+answers with, as ``vfs.results.ANSWERS`` names it; the router holds it to that
+type and raises ``TypeError`` for another, as for any bug in an in-process
+backend.  A raw exception from an in-process backend is a bug and
+propagates as one; a *wire* backend
 raises :class:`TransportError` for a dead or unreachable peer, which the
 funnel normalizes to a ``backend_unavailable`` classification.
 Transactions are backend-internal: a backend opens and commits its own
