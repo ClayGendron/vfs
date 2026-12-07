@@ -52,7 +52,7 @@ CALLS: dict[Op, dict[str, Any]] = {
     "grep": {"pattern": "x"},
     "search": {"query": "x"},
     "traverse": {"method": "outbound", "path": "/f.txt"},
-    "run": {"path": "/t"},
+    "exec": {"path": "/t"},
     "grant": {"path": "/d", "principal": "bob", "level": "read"},
     "revoke": {"path": "/d", "principal": "bob"},
     "grants": {"path": "/d"},
@@ -322,7 +322,7 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
-        assert returns in {"Result", "LineResult", "Authority", "bool", "None"}, name
+        assert returns in {"Result", "LineResult", "ExecResult", "Authority", "bool", "None"}, name
 
 
 async def test_a_session_needs_no_default_on_the_filesystem() -> None:

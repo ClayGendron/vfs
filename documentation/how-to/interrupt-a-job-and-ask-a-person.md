@@ -40,7 +40,7 @@ Every step carries the same core attributes, and each type adds the arguments of
 
 | Attribute | What it holds |
 |---|---|
-| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"run"` for a tool, or `"rewind"` for a rewind that puts files back |
+| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"exec"` for a tool, or `"rewind"` for a rewind that puts files back |
 | `step.paths` | Every path the step names |
 | `step.authority` | Who is making the call |
 | `step.subtree` | `True` when the step acts on everything beneath its paths, as a delete of a directory does |
@@ -443,13 +443,13 @@ async def publish(path: str, *, files: AsyncSession) -> str:
 fs.add_tool(publish)
 ```
 
-Every run of `publish` interrupts its job with an `Approval` before the function is called, and the function runs once, after the answer. A policy can ask for the same approval without a change to the tool: a run of a tool reaches your policies as a `RunStep`, whose `step.tool` is the tool's name and whose `step.arguments` are the arguments it was given.
+Every run of `publish` interrupts its job with an `Approval` before the function is called, and the function runs once, after the answer. A policy can ask for the same approval without a change to the tool: a call of `exec` reaches your policies as an `ExecStep`, whose `step.tool` is the tool's name and whose `step.arguments` are the arguments it was given.
 
 ```python
-from vfs import RunStep
+from vfs import ExecStep
 
 @policy
-async def review_publishing(step: RunStep) -> Decision:
+async def review_publishing(step: ExecStep) -> Decision:
     if step.tool == "publish":
         return await require_approval(
             f"Publish {step.arguments['path']}?"
@@ -492,7 +492,7 @@ A session's policies are added to the file system's, and asked after them. A pol
 
 ## The System Authority Is Never Interrupted
 
-The `system` authority stands for your own application, so no policy is applied to its steps, and a job it starts can never be interrupted. When something would interrupt a system job anyway, such as a tool that awaits `interrupt` or a tool marked `approval=True` run directly with `run`, the step fails with an error that names this rule, and the job ends there. A shell line never runs as the system authority, so this happens only when your own code runs a tool that asks.
+The `system` authority stands for your own application, so no policy is applied to its steps, and a job it starts can never be interrupted. When something would interrupt a system job anyway, such as a tool that awaits `interrupt` or a tool marked `approval=True` run directly with `exec`, the step fails with an error that names this rule, and the job ends there. A shell line never runs as the system authority, so this happens only when your own code runs a tool that asks.
 
 To run such a tool from your own code, run it with the authority of the person or agent the work is for. The job can then be interrupted and resumed like any other.
 
