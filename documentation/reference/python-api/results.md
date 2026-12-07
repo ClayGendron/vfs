@@ -281,8 +281,10 @@ from vfs import Run
 ```python
 from vfs import EntryRow, Path, Rows
 
-rows = [EntryRow(path=Path(f"/docs/file-{i:02d}.md"), kind="file") for i in range(20)]
-text = Rows[EntryRow](ops=("ls",), rows=rows).to_str(budget=200)
+paths = [Path(f"/docs/file-{i:02d}.md") for i in range(20)]
+rows = [EntryRow(path=path, kind="file") for path in paths]
+answer = Rows[EntryRow](ops=("ls",), rows=rows)
+text = answer.to_str(budget=200)
 assert len(text) <= 200
 ```
 
