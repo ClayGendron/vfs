@@ -317,6 +317,7 @@ fn an_overwrite_and_an_append_keep_the_bit() {
 }
 
 #[test]
-fn which_finds_chmod() {
-    assert_eq!(out("which chmod").0, "/usr/bin/chmod\n");
+fn chmod_is_named_a_builtin_at_no_path() {
+    assert_eq!(out("type chmod").0, "chmod is a shell builtin\n");
+    assert_eq!(out("which chmod").0, "");
 }
