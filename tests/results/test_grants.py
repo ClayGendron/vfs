@@ -1,0 +1,125 @@
+"""The answer of a rights verb: typed grants and memberships, and no untyped extra."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from vfs import AsyncVirtualFileSystem, Grant, Grants, InMemoryStorage, Membership, RelabelReport
+from vfs.authority import Authority
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, classified, refused
+
+_SYSTEM = Authority.system()
+_RIGHTS = ("grant", "revoke", "grants", "set_posture", "add_member", "remove_member")
+
+
+# ---------------------------------------------------------------------------
+# What each rights verb answers
+# ---------------------------------------------------------------------------
+
+
+async def test_the_rights_verbs_answer_typed_rows_and_no_extra() -> None:
+    """Breaks if a rights verb carries its rows as an untyped extra again, or answers another type."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/docs/a.md", content="a", parents=True, authority=_SYSTEM)).success
+    answers = {
+        "grant": await fs.grant("/docs", "ann", "read", authority=_SYSTEM),
+        "grants": await fs.grants("/docs", authority=_SYSTEM),
+        "revoke": await fs.revoke("/docs", "ann", authority=_SYSTEM),
+        "set_posture": await fs.set_posture("/docs", "list", authority=_SYSTEM),
+        "add_member": await fs.add_member("group:eng", "ann", authority=_SYSTEM),
+        "remove_member": await fs.remove_member("group:eng", "ann", authority=_SYSTEM),
+    }
+    assert set(answers) == set(_RIGHTS)
+    for op, answer in answers.items():
+        assert ANSWERS[op] is Grants, op
+        assert type(answer) is Grants, op
+        assert answer.success, (op, answer.error_message)
+        assert answer.model_extra == {}, op
+        assert not isinstance(answer, Rows) and not hasattr(answer, "rows"), op
+    granted = answers["grant"].grants
+    assert granted is not None and [type(row) for row in granted] == [Grant]
+    assert (granted[0].principal_id, granted[0].path_prefix, granted[0].level) == ("ann", "/docs", "read")
+    assert isinstance(granted[0].granted_at, datetime) and granted[0].granted_by is not None
+    assert (answers["grant"].members, answers["grant"].relabel) == (None, None)
+    listed = answers["grants"].grants
+    assert listed is not None and ("ann", "/docs", "read") in [(g.principal_id, g.path_prefix, g.level) for g in listed]
+    revoked = answers["revoke"].grants
+    assert revoked == (Grant(principal_id="ann", path_prefix="/docs", level=None),)
+    postured = answers["set_posture"]
+    assert postured.grants is not None and postured.grants[0].level == "list"
+    assert type(postured.relabel) is RelabelReport
+    added = answers["add_member"].members
+    assert added is not None and [type(row) for row in added] == [Membership]
+    assert (added[0].principal_id, added[0].group_id) == ("ann", "group:eng")
+    assert answers["add_member"].grants is None
+    assert answers["remove_member"].members == (Membership(principal_id="ann", group_id="group:eng"),)
+
+
+def test_a_refusal_of_a_rights_verb_is_an_empty_grants() -> None:
+    """Breaks if a refused rights verb answers rows, or a field it did not fill reads as an empty listing."""
+    for op in _RIGHTS:
+        answer = refused(op, classified(ErrorKind.permission_denied, detail="no"))
+        assert type(answer) is Grants, op
+        assert (answer.grants, answer.members, answer.relabel, answer.success) == (None, None, None, False), op
+    assert set(Grants.model_fields) - set(Outcome.model_fields) == {"grants", "members", "relabel"}
+
+
+# ---------------------------------------------------------------------------
+# Across a mount and a wire
+# ---------------------------------------------------------------------------
+
+
+async def test_a_grant_under_a_mount_names_the_callers_path() -> None:
+    """Breaks if a mount's prefix is not put in front of a grant's prefix on the way out."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(InMemoryStorage(), "/m", parents=True)
+    assert (await fs.write(path="/m/docs/a.md", content="a", parents=True, authority=_SYSTEM)).success
+    granted = await fs.grant("/m/docs", "ann", "read", authority=_SYSTEM)
+    assert type(granted) is Grants and granted.success, granted.error_message
+    assert granted.grants is not None and [g.path_prefix for g in granted.grants] == ["/m/docs"]
+    listed = await fs.grants("/m/docs", authority=_SYSTEM)
+    assert listed.grants is not None and {g.path_prefix for g in listed.grants} <= {"/m", "/m/docs"}
+    local = Grants(ops=("grants",), grants=(Grant(principal_id="ann", path_prefix="/docs", level="read"),))
+    assert local.with_mount("/m").without_mount("/m") == local
+    assert local.with_mount("/") == local and local.with_mount("") is local
+    # A membership names no path, so a mount leaves it as it is in both directions.
+    members = Grants(ops=("add_member",), members=(Membership(principal_id="ann", group_id="group:eng"),))
+    assert members.with_mount("/m") == members and members.without_mount("/m") == members
+    assert local.without_mount("/") == local
+
+
+def test_a_refused_rights_verb_prints_its_errors_alone_and_a_fan_out_counts_its_grants() -> None:
+    """Breaks if a refusal prints a table above its error, or a branch that holds a grant counts as nothing."""
+    fact = classified(ErrorKind.permission_denied, detail="no")
+    refusal = refused("grants", fact)
+    assert refusal.to_str() == str(refusal) and refusal.to_str().startswith("ERROR: ")
+    assert "No grants" not in refusal.to_str() and "No changes" not in refusal.to_str()
+    held = Grants(ops=("grants",), grants=(Grant(principal_id="ann", path_prefix="/docs"),), errors=[fact])
+    joined = Grants(ops=("add_member",), members=(Membership(principal_id="ann", group_id="g"),), errors=[fact])
+    assert Grants.merge_branches([refusal, refusal]).success is False
+    for branch in (held, joined):
+        assert Grants.merge_branches([refusal, branch]).success is True
+
+
+def test_grants_survive_the_payload_and_print_their_table() -> None:
+    """Breaks if the wire drops a grant's field or moves it to an extra, or the table loses a column."""
+    at = datetime.fromisoformat("2026-12-07T00:00:00+00:00")
+    listed = Grants(
+        ops=("grants",),
+        grants=(Grant(principal_id="ann", path_prefix="/docs", level="read", granted_by="root", granted_at=at),),
+    )
+    back = Grants.from_payload(listed.to_payload(), strict=True)
+    assert back == listed and back.model_extra == {}
+    table = listed.to_str().splitlines()
+    assert [cell.strip() for cell in table[0].strip("|").split("|")] == [
+        "path_prefix",
+        "principal_id",
+        "level",
+        "granted_by",
+        "granted_at",
+    ]
+    assert Grants(ops=("grants",), grants=()).to_str() == "No grants"
+    assert Grants(ops=("add_member",), members=()).to_str() == "No members"
+    assert Grants(ops=("grant",)).to_str() == "No changes"
+    revoked = Grants(ops=("revoke",), grants=(Grant(principal_id="ann", path_prefix="/docs"),))
+    assert "none" in revoked.to_str()

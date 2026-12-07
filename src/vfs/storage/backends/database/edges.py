@@ -41,10 +41,10 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import bindparam, cast, column, delete, insert, select, update, values
 from sqlalchemy.exc import IntegrityError
 
-from vfs.models import EdgeChange, Observation
+from vfs.models import EdgeChange
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.ops import VERB_RUNGS
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.results import ErrorKind, Maintenance, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import classify_misses, tombstone_side
@@ -292,7 +292,7 @@ class EdgeRebuildState:
         return not self.deltas and not self.dangling
 
 
-async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Rows[Observation]:
+async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Maintenance:
     """Diff the fs rows against ``parent_id`` and find dangling endpoints.
 
     A plain read — no writer is blocked. Each drifted entry's delta is
@@ -325,12 +325,12 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
         missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
         if wrong or missing:
             state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
-    return Rows[Observation](ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def repair_edge_drift(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, state: EdgeRebuildState
-) -> Rows[Observation]:
+) -> Maintenance:
     """Apply the collected deltas, each guarded by the parent it was computed from.
 
     The guard re-read locks the entry rows (:func:`~vfs.storage.backends.database.membership.locked_lookup`), so a rival
@@ -358,7 +358,7 @@ async def repair_edge_drift(
     warnings = [_drift_warning(delta) for delta in confirmed]
     if state.dangling:
         warnings.append(_dangling_warning(len(state.dangling)))
-    return Rows[Observation](ops=("rebuild",), errors=warnings)
+    return Maintenance(ops=("rebuild",), errors=warnings)
 
 
 # ---------------------------------------------------------------------------

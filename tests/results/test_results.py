@@ -16,14 +16,10 @@ import vfs.result_errors
 import vfs.results.envelope
 import vfs.results.kinds
 from tests.support.vids import vid_in
-from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Observation, Row, SearchHit, SearchRegion
+from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
-
-
-def obs(path: str, **kwargs: Any) -> Observation:
-    return Observation(path=Path(path), **kwargs)
 
 
 def grep_hit(path: str, **kwargs: Any) -> GrepHit:
@@ -110,7 +106,7 @@ class TestResultError:
 class TestRowAccess:
     def test_empty_result(self) -> None:
         # An answer has no truth: success says the call did not fail, len() what it found.
-        result = Rows[Observation]()
+        result = Rows[EntryRow]()
         assert result.success is True
         assert len(result) == 0
         assert result.first() is None
@@ -133,7 +129,7 @@ class TestRowAccess:
         assert "/missing.md" not in result
 
     def test_first_and_one(self) -> None:
-        single = Rows[Observation](rows=[obs("/a.md", content="hello")])
+        single = Rows[EntryRow](rows=[entry("/a.md", content="hello")])
         assert single.first() is single.rows[0]
         assert single.one().content == "hello"
 
@@ -141,11 +137,11 @@ class TestRowAccess:
         with pytest.raises(ValueError, match="got 0"):
             Rows[EntryRow](ops=("read",)).one()
         with pytest.raises(ValueError, match="got 2"):
-            Rows[Observation](rows=[obs("/a.md"), obs("/b.md")]).one()
+            Rows[EntryRow](rows=[entry("/a.md"), entry("/b.md")]).one()
 
     def test_a_failed_result_with_rows_has_failed_and_has_a_length(self) -> None:
-        result = Rows[Observation](
-            rows=[obs("/a.md")],
+        result = Rows[EntryRow](
+            rows=[entry("/a.md")],
             errors=[ResultError(kind=ErrorKind.unavailable, message="partial")],
         )
         assert (result.success, len(result)) == (False, 1)
@@ -191,8 +187,8 @@ class TestSetAlgebra:
 
     def test_errors_and_success_propagate(self) -> None:
         err = ResultError(kind=ErrorKind.timeout, message="slow mount")
-        a = Rows[Observation](rows=[obs("/a.md")])
-        b = Rows[Observation](errors=[err])
+        a = Rows[EntryRow](rows=[entry("/a.md")])
+        b = Rows[EntryRow](errors=[err])
         combined = a | b
         assert not combined.success
         assert combined.errors == [err]
@@ -205,8 +201,8 @@ class TestSetAlgebra:
 
     def test_diamond_chains_do_not_duplicate_errors(self) -> None:
         err = ResultError(kind=ErrorKind.unavailable, message="mount down")
-        a = Rows[Observation](rows=[obs("/a.md")])
-        b = Rows[Observation](errors=[err], rows=[obs("/a.md")])
+        a = Rows[EntryRow](rows=[entry("/a.md")])
+        b = Rows[EntryRow](errors=[err], rows=[entry("/a.md")])
         assert ((a | b) & b).errors == [err]
 
     def test_merge_fills_the_right_rows_lines_as_a_tuple(self) -> None:
@@ -226,8 +222,8 @@ class TestSetAlgebra:
 
 class TestEnrichment:
     def test_filter_keeps_the_rows_a_function_accepts(self) -> None:
-        result = Rows[Observation](
-            rows=[obs("/a.md", kind="file"), obs("/docs", kind="directory")],
+        result = Rows[EntryRow](
+            rows=[entry("/a.md", kind="file"), entry("/docs", kind="directory")],
         )
         assert result.filter(lambda o: o.kind == "file").paths == ("/a.md",)
         assert result.filter(lambda o: o.kind == "directory").paths == ("/docs",)
@@ -267,7 +263,7 @@ class TestMountRebasing:
     def test_empty_mount_is_identity_and_root_is_a_real_hop(self) -> None:
         # "" is the identity; "/" is a real hop for provenance even though
         # row paths are unchanged — an errorless result stays equal.
-        result = Rows[Observation](rows=[obs("/a.md")])
+        result = Rows[EntryRow](rows=[entry("/a.md")])
         assert result.with_mount("") is result
         assert result.without_mount("/") is result
         rooted = result.with_mount("/")
@@ -275,7 +271,7 @@ class TestMountRebasing:
         assert rooted == result
 
     def test_rebase_is_pure(self) -> None:
-        result = Rows[Observation](rows=[obs("/a.md")])
+        result = Rows[EntryRow](rows=[entry("/a.md")])
         result.with_mount("/data")
         assert result.paths == ("/a.md",)
 
@@ -305,13 +301,13 @@ class TestRebaseOverflow:
 
     def test_row_at_exactly_the_limit_survives(self) -> None:
         mount = "/" + "m" * 19  # 20 + 1004 == 1024
-        rebased = Rows[Observation](rows=[obs(DEEP_LOCAL)]).with_mount(mount)
+        rebased = Rows[EntryRow](rows=[entry(DEEP_LOCAL)]).with_mount(mount)
         assert rebased.success is True
         assert rebased.errors == []
         assert len(rebased.paths[0]) == MAX_PATH_LENGTH
 
     def test_overflow_rebase_is_pure(self) -> None:
-        result = Rows[Observation](rows=[obs(DEEP_LOCAL)])
+        result = Rows[EntryRow](rows=[entry(DEEP_LOCAL)])
         result.with_mount(LONG_MOUNT)
         assert result.paths == (DEEP_LOCAL,)
         assert result.success is True

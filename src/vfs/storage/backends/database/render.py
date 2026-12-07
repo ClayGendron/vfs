@@ -48,10 +48,9 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import bindparam, case, delete, func, or_, select, update
 
 from vfs.batching import byte_chunked
-from vfs.models import Observation
 from vfs.models.media import RENDERED_STATUSES, SETTLED_STATUSES
 from vfs.rendering.seam import UNSUPPORTED_GENERATION, Rendering, RenderSource, units_from_json, units_to_json
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
+from vfs.results import ErrorKind, Maintenance, RenderingReport, ResultError, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.membership import membership, rare
@@ -98,7 +97,7 @@ class Rendered(NamedTuple):
 
 @dataclass
 class RenderReport:
-    """What the stage did — the ``rendering`` extra on the rebuild result.
+    """What the stage did, counted as it runs — the ``rendering`` report of the pass's answer.
 
     Every row the stage landed is counted exactly once: ``rendered``
     (text served: ok, truncated or partial), ``empty`` (parsed, no
@@ -132,17 +131,23 @@ class RenderReport:
 
     @property
     def touched(self) -> bool:
-        return any(self.as_extra().values())
+        """Whether the stage landed a row or left one pending; a stage that did neither reports nothing."""
+        return any(self.counts().values())
 
-    def as_extra(self) -> dict[str, Any]:
-        return {
-            "rendered": self.rendered,
-            "empty": self.empty,
-            "unsupported": self.unsupported,
-            "failed": self.failed,
-            "cached": self.cached,
-            "unrendered": self.unrendered,
-        }
+    def rendering(self) -> RenderingReport:
+        """The counts as the ``rendering`` report the pass's answer holds."""
+        return RenderingReport(
+            rendered=self.rendered,
+            empty=self.empty,
+            unsupported=self.unsupported,
+            failed=self.failed,
+            cached=self.cached,
+            unrendered=self.unrendered,
+        )
+
+    def counts(self) -> dict[str, int]:
+        """The same counts by name, in the report's order: the ``data`` of the pending warning."""
+        return self.rendering().model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +332,7 @@ async def land_renderings(
     membership_budget: int,
     rendered: Sequence[Rendered],
     report: RenderReport,
-) -> Rows[Observation]:
+) -> Maintenance:
     """Stamp each rendering where its bytes still stand, then write the text for the rows stamped.
 
     One guarded UPDATE per row, its rowcount the proof of what this
@@ -344,7 +349,7 @@ async def land_renderings(
     values, with a RETURNING of the rows reached, is the direction.
     """
     if not rendered:
-        return Rows[Observation](ops=("rebuild",))
+        return Maintenance(ops=("rebuild",))
     entry, content = tables.entry, tables.content
     b_id, b_hash, b_gen = bindparam("b_id"), bindparam("b_hash"), bindparam("b_gen")
     stamp = (
@@ -392,7 +397,7 @@ async def land_renderings(
         await bulk_insert(session, content, page)
     for item in landed:
         report.record(item)
-    return Rows[Observation](ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def count_unrendered(session: AsyncSession, tables: VFSTables, profile: DialectProfile) -> int:

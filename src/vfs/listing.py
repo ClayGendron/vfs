@@ -28,7 +28,7 @@ from vfs.models import EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import ROOT, Path
 from vfs.pattern_matching import ScopeChannel, compile_gates
-from vfs.results import ErrorKind, ResultError, Rows, classified
+from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import Severity, kind_family
 
 if TYPE_CHECKING:
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage, Location, Mount
     from vfs.ops import Op
     from vfs.pattern_matching import GlobGates
+    from vfs.results import A
 
 # The answer of rows a helper passes on as the storage gave it, whatever its row.
 RA = TypeVar("RA", bound="Rows[Any]")
@@ -84,10 +85,10 @@ def bare_directory(path: Path) -> EntryRow:
     return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
 
 
-async def gather_settled(coros: Iterable[Coroutine[Any, Any, RA]]) -> list[RA]:
+async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
     """Run the calls on several storages at the same time, and return their results once all are done.
 
-    A verb reports failure only through a :class:`Rows`, so an exception here is a fault in the
+    A verb reports failure only through its answer, so an exception here is a fault in the
     code, or a cancellation. A fault is raised only after every call has finished. A batch can then
     never go on changing things behind a caller who has already seen a failure, and anything that
     retries sees a world that has stopped moving. Several faults are raised together as a group.
@@ -104,7 +105,7 @@ async def gather_settled(coros: Iterable[Coroutine[Any, Any, RA]]) -> list[RA]:
         if isinstance(item, Exception):
             bugs.append(item)
     raise_lone_or_group(bugs, "impl errors during dispatch")
-    return [item for item in settled if isinstance(item, Rows)]
+    return [item for item in settled if isinstance(item, Outcome)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,11 +220,13 @@ class MountListing:
     ) -> Rows[Any]:
         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
 
-        The rows that lie beneath a deeper mount are dropped. They belong to that mount's storage
-        whatever the storage above holds there, and they can be left by a crash or written by another
-        client of a shared storage. For ``glob``, the row at a deeper mount's own path is dropped too,
-        because it is the stored directory beneath the mount. A deleted row at that path is kept, as
-        a trash view lists it.
+        The mount's path is put in front of every path the answer holds, once: a row's, a node's,
+        both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount are dropped,
+        and so are a walk's nodes there and the edges that leave them. They belong to that mount's
+        storage whatever the storage above holds there, and they can be left by a crash or written
+        by another client of a shared storage. For ``glob``, the row at a deeper mount's own path is
+        dropped too, because it is the stored directory beneath the mount. A deleted row at that
+        path is kept, as a trash view lists it.
         """
         result = self._without_hidden(
             (await ask(mount, op, authority=authority, **kwargs)).with_mount(mount.path), mount
@@ -608,20 +611,32 @@ class MountListing:
         rows = _in_path_order(kept.rows, [*heads.rows, *self.roads.get(full, ())])
         return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 
-    def _without_hidden(self, result: RA, mount: Mount) -> RA:
+    def _without_hidden(self, result: A, mount: Mount) -> A:
         """Return ``result``, which ``mount`` gave, without the rows that lie beneath a deeper mount.
 
-        Each row costs a walk up its own path, so the cost grows with the depth of the path and not
-        with the number of mounts.
+        A walk loses its nodes there and the edges whose source is there. An answer that holds no
+        row, node or edge is returned as it is. Each row costs a walk up its own path, so the cost
+        grows with the depth of the path and not with the number of mounts.
         """
-        if mount.path not in self.above or not result.rows:
+        if mount.path not in self.above:
             return result
-        kept = [
-            row
-            for row in result.rows
-            if row.path == mount.path or self._owner(_parent(row.path), mount.path) == mount.path
-        ]
+        if isinstance(result, Rows):
+            return self._rows_shown(result, mount)
+        if isinstance(result, Graph):
+            nodes = tuple(node for node in result.nodes if self._shown(node.path, mount))
+            edges = tuple(edge for edge in result.edges if self._shown(edge.source, mount))
+            whole = len(nodes) == len(result.nodes) and len(edges) == len(result.edges)
+            return result if whole else result.model_copy(update={"nodes": nodes, "edges": edges})
+        return result
+
+    def _rows_shown(self, result: RA, mount: Mount) -> RA:
+        """Return ``result``, an answer of rows that ``mount`` gave, without the rows beneath a deeper mount."""
+        kept = [row for row in result.rows if self._shown(row.path, mount)]
         return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
+
+    def _shown(self, path: Path, mount: Mount) -> bool:
+        """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
+        return path == mount.path or self._owner(_parent(path), mount.path) == mount.path
 
     def _uncovered(self, result: RA, mount: Mount) -> RA:
         """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.

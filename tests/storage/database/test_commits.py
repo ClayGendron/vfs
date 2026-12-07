@@ -235,7 +235,7 @@ class TestAGuardedCommit:
         result = await storage.set_posture(path=Path("/p"), posture="read")
         assert result.success is False
         assert [e.kind for e in result.errors] == [ErrorKind.in_doubt]
-        assert "grants" in (result.model_extra or {})
+        assert result.grants is not None
         assert (await storage.set_posture(path=Path("/p"), posture="read")).success is True
 
     async def test_a_held_advisory_rides_an_in_doubt_answer_once(

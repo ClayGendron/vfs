@@ -150,13 +150,13 @@ class TestMergeRanked:
         rows = [_row("/a", 0.9, "x"), _row("/b", 0.4, "y"), _row("/c", 0.1, "z")]
         answers = [_answer("/m", rows, legs={"lexical": {"hits": 3}}), _answer("/n", [])]
         merged = await merge_ranked("x", answers, limit=2, depth=6, rerankers=(BM25Rerank(),))
-        assert [str(o.path) for o in merged.observations] == ["/m/a", "/m/b"]
-        assert [o.score for o in merged.observations] == [0.9, 0.4]
+        assert [str(o.path) for o in merged.rows] == ["/m/a", "/m/b"]
+        assert [o.score for o in merged.rows] == [0.9, 0.4]
         assert merged.legs == {"lexical": {"hits": 3}} and merged.records == []
 
     async def test_nothing_answering_is_empty(self) -> None:
         merged = await merge_ranked("x", [_answer("/m", [])], limit=2, depth=6, rerankers=(BM25Rerank(),))
-        assert merged.observations == [] and merged.legs == {}
+        assert merged.rows == [] and merged.legs == {}
 
     async def test_two_mounts_merge_on_one_scale_by_the_query_terms(self) -> None:
         # The mounts' own scores disagree with the text: the rerank decides.
@@ -166,9 +166,9 @@ class TestMergeRanked:
         answers = [_answer("/a", first, lexical_stats=stats), _answer("/b", second, lexical_stats=stats)]
         merged = await merge_ranked("lease", answers, limit=3, depth=9, rerankers=(BM25Rerank(),))
         # Zero-scored rows tie: dispatch order, then the mount's own rank.
-        assert [str(o.path) for o in merged.observations] == ["/b/hit", "/a/near", "/a/far"]
-        assert merged.observations[0].score == 1.0
-        assert merged.observations[0].regions[0].score == 1.0
+        assert [str(o.path) for o in merged.rows] == ["/b/hit", "/a/near", "/a/far"]
+        assert merged.rows[0].score == 1.0
+        assert merged.rows[0].regions[0].score == 1.0
         assert merged.legs["merge"] == {
             "mounts": ["/a", "/b"],
             "depth": 9,
@@ -187,10 +187,10 @@ class TestMergeRanked:
         stats = _stats(50, 2.0, lease=5)
         answers = [_answer("/m1", one, lexical_stats=stats), _answer("/m2", two, lexical_stats=stats)]
         merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
-        paths = [str(o.path) for o in merged.observations]
+        paths = [str(o.path) for o in merged.rows]
         assert paths.index("/m2/1") < paths.index("/m2/2") and "/m2/3" not in paths
         assert [p for p in paths if p.startswith("/m1/")] == ["/m1/1", "/m1/2", "/m1/3"]
-        scores = [o.score for o in merged.observations]
+        scores = [o.score for o in merged.rows]
         assert scores == sorted(scores, reverse=True) and scores[0] == 1.0
 
     async def test_duplicates_across_mounts_keep_the_first_mounts_row(self) -> None:
@@ -200,7 +200,7 @@ class TestMergeRanked:
             _answer("/b", [shared], lexical_stats=_stats(5, 1.0)),
         ]
         merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
-        assert [str(o.path) for o in merged.observations] == ["/a/same"]
+        assert [str(o.path) for o in merged.rows] == ["/a/same"]
         assert merged.legs["merge"]["duplicates"] == 1
 
     async def test_statistics_sum_across_the_exporting_mounts(self) -> None:
@@ -226,13 +226,13 @@ class TestMergeRanked:
         answers = [_answer("/a", [_row("/x", 0.5, "lease token", "lease")]), _answer("/b", [_row("/y", 0.5, "token")])]
         merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
         assert merged.legs["merge"]["statistics"] == "union"
-        assert [str(o.path) for o in merged.observations] == ["/a/x", "/b/y"]
+        assert [str(o.path) for o in merged.rows] == ["/a/x", "/b/y"]
 
     async def test_no_stages_orders_by_the_mounts_own_scores_under_the_law(self) -> None:
         answers = [_answer("/a", [_row("/x", 0.2), _row("/y", 0.9)]), _answer("/b", [_row("/z", 0.5)])]
         merged = await merge_ranked("q", answers, limit=5, depth=15, rerankers=())
-        assert [str(o.path) for o in merged.observations] == ["/a/x", "/a/y", "/b/z"]
-        assert merged.observations[0].score == merged.observations[1].score
+        assert [str(o.path) for o in merged.rows] == ["/a/x", "/a/y", "/b/z"]
+        assert merged.rows[0].score == merged.rows[1].score
 
     async def test_a_stage_that_changes_the_row_set_is_refused(self) -> None:
         class Dropper:
@@ -247,7 +247,7 @@ class TestMergeRanked:
         full = [_row(f"/r{i}", 1.0 - i / 300, "lease") for i in range(FANOUT_CAP)]
         answers = [_answer("/a", full), _answer("/b", [_row("/one", 0.5, "lease")])]
         merged = await merge_ranked("lease", answers, limit=100, depth=FANOUT_CAP, rerankers=(BM25Rerank(),))
-        assert len(merged.observations) == 100
+        assert len(merged.rows) == 100
         [record] = merged.records
         assert record.kind is ErrorKind.truncated and record.data == {"mount": "/a", "cap": FANOUT_CAP}
         below = await merge_ranked("lease", answers, limit=10, depth=30, rerankers=(BM25Rerank(),))
@@ -259,10 +259,10 @@ class TestMergeRanked:
             _answer("/b", [_row("/y", 0.5, "lease")]),
         ]
         merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
-        top = merged.observations[0]
+        top = merged.rows[0]
         assert str(top.path) == "/a/x" and top.score == 1.0
         assert top.regions[0].score == 1.0
         assert all(0.0 <= region.score <= 1.0 for region in top.regions)
-        last = merged.observations[-1]
+        last = merged.rows[-1]
         assert last.score == 0.0 and last.regions == ()
-        assert all(not math.isnan(o.score) for o in merged.observations)
+        assert all(not math.isnan(o.score) for o in merged.rows)

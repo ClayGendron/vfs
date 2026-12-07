@@ -10,11 +10,12 @@ from vfs import (
     AsyncVirtualFileSystem,
     Change,
     EdgeChange,
+    EdgeRow,
     EntryRow,
     GrepHit,
     GrepLine,
     InMemoryStorage,
-    Observation,
+    Node,
     Path,
     Ranking,
     Rows,
@@ -46,14 +47,13 @@ _ENTRY_FACTS = frozenset(
         "populated",
     }
 )
-_WALKED = frozenset({"depth", "in_degree", "out_degree", "edge_type", "edge_target", "edge_weight", "edge_distance"})
+_EDGE = frozenset({"path", "source", "type", "target", "weight", "distance"})
 
 # The row each verb of rows answers with.
 _ROW_OF: dict[str, type] = {
     **dict.fromkeys(("read", "stat", "ls", "tree", "glob"), EntryRow),
     "grep": GrepHit,
     "search": SearchHit,
-    "traverse": Observation,
     **dict.fromkeys(("write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"), Change),
     **dict.fromkeys(("mkedge", "rmedge"), EdgeChange),
 }
@@ -81,11 +81,12 @@ def test_each_row_holds_its_own_facts_and_no_other() -> None:
     assert set(Change.model_fields) == _ENTRY_FACTS | {"status"}
     assert set(GrepHit.model_fields) == _ENTRY_FACTS | {"lines", "count"}
     assert set(SearchHit.model_fields) == _ENTRY_FACTS | {"score", "regions"}
-    assert set(Observation.model_fields) == _ENTRY_FACTS | _WALKED
-    assert set(EdgeChange.model_fields) == {"path", "source", "type", "target", "weight", "distance", "status"}
-    for row in (Change, GrepHit, SearchHit, Observation):
+    assert set(Node.model_fields) == _ENTRY_FACTS | {"depth"}
+    assert set(EdgeRow.model_fields) == _EDGE
+    assert set(EdgeChange.model_fields) == _EDGE | {"status"}
+    for row in (Change, GrepHit, SearchHit, Node):
         assert issubclass(row, EntryRow), row
-    assert not issubclass(EdgeChange, EntryRow)
+    assert issubclass(EdgeChange, EdgeRow) and not issubclass(EdgeRow, EntryRow)
 
 
 def test_the_table_names_the_row_of_every_verb_of_rows() -> None:
@@ -94,7 +95,6 @@ def test_the_table_names_the_row_of_every_verb_of_rows() -> None:
         EntryRow: Rows[EntryRow],
         GrepHit: Rows[GrepHit],
         SearchHit: Ranking,
-        Observation: Rows[Observation],
         Change: Rows[Change],
         EdgeChange: Rows[EdgeChange],
     }
@@ -120,7 +120,6 @@ async def test_each_verb_answers_with_rows_of_its_own_type() -> None:
         "glob": await fs.glob("*.md"),
         "grep": await fs.grep("alpha"),
         "search": await fs.search("alpha"),
-        "traverse": await fs.traverse("outbound", path="/d/a.md"),
         "rmedge": await fs.rmedge(source="/d/a.md", target="/d/c.md", edge_type="ref"),
         "delete": await fs.delete(path="/d/c.md"),
         "restore": await fs.restore(path="/d/c.md"),
@@ -310,8 +309,9 @@ def test_the_algebra_joins_one_row_type_and_raises_between_two() -> None:
     assert (listed & found).one().size_bytes == 3
     deleted = Rows[Change](ops=("delete",), rows=(Change(path=Path("/b.md"), status="deleted"),))
     hits = Rows[GrepHit](ops=("grep",), rows=(GrepHit(path=Path("/b.md"), count=1),))
-    walked = Rows[Observation](ops=("traverse",), rows=(Observation(path=Path("/b.md"), depth=1),))
-    for other in (deleted, hits, walked):
+    edge = EdgeChange(source=Path("/b.md"), type="ref", target=Path("/c.md"), status="created")
+    linked = Rows[EdgeChange](ops=("mkedge",), rows=(edge,))
+    for other in (deleted, hits, linked):
         with pytest.raises(TypeError, match="two row types"):
             _ = listed & other  # ty: ignore[unsupported-operator]
         with pytest.raises(TypeError, match="two row types"):
@@ -359,7 +359,6 @@ def test_a_payload_round_trips_for_every_row_type() -> None:
             legs={"lexical": {"hits": 1}},
             lexical_stats={"n_docs": 1, "avg_dl": 3.0, "terms": {}},
         ),
-        Rows[Observation](ops=("traverse",), rows=(Observation(path=Path("/a.md"), depth=1),)),
         Rows[EdgeChange](
             ops=("rmedge",),
             rows=(EdgeChange(source=Path("/a.md"), type="ref", target=Path("/b.md"), status="deleted"),),

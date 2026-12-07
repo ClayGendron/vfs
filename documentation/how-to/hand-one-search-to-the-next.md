@@ -2,7 +2,7 @@
 
 This guide shows how to chain `glob`, `grep`, `search`, `traverse` and `read` in Python, so that each call looks only at what the call before it found. Use it when no single verb answers the question, such as "which of the files with a security note are about token expiry". It is the Python twin of [Find Things in Steps](find-things-in-steps.md), which does the same in one line of the shell.
 
-**Every answer has `paths`, and the next call takes `paths=`.** That is the whole of it. `answer.paths` is a tuple of the paths of the answer's rows, in the answer's order. Pass it to the next verb as `paths=`.
+**Every answer has `paths`, and the next call takes `paths=`.** That is the whole of it. `answer.paths` is a tuple of the paths of the answer's rows, in the answer's order. For a `traverse` it is the paths of the entries the walk reached. Pass it to the next verb as `paths=`.
 
 **A call takes paths, never rows.** The second call reads what it needs from the store itself, under the caller's rights. Nothing of the first answer rides along: not its scores, not its matched lines.
 
@@ -129,18 +129,25 @@ best = fs.search(
 walked = fs.traverse(
     "inbound", paths=best.paths, authority=scout,
 )
-nodes = [r.path for r in walked.rows if r.edge_target is None]
-print(*nodes, sep="\n")
+for node in walked.nodes:
+    print(node.depth, node.path)
+for edge in walked.edges:
+    print(edge.source, "->", edge.target)
 ```
 
 ```text
-/docs/billing.md
-/docs/refunds.md
-/docs/outage.md
-/repo/pay.py
+0 /docs/billing.md
+0 /docs/refunds.md
+1 /docs/outage.md
+1 /repo/pay.py
+/docs/billing.md -> /docs/refunds.md
+/docs/outage.md -> /docs/billing.md
+/repo/pay.py -> /docs/refunds.md
 ```
 
-The walk answers with its two starts, then the two files that link to them.
+A walk answers with a `Graph`, which holds nodes and edges and no rows. Its `nodes` are the files the walk reached. Each has a `depth`, the number of links between it and the nearest start, so the two starts are at 0 and the two files that link to them are at 1. Its `edges` are the links among those files.
+
+A `Graph` has `paths` as every finding answer does: the path of each node, once. Hand `walked.paths` to the next call. A `Graph` has no length, so ask `walked.nodes` whether the walk reached anything.
 
 ### 5. Use a Pattern the Index Cannot Serve
 
@@ -186,7 +193,7 @@ if len(found):
     )
 ```
 
-The other verbs need no test. `read`, `stat`, `ls`, `edit`, `delete`, `restore`, `chmod` and `traverse` take `paths` as the entries to act on, and no entries is nothing to do: the answer has no rows and no error.
+The other verbs need no test. `read`, `stat`, `ls`, `edit`, `delete`, `restore`, `chmod` and `traverse` take `paths` as the entries to act on, and no entries is nothing to do: the answer is empty and has no error.
 
 Do not write `if found:`. The truth of an answer raises `TypeError`, because an answer with no rows and an answer that failed are different things. Write `found.success` to ask whether the call worked and `len(found)` to ask whether it found anything.
 

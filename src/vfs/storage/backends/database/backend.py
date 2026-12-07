@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
@@ -38,7 +38,8 @@ from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
-from vfs.results import A, ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
+from vfs.results import A, ErrorKind, Grants, Graph, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
+from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
@@ -103,6 +104,7 @@ if TYPE_CHECKING:
     from vfs.models.vector import NativeEmbeddingConfig
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
+    from vfs.results import Maintenance
     from vfs.storage import RecordPlace, ResolvedPair
     from vfs.storage.backends.database.replays import KeyedCall
     from vfs.storage.backends.database.rights import Resolution
@@ -437,7 +439,7 @@ class DatabaseStorage:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Graph:
         """The frontier walk from the seeds under the caller's view; see ``traverse.py``.
 
         The type lists are bound beside the frontier in every hop statement,
@@ -470,7 +472,7 @@ class DatabaseStorage:
             lambda session, view: traverse_rows(
                 session, Site(host.tables, host.profile, host.membership_budget, host.mint), request, seeds, view
             ),
-            Rows[Observation],
+            Graph,
         )
 
     # -------------------------------------------------------------------
@@ -1169,11 +1171,11 @@ class DatabaseStorage:
         level: GrantLevel,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Grants:
         """Give *principal* (a ``sub`` or a ``group:`` id) *level* on *path* and below."""
         principal, level = plain(principal), cast("GrantLevel", plain(level))
         call = {"path": path, "principal": principal, "level": level}
-        if isinstance(keyed := await self._keyed("grant", request_key, authority, call, Rows[Observation]), Rows):
+        if isinstance(keyed := await self._keyed("grant", request_key, authority, call, Grants), Grants):
             return keyed
         return await self._grant_write(
             "grant",
@@ -1195,11 +1197,11 @@ class DatabaseStorage:
 
     async def revoke(
         self, *, path: Path, principal: str, request_key: str | None = None, authority: Authority | None = None
-    ) -> Rows[Observation]:
+    ) -> Grants:
         """Remove *principal*'s row on *path*; a missing row is a warning."""
         principal = plain(principal)
         call = {"path": path, "principal": principal}
-        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call, Rows[Observation]), Rows):
+        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call, Grants), Grants):
             return keyed
         return await self._grant_write(
             "revoke",
@@ -1218,16 +1220,14 @@ class DatabaseStorage:
             keyed,
         )
 
-    async def set_posture(
-        self, *, path: Path, posture: Posture, authority: Authority | None = None
-    ) -> Rows[Observation]:
+    async def set_posture(self, *, path: Path, posture: Posture, authority: Authority | None = None) -> Grants:
         """Set what everyone holds at *path* and below, named by the rung: ``none`` up to ``read_write``.
 
         The posture row commits first and is in force from then on; the
         verb then waits while the labels beneath it are rewritten, one
         bounded chunk per transaction, finishing any relabel an earlier
-        call left pending on the way. The result reports the rows
-        rewritten, the statements and the transactions it took.
+        call left pending on the way. The answer's ``relabel`` reports the
+        rows rewritten, the statements and the transactions it took.
         """
         written = await self._grant_write(
             "set_posture",
@@ -1248,17 +1248,21 @@ class DatabaseStorage:
             return written
         return await self._settled(written)
 
-    async def grants(self, *, path: Path, authority: Authority | None = None) -> Rows[Observation]:
-        """The grant rows on *path* and its ancestors this authority may see."""
+    async def grants(self, *, path: Path, authority: Authority | None = None) -> Grants:
+        """The grants on *path* and its ancestors this authority may see."""
         who = self._named(authority)
-        return await self._execute("grants", lambda session: listed_grants(session, self._host, self._gate, who, path))
+        return await self._execute_as(
+            "grants", lambda session: listed_grants(session, self._host, self._gate, who, path), Grants
+        )
 
-    async def holds(self, *, path: Path, level: Rung, authority: Authority | None = None) -> Rows[Observation]:
-        """Say whether ``authority`` holds ``level`` at ``path``. Nothing is written. A failed result says why not."""
+    async def holds(self, *, path: Path, level: Rung, authority: Authority | None = None) -> Outcome:
+        """Say whether ``authority`` holds ``level`` at ``path``. Nothing is written. A failed answer says why not."""
         who = self._named(authority)
-        return await self._execute(HOLDS, lambda session: held(session, self._host, self._gate, who, path, level))
+        return await self._execute_as(
+            HOLDS, lambda session: held(session, self._host, self._gate, who, path, level), Outcome
+        )
 
-    async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Rows[Observation]:
+    async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Make *member* a direct member of *group* — the system actor only."""
         host = self._host
         who = self._named(authority)
@@ -1269,7 +1273,7 @@ class DatabaseStorage:
             ),
         )
 
-    async def remove_member(self, *, group: str, member: str, authority: Authority | None = None) -> Rows[Observation]:
+    async def remove_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Remove *member*'s direct membership of *group* — the system actor only."""
         who = self._named(authority)
         return await self._execute_write(
@@ -1287,7 +1291,7 @@ class DatabaseStorage:
             return Outcome(ops=("first_touch",), errors=[refusal])
         return Outcome(ops=("first_touch",))
 
-    async def install_extensions(self) -> Rows[Observation]:
+    async def install_extensions(self) -> Outcome:
         """Install what this dialect requires and the connected role may — pgvector on PostgreSQL, nothing elsewhere.
 
         A developer-plane verb, opt-in and idempotent: first touch only
@@ -1303,13 +1307,13 @@ class DatabaseStorage:
         """
         if (refusal := await self._host.install_extensions()) is not None:
             return refused("install_extensions", refusal)
-        return Rows[Observation](ops=("install_extensions",))
+        return Outcome(ops=("install_extensions",))
 
-    async def rebuild(self) -> Rows[Observation]:
+    async def rebuild(self) -> Maintenance:
         """The full index pass; its contract is :class:`~vfs.storage.protocol.SupportsRebuild`'s."""
         return await rebuild(self._maintenance())
 
-    async def refresh(self) -> Rows[Observation]:
+    async def refresh(self) -> Maintenance:
         """The incremental index pass; its contract is :class:`~vfs.storage.protocol.SupportsRebuild`'s."""
         return await refresh(self._maintenance("refresh"))
 
@@ -1322,7 +1326,7 @@ class DatabaseStorage:
             ranker=lambda: self._ranker,
             embed_concurrency=self._embed_concurrency,
             embed_timeout=self._embed_timeout,
-            execute=self._execute,
+            execute=self._execute_as,
             execute_maintenance=self._execute_maintenance,
             execute_leased=self._execute_leased,
             rows=self._rows,
@@ -1437,9 +1441,9 @@ class DatabaseStorage:
         self,
         op: Op,
         authority: Authority | None,
-        body: Callable[[AsyncSession, WriteGate, Authority, int], Awaitable[Rows[Observation]]],
-        keyed: KeyedCall[Rows[Observation]] | None = None,
-    ) -> Rows[Observation]:
+        body: Callable[[AsyncSession, WriteGate, Authority, int], Awaitable[Grants]],
+        keyed: KeyedCall[Grants] | None = None,
+    ) -> Grants:
         """A grant-table write in one writer transaction: the lock, then the gate, then the body.
 
         The revision bump is the transaction's first statement, so rival
@@ -1449,51 +1453,46 @@ class DatabaseStorage:
         who = self._named(authority)
         tables = self._host.tables
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Grants:
             await seam("grants:before-lock")
             revision = await bump_revision(session, tables)
             gate = await self._gate(session, who, VERB_RUNGS[op], cached=False)
             if isinstance(gate, ResultError):
-                return refused(op, gate, answer=Rows[Observation])
+                return refused(op, gate, answer=Grants)
             await seam("grants:before-write")
             return await body(session, gate, who, revision)
 
         return await self._execute_write(op, run, keyed)
 
-    async def _settled(self, written: Rows[Observation]) -> Rows[Observation]:
-        """*written*, a posture verb's result, once every pending relabel has run to its end.
+    async def _settled(self, written: Grants) -> Grants:
+        """*written*, a posture verb's answer, once every pending relabel has run to its end.
 
         One chunk per writer transaction, each bounded by the dialect's
         piece and row caps, so no transaction holds a subtree's worth of
         locks; a chunk that fails leaves its mark for the next call. The
-        warnings *written* carried ride out on the final answer.
+        grant and the warnings *written* carried are the final answer's.
         """
         host = self._host
         relabeller = Relabeller(host.tables, host.profile, host.membership_budget)
-        grants = (written.model_extra or {}).get("grants")
         done = Relabel(0, 0, 0)
         step: Relabel | None = None
 
-        async def chunk(session: AsyncSession) -> Rows[Observation]:
+        async def chunk(session: AsyncSession) -> Outcome:
             nonlocal step
             step = await relabeller.step(session)
-            return Rows[Observation](ops=("set_posture",))
+            return Outcome(ops=("set_posture",))
 
         while True:
-            outcome = await self._execute_maintenance("set_posture", chunk)
+            outcome = await self._execute_maintenance("set_posture", chunk, Outcome)
             if not outcome.success:
                 failed = [*written.errors, *outcome.errors]
-                return Rows[Observation](ops=("set_posture",), grants=grants, errors=failed)
+                return Grants(ops=("set_posture",), grants=written.grants, errors=failed)
             if step is None:
                 break
             done = done.plus(step)
             await seam("relabel:after-chunk")
-        errors, relabel = list(written.errors), done._asdict()
-        return Rows[Observation](ops=("set_posture",), grants=grants, errors=errors, relabel=relabel)
-
-    async def _execute(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
-        """:meth:`_execute_as` for an op that answers observations: a rights read, or a read of a maintenance pass."""
-        return await self._execute_as(op, fn, Rows[Observation])
+        relabel = RelabelReport(rows=done.rows, statements=done.statements, transactions=done.transactions)
+        return Grants(ops=("set_posture",), grants=written.grants, errors=list(written.errors), relabel=relabel)
 
     async def _execute_as(self, op: str, fn: Body[A], answer: type[A]) -> A:
         """One op = one session under retry; failures come back classified, as the *answer* of its verb.
@@ -1530,19 +1529,17 @@ class DatabaseStorage:
         """A keyed call's refusal as *answer*, or its digests from *call*, its effective arguments; ``None`` keyless."""
         return None if request_key is None else await self._replays.prepare(op, request_key, authority, call, answer)
 
-    async def _execute_write(
-        self, op: str, fn: Body[Rows[Observation]], keyed: KeyedCall[Rows[Observation]] | None = None
-    ) -> Rows[Observation]:
-        """A public verb's batch = one writer transaction, committed iff the plan succeeded.
+    async def _execute_write(self, op: str, fn: Body[Grants], keyed: KeyedCall[Grants] | None = None) -> Grants:
+        """A rights verb's write = one writer transaction, committed iff the plan succeeded.
 
         The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
-        held from the plan's first read. This is the public verbs' runner, so the answer takes the host's held
+        held from the plan's first read. This is a public verb's runner, so the answer takes the host's held
         advisories at its one return; a maintenance commit, whose answer discards its errors, goes through
         :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
         """
         options = op_execution_options(self._host.profile, writer=True)
         body = fenced(self._replays.kept(fn, keyed), self._host)
-        outcome = await self._mutate(op, body, options, Rows[Observation], keyed)
+        outcome = await self._mutate(op, body, options, Grants, keyed)
         return self._host.take_advisories(outcome)
 
     async def _execute_file_write(self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A]) -> A:
@@ -1551,19 +1548,19 @@ class DatabaseStorage:
         outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, answer, keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_maintenance(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
-        """An internal commit = one writer transaction whose answer is the caller's to fold or discard.
+    async def _execute_maintenance(self, op: str, fn: Body[A], answer: type[A]) -> A:
+        """An internal commit = one writer transaction whose *answer* is the caller's to fold or discard.
 
         The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
         relabel chunks commit here. Their answers never carry a held advisory: the phase folds or drops its errors, and
         a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
         """
-        return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True), Rows[Observation])
+        return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True), answer)
 
-    async def _execute_leased(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
+    async def _execute_leased(self, op: str, fn: Body[A], answer: type[A]) -> A:
         """A lease-held commit under the topology pin, never the op snapshot: its fence and guards read the
         latest commit, so none fails against the run's own heartbeat."""
-        return await self._mutate(op, fn, topology_execution_options(self._host.profile), Rows[Observation])
+        return await self._mutate(op, fn, topology_execution_options(self._host.profile), answer)
 
     async def _execute_transfer(
         self,

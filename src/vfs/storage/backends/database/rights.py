@@ -81,11 +81,10 @@ from sqlalchemy import and_, column, delete, insert, or_, select, text, update, 
 
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, GROUP_NAME_PREFIX, SYSTEM_NAME
 from vfs.deadline import Deadline
-from vfs.models import Observation
 from vfs.models.rows import MAX_PRINCIPAL_ID_LENGTH
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import ROOT, Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
@@ -1009,7 +1008,7 @@ async def grant_rows(
     level: GrantLevel,
     authority: Authority,
     revision: int,
-) -> Rows[Observation]:
+) -> Grants:
     """Write or replace *principal*'s row on *path*, stamped with *revision*; *principal* is stamped too.
 
     The granting authority must hold ``read_write`` on *path* and
@@ -1026,7 +1025,7 @@ async def grant_rows(
         return refused("grant", refusal)
     await stamp_principals(session, tables, [principal], revision)
     written = await _upsert_grant(session, tables, path, principal, level, authority, revision)
-    return Rows[Observation](ops=("grant",), grants=[written])
+    return Grants(ops=("grant",), grants=(written,))
 
 
 async def revoke_rows(
@@ -1040,7 +1039,7 @@ async def revoke_rows(
     principal: str,
     authority: Authority,
     revision: int,
-) -> Rows[Observation]:
+) -> Grants:
     """Remove *principal*'s row on *path*, under the same gate as ``grant``; a missing row is a warning.
 
     A removed row stamps *principal* with *revision*, retiring every
@@ -1068,11 +1067,9 @@ async def revoke_rows(
             detail=f"no grant held by {principal}",
             data={"principal_id": principal},
         )
-        return Rows[Observation](ops=("revoke",), errors=[fact])
+        return Grants(ops=("revoke",), errors=[fact])
     await stamp_principals(session, tables, [principal], revision)
-    return Rows[Observation](
-        ops=("revoke",), grants=[{"principal_id": principal, "path_prefix": str(path), "level": None}]
-    )
+    return Grants(ops=("revoke",), grants=(Grant(principal_id=principal, path_prefix=str(path), level=None),))
 
 
 async def list_grants(
@@ -1084,7 +1081,7 @@ async def list_grants(
     *,
     path: Path,
     authority: Authority,
-) -> Rows[Observation]:
+) -> Grants:
     """The rows on *path* and its ancestors this authority may see.
 
     Every row when it holds ``read_write`` on *path*; otherwise its own,
@@ -1109,8 +1106,8 @@ async def list_grants(
     if not gate.resolution.at("read_write").reaches(str(path), label):
         own = await _own_ids(session, tables, profile, membership_budget, authority)
         rows = [row for row in rows if row["principal_id"] in own]
-    listed = [dict(row) for row in sorted(rows, key=lambda r: (r["path_prefix"], r["principal_id"]))]
-    return Rows[Observation](ops=("grants",), grants=listed)
+    ordered = sorted(rows, key=lambda r: (r["path_prefix"], r["principal_id"]))
+    return Grants(ops=("grants",), grants=tuple(Grant.model_validate(dict(row)) for row in ordered))
 
 
 async def set_posture(
@@ -1124,7 +1121,7 @@ async def set_posture(
     posture: Posture,
     authority: Authority,
     revision: int,
-) -> Rows[Observation]:
+) -> Grants:
     """Write the everyone row at *path*: the rung everyone holds from here down.
 
     The deepest everyone row covering a path decides what everyone holds
@@ -1143,7 +1140,7 @@ async def set_posture(
         return refused("set_posture", refusal)
     await open_relabel(session, tables, profile, str(path), revision)
     written = await _upsert_grant(session, tables, path, EVERYONE_NAME, posture, authority, revision)
-    return Rows[Observation](ops=("set_posture",), grants=[written])
+    return Grants(ops=("set_posture",), grants=(written,))
 
 
 async def add_member_rows(
@@ -1155,7 +1152,7 @@ async def add_member_rows(
     group: str,
     member: str,
     authority: Authority,
-) -> Rows[Observation]:
+) -> Grants:
     """Make *member* a direct member of *group* — the system actor only.
 
     The revision row is bumped first, so rival membership writes
@@ -1189,12 +1186,12 @@ async def add_member_rows(
     if exists.first() is None:
         await stamp_principals(session, tables, [member], revision)
         await session.execute(insert(memberships).values(**row))
-    return Rows[Observation](ops=("add_member",), members=[row])
+    return Grants(ops=("add_member",), members=(Membership.model_validate(row),))
 
 
 async def remove_member_rows(
     session: AsyncSession, tables: VFSTables, *, group: str, member: str, authority: Authority
-) -> Rows[Observation]:
+) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
     A removed row stamps *member*, as ``add_member`` does.
@@ -1216,9 +1213,9 @@ async def remove_member_rows(
             detail=f"{member} is not a direct member of {group}",
             data={"group_id": group, "principal_id": member},
         )
-        return Rows[Observation](ops=("remove_member",), errors=[fact])
+        return Grants(ops=("remove_member",), errors=[fact])
     await stamp_principals(session, tables, [member], revision)
-    return Rows[Observation](ops=("remove_member",), members=[{"principal_id": member, "group_id": group}])
+    return Grants(ops=("remove_member",), members=(Membership(principal_id=member, group_id=group),))
 
 
 def posture_row(posture: Posture, now: datetime) -> dict[str, object]:
@@ -1473,7 +1470,7 @@ async def _upsert_grant(
     level: GrantLevel,
     authority: Authority,
     revision: int,
-) -> dict[str, object]:
+) -> Grant:
     """Replace the one row for *(principal, path)*; the admin writes are serialized, so no race arbitrates."""
     grants = tables.grants
     row: dict[str, object] = {
@@ -1488,7 +1485,7 @@ async def _upsert_grant(
     updated = cast("CursorResult[Any]", await session.execute(update(grants).where(key).values(**row)))
     if updated.rowcount == 0:
         await session.execute(insert(grants).values(**row))
-    return row
+    return Grant.model_validate(row)
 
 
 async def _own_ids(

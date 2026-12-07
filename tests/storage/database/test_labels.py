@@ -26,7 +26,7 @@ from vfs.authority import EVERYONE_NAME, Authority
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, RelabelReport
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE, StaleSnapshot
@@ -124,7 +124,7 @@ async def test_a_posture_change_reports_what_it_relabelled(storage: InMemoryStor
     assert result.success is True
     # /d itself, its five files, and nothing under the deeper posture: one
     # point, one range, one chunk after the transaction that wrote the row.
-    assert (result.model_extra or {})["relabel"] == {"rows": 6, "statements": 2, "transactions": 1}
+    assert result.relabel == RelabelReport(rows=6, statements=2, transactions=1)
     host = storage._host
     relabeller = Relabeller(host.tables, host.profile, host.membership_budget)
     async with host.session_factory() as session:

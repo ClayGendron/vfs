@@ -40,10 +40,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from sqlalchemy import select
 
-from vfs.models import Observation
+from vfs.models import EdgeRow, Node
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.paths import Path, is_meta_path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.results import ErrorKind, Graph, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import liveness_filters, rows_by_path
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
@@ -109,7 +109,7 @@ class GraphRequest(NamedTuple):
         return DIRECTIONS[self.method]
 
 
-class EdgeRow(NamedTuple):
+class WalkEdge(NamedTuple):
     """One stored edge as the walk saw it."""
 
     source_id: str
@@ -123,7 +123,7 @@ class EdgeRow(NamedTuple):
         return (self.source_id, self.target_id, self.edge_type)
 
 
-class Node(NamedTuple):
+class WalkNode(NamedTuple):
     """One reached node: its identity, its depth from the nearest seed, and whether the caller reads it whole."""
 
     entry_id: str
@@ -138,25 +138,25 @@ class HopRow(NamedTuple):
     """One row a hop returned: the frontier node it left, the node it reached, the edge between them."""
 
     near_id: str
-    far: Node
-    edge: EdgeRow
+    far: WalkNode
+    edge: WalkEdge
 
 
 @dataclass
 class Walk:
     """The state a walk accumulates: the nodes reached, every edge seen, the nodes whose hop ran."""
 
-    nodes: dict[str, Node]
+    nodes: dict[str, WalkNode]
     expanded: set[str] = field(default_factory=set)
-    edges: dict[tuple[str, str, str], EdgeRow] = field(default_factory=dict)
+    edges: dict[tuple[str, str, str], WalkEdge] = field(default_factory=dict)
     depth_reached: int = 0
     more: bool = False
-    bridges: list[EdgeRow] = field(default_factory=list)
-    parent: dict[str, tuple[str, EdgeRow]] = field(default_factory=dict)
+    bridges: list[WalkEdge] = field(default_factory=list)
+    parent: dict[str, tuple[str, WalkEdge]] = field(default_factory=dict)
     components: int = 1
     radius_spent: bool = False
 
-    def see(self, edge: EdgeRow) -> None:
+    def see(self, edge: WalkEdge) -> None:
         self.edges.setdefault(edge.key, edge)
 
 
@@ -171,8 +171,8 @@ async def traverse_rows(
     request: GraphRequest,
     seeds: Sequence[Path],
     view: Visibility | None,
-) -> Rows[Observation]:
-    """The ``traverse`` answer for *seeds* under *view*: node rows nearest first, then every edge among them."""
+) -> Graph:
+    """The ``traverse`` answer for *seeds* under *view*: the nodes nearest first, and every edge among them."""
     invalid = [
         classified(ErrorKind.invalid, seed, detail="traverse seeds must be live paths outside /.vfs")
         for seed in seeds
@@ -182,7 +182,7 @@ async def traverse_rows(
         return refused("traverse", *invalid)
     roots = await resolve_seeds(session, site, request, seeds, view)
     if not roots:
-        return Rows[Observation](ops=TRAVERSE_OPS)
+        return Graph(ops=TRAVERSE_OPS)
     if request.method == "meet":
         walk = await meet_walk(session, site, request, roots, view)
         kept = prune(walk, roots, minimal=request.minimal)
@@ -206,7 +206,7 @@ async def resolve_seeds(
     request: GraphRequest,
     seeds: Sequence[Path],
     view: Visibility | None,
-) -> list[Node]:
+) -> list[WalkNode]:
     """The seeds that resolve to live rows the caller may name, at depth 0, in input order.
 
     A hidden directory is offered to the view's road, as ``read`` and
@@ -218,7 +218,7 @@ async def resolve_seeds(
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
     wanted = list(dict.fromkeys(str(seed) for seed in seeds))
     found = await rows_by_path(session, entry, wanted, columns, site.profile, site.membership_budget, side="live")
-    resolved: dict[str, Node] = {}
+    resolved: dict[str, WalkNode] = {}
     doors: list[RowMapping] = []
     for path in wanted:
         mapping = found.get(path)
@@ -322,7 +322,7 @@ async def frontier_walk(
     session: AsyncSession,
     site: Site,
     request: GraphRequest,
-    roots: Sequence[Node],
+    roots: Sequence[WalkNode],
     view: Visibility | None,
 ) -> Walk:
     """The directed loop: one hop per level until the depth is spent, nothing new is reached, or ``limit`` is.
@@ -358,7 +358,7 @@ async def meet_walk(
     session: AsyncSession,
     site: Site,
     request: GraphRequest,
-    roots: Sequence[Node],
+    roots: Sequence[WalkNode],
     view: Visibility | None,
 ) -> Walk:
     """The multi-source undirected loop: owners, parents, meetings and bridges, stopping when the seeds join.
@@ -371,7 +371,7 @@ async def meet_walk(
     """
     walk = Walk({root.entry_id: root for root in roots})
     owner = {root.entry_id: index for index, root in enumerate(roots)}
-    parent: dict[str, tuple[str, EdgeRow]] = {}
+    parent: dict[str, tuple[str, WalkEdge]] = {}
     union = _UnionFind(len(roots))
     frontier = [root.entry_id for root in roots]
     level = 0
@@ -421,7 +421,7 @@ async def meet_walk(
     return walk
 
 
-def prune(walk: Walk, roots: Sequence[Node], *, minimal: bool) -> set[str]:
+def prune(walk: Walk, roots: Sequence[WalkNode], *, minimal: bool) -> set[str]:
     """The kept ids of a meeting: seeds plus bridge paths, leaves stripped; *minimal* drops non-articulation nodes."""
     seeds = {root.entry_id for root in roots}
     kept = set(seeds)
@@ -456,14 +456,14 @@ async def induced_edges(
     request: GraphRequest,
     unexpanded: Sequence[str],
     kept: set[str],
-) -> list[EdgeRow]:
+) -> list[WalkEdge]:
     """The selected edges of the kept nodes the walk never expanded, their far endpoint judged against *kept*.
 
     One membership list per statement, no join: both endpoints are kept
     nodes, already live and already admitted, so nothing else is needed.
     """
     edges = site.tables.edges
-    found: list[EdgeRow] = []
+    found: list[WalkEdge] = []
     for direction in request.directions:
         near, _far = _endpoints(site, direction)
         for chunk in chunked(sorted(unexpanded), frontier_budget(site, request)):
@@ -478,9 +478,9 @@ async def induced_edges(
 
 
 async def observe(
-    session: AsyncSession, site: Site, request: GraphRequest, walk: Walk, roots: Sequence[Node]
-) -> Rows[Observation]:
-    """Node rows in ``(depth, path)`` order cut at ``limit``, then every selected edge among them, with the records."""
+    session: AsyncSession, site: Site, request: GraphRequest, walk: Walk, roots: Sequence[WalkNode]
+) -> Graph:
+    """The nodes in ``(depth, path)`` order cut at ``limit``, every selected edge among them, and the records."""
     ordered = sorted(walk.nodes.values(), key=lambda node: (node.depth, node.path))
     cut = request.limit is not None and len(ordered) > request.limit
     shown = ordered[: request.limit] if cut else ordered
@@ -490,8 +490,8 @@ async def observe(
         walk.see(edge)
     among = [edge for edge in walk.edges.values() if edge.source_id in kept and edge.target_id in kept]
     among.sort(key=lambda edge: (walk.nodes[edge.source_id].path, edge.edge_type, walk.nodes[edge.target_id].path))
-    rows = [_observe_node(node, request.fetched, site.mint) for node in shown]
-    rows.extend(_observe_edge(edge, walk.nodes) for edge in among)
+    nodes = tuple(_node_row(node, request.fetched, site.mint) for node in shown)
+    edges = tuple(_edge_row(edge, walk.nodes) for edge in among)
     errors: list[ResultError] = []
     if cut or walk.more:
         errors.append(
@@ -514,7 +514,7 @@ async def observe(
                 data=data,
             )
         )
-    return Rows[Observation](ops=TRAVERSE_OPS, rows=rows, errors=errors)
+    return Graph(ops=TRAVERSE_OPS, nodes=nodes, edges=edges, errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -530,26 +530,26 @@ def _endpoints(site: Site, direction: Direction) -> tuple[Column[object], Column
     return edges.c.target_id, edges.c.source_id
 
 
-def _hop_row(mapping: RowMapping, direction: Direction, far: Node) -> HopRow:
+def _hop_row(mapping: RowMapping, direction: Direction, far: WalkNode) -> HopRow:
     near_id = mapping["source_id"] if direction == "outbound" else mapping["target_id"]
     return HopRow(near_id, far, _edge_of(mapping))
 
 
-def _edge_of(mapping: RowMapping) -> EdgeRow:
-    return EdgeRow(
+def _edge_of(mapping: RowMapping) -> WalkEdge:
+    return WalkEdge(
         mapping["source_id"], mapping["target_id"], mapping["edge_type"], mapping["weight"], mapping["distance"]
     )
 
 
-def _node_of(mapping: RowMapping, view: Visibility | None, depth: int) -> Node:
+def _node_of(mapping: RowMapping, view: Visibility | None, depth: int) -> WalkNode:
     """The node a judged row describes: whole where the caller reads it, bare where it only holds ``list``."""
     if view is None or view.reads(mapping):
-        return Node(mapping["entry_id"], mapping["path"], mapping["kind"], depth, True, mapping)
+        return WalkNode(mapping["entry_id"], mapping["path"], mapping["kind"], depth, True, mapping)
     return _bare_node(mapping, depth)
 
 
-def _bare_node(mapping: RowMapping, depth: int) -> Node:
-    return Node(mapping["entry_id"], mapping["path"], mapping["kind"], depth, False, None)
+def _bare_node(mapping: RowMapping, depth: int) -> WalkNode:
+    return WalkNode(mapping["entry_id"], mapping["path"], mapping["kind"], depth, False, None)
 
 
 async def _road_rows(
@@ -571,7 +571,8 @@ async def _road_rows(
     return [_hop_row(mapping, direction, _bare_node(mapping, 0)) for mapping in hidden if mapping["path"] in road]
 
 
-def _observe_node(node: Node, fetched: frozenset[str], mint: VidMint) -> Observation:
+def _node_row(node: WalkNode, fetched: frozenset[str], mint: VidMint) -> Node:
+    """The answer's node: bare where the caller only names it, and always at its depth."""
     if node.mapping is None:
         values: dict[str, object] = {"path": Path._brand(node.path), "kind": node.kind, "populated": BARE_FIELDS}
     else:
@@ -581,19 +582,19 @@ def _observe_node(node: Node, fetched: frozenset[str], mint: VidMint) -> Observa
             values["vid"] = vid_of(mint, node.mapping)
         values["populated"] = (fetched - BODY_FIELDS) | {"depth"}
     values["depth"] = node.depth
-    return Observation.model_validate(values)
+    return Node.model_validate(values)
 
 
-def _observe_edge(edge: EdgeRow, nodes: dict[str, Node]) -> Observation:
-    """The ``mkedge`` shape; the measures ride only when the caller reads both endpoints."""
+def _edge_row(edge: WalkEdge, nodes: dict[str, WalkNode]) -> EdgeRow:
+    """The answer's edge; it carries its measures only when the caller reads both endpoints."""
     source, target = nodes[edge.source_id], nodes[edge.target_id]
     measured = source.whole and target.whole
-    return Observation(
-        path=Path._brand(source.path),
-        edge_target=Path._brand(target.path),
-        edge_type=edge.edge_type,
-        edge_weight=edge.weight if measured else None,
-        edge_distance=edge.distance if measured else None,
+    return EdgeRow(
+        source=Path._brand(source.path),
+        type=edge.edge_type,
+        target=Path._brand(target.path),
+        weight=edge.weight if measured else None,
+        distance=edge.distance if measured else None,
     )
 
 

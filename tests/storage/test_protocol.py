@@ -19,10 +19,9 @@ import pytest
 
 import vfs.storage
 from tests.support.base_doubles import answer_of
-from vfs.models import Observation
 from vfs.ops import ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
-from vfs.results import Rows
+from vfs.results import Outcome
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -46,7 +45,7 @@ from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
 
 if TYPE_CHECKING:
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
-    from vfs.results import Ranking, Run
+    from vfs.results import Grants, Graph, Ranking, Rows, Run
 
 SRC = FilePath(vfs.__file__).parent
 ATOMIC_UNIT_SENTENCE = "One mutation call on one mount commits whole or not at all"
@@ -107,7 +106,7 @@ class Everything(PatternSearcher):
     async def chmod(self, **kwargs: Any) -> Rows[Change]:
         return answer_of("chmod")
 
-    async def traverse(self, **kwargs: Any) -> Rows[Observation]:
+    async def traverse(self, **kwargs: Any) -> Graph:
         return answer_of("traverse")
 
     async def mkedge(self, **kwargs: Any) -> Rows[EdgeChange]:
@@ -119,22 +118,22 @@ class Everything(PatternSearcher):
     async def exec(self, **kwargs: Any) -> Run:
         return answer_of("exec")
 
-    async def grant(self, **kwargs: Any) -> Rows[Observation]:
+    async def grant(self, **kwargs: Any) -> Grants:
         return answer_of("grant")
 
-    async def revoke(self, **kwargs: Any) -> Rows[Observation]:
+    async def revoke(self, **kwargs: Any) -> Grants:
         return answer_of("revoke")
 
-    async def grants(self, **kwargs: Any) -> Rows[Observation]:
+    async def grants(self, **kwargs: Any) -> Grants:
         return answer_of("grants")
 
-    async def set_posture(self, **kwargs: Any) -> Rows[Observation]:
+    async def set_posture(self, **kwargs: Any) -> Grants:
         return answer_of("set_posture")
 
-    async def add_member(self, **kwargs: Any) -> Rows[Observation]:
+    async def add_member(self, **kwargs: Any) -> Grants:
         return answer_of("add_member")
 
-    async def remove_member(self, **kwargs: Any) -> Rows[Observation]:
+    async def remove_member(self, **kwargs: Any) -> Grants:
         return answer_of("remove_member")
 
 
@@ -229,7 +228,7 @@ def test_graph_family_is_traversal_only() -> None:
     # side stands alone, so dialect-specific traversal composes over a
     # portable mkedge in a base class.
     class TraversalOnly(ReadOnly):
-        async def traverse(self, **kwargs: Any) -> Rows[Observation]:
+        async def traverse(self, **kwargs: Any) -> Graph:
             return answer_of("traverse")
 
     assert isinstance(TraversalOnly(), SupportsTraversal)
@@ -341,8 +340,8 @@ def test_supports_close_is_optional_and_detected() -> None:
 
 def test_supports_install_extensions_is_optional_and_detected() -> None:
     class Installing(ReadOnly):
-        async def install_extensions(self) -> Rows[Observation]:
-            return Rows[Observation]()
+        async def install_extensions(self) -> Outcome:
+            return Outcome()
 
     assert isinstance(Installing(), SupportsInstallExtensions)
     assert not isinstance(ReadOnly(), SupportsInstallExtensions)

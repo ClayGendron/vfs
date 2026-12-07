@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.support.database_helpers import _url
 from tests.support.server_schemas import server_storage
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Outcome
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import core as core_module
@@ -124,7 +124,7 @@ class TestInstallExtensions:
         # SQLite: sqlite-vec ships with vfs, so the verb installs nothing and runs the probe.
         storage = DatabaseStorage(url=_url(tmp_path))
         result = await storage.install_extensions()
-        assert result.success is True and result.rows == ()
+        assert result.success is True and type(result) is Outcome and not result.model_extra
         assert storage._host.vector_version is not None
         assert (await storage.first_touch()).success is True
         await storage.close()

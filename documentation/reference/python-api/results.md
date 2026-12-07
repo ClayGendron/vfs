@@ -1,6 +1,6 @@
 # Results
 
-Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass: a `Rows` holds rows, and a `Run` holds what a program printed.
+Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass. A `Rows` holds rows. A `Graph` holds the nodes and the edges of a walk. A `Grants` holds grants and memberships. A `Run` holds what a program printed. [The Answer of Each Verb](#the-answer-of-each-verb) lists them all.
 
 An answer has no truth of its own. `bool()` of one raises `TypeError`, so `if answer:` cannot be written by mistake: `answer.success` says whether the call failed, and `len(answer)` says what an answer of rows found.
 
@@ -26,18 +26,28 @@ A payload is read back by the verb's own type, since that type names the row. A 
 
 ::: vfs.ResultError
 
+## The Answer of Each Verb
+
+Each verb answers with one type, and the type says what the answer holds. The first five lines of the table are answers of rows. The others hold no rows and have no length.
+
+| Verbs | Answer | What the answer holds |
+|---|---|---|
+| `read`, `stat`, `ls`, `tree`, `glob` | `Rows[EntryRow]` | one row for each entry: what is stored about it |
+| `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | one row for each entry changed: an entry row and the `status` of the change |
+| `mkedge`, `rmedge` | `Rows[EdgeChange]` | one row for each edge: the edge, and the `status` of the change |
+| `grep` | `Rows[GrepHit]` | one row for each entry matched: an entry row and the lines the pattern matched, or their count |
+| `search` | `Ranking`, an answer of `SearchHit` rows | one row for each entry ranked: an entry row, its score and the regions that earned it |
+| `traverse` | `Graph` | the nodes a walk reached and the edges among them |
+| `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
+| `cli`, `exec` | `Run` | what a program printed and how it exited |
+| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered and embedded |
+| `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
+
+`rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
+
 ## The Row of Each Verb
 
-Each verb names the row its answer holds, and a row holds the facts of that verb and no other. Every row is a `Row`: it has a `path`.
-
-| Verbs | Answer | What a row holds |
-|---|---|---|
-| `read`, `stat`, `ls`, `tree`, `glob` | `Rows[EntryRow]` | what is stored about an entry |
-| `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | an entry row and the `status` of the change |
-| `mkedge`, `rmedge` | `Rows[EdgeChange]` | the edge, and the `status` of the change |
-| `grep` | `Rows[GrepHit]` | an entry row and the lines the pattern matched, or their count |
-| `search` | `Ranking`, an answer of `SearchHit` rows | an entry row, its score and the regions that earned it |
-| `traverse` | `Rows[Observation]` | an entry row and what the walk found of it |
+Each verb that answers with rows names the row its answer holds, and a row holds the facts of that verb and no other. Every row is a `Row`: it has a `path`.
 
 ```python
 from vfs import Change, ChangeStatus, EdgeChange, EntryRow
@@ -138,6 +148,119 @@ print((listed - gone).paths)
 ::: vfs.SearchRegion
 
 ::: vfs.Ranking
+
+## What a Walk Returns
+
+`traverse` returns a `Graph`. A walk starts from one or more entries and follows the edges between entries. An edge is a typed link from one entry to another. A `Graph` holds what the walk reached, in two tuples.
+
+- `nodes` holds one `Node` for each entry the walk reached, the starts among them. A `Node` is an entry row with a `depth`: how many edges the walk crossed to reach the entry from the nearest start. A start has the depth 0.
+- `edges` holds one `EdgeRow` for each edge among those nodes. An `EdgeRow` names its edge by its `source`, its `type` and its `target`. Its `weight` and `distance` are the edge's own, and `None` on an edge made without them.
+
+Nodes and edges are kept apart, so a node is never mistaken for an edge. Read `nodes` for the entries and `edges` for the links. `paths` is each node's path, once, in the order of the nodes. It is what the next call takes as `paths=`.
+
+```python
+from vfs import EdgeRow, Graph, Node
+```
+
+```python
+fs.write(path="/docs/c.md", content="See the refund policy.\n")
+fs.mkedge(
+    source="/docs/c.md", target="/docs/b.md",
+    edge_type="links",
+)
+walked = fs.traverse("inbound", path="/docs/b.md")
+for node in walked.nodes:
+    print(node.depth, node.path)
+for edge in walked.edges:
+    print(edge.source, edge.type, edge.target)
+print(walked.paths)
+```
+
+```text
+0 /docs/b.md
+1 /docs/c.md
+/docs/c.md links /docs/b.md
+('/docs/b.md', '/docs/c.md')
+```
+
+A `Graph` is not an answer of rows. It has no `rows` and no length, and `&`, `|` and `-` are not defined on it. `Graph.merge` joins several walks into one. Two nodes of one path become one node, and an edge that two walks both crossed is kept once.
+
+```python
+again = fs.traverse("outbound", path="/docs/c.md")
+both = Graph.merge([walked, again])
+print(len(both.nodes), len(both.edges))
+```
+
+```text
+2 1
+```
+
+An `EdgeChange`, the row of `mkedge` and `rmedge`, is an `EdgeRow` with the `status` of the change.
+
+::: vfs.Graph
+
+::: vfs.Node
+
+::: vfs.EdgeRow
+
+## What a Rights Verb Returns
+
+The six rights verbs return a `Grants`: `grant`, `revoke`, `grants`, `set_posture`, `add_member` and `remove_member`. A grant gives one person or one group a level of access at a path and everything beneath it. A membership puts a person or a group in a group. [Access Levels](../access-levels.md) says how the two decide what a caller may do.
+
+A `Grants` has three fields, and each verb fills the ones it is about.
+
+- `grants` holds one `Grant` for each grant the call wrote, removed or listed. `grant`, `revoke`, `grants` and `set_posture` fill it. A `Grant` says who holds it in `principal_id`, where in `path_prefix`, and what in `level`. A posture is the level everyone holds, and it is a `Grant` whose `principal_id` is `*`.
+- `members` holds one `Membership` for each member the call added or removed. `add_member` and `remove_member` fill it. A `Membership` names the member in `principal_id` and the group in `group_id`.
+- `relabel` holds a `RelabelReport`. `set_posture` fills it. Each entry stores the level everyone holds at its path, and a posture change rewrites that level on the entries beneath the path. The rewrite is the relabel. The report counts the entries it changed in `rows`, the updates it ran in `statements` and the chunks it committed in `transactions`.
+
+A field the verb does not fill is `None`, and never an empty tuple. An empty `grants` is a listing that found no grant. A `Grants` holds no rows and has no length, since a grant is not an entry.
+
+```python
+from vfs import Grant, Grants, Membership, RelabelReport
+```
+
+```python
+from vfs import Authority
+
+system = Authority.system()
+given = fs.grant("/docs", "ada", "read", authority=system)
+grant = given.grants[0]
+print(grant.principal_id, grant.path_prefix, grant.level)
+print(given.members)
+joined = fs.add_member("group:eng", "ada", authority=system)
+member = joined.members[0]
+print(member.principal_id, member.group_id)
+print(joined.grants)
+```
+
+```text
+ada /docs read
+None
+ada group:eng
+None
+```
+
+::: vfs.Grants
+
+::: vfs.Grant
+
+::: vfs.Membership
+
+::: vfs.RelabelReport
+
+## What an Index Pass Returns
+
+`rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
+
+```python
+from vfs import EmbeddingReport, Maintenance, RenderingReport
+```
+
+::: vfs.Maintenance
+
+::: vfs.RenderingReport
+
+::: vfs.EmbeddingReport
 
 ## What a Program Returns
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity
 from vfs.results.execution import exit_status, run_of
@@ -24,7 +24,7 @@ _EXPECTED: dict[ErrorKind, int] = {
 }
 
 
-class _Printed(Rows[Observation]):
+class _Printed(Rows[EntryRow]):
     """An answer of another type that declares a ``Run``'s streams, with a status no byte bounds."""
 
     stdout: str = ""
@@ -32,8 +32,8 @@ class _Printed(Rows[Observation]):
     exit_code: int = 0
 
 
-def _rows() -> list[Observation]:
-    return [Observation(path=Path("/a.txt"), kind="file"), Observation(path=Path("/d"), kind="directory")]
+def _rows() -> list[EntryRow]:
+    return [EntryRow(path=Path("/a.txt"), kind="file"), EntryRow(path=Path("/d"), kind="directory")]
 
 
 def _errors() -> list[ResultError]:
@@ -64,7 +64,7 @@ def test_exit_status_reads_the_kind_and_its_parents() -> None:
 
 def test_the_rebase_keeps_a_run_and_its_fields() -> None:
     printed = Run(ops=("exec",), errors=_errors(), stdout="out\n", stderr="err\n", exit_code=3, statuses=((1, 0),))
-    plain = Rows[Observation](ops=("exec",), rows=_rows(), errors=_errors())
+    plain = Rows[EntryRow](ops=("exec",), rows=_rows(), errors=_errors())
     for rebase in (
         lambda r: r.with_mount("/m"),
         lambda r: r.with_mount("/"),
@@ -131,7 +131,7 @@ def test_the_lift_keeps_a_run_and_mends_a_failed_status_zero() -> None:
 
 
 def test_the_lift_carries_a_plain_answer_without_its_rows_and_drops_extras_named_like_its_fields() -> None:
-    plain = Rows[Observation](
+    plain = Rows[EntryRow](
         ops=("exec",),
         rows=_rows(),
         errors=_errors(),
@@ -146,7 +146,7 @@ def test_the_lift_carries_a_plain_answer_without_its_rows_and_drops_extras_named
     assert (lifted.ops, lifted.errors) == (plain.ops, plain.errors)
     assert lifted.model_extra == {"grants": ["kept"]}
     assert "rows" not in lifted.model_dump()
-    refused = run_of(Rows[Observation](ops=("exec",), errors=[ResultError(kind=ErrorKind.invalid, message="no")]))
+    refused = run_of(Rows[EntryRow](ops=("exec",), errors=[ResultError(kind=ErrorKind.invalid, message="no")]))
     assert (refused.success, refused.exit_code) == (False, 2)
 
 

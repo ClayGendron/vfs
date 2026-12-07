@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Severity
 
@@ -29,8 +29,8 @@ def test_bool_of_an_answer_raises_and_names_success_and_len() -> None:
     answers = [
         Outcome(),
         Outcome(errors=[_fact(ErrorKind.not_found)]),
-        Rows[Observation](),
-        Rows[Observation](rows=[Observation(path=Path("/a"), kind="file")]),
+        Rows[EntryRow](),
+        Rows[EntryRow](rows=[EntryRow(path=Path("/a"), kind="file")]),
         Run(stdout="out\n"),
     ]
     for answer in answers:

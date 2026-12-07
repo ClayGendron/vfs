@@ -3,8 +3,11 @@
 ``envelope`` defines ``Outcome``, the envelope every answer shares, with
 ``Rows``, an answer of rows, and ``ResultError``; ``kinds`` is the error
 vocabulary; ``render`` and ``projection`` shape answers for output;
-``execution`` defines ``Run``, what ``cli`` and ``exec`` return, and
-``ranking`` defines ``Ranking``, what ``search`` returns.
+``execution`` defines ``Run``, what ``cli`` and ``exec`` return,
+``ranking`` defines ``Ranking``, what ``search`` returns, ``graph``
+defines ``Graph``, what ``traverse`` returns, ``grants`` defines
+``Grants``, what the rights verbs return, and ``maintenance`` defines
+``Maintenance``, what an index pass returns.
 
 :data:`ANSWERS` names the type each verb answers with, and :func:`refused`
 builds a verb's refusal as an empty answer of that type:
@@ -14,7 +17,7 @@ builds a verb's refusal as an empty answer of that type:
 
 from typing import Any, Final, Literal, TypeVar, overload
 
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.results.envelope import (
     Outcome,
     ResultError,
@@ -26,6 +29,8 @@ from vfs.results.envelope import (
     wrong_kind,
 )
 from vfs.results.execution import Run
+from vfs.results.grants import Grant, Grants, Membership, RelabelReport
+from vfs.results.graph import Graph
 from vfs.results.kinds import (
     KIND_CONTRACTS,
     ErrorKind,
@@ -34,15 +39,24 @@ from vfs.results.kinds import (
     Severity,
     kind_family,
 )
+from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport
 from vfs.results.ranking import Ranking
 
 __all__ = [
     "ANSWERS",
     "KIND_CONTRACTS",
+    "EmbeddingReport",
     "ErrorKind",
+    "Grant",
+    "Grants",
+    "Graph",
     "KindContract",
+    "Maintenance",
+    "Membership",
     "Outcome",
     "Ranking",
+    "RelabelReport",
+    "RenderingReport",
     "ResultError",
     "RetryClass",
     "Rows",
@@ -68,7 +82,7 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "glob": Rows[EntryRow],
     "grep": Rows[GrepHit],
     "search": Ranking,
-    "traverse": Rows[Observation],
+    "traverse": Graph,
     "write": Rows[Change],
     "edit": Rows[Change],
     "chmod": Rows[Change],
@@ -80,24 +94,25 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "copy": Rows[Change],
     "mkedge": Rows[EdgeChange],
     "rmedge": Rows[EdgeChange],
-    "grant": Rows[Observation],
-    "revoke": Rows[Observation],
-    "grants": Rows[Observation],
-    "set_posture": Rows[Observation],
-    "add_member": Rows[Observation],
-    "remove_member": Rows[Observation],
+    "grant": Grants,
+    "revoke": Grants,
+    "grants": Grants,
+    "set_posture": Grants,
+    "add_member": Grants,
+    "remove_member": Grants,
     "exec": Run,
     "cli": Run,
-    "rebuild": Rows[Observation],
-    "refresh": Rows[Observation],
-    "install_extensions": Rows[Observation],
-    "holds": Rows[Observation],
+    "rebuild": Maintenance,
+    "refresh": Maintenance,
+    "install_extensions": Outcome,
+    "holds": Outcome,
 }
 """The type each verb answers with: every routed op, the fronts, and the methods that are no routed verb.
 
 Listed, never derived. A payload or a stored answer of a verb is read by
 ``ANSWERS[op].from_payload``, since the type names the row: read as an
-unparametrized ``Rows``, a row comes back holding its path alone."""
+unparametrized ``Rows``, a row comes back holding its path alone. The two
+methods that say only whether they failed answer the bare ``Outcome``."""
 
 # ---------------------------------------------------------------------------
 # A verb's refusal
@@ -129,6 +144,24 @@ def refused(op: Literal["grep"], *errors: ResultError) -> Rows[GrepHit]: ...
 
 @overload
 def refused(op: Literal["search"], *errors: ResultError) -> Ranking: ...
+
+
+@overload
+def refused(op: Literal["traverse"], *errors: ResultError) -> Graph: ...
+
+
+@overload
+def refused(
+    op: Literal["grant", "revoke", "grants", "set_posture", "add_member", "remove_member"], *errors: ResultError
+) -> Grants: ...
+
+
+@overload
+def refused(op: Literal["rebuild", "refresh"], *errors: ResultError) -> Maintenance: ...
+
+
+@overload
+def refused(op: Literal["install_extensions", "holds"], *errors: ResultError) -> Outcome: ...
 
 
 @overload

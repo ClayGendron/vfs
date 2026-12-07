@@ -10,20 +10,16 @@ import pytest
 
 from tests.support.base_doubles import answer_of, row_of
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, GrepLine, Observation, SearchHit, SearchRegion
+from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, SearchRegion
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
-from vfs.results import ANSWERS, ErrorKind, Ranking, ResultError, Rows, Severity, refused, render
+from vfs.results import ANSWERS, ErrorKind, Grants, Graph, Ranking, ResultError, Rows, Severity, refused, render
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 
 SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
-
-
-def obs(path: str, **kwargs: Any) -> Observation:
-    return Observation(path=Path(path), **kwargs)
 
 
 def entry(path: str, **kwargs: Any) -> EntryRow:
@@ -40,16 +36,29 @@ def grep_hit(path: str, *lines: GrepLine, **kwargs: Any) -> GrepHit:
 
 
 def answered(op: str | None, rows: list[Any] | None = None) -> Any:
-    """An answer of the type *op* answers with; a program's op and one no table names hold observations."""
+    """An answer of the type *op* answers with; a program's op and one no table names hold entry rows.
+
+    A walk's rows are its nodes. A rights verb's answer holds no row, so *rows* has no place in it.
+    """
+    answer = None if op is None else ANSWERS.get(op)
+    if op is not None and answer is Graph:
+        return Graph(ops=(op,), nodes=tuple(rows or ()))
+    if op is not None and answer is Grants:
+        return Grants(ops=(op,))
     if op is None or not _answers_rows(op):
-        return Rows[Observation](ops=() if op is None else (op,), rows=rows or [])
+        return Rows[EntryRow](ops=() if op is None else (op,), rows=rows or [])
     return answer_of(op, rows or [])
 
 
 def row_for(op: str | None, path: str, **facts: Any) -> Any:
-    """One row of the type *op* answers with; a program's op and one no table names hold an observation."""
+    """One row of the type *op* answers with; a program's op and one no table names hold an entry row.
+
+    A walk's row is a start, a node at depth ``0``; a rights verb's is the entry row :func:`answered` drops.
+    """
+    if op is not None and ANSWERS.get(op) is Graph:
+        return Node(path=Path(path), depth=0, **facts)
     if op is None or not _answers_rows(op):
-        return obs(path, **facts)
+        return entry(path, **facts)
     return row_of(op, Path(path), **facts)
 
 
@@ -263,7 +272,7 @@ class TestPathListAndTable:
         )
 
     def test_unknown_function_falls_back_to_path_list(self) -> None:
-        result = Rows[Observation](ops=("future_op",), rows=[obs("/a.md")])
+        result = Rows[EntryRow](ops=("future_op",), rows=[entry("/a.md")])
         assert str(result) == "/a.md"
 
     def test_table_renders_match_list_as_spans(self) -> None:
@@ -639,7 +648,7 @@ class TestDirectorySlash:
         )
         assert Ranking(ops=("search",), rows=[ranked]).to_str(projection=("path",)) == "/d"
         for op in ("exec", "zzz"):
-            assert Rows[Observation](ops=(op,), rows=[obs("/d", kind="directory")]).to_str() == "/d"
+            assert Rows[EntryRow](ops=(op,), rows=[entry("/d", kind="directory")]).to_str() == "/d"
 
 
 # ---------------------------------------------------------------------------
@@ -647,29 +656,27 @@ class TestDirectorySlash:
 # ---------------------------------------------------------------------------
 
 
-def node(path: str, depth: int, **kwargs: Any) -> Observation:
-    return Observation(path=Path(path), kind="file", depth=depth, **kwargs)
+def node(path: str, depth: int, **kwargs: Any) -> Node:
+    return Node(path=Path(path), kind="file", depth=depth, **kwargs)
 
 
-def edge(source: str, target: str, edge_type: str = "imports", **kwargs: Any) -> Observation:
-    return Observation(path=Path(source), edge_target=Path(target), edge_type=edge_type, **kwargs)
+def edge(source: str, target: str, edge_type: str = "imports", **kwargs: Any) -> EdgeRow:
+    return EdgeRow(source=Path(source), target=Path(target), type=edge_type, **kwargs)
 
 
 class TestTraverseRendering:
     def test_the_hierarchy_marks_cross_links_and_cycles(self) -> None:
         # Each node sits under the node one level up that reached it, the
         # least by (edge type, path); every further edge prints at its source.
-        result = Rows[Observation](
+        result = Graph(
             ops=("traverse",),
-            rows=[
-                node("/src/app.py", 0),
-                node("/src/db.py", 1),
-                node("/src/config.py", 1),
-                edge("/src/app.py", "/src/db.py", edge_weight=0.5),
+            nodes=(node("/src/app.py", 0), node("/src/db.py", 1), node("/src/config.py", 1)),
+            edges=(
+                edge("/src/app.py", "/src/db.py", weight=0.5),
                 edge("/src/app.py", "/src/config.py"),
                 edge("/src/db.py", "/src/config.py"),
                 edge("/src/db.py", "/src/app.py", "references"),
-            ],
+            ),
         )
         assert result.to_str() == "\n".join(
             [
@@ -683,34 +690,34 @@ class TestTraverseRendering:
         )
 
     def test_an_inbound_child_points_at_its_parent(self) -> None:
-        result = Rows[Observation](
-            ops=("traverse",), rows=[node("/a.md", 0), node("/b.md", 1), edge("/b.md", "/a.md", "links")]
+        result = Graph(
+            ops=("traverse",), nodes=(node("/a.md", 0), node("/b.md", 1)), edges=(edge("/b.md", "/a.md", "links"),)
         )
         assert result.to_str() == "/a.md  (seed)\n└── links ← /b.md  [1]\nedges: 1 among 2 nodes"
 
     def test_a_node_without_a_shallower_neighbour_is_a_root(self) -> None:
         # Two seeds, one node reached by neither through a returned edge.
-        result = Rows[Observation](ops=("traverse",), rows=[node("/a.md", 0), node("/b.md", 0), node("/c.md", 2)])
+        result = Graph(ops=("traverse",), nodes=(node("/a.md", 0), node("/b.md", 0), node("/c.md", 2)))
         assert result.to_str() == "/a.md  (seed)\n/b.md  (seed)\n/c.md  [2]\nedges: 0 among 3 nodes"
 
     def test_an_edge_row_is_never_a_node_and_the_warning_follows(self) -> None:
         warning = ResultError(kind=ErrorKind.truncated, message="cut", severity=Severity.warning)
-        result = Rows[Observation](ops=("traverse",), rows=[node("/a.md", 0), edge("/a.md", "/b.md")], errors=[warning])
+        result = Graph(ops=("traverse",), nodes=(node("/a.md", 0),), edges=(edge("/a.md", "/b.md"),), errors=[warning])
         text = result.to_str()
         assert text.startswith("/a.md  (seed)\n└── imports → /b.md  ↑ shown\nedges: 1 among 1 node")
         assert "\n\nWARNING: cut — " in text
         assert "NOTE:" not in result.to_str(projection=("path", "score"))
 
     def test_an_empty_graph_says_no_rows(self) -> None:
-        assert Rows[Observation](ops=("traverse",)).to_str() == "(no rows)"
+        assert Graph(ops=("traverse",)).to_str() == "(no rows)"
 
     def test_a_walk_of_edges_alone_still_says_what_it_holds(self) -> None:
-        assert Rows[Observation](ops=("traverse",), rows=[edge("/a", "/b")]).to_str() == "edges: 1 among 0 nodes"
+        assert Graph(ops=("traverse",), edges=(edge("/a", "/b"),)).to_str() == "edges: 1 among 0 nodes"
 
     def test_depth_right_aligns_in_a_projected_table(self) -> None:
         # No verb is named: a walk draws its own hierarchy, and a listing's rows hold no depth.
         rows = [node("/a.md", 0), node("/bb.md", 10)]
-        table = Rows[Observation](rows=rows).to_str(projection=("path", "depth"))
+        table = Rows[Node](rows=rows).to_str(projection=("path", "depth"))
         assert "| ----:" in table or "| -----: |" in table or "---:" in table
 
 
@@ -935,9 +942,9 @@ class TestBinaryPlaceholder:
         assert placeholder == PNG_LINE and warning_line.startswith("WARNING /a.png: pending")
 
     def test_render_placeholder_formats_the_row_it_is_handed(self) -> None:
-        text_row = obs("/b.md", content="bee", mime_type="text/markdown", size_bytes=5, version=1)
-        bare = Observation(path=Path("/x"), kind="file")
+        text_row = entry("/b.md", content="bee", mime_type="text/markdown", size_bytes=5, version=1)
+        bare = EntryRow(path=Path("/x"), kind="file")
         assert render_placeholder(text_row) == "[binary /b.md text/markdown 5B v1]"
         assert render_placeholder(bare) == "[binary /x ? ?B v?]"
         assert not is_bytes_sourced(text_row) and not is_bytes_sourced(bare)
-        assert is_bytes_sourced(png()) and is_bytes_sourced(obs("/e.bin", data=b""))
+        assert is_bytes_sourced(png()) and is_bytes_sourced(entry("/e.bin", data=b""))

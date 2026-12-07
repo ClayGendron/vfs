@@ -1,4 +1,4 @@
-"""Tests for the pure-Pydantic domain models: Entry, Chunk, Version, Edge, Observation."""
+"""Tests for the pure-Pydantic domain models: Entry, Chunk, Version, Edge, and the rows an answer holds."""
 
 from __future__ import annotations
 
@@ -13,19 +13,21 @@ from pydantic import BaseModel, ValidationError
 
 from vfs.authority import Authority, Principal
 from vfs.models import (
+    EDGE_ROW_MIRROR_OWNERS,
     ENTRY_OWNED_MIRRORS,
+    ENTRY_ROW_MIRROR_FIELDS,
+    ENTRY_ROW_MIRROR_OWNERS,
+    ENTRY_ROW_QUERY_FIELDS,
     MEASURED_BODY,
-    OBSERVATION_MIRROR_FIELDS,
-    OBSERVATION_MIRROR_OWNERS,
-    OBSERVATION_QUERY_FIELDS,
     BodyMetrics,
     Chunk,
     Edge,
+    EdgeRow,
     Entry,
     EntryRow,
     GrepHit,
     GrepLine,
-    Observation,
+    Node,
     SearchHit,
     SearchRegion,
     Version,
@@ -252,9 +254,9 @@ class TestAuthoringIntent:
         Entry.model_validate(data)
         assert data == {"path": "/a/b.md"}
 
-    def test_write_shape_round_trips_through_to_observation(self) -> None:
+    def test_write_shape_round_trips_through_to_row(self) -> None:
         entry = Entry(path=Path("/notes/journal"), content="hello world")
-        observed = entry.to_observation()
+        observed = entry.to_row()
         assert observed.kind == "file"
         assert observed.content == "hello world"
         assert "status" not in type(observed).model_fields
@@ -278,23 +280,23 @@ def test_a_directory_entry_refuses_a_set_bit_and_drops_a_cleared_one() -> None:
     assert Entry(path=Path("/d"), kind="directory", executable=False).executable is None
 
 
-def test_to_observation_projects_the_bit() -> None:
-    observed = Entry(path=Path("/s.sh"), content="x", executable=True).to_observation()
+def test_to_row_projects_the_bit() -> None:
+    observed = Entry(path=Path("/s.sh"), content="x", executable=True).to_row()
     assert observed.executable is True
     assert "executable" in observed.populated
 
 
-def test_an_observation_of_a_directory_carries_no_bit() -> None:
-    stamped = Observation(
+def test_a_row_of_a_directory_carries_no_bit() -> None:
+    stamped = EntryRow(
         path=Path("/d"), kind="directory", executable=False, populated=frozenset({"path", "kind", "executable"})
     )
     assert stamped.executable is None
     assert "executable" in stamped.populated
-    assert Observation(path=Path("/f"), kind="file", executable=False).executable is False
+    assert EntryRow(path=Path("/f"), kind="file", executable=False).executable is False
 
 
 # ---------------------------------------------------------------------------
-# Observation mirror drift — each mirror pinned to its owning model
+# Row mirror drift — each mirror pinned to its owning model
 # ---------------------------------------------------------------------------
 
 
@@ -305,62 +307,75 @@ def _inner_types(annotation: object) -> set[object]:
     return {annotation}
 
 
-class TestObservationMirrors:
+class TestRowMirrors:
     def test_partition_is_total_and_disjoint(self) -> None:
-        assert set(Observation.model_fields) == OBSERVATION_MIRROR_FIELDS | OBSERVATION_QUERY_FIELDS
-        assert not (OBSERVATION_MIRROR_FIELDS & OBSERVATION_QUERY_FIELDS)
+        assert set(EntryRow.model_fields) == ENTRY_ROW_MIRROR_FIELDS | ENTRY_ROW_QUERY_FIELDS
+        assert not (ENTRY_ROW_MIRROR_FIELDS & ENTRY_ROW_QUERY_FIELDS)
+        # An edge row's fields are all mirrors but its path, which is its source again.
+        assert set(EdgeRow.model_fields) == set(EDGE_ROW_MIRROR_OWNERS) | {"path"}
 
     def test_owner_map_covers_exactly_the_mirror_set(self) -> None:
-        assert set(OBSERVATION_MIRROR_OWNERS) == OBSERVATION_MIRROR_FIELDS
-        assert {f for f, (owner, _) in OBSERVATION_MIRROR_OWNERS.items() if owner is Entry} == ENTRY_OWNED_MIRRORS
+        assert set(ENTRY_ROW_MIRROR_OWNERS) == ENTRY_ROW_MIRROR_FIELDS
+        assert {f for f, (owner, _) in ENTRY_ROW_MIRROR_OWNERS.items() if owner is Entry} == ENTRY_OWNED_MIRRORS
 
     def test_every_mirror_matches_its_owning_model_field_type(self) -> None:
-        for name in sorted(OBSERVATION_MIRROR_FIELDS):
-            owner, owner_field = OBSERVATION_MIRROR_OWNERS[name]
-            assert owner_field in owner.model_fields, f"Observation.{name} mirrors no {owner.__name__} field"
-            obs = _inner_types(Observation.model_fields[name].annotation)
+        for name in sorted(ENTRY_ROW_MIRROR_FIELDS):
+            owner, owner_field = ENTRY_ROW_MIRROR_OWNERS[name]
+            assert owner_field in owner.model_fields, f"EntryRow.{name} mirrors no {owner.__name__} field"
+            row = _inner_types(EntryRow.model_fields[name].annotation)
             owned = _inner_types(owner.model_fields[owner_field].annotation)
-            assert obs == owned, f"type drift on {name!r}: Observation {obs} != {owner.__name__}.{owner_field} {owned}"
+            assert row == owned, f"type drift on {name!r}: EntryRow {row} != {owner.__name__}.{owner_field} {owned}"
+        for name, owner_field in sorted(EDGE_ROW_MIRROR_OWNERS.items()):
+            assert owner_field in Edge.model_fields, f"EdgeRow.{name} mirrors no Edge field"
+            row = _inner_types(EdgeRow.model_fields[name].annotation)
+            owned = _inner_types(Edge.model_fields[owner_field].annotation)
+            assert row == owned, f"type drift on {name!r}: EdgeRow {row} != Edge.{owner_field} {owned}"
 
     def test_non_entry_mirrors_resolve_to_version_and_edge(self) -> None:
-        assert OBSERVATION_MIRROR_OWNERS["version"] == (Version, "number")
-        assert OBSERVATION_MIRROR_OWNERS["edge_type"] == (Edge, "edge_type")
-        assert OBSERVATION_MIRROR_OWNERS["edge_weight"] == (Edge, "weight")
-        assert OBSERVATION_MIRROR_OWNERS["edge_distance"] == (Edge, "distance")
+        assert ENTRY_ROW_MIRROR_OWNERS["version"] == (Version, "number")
+        assert EDGE_ROW_MIRROR_OWNERS["type"] == "edge_type"
+        assert EDGE_ROW_MIRROR_OWNERS["target"] == "target"
+        assert EDGE_ROW_MIRROR_OWNERS["weight"] == "weight"
+        assert EDGE_ROW_MIRROR_OWNERS["distance"] == "distance"
 
     def test_query_fields_never_exist_on_any_model(self) -> None:
         models: tuple[type[BaseModel], ...] = (Entry, Chunk, Version, Edge)
-        for name in sorted(OBSERVATION_QUERY_FIELDS):
+        # A node's depth is a fact of the walk, as an entry row's query fields are facts of the call.
+        walk_fields = set(Node.model_fields) - set(EntryRow.model_fields)
+        assert walk_fields == {"depth"}
+        for name in sorted(ENTRY_ROW_QUERY_FIELDS | walk_fields):
             for model in models:
                 assert name not in model.model_fields, f"query field {name!r} leaked onto {model.__name__}"
 
 
 # ---------------------------------------------------------------------------
-# Entry.to_observation — the projection seam
+# Entry.to_row — the projection seam
 # ---------------------------------------------------------------------------
 
 
-class TestEntryToObservation:
+class TestEntryToRow:
     def test_projection_covers_every_entry_owned_mirror(self) -> None:
         text = Entry(path=Path("/docs/a.md"), content="hello", mime_type="text/markdown", executable=True)
         binary = Entry(path=Path("/docs/b.pdf"), data=b"%PDF-1.4 hello", deleted_at=datetime.now(UTC))
         for name in ENTRY_OWNED_MIRRORS:
             # A text entry carries no bytes, no render state and no tombstone; the bytes entry does.
             entry = binary if getattr(text, name) is None else text
-            obs = entry.to_observation()
+            obs = entry.to_row()
             assert getattr(obs, name) == getattr(entry, name), f"mirror {name!r} not projected"
             assert getattr(obs, name) is not None, f"mirror {name!r} unexercised by this entry"
 
     def test_non_entry_mirrors_stay_unpopulated(self) -> None:
-        obs = Entry(path=Path("/a.md"), content="x").to_observation()
-        for name in OBSERVATION_MIRROR_FIELDS - ENTRY_OWNED_MIRRORS:
+        obs = Entry(path=Path("/a.md"), content="x").to_row()
+        owned_elsewhere = ENTRY_ROW_MIRROR_FIELDS - ENTRY_OWNED_MIRRORS
+        assert owned_elsewhere == {"version"}
+        for name in owned_elsewhere:
             assert getattr(obs, name) is None
             assert name not in obs.populated
 
     def test_vid_is_a_field_no_model_owns(self) -> None:
         """The vid is worked out when a row is produced, so no model mirrors it and a projection leaves it out."""
-        assert "vid" in OBSERVATION_QUERY_FIELDS
-        obs = Entry(path=Path("/a.md"), content="x").to_observation()
+        assert "vid" in ENTRY_ROW_QUERY_FIELDS
+        obs = Entry(path=Path("/a.md"), content="x").to_row()
         assert obs.vid is None
         assert "vid" not in obs.populated
 
@@ -368,7 +383,7 @@ class TestEntryToObservation:
         # The projection takes no query fact: an operation builds the hit that holds one.
         entry = Entry(path=Path("/a.md"), content="x")
         with pytest.raises(TypeError):
-            entry.to_observation(score=0.5)  # ty: ignore[unknown-argument]
+            entry.to_row(score=0.5)  # ty: ignore[unknown-argument]
         region = SearchRegion(start=1, end=1, score=0.5)
         ranked = SearchHit(path=entry.path, score=0.5, regions=(region,))
         assert ranked.score == 0.5
@@ -377,48 +392,51 @@ class TestEntryToObservation:
         assert GrepHit(path=entry.path, lines=(line,)).lines == (line,)
 
     def test_no_query_facts_unless_supplied(self) -> None:
-        obs = Entry(path=Path("/a.md"), content="x").to_observation()
-        assert not {"score", "matches"} & (set(Observation.model_fields) | OBSERVATION_QUERY_FIELDS)
-        assert (obs.depth, obs.in_degree, obs.out_degree) == (None, None, None)
+        obs = Entry(path=Path("/a.md"), content="x").to_row()
+        assert not {"score", "matches"} & (set(EntryRow.model_fields) | ENTRY_ROW_QUERY_FIELDS)
+        # The projection is an entry row and no node, so it has no depth; no row has a degree.
+        assert type(obs) is EntryRow
+        assert not {"depth", "in_degree", "out_degree"} & set(EntryRow.model_fields)
+        assert not {"in_degree", "out_degree"} & (set(Node.model_fields) | set(EdgeRow.model_fields))
         bare = GrepHit(path=Path("/a.md"))
         assert (bare.lines, bare.count) == (None, None)
         assert SearchHit(path=Path("/a.md"), score=0.5).regions == ()
 
 
 # ---------------------------------------------------------------------------
-# Observation populated-field mask
+# The entry row's populated-field mask
 # ---------------------------------------------------------------------------
 
 
-class TestObservationPopulatedMask:
+class TestEntryRowPopulatedMask:
     def test_defaults_to_non_none_supplied_fields(self) -> None:
-        obs = Observation(path=Path("/a.md"), kind="file", content=None)
+        obs = EntryRow(path=Path("/a.md"), kind="file", content=None)
         assert obs.populated == frozenset({"path", "kind"})
 
     def test_non_content_kinds_never_carry_content_metrics(self) -> None:
         # The model owns the rule: a storage NOT NULL default (or a wire
         # peer) claiming a directory size is nulled at construction, and a
         # stamped mask still reports the metric as fetched-and-null.
-        stamped = Observation(
+        stamped = EntryRow(
             path=Path("/d"), kind="directory", size_bytes=5, populated=frozenset({"path", "kind", "size_bytes"})
         )
         assert stamped.size_bytes is None
         assert "size_bytes" in stamped.populated
-        wire = Observation.model_validate({"path": "/d", "kind": "directory", "size_bytes": 5})
+        wire = EntryRow.model_validate({"path": "/d", "kind": "directory", "size_bytes": 5})
         assert wire.size_bytes is None
-        assert Observation(path=Path("/f"), kind="file", size_bytes=5).size_bytes == 5
+        assert EntryRow(path=Path("/f"), kind="file", size_bytes=5).size_bytes == 5
         # An unfetched kind cannot be judged, so the metric is left alone.
-        assert Observation(path=Path("/x"), size_bytes=5).size_bytes == 5
+        assert EntryRow(path=Path("/x"), size_bytes=5).size_bytes == 5
 
     def test_explicit_mask_wins_over_derivation(self) -> None:
         # A fetched-but-null column stays in the mask: the mask records what
         # the call fetched, not which values happen to be non-null.
-        obs = Observation(path=Path("/a.md"), populated=frozenset({"path", "content"}))
+        obs = EntryRow(path=Path("/a.md"), populated=frozenset({"path", "content"}))
         assert obs.content is None
         assert obs.populated == frozenset({"path", "content"})
 
-    def test_to_observation_populates_every_entry_owned_mirror(self) -> None:
-        obs = Entry(path=Path("/a.md"), content="x").to_observation()
+    def test_to_row_populates_every_entry_owned_mirror(self) -> None:
+        obs = Entry(path=Path("/a.md"), content="x").to_row()
         assert obs.populated == ENTRY_OWNED_MIRRORS
 
     def test_a_hit_masks_the_query_facts_it_is_built_with(self) -> None:
@@ -428,7 +446,7 @@ class TestObservationPopulatedMask:
         assert GrepHit(path=Path("/a.md"), lines=(line,)).populated == {"path", "lines"}
 
     def test_rebasing_preserves_the_mask(self) -> None:
-        obs = Observation(path=Path("/docs/a.md"), populated=frozenset({"path", "content"}))
+        obs = EntryRow(path=Path("/docs/a.md"), populated=frozenset({"path", "content"}))
         assert obs.with_mount("/data").populated == frozenset({"path", "content"})
 
 
@@ -465,8 +483,8 @@ class TestMountRebasing:
         with pytest.raises(ValueError, match="not within mount"):
             entry.without_mount("/mnt/foo")
 
-    def test_observation_rebases_as_frozen_copy(self) -> None:
-        obs = Observation(path=Path("/docs/a.md"), depth=2)
+    def test_a_node_rebases_as_frozen_copy(self) -> None:
+        obs = Node(path=Path("/docs/a.md"), depth=2)
         rebased = obs.with_mount("/data")
         assert rebased.path == "/data/docs/a.md"
         assert rebased.depth == 2
@@ -478,11 +496,12 @@ class TestMountRebasing:
         assert (moved.path, moved.score, hit.path) == ("/data/docs/a.md", 0.5, "/docs/a.md")
         assert moved.without_mount("/data") == hit
 
-    def test_observation_rebase_carries_edge_target(self) -> None:
-        obs = Observation(path=Path("/a.md"), edge_target=Path("/b.md"), edge_type="links")
-        rebased = obs.with_mount("/data")
-        assert rebased.edge_target == "/data/b.md"
-        assert rebased.without_mount("/data") == obs
+    def test_an_edge_row_rebase_carries_its_target(self) -> None:
+        edge = EdgeRow(source=Path("/a.md"), target=Path("/b.md"), type="links")
+        rebased = edge.with_mount("/data")
+        assert rebased.target == "/data/b.md"
+        assert (rebased.path, rebased.source) == ("/data/a.md", "/data/a.md")
+        assert rebased.without_mount("/data") == edge
 
 
 # ---------------------------------------------------------------------------
@@ -747,13 +766,13 @@ class TestEdge:
 
 
 # ---------------------------------------------------------------------------
-# Observation behavior
+# Row behavior
 # ---------------------------------------------------------------------------
 
 
-class TestObservation:
+class TestRows:
     def test_frozen(self) -> None:
-        obs = Observation(path=Path("/a.md"))
+        obs = Node(path=Path("/a.md"), depth=0)
         with pytest.raises(ValidationError):
             obs.depth = 1  # ty: ignore[invalid-assignment]
         hit = SearchHit(path=Path("/a.md"), score=0.5)
@@ -762,16 +781,16 @@ class TestObservation:
 
     def test_path_is_branded_and_canonical(self) -> None:
         # deliberately unwrapped: canonicalization must happen in model validation
-        obs = Observation(path="docs/../a.md")
+        obs = EntryRow(path="docs/../a.md")
         assert isinstance(obs.path, Path)
         assert obs.path == "/a.md"
         assert obs.path.name == "a.md"
 
-    def test_edge_mirrors_surface_on_observation(self) -> None:
-        obs = Observation(path=Path("/a.md"), edge_type="references", edge_weight=0.5, edge_distance=1.5)
-        assert obs.edge_type == "references"
-        assert obs.edge_weight == 0.5
-        assert obs.edge_distance == 1.5
+    def test_edge_mirrors_surface_on_an_edge_row(self) -> None:
+        edge = EdgeRow(source=Path("/a.md"), type="references", target=Path("/b.md"), weight=0.5, distance=1.5)
+        assert edge.type == "references"
+        assert edge.weight == 0.5
+        assert edge.distance == 1.5
 
     def test_branded_path_row_equals_gated_row(self) -> None:
         # Backend assembly hands model_validate a pre-branded path; every
@@ -779,9 +798,10 @@ class TestObservation:
         lines = (GrepLine(number=2, start=1, end=3, content="x"), GrepLine(number=9, start=9, end=9, content="y"))
         regions = (SearchRegion(start=1, end=3, score=0.5, content="x"),)
         shapes: list[tuple[type[EntryRow], dict[str, object]]] = [
-            (Observation, {"path": "/src/a.py"}),
-            (Observation, {"path": "/src/a.py", "kind": "file", "size_bytes": 10, "content": "x\n", "version": 2}),
-            (Observation, {"path": "/src/a.py", "kind": "directory", "size_bytes": 7}),
+            (EntryRow, {"path": "/src/a.py"}),
+            (EntryRow, {"path": "/src/a.py", "kind": "file", "size_bytes": 10, "content": "x\n", "version": 2}),
+            (EntryRow, {"path": "/src/a.py", "kind": "directory", "size_bytes": 7}),
+            (Node, {"path": "/src/a.py", "kind": "file", "depth": 2}),
             (GrepHit, {"path": "/src/a.py", "lines": lines, "count": None, "mime_type": None}),
             (GrepHit, {"path": "/src/a.py", "lines": lines, "populated": frozenset({"path", "lines"})}),
             (SearchHit, {"path": "/src/a.py", "score": 0.5, "regions": regions}),
@@ -914,14 +934,14 @@ class TestBytesEntries:
         with pytest.raises(ValueError, match="rendering"):
             entry.with_content("x")
 
-    def test_the_observation_carries_the_bytes_as_base64_on_the_wire(self) -> None:
+    def test_the_row_carries_the_bytes_as_base64_on_the_wire(self) -> None:
         body = b"\x00\xff\x10 binary"
-        obs = Entry(path=Path("/b.bin"), data=body).to_observation()
+        obs = Entry(path=Path("/b.bin"), data=body).to_row()
         assert obs.data == body
         assert {"data", "source", "render_status"} <= obs.populated
         payload = json.loads(obs.model_dump_json(exclude_none=True))
         assert payload["data"] == "AP8QIGJpbmFyeQ=="
-        assert Observation.model_validate_json(obs.model_dump_json(exclude_none=True)).data == body
+        assert EntryRow.model_validate_json(obs.model_dump_json(exclude_none=True)).data == body
 
 
 class TestBytesVersions:

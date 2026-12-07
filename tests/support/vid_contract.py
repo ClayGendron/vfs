@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 import pytest
 
 from vfs.authority import Authority
-from vfs.models import Change, Edge, Entry, EntryRow, GrepHit, Observation
+from vfs.models import Change, Edge, Entry, EntryRow, GrepHit
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind, Outcome, Ranking, Rows
+from vfs.results import ErrorKind, Graph, Outcome, Ranking, Rows
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -44,8 +44,8 @@ ANON = Authority.anonymous()
 A = TypeVar("A", bound=Outcome)
 """The answer a helper awaits and gives back as the type it came."""
 
-EntryAnswer = Rows[EntryRow] | Rows[Change] | Rows[GrepHit] | Ranking | Rows[Observation]
-"""An answer of any verb whose rows are entries: a read's, a change's, a grep's, a search's or a traversal's."""
+EntryAnswer = Rows[EntryRow] | Rows[Change] | Rows[GrepHit] | Ranking | Graph
+"""An answer of any verb that names entries: a read's, a change's, a grep's, a search's or a traversal's."""
 
 
 class VidBackend(
@@ -107,6 +107,11 @@ async def _deleted_then(storage: VidBackend, path: str, then: Callable[[Path], A
     return await then(Path(path))
 
 
+def _entries(answer: EntryAnswer) -> tuple[EntryRow, ...]:
+    """The entries *answer* names: a walk's nodes, or the rows of any other answer."""
+    return answer.nodes if isinstance(answer, Graph) else answer.rows
+
+
 async def _vid(storage: VidBackend, path: str) -> str:
     """The vid a ``stat`` of *path* returns now; a row with a version always has one."""
     vid = (await storage.stat(path=Path(path))).one().vid
@@ -123,7 +128,7 @@ class VidContract:
         await _world(storage)
         result = await CALLS[call](storage)
         assert result.success is True, result.errors
-        rows = result.rows
+        rows = _entries(result)
         assert sum((row.version is None) != (row.vid is None) for row in rows) == 0
         assert sum(("version" in row.populated) != ("vid" in row.populated) for row in rows) == 0
         named = [row.vid for row in rows if row.vid is not None]
@@ -149,7 +154,7 @@ class VidContract:
         await _world(storage)
         result = await CALLS[call](storage)
         assert result.success is True, result.errors
-        rows = [row for row in result.rows if row.vid is not None]
+        rows = [row for row in _entries(result) if row.vid is not None]
         assert rows
         assert [row.vid for row in rows] == [await _vid(storage, str(row.path)) for row in rows]
 

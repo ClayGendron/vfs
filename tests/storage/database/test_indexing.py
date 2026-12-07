@@ -24,14 +24,14 @@ from tests.support.documents import pdf_bytes
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.postings import decode_postings
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
 from vfs.models.code_grams import pack_gram
 from vfs.models.postings import encode_postings
 from vfs.models.rows import ENCODING_DELTA_VARINT, build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import flags as flags_module
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -74,7 +74,7 @@ async def _claimed(storage: DatabaseStorage, token: str = "MINE") -> str:
     """Claim the lease for *token*, as the verb does before its phases; the token the fences then check."""
     tables = storage._host.tables
     claim = await storage._execute_maintenance(
-        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token)
+        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token), Maintenance
     )
     assert claim.success, claim.errors
     return token
@@ -178,7 +178,7 @@ def _spy_fenced(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch) -> li
     def spy(tables: VFSTables, token: str, fn: Any) -> Any:
         body = real(tables, token, fn)
 
-        async def observed(session: AsyncSession) -> Rows[Observation]:
+        async def observed(session: AsyncSession) -> Maintenance:
             statements: list[str] = []
             open_bodies.append(statements)
             try:
@@ -209,12 +209,13 @@ class TestRebuild:
         """
         storage = DatabaseStorage(url=_url(tmp_path), embedder=HashEmbeddingProvider())
         labels: set[str] = set()
-        for runner in ("_execute", "_execute_maintenance", "_execute_leased", "_rows"):
+        for runner in ("_execute_as", "_execute_maintenance", "_execute_leased", "_rows"):
             real = getattr(storage, runner)
 
-            async def labelled(op: str, fn: Any, real: Any = real) -> Any:
+            # A runner that answers an envelope is handed its type after the body; the rows runner is not.
+            async def labelled(op: str, fn: Any, *answer: Any, real: Any = real) -> Any:
                 labels.add(op)
-                return await real(op, fn)
+                return await real(op, fn, *answer)
 
             monkeypatch.setattr(storage, runner, labelled)
         await storage.write(entries=[Entry(path=Path("/a.py"), content="needle one\nneedle two")])
@@ -328,7 +329,7 @@ class TestRebuild:
             await conn.execute(update(entry).where(predated).values(encoded=False))
             await session.commit()
 
-        async def repairs(result: Rows[Observation]) -> list[ResultError]:
+        async def repairs(result: Maintenance) -> list[ResultError]:
             return [error for error in result.errors if (error.data or {}).get("directories") is not None]
 
         first = await storage.rebuild()
@@ -361,7 +362,7 @@ class TestRebuild:
             await session.commit()
         collect = flags_module.collect_flag_drift
 
-        async def rekinded(session, tables, state) -> Rows[Observation]:
+        async def rekinded(session, tables, state) -> Maintenance:
             result = await collect(session, tables, state)
             async with storage._host.session_factory() as rival:
                 conn = await begin_as_writer(rival)
@@ -392,7 +393,7 @@ class TestRebuild:
         lost = asyncio.Event()
         collect = flags_module.collect_flag_drift
 
-        async def poisoned(session, tables, state) -> Rows[Observation]:
+        async def poisoned(session, tables, state) -> Maintenance:
             lost.set()
             return await collect(session, tables, state)
 
@@ -479,7 +480,7 @@ class TestRebuild:
         }
         assert (await storage.write(entries=[Entry(path=Path(p), content=c) for p, c in bodies.items()])).success
 
-        def link_records(result: Rows[Observation]) -> list[dict[str, Any]]:
+        def link_records(result: Maintenance) -> list[dict[str, Any]]:
             return [error.data for error in result.errors if error.data and error.data.get("leg") == "links"]
 
         first = await storage.rebuild()
@@ -635,8 +636,8 @@ class TestRebuild:
         rewritten = "file 2 body, rewritten while it waited its turn\n"
         written: list[bool] = []
 
-        async def writes_between_slices(op: str, fn: Any) -> Rows[Observation]:
-            result = await real(op, fn)
+        async def writes_between_slices(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
+            result = await real(op, fn, answer)
             if not written:
                 written.append((await storage.write(entries=[Entry(path=Path("/f2.txt"), content=rewritten)])).success)
                 written.append((await storage.delete(path=Path("/f3.txt"))).success)
@@ -993,7 +994,7 @@ class TestBuildAgreement:
             await session.execute(update(entry).where(entry.c.path == "/b.txt").values(**restored))
             await real_lexical(session, *args, **kwargs)
 
-        async def capturing(session: AsyncSession, *args: Any) -> Rows[Observation]:
+        async def capturing(session: AsyncSession, *args: Any) -> Maintenance:
             state = args[-1]
             received.update(state.covered)
             return await real_publish(session, *args)
@@ -1642,7 +1643,7 @@ class TestIndexLease:
         beats = 0
         fifth = asyncio.Event()
 
-        async def stalled_write(op: str, fn: Any) -> Rows[Observation]:
+        async def stalled_write(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
             nonlocal beats
             beats += 1
             if beats == 5:
@@ -1673,8 +1674,8 @@ class TestIndexLease:
         beat = storage._execute_maintenance
         landed = asyncio.Event()
 
-        async def landing(op: str, fn: Any) -> Rows[Observation]:
-            result = await beat(op, fn)
+        async def landing(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
+            result = await beat(op, fn, answer)
             landed.set()
             return result
 
@@ -1699,9 +1700,7 @@ class TestIndexLease:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle body")])
         failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="chunk broke"))
 
-        async def broken(
-            session, tables, profile, parameter_budget, membership_budget, executor, **_kw
-        ) -> Rows[Observation]:
+        async def broken(session, tables, profile, parameter_budget, membership_budget, executor, **_kw) -> Maintenance:
             return failure
 
         monkeypatch.setattr(maintenance_module, "chunk_dirty", broken)
@@ -1784,7 +1783,7 @@ class TestIndexLease:
         never = indexing.RebuildState(token="NEVER-CLAIMED", previous_epoch=3, epoch=4)
         profile, budgets = lapsed._host.profile, (lapsed._host.parameter_budget, lapsed._host.membership_budget)
         missed = await lapsed._execute_maintenance(
-            "rebuild", lambda session: indexing.publish_epoch(session, tables, profile, *budgets, never)
+            "rebuild", lambda session: indexing.publish_epoch(session, tables, profile, *budgets, never), Maintenance
         )
         [error] = missed.errors
         assert (error.kind, error.retryable) == (ErrorKind.conflict, False)
@@ -1841,9 +1840,7 @@ class TestIndexLease:
         real_beat = maintenance_module.heartbeat_index_lease
         fences = 0
 
-        async def taken_before_the_second_fence(
-            session: AsyncSession, tables: VFSTables, token: str
-        ) -> Rows[Observation]:
+        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Maintenance:
             nonlocal fences
             fences += 1
             if fences in (2, 4):
@@ -1869,11 +1866,11 @@ class TestIndexLease:
         storage = DatabaseStorage(url=_url(tmp_path))
         note = classified(ErrorKind.not_found, severity=Severity.info, detail="an advisory the body returned")
 
-        async def body(session: AsyncSession) -> Rows[Observation]:
+        async def body(session: AsyncSession) -> Maintenance:
             return refused("rebuild", note)
 
         fenced = maintenance_module.lease_fenced(storage._host.tables, "NEVER-CLAIMED", body)
-        result = await storage._execute_leased("rebuild", fenced)
+        result = await storage._execute_leased("rebuild", fenced, Maintenance)
         assert maintenance_module.lease_lost(result) and result.errors[0] == note, result.errors
         await storage.close()
 
@@ -1883,7 +1880,7 @@ class TestIndexLease:
         passes = 0
         real_pass, real_insert = maintenance_module.chunk_dirty, indexing.bulk_insert
 
-        async def counted(*args: Any, **kwargs: Any) -> Rows[Observation]:
+        async def counted(*args: Any, **kwargs: Any) -> Maintenance:
             nonlocal passes
             passes += 1
             return await real_pass(*args, **kwargs)
@@ -1935,9 +1932,7 @@ class TestIndexLease:
         real_beat = maintenance_module.heartbeat_index_lease
         fences = 0
 
-        async def taken_before_the_second_fence(
-            session: AsyncSession, tables: VFSTables, token: str
-        ) -> Rows[Observation]:
+        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Maintenance:
             # On SQLite no rival can commit inside a slice, so the claim's effect is staged in its own session.
             nonlocal fences
             fences += 1
@@ -2118,7 +2113,7 @@ class TestIndexedStamp:
 
         stop = RuntimeError("stopped after the slice")
 
-        async def stopped(*args: Any, **kwargs: Any) -> Rows[Observation]:
+        async def stopped(*args: Any, **kwargs: Any) -> Maintenance:
             raise stop
 
         with installed("rebuild:before-chunk-flip", at_the_flip):

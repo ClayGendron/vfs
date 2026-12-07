@@ -66,7 +66,7 @@ Each of these calls also takes `authority=`, which names the caller making the c
 
 - **A group's name starts with `group:`.** `fs.add_member("group:eng", "ada", authority=Authority.system())` puts a person in a group, and `fs.remove_member` takes them out. A group may hold other groups, up to eight deep.
 - **`grant` accepts every level except `none`.** `set_posture` accepts all six.
-- **`fs.grants(path)` lists the rows that decide access at a path.** Everyone appears in those rows as `*`.
+- **`fs.grants(path)` lists the grants that decide access at a path.** Its answer holds them in `grants`, one [`Grant`](python-api/results.md#vfs.Grant) each. Everyone appears among them as `*`.
 
 ## How a Caller's Level Is Decided
 

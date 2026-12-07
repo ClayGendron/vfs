@@ -10,9 +10,21 @@ import pytest
 from tests.base.test_authority import CALLS
 from vfs import AsyncSession, AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, Session, VirtualFileSystem
 from vfs.authority import Authority
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation, SearchHit
-from vfs.ops import ALL_OPS, FRONT_METHODS
-from vfs.results import ANSWERS, ErrorKind, Outcome, Ranking, Rows, Run, classified, refused
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, SearchHit
+from vfs.ops import ALL_OPS, FRONT_METHODS, GRANT_OPS
+from vfs.results import (
+    ANSWERS,
+    ErrorKind,
+    Grants,
+    Graph,
+    Maintenance,
+    Outcome,
+    Ranking,
+    Rows,
+    Run,
+    classified,
+    refused,
+)
 from vfs.storage import protocol
 
 if TYPE_CHECKING:
@@ -27,12 +39,14 @@ _NAMES: dict[str, Any] = {
     "Rows": Rows,
     "Run": Run,
     "Ranking": Ranking,
+    "Graph": Graph,
+    "Grants": Grants,
+    "Maintenance": Maintenance,
     "EntryRow": EntryRow,
     "Change": Change,
     "EdgeChange": EdgeChange,
     "GrepHit": GrepHit,
     "SearchHit": SearchHit,
-    "Observation": Observation,
 }
 
 # ---------------------------------------------------------------------------
@@ -44,19 +58,25 @@ def test_every_verb_has_one_answer_type() -> None:
     """Breaks for a verb added with no answer named, or an answer named for no verb."""
     assert set(ANSWERS) == ALL_OPS | FRONT_METHODS | _UNROUTED
     assert all(issubclass(answer, Outcome) for answer in ANSWERS.values())
-    assert ANSWERS["cli"] is ANSWERS["exec"] is Run
-    by_row = {
+    by_answer = {
         Rows[EntryRow]: {"read", "stat", "ls", "tree", "glob"},
         Rows[Change]: {"write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"},
         Rows[EdgeChange]: {"mkedge", "rmedge"},
         Rows[GrepHit]: {"grep"},
         Ranking: {"search"},
+        Graph: {"traverse"},
+        Grants: set(GRANT_OPS),
+        Run: {"cli", "exec"},
+        Maintenance: {"rebuild", "refresh"},
+        Outcome: {"install_extensions", "holds"},
     }
-    for answer, ops in by_row.items():
+    for answer, ops in by_answer.items():
         assert {op for op, named in ANSWERS.items() if named is answer} == ops
+    assert set().union(*by_answer.values()) == set(ANSWERS)
     assert issubclass(Ranking, Rows[SearchHit]) and Ranking._row_type() is SearchHit
-    rest = {op for op, answer in ANSWERS.items() if answer is Rows[Observation]}
-    assert rest == set(ANSWERS) - {"cli", "exec"} - set().union(*by_row.values())
+    # An answer that holds no rows is no answer of rows, and has no length.
+    for rowless in (Graph, Grants, Run, Maintenance):
+        assert not issubclass(rowless, Rows) and "rows" not in rowless.model_fields, rowless
     # No verb answers with an unparametrized Rows: read by it, a row is its path alone.
     assert Rows not in ANSWERS.values()
 

@@ -199,22 +199,20 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         limit=TRAVERSE_LIMIT_DEFAULT if limit is None else limit,
         authority=caller.authority,
     )
-    # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
+    # The walk's one cut is at the limit its line set, so the nodes are the answer asked for.
     trouble = report(caller, out, "traverse", result, roots.named, cuts="limit") or roots.refused
-    nodes = {str(row.path) for row in result.rows if row.edge_type is None}
+    nodes = {str(node.path) for node in result.nodes}
     absent = [path for path in starting if path not in nodes]
     if absent and result.success:
         there = await caller.fs.stat(None, absent, authority=caller.authority)
         trouble = report(caller, out, "traverse", there, roots.named) or trouble
-    printed = False
-    for row in result.rows:
-        if "e" in options and row.edge_type is not None:
-            out.out(f"{row.path}\t{row.edge_type}\t{row.edge_target}\n")
-            printed = True
-        elif "e" not in options and row.edge_type is None:
-            out.out(f"{row.path}\n")
-            printed = True
-    return out.done(2 if trouble else 0 if printed else 1)
+    if "e" in options:
+        lines = [f"{edge.source}\t{edge.type}\t{edge.target}\n" for edge in result.edges]
+    else:
+        lines = [f"{node.path}\n" for node in result.nodes]
+    for line in lines:
+        out.out(line)
+    return out.done(2 if trouble else 0 if lines else 1)
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +255,8 @@ async def grants(caller: Caller, asked: Invocation) -> Ran:
     out = Out("grants")
     if report(caller, out, "grants", result, {target: path}):
         return out.done(1)
-    for row in (result.model_extra or {}).get("grants") or []:
-        out.out(f"{row['path_prefix']}\t{row['principal_id']}\t{row['level']}\n")
+    for held in result.grants or ():
+        out.out(f"{held.path_prefix}\t{held.principal_id}\t{held.level}\n")
     return out.done(0)
 
 

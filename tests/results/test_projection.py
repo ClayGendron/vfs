@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from vfs.models import EntryRow, SearchHit
+from vfs.models import EdgeChange, EdgeRow, EntryRow, Node, SearchHit
 from vfs.paths import Path
 from vfs.results import ANSWERS, Rows
 from vfs.results.projection import (
@@ -34,9 +34,12 @@ class TestVocabulary:
     def test_the_fields_track_every_row_an_answer_holds(self) -> None:
         """Breaks if a row type's field cannot be named: a row moved to a type of its own takes its fields along."""
         held = {row for answer in ANSWERS.values() if issubclass(answer, Rows) for row in [answer._row_type()]}
-        assert set(ROW_TYPES) == held
+        # A walk holds no rows, and its nodes' depth stays a name: an edge's fields are an edge change's.
+        assert set(ROW_TYPES) == held | {Node}
+        assert set(EdgeRow.model_fields) <= set(EdgeChange.model_fields)
         assert {name for row in ROW_TYPES for name in row.model_fields} - {"populated"} == ROW_FIELDS
         assert {"status", "target", "depth", "size_bytes"} <= ROW_FIELDS
+        assert not {"edge_type", "edge_target", "in_degree", "out_degree"} & ROW_FIELDS
 
     def test_the_mask_is_not_projectable(self) -> None:
         assert "populated" not in ROW_FIELDS

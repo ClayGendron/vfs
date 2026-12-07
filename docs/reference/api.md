@@ -29,7 +29,7 @@ Every verb takes a keyword-only `authority: Authority | None = None`. An explici
 
 ## traverse
 
-`AsyncVirtualFileSystem.traverse(method, path=None, paths=None, *, depth=1, edge_types=(), edge_types_not=(), minimal=False, limit=128, columns=None, authority=None) -> Rows[Observation]`
+`AsyncVirtualFileSystem.traverse(method, path=None, paths=None, *, depth=1, edge_types=(), edge_types_not=(), minimal=False, limit=128, columns=None, authority=None) -> Graph`
 
 A frontier walk over the edges `mkedge` authored, one seed path or many seed paths. Each hop is one chunked statement per frontier chunk; the application keeps the visited set, so `depth=None` ends when nothing new is reached.
 
@@ -49,7 +49,7 @@ A frontier walk over the edges `mkedge` authored, one seed path or many seed pat
 | `limit` | node rows to return per storage, nearest first; `None` returns every row; a cut is a `truncated` warning carrying `limit`, `nodes_found` and `depth_reached` |
 | `columns` | the fields a node row carries beyond `path`, `kind` and `depth`; bodies never ride a walk |
 
-Rows come in two shapes. A **node row** has no `edge_target`: `path`, `kind`, `depth` (distance from the nearest seed, seeds at 0) and the requested columns, in `(depth, path)` order. An **edge row** is the shape `mkedge` returns — `path` is the source, with `edge_target`, `edge_type`, `edge_weight` and `edge_distance` — and the edge rows are every selected edge among the returned nodes, after the node rows, in `(source, type, target)` order. An edge touching a cut node is cut too.
+The answer is a `Graph`, which holds two tuples and no rows. Its `nodes` are `Node` rows: `path`, `kind`, `depth` (distance from the nearest seed, seeds at 0) and the requested columns, in `(depth, path)` order. Its `edges` are `EdgeRow` rows, the shape `mkedge` returns without its status — `source`, `type`, `target`, `weight` and `distance` — and they are every selected edge among the returned nodes, in `(source, type, target)` order. An edge touching a cut node is cut too. A `Graph` has no length and no set algebra; `paths` is its nodes' paths, and `Graph.merge` joins two walks.
 
 Rights are judged on every hop at the rung the verb table declares: a caller passes an edge only when it holds `list` on both endpoints, and a node it holds `read` on comes back whole while one it holds only `list` on comes back bare (`path`, `kind`, `depth`), its edges carrying their type and no measure. Nothing is reached through a node the caller may not name. When `meet` leaves the seeds in more than one component, an `info` record of kind `not_found` reports `seeds` and `components`.
 
@@ -61,11 +61,10 @@ await fs.mkedge(source="/src/app.py", target="/src/db.py", edge_type="imports")
 await fs.mkedge(source="/src/db.py", target="/src/config.py", edge_type="imports")
 
 result = await fs.traverse("inbound", "/src/config.py")
-nodes = [o for o in result.rows if o.edge_target is None]
-edges = [o for o in result.rows if o.edge_target is not None]
+nodes, edges = result.nodes, result.edges
 assert [(str(o.path), o.depth) for o in nodes] == [("/src/config.py", 0), ("/src/db.py", 1)]
-assert [(str(o.path), str(o.edge_target), o.edge_type) for o in edges] == [("/src/db.py", "/src/config.py", "imports")]
+assert [(str(o.source), str(o.target), o.type) for o in edges] == [("/src/db.py", "/src/config.py", "imports")]
 
 whole = await fs.traverse("inbound", "/src/config.py", depth=None)
-assert len([o for o in whole.rows if o.edge_target is None]) == 3
+assert len(whole.nodes) == 3
 ```

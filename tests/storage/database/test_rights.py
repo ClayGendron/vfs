@@ -39,7 +39,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import Entry, EntryRow, GrepHit, Observation
+from vfs.models import Entry, EntryRow, GrepHit
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult, RowMapping
 
     from vfs.paths import Address
+    from vfs.results import Grant, Grants
 
 WORLDS = 30
 TREE_WORLD_SEED = 2
@@ -385,7 +386,8 @@ async def test_every_row_carries_the_oracles_everyone_level_after_every_mutation
                 level = rng.choice(_POSTURES)
                 changed = await storage.set_posture(path=Path(target), posture=level, authority=SYSTEM)
                 assert changed.success is True, changed.errors
-                assert set((changed.model_extra or {})["relabel"]) == {"rows", "statements", "transactions"}
+                assert changed.relabel is not None
+                assert set(changed.relabel.model_dump()) == {"rows", "statements", "transactions"}
                 _set_posture(world, target, level)
                 await _assert_labels(storage, world)
             assert (await storage.delete(path=Path("/m1"), authority=SYSTEM)).success is True
@@ -499,7 +501,7 @@ async def test_a_failed_relabel_chunk_returns_the_posture_with_its_grant(tmp_pat
         monkeypatch.setattr(backend_module.Relabeller, "step", boom)
         result = await storage.set_posture(path=Path("/d"), posture="none", authority=SYSTEM)
         assert result.success is False
-        assert _granted(result)[0]["path_prefix"] == "/d"
+        assert _granted(result)[0].path_prefix == "/d"
         host = storage._host
         async with host.session_factory() as session:
             pending = (await session.execute(select(host.tables.relabels.c.path_prefix))).scalars().all()
@@ -525,7 +527,7 @@ async def test_an_admin_write_decides_after_it_takes_the_lock(tmp_path, op: Lite
         grants, ann = host.tables.grants, Authority.of(Principal("ann"))
         refused = await _locked_admin_write(host, op, ann, revoke_in_gap=grants)
         assert _kind(refused) in (ErrorKind.permission_denied, ErrorKind.not_found)
-        rows = {(g["principal_id"], g["path_prefix"]) for g in _granted(await storage.grants(path=Path("/x")))}
+        rows = {(g.principal_id, g.path_prefix) for g in _granted(await storage.grants(path=Path("/x")))}
         assert ("bob", "/x") not in rows and ("ann", "/x") in rows
     finally:
         await storage.close()
@@ -807,9 +809,9 @@ def _admits(rights: Rights, row: RowMapping) -> bool:
     return rights.admits(row["path"], row["owner_id"], row["everyone_level"])
 
 
-def _granted(result: object) -> list[dict[str, object]]:
-    rows = (getattr(result, "model_extra", None) or {}).get("grants")
-    assert isinstance(rows, list), result
+def _granted(result: Grants) -> tuple[Grant, ...]:
+    rows = result.grants
+    assert isinstance(rows, tuple), result
     return rows
 
 
@@ -855,7 +857,7 @@ async def _finish_relabels(storage: InMemoryStorage) -> None:
 
 async def _locked_admin_write(
     host: EngineHost, op: Literal["grant", "set_posture"], authority: Authority, *, revoke_in_gap: object
-) -> Rows[Observation]:
+) -> Grants:
     """One admin write in the backend's order, a revoke of ann staged in the gap before the lock.
 
     Mirrors ``_grant_write``: take the admin lock, resolve the caller

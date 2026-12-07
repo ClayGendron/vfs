@@ -19,9 +19,9 @@ from sqlalchemy import delete, insert, select
 from ulid import ULID
 
 from tests.support.database_helpers import _url, begin_as_writer, purge
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -407,7 +407,7 @@ class TestSegmentPhaseBoundaries:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
         failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="collect broke"))
 
-        async def broken(session, tables, state) -> Rows[Observation]:
+        async def broken(session, tables, state) -> Maintenance:
             return failed
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", broken)
@@ -423,14 +423,16 @@ class TestSegmentPhaseBoundaries:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
         lost = asyncio.Event()
 
-        async def poisoned(session, tables, state) -> Rows[Observation]:
+        async def poisoned(session, tables, state) -> Maintenance:
             state.orphans = {str(ULID()): ["ghost"]}
             lost.set()
-            return Rows[Observation](ops=("rebuild",))
+            return Maintenance(ops=("rebuild",))
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", poisoned)
         tables = storage._host.tables
-        claimed = await storage._execute_maintenance("rebuild", lambda s: claim_index_lease(s, tables, "MINE"))
+        claimed = await storage._execute_maintenance(
+            "rebuild", lambda s: claim_index_lease(s, tables, "MINE"), Maintenance
+        )
         assert claimed.success is True
         result = await maintenance_module._rebuild_phases(storage._maintenance(), tables, lost, "MINE")
         assert result.success is False
@@ -447,7 +449,7 @@ class TestSegmentPhaseBoundaries:
             await session.commit()
         failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="repair broke"))
 
-        async def broken(session, tables, profile, membership_budget, state) -> Rows[Observation]:
+        async def broken(session, tables, profile, membership_budget, state) -> Maintenance:
             return failed
 
         monkeypatch.setattr(maintenance_module, "repair_segment_drift", broken)

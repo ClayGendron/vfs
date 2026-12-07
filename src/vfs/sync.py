@@ -32,11 +32,11 @@ import warnings
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
-from vfs.results import ErrorKind, Ranking, Rows, classified, refused
+from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, classified, refused
 from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
@@ -255,7 +255,7 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Rows[Observation]:
+    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Outcome:
         """Run the extension install of the storage of the mount at ``path``, as the async method does."""
         return self._await("install_extensions", self._fs.install_extensions, path, authority=authority)
 
@@ -714,10 +714,10 @@ class VirtualFileSystem(Kernel):
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Graph:
         return self._result(
             "traverse",
-            Rows[Observation],
+            Graph,
             self._fs.traverse,
             method,
             path,
@@ -769,10 +769,10 @@ class VirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Grants:
         return self._result(
             "grant",
-            Rows[Observation],
+            Grants,
             self._fs.grant,
             path,
             principal,
@@ -783,16 +783,16 @@ class VirtualFileSystem(Kernel):
 
     def revoke(
         self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
-    ) -> Rows[Observation]:
+    ) -> Grants:
         return self._result(
-            "revoke", Rows[Observation], self._fs.revoke, path, principal, request_key=request_key, authority=authority
+            "revoke", Grants, self._fs.revoke, path, principal, request_key=request_key, authority=authority
         )
 
-    def grants(self, path: str, *, authority: Authority | None = None) -> Rows[Observation]:
-        return self._result("grants", Rows[Observation], self._fs.grants, path, authority=authority)
+    def grants(self, path: str, *, authority: Authority | None = None) -> Grants:
+        return self._result("grants", Grants, self._fs.grants, path, authority=authority)
 
-    def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Rows[Observation]:
-        return self._result("set_posture", Rows[Observation], self._fs.set_posture, path, posture, authority=authority)
+    def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Grants:
+        return self._result("set_posture", Grants, self._fs.set_posture, path, posture, authority=authority)
 
     def add_member(
         self,
@@ -801,10 +801,8 @@ class VirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
-        return self._result(
-            "add_member", Rows[Observation], self._fs.add_member, group, member, path=path, authority=authority
-        )
+    ) -> Grants:
+        return self._result("add_member", Grants, self._fs.add_member, group, member, path=path, authority=authority)
 
     def remove_member(
         self,
@@ -813,9 +811,9 @@ class VirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Grants:
         return self._result(
-            "remove_member", Rows[Observation], self._fs.remove_member, group, member, path=path, authority=authority
+            "remove_member", Grants, self._fs.remove_member, group, member, path=path, authority=authority
         )
 
     # -------------------------------------------------------------------

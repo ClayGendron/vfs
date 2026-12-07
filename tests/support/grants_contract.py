@@ -32,7 +32,7 @@ from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Rows, Severity
+from vfs.results import ErrorKind, Grants, Rows, Severity
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
     from vfs.models import Change
-    from vfs.results import Outcome, Ranking
+    from vfs.results import Grant, Outcome, Ranking
 
 needs = pytest.mark.needs
 
@@ -1008,7 +1008,9 @@ class GrantsContract:
         ]
         for step in steps:
             assert step.success is True, step.errors
-        assert (steps[2].model_extra or {})["relabel"]["rows"] >= 3
+        opened = steps[2]
+        assert isinstance(opened, Grants) and opened.relabel is not None
+        assert opened.relabel.rows >= 3
         labels = await _labels(storage)
         none, read, read_write = LEVEL_RANK["none"], LEVEL_RANK["read"], LEVEL_RANK["read_write"]
         assert labels["/"] == read and labels["/hr/readme.md"] == read and labels["/hr/other.md"] == read
@@ -1055,11 +1057,11 @@ class GrantsContract:
         await _world(storage)
         full = await storage.grants(path=Path("/eng/spec.md"), authority=ANN)
         assert full.success is True
-        rows = {(row["principal_id"], row["path_prefix"], row["level"]) for row in _granted(full)}
+        rows = {(row.principal_id, row.path_prefix, row.level) for row in _granted(full)}
         assert rows == {("*", "/", "none"), ("group:eng", "/eng", "read_write")}
-        assert {row["granted_by"] for row in _granted(full)} == {"system"}
+        assert {row.granted_by for row in _granted(full)} == {"system"}
         partial = await storage.grants(path=Path("/pub"), authority=BOB)
-        assert {row["principal_id"] for row in _granted(partial)} == {"*", "bob"}
+        assert {row.principal_id for row in _granted(partial)} == {"*", "bob"}
 
     @needs("grant", "revoke", "grants", "set_posture")
     async def test_every_grant_verb_is_gated_like_grant(self, storage: GrantsBackend) -> None:
@@ -1089,7 +1091,7 @@ class GrantsContract:
         assert _kind(unnamed) == ErrorKind.unauthenticated
         # Asking is a read: the grant rows are as the world left them.
         listed = await storage.grants(path=Path("/pub/deep"), authority=SYSTEM)
-        assert {row["principal_id"] for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
+        assert {row.principal_id for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
 
     @needs("grant", "revoke")
     async def test_revoking_a_missing_grant_is_a_warning(self, storage: GrantsBackend) -> None:
@@ -1112,7 +1114,7 @@ class GrantsContract:
         assert at_root.errors[0].path == Path("/")
         for path in ("/", "/open"):
             listed = await storage.grants(path=Path(path), authority=SYSTEM)
-            assert "dave" not in {row["principal_id"] for row in _granted(listed)}
+            assert "dave" not in {row.principal_id for row in _granted(listed)}
         assert _kind(await storage.read(path=Path("/open/closed/k.md"), authority=DAVE)) == ErrorKind.not_found
 
     @needs("grant", "revoke", "set_posture", "read", "grants")
@@ -1123,8 +1125,8 @@ class GrantsContract:
         revoked = await storage.revoke(path=Path("/open"), principal="bob", authority=DAVE)
         assert _kind(revoked) == ErrorKind.permission_denied
         listed = await storage.grants(path=Path("/open"), authority=SYSTEM)
-        bobs = [row for row in _granted(listed) if row["principal_id"] == "bob" and row["path_prefix"] == "/open"]
-        assert [row["granted_by"] for row in bobs] == ["system"]
+        bobs = [row for row in _granted(listed) if row.principal_id == "bob" and row.path_prefix == "/open"]
+        assert [row.granted_by for row in bobs] == ["system"]
         assert (await storage.read(path=Path("/open/closed/k.md"), authority=BOB)).success is True
 
     @needs("grant", "set_posture", "delete", "stat")
@@ -1620,10 +1622,10 @@ def _hole_reads(statements: list[str]) -> int:
     return sum(1 for text in statements if "order by" in text and "path_prefix >" in text)
 
 
-def _granted(result: Outcome) -> list[dict[str, object]]:
-    """The ``grants=`` rows a grant verb answered with."""
-    rows = (result.model_extra or {}).get("grants")
-    assert isinstance(rows, list), result
+def _granted(result: Grants) -> tuple[Grant, ...]:
+    """The grants a grant verb answered with."""
+    rows = result.grants
+    assert isinstance(rows, tuple), result
     return rows
 
 

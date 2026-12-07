@@ -63,13 +63,12 @@ from vfs.models import (
     Entry,
     EntryRow,
     GrepHit,
-    Observation,
     measure_bytes,
     measure_text,
 )
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
-from vfs.results import ErrorKind, Ranking, Rows, Severity
+from vfs.results import ErrorKind, Graph, Ranking, Rows, Severity
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -293,13 +292,13 @@ async def _graph_world(storage: ConformanceBackend) -> None:
     assert (await storage.mkedge(edges=edges)).success is True
 
 
-def _nodes(result: Rows[Observation]) -> dict[str, int]:
-    """``path → depth`` over the node rows (an edge row has a target)."""
-    return {str(o.path): o.depth or 0 for o in result.rows if o.edge_target is None}
+def _nodes(result: Graph) -> dict[str, int]:
+    """``path → depth`` over the nodes of a walk."""
+    return {str(node.path): node.depth for node in result.nodes}
 
 
-def _edges(result: Rows[Observation]) -> set[tuple[str, str, str]]:
-    return {(str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.rows if o.edge_target is not None}
+def _edges(result: Graph) -> set[tuple[str, str, str]]:
+    return {(str(edge.source), str(edge.target), edge.type) for edge in result.edges}
 
 
 # The scope channel's equivalence battery: each root, one at a time, under
@@ -2929,9 +2928,11 @@ class StorageContract:
         # An unknown seed, a tombstoned seed and a seed under /.vfs: the
         # first two yield nothing, the third is invalid at the backend.
         await _graph_world(storage)
-        assert (await storage.traverse(method="outbound", path=Path("/g/nope.md"))).rows == ()
+        unknown = await storage.traverse(method="outbound", path=Path("/g/nope.md"))
+        assert unknown.nodes == () and unknown.edges == ()
         assert (await storage.delete(path=Path("/g/a.md"))).success is True
-        assert (await storage.traverse(method="outbound", path=Path("/g/a.md"))).rows == ()
+        tombstoned = await storage.traverse(method="outbound", path=Path("/g/a.md"))
+        assert tombstoned.nodes == () and tombstoned.edges == ()
         meta = await storage.traverse(method="outbound", path=Path("/.vfs/trash/g/a.md"))
         assert meta.success is False and meta.errors[0].kind == ErrorKind.invalid
 
@@ -2973,11 +2974,13 @@ class StorageContract:
         edges = _edges(result)
         assert {("/g/c.md", "/g/b.md", "imports"), ("/g/d.md", "/g/a.md", "imports")} <= edges
         assert ("/g/d.md", "/g/e.md", "imports") not in edges  # e is beyond depth 2
-        row = next(o for o in result.rows if o.edge_target == "/g/b.md" and o.path == "/g/a.md")
-        assert row.edge_type == "imports" and row.edge_weight == 0.5 and not hasattr(row, "status")
-        assert row.populated == {"path", "edge_target", "edge_type", "edge_weight"}
-        nodes = [o for o in result.rows if o.edge_target is None]
-        assert [o.depth for o in nodes] == sorted(o.depth or 0 for o in nodes)
+        row = next(edge for edge in result.edges if edge.target == "/g/b.md" and edge.source == "/g/a.md")
+        assert row.type == "imports" and row.weight == 0.5 and not hasattr(row, "status")
+        # An edge has no mask: the fields that hold a value are its names and its weight.
+        assert set(row.model_dump(exclude_none=True)) == {"path", "source", "type", "target", "weight"}
+        assert row.path == row.source
+        nodes = result.nodes
+        assert [o.depth for o in nodes] == sorted(o.depth for o in nodes)
         assert all(o.populated >= {"path", "kind", "depth"} for o in nodes)
 
     @needs("write", "mkedge", "traverse")
@@ -3847,13 +3850,15 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path(p), content=b) for p, b in files.items()], parents=True)
         result = await rebuilder.rebuild()
         assert result.success is True, result.errors
-        report = result.embedding  # ty: ignore[unresolved-attribute]
-        assert report["model"] == provider.model_id
-        assert (report["embedded"], report["cached"], report["unembedded"]) == (3, 0, 0)
-        assert report["requests"] >= 1 and report["tokens"] >= 3
+        report = result.embedding
+        assert report is not None
+        assert report.model == provider.model_id
+        assert (report.embedded, report.cached, report.unembedded) == (3, 0, 0)
+        assert report.requests >= 1 and report.tokens >= 3
         again = await rebuilder.rebuild()
         assert again.success is True
-        assert (again.embedding["embedded"], again.embedding["requests"]) == (0, 0)  # ty: ignore[unresolved-attribute]
+        assert again.embedding is not None
+        assert (again.embedding.embedded, again.embedding.requests) == (0, 0)
 
     @needs("write")
     async def test_a_rewrite_re_embeds_only_the_changed_entry(self, storage: ConformanceBackend) -> None:
@@ -3865,7 +3870,8 @@ class StorageContract:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha changed")])
         result = await rebuilder.rebuild()
         assert result.success is True
-        assert (result.embedding["embedded"], result.embedding["unembedded"]) == (1, 0)  # ty: ignore[unresolved-attribute]
+        assert result.embedding is not None
+        assert (result.embedding.embedded, result.embedding.unembedded) == (1, 0)
 
     @needs("write")
     async def test_identical_bodies_share_one_embedding(self, storage: ConformanceBackend) -> None:
@@ -3875,7 +3881,8 @@ class StorageContract:
         await storage.write(entries=copies, parents=True)
         result = await rebuilder.rebuild()
         assert result.success is True
-        assert (result.embedding["embedded"], result.embedding["cached"]) == (1, 2)  # ty: ignore[unresolved-attribute]
+        assert result.embedding is not None
+        assert (result.embedding.embedded, result.embedding.cached) == (1, 2)
 
     # ------------------------------------------------------------------
     # Declared traits

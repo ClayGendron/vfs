@@ -2,7 +2,7 @@
 
 A grant addresses a prefix, not a row: the router resolves the mount
 holding the path, hands the backend its storage-local path, and rebases
-the ``grants=`` rows it answers with back to router coordinates. The
+the grants it answers with back to router coordinates. The
 writing grant verbs pass the mount's permission layers like any
 mutation; listing grants does not.
 """
@@ -16,14 +16,16 @@ import pytest
 from tests.support.base_doubles import BindableStorage, ReadFamilyStorage, RecorderFS, RecorderStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows
-from vfs.results.render import render_result
+from vfs.results import ErrorKind, Grants, Membership
+from vfs.results.render import render_grants
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from vfs.results import Grant
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -63,15 +65,15 @@ async def test_membership_verbs_carry_no_path_to_storage() -> None:
 async def test_listed_grant_rows_come_back_in_router_coordinates(fs: AsyncVirtualFileSystem) -> None:
     granted = await fs.grant("/m/eng", "ann", "read")
     assert granted.success is True
-    assert [row["path_prefix"] for row in _granted(granted)] == ["/m/eng"]
+    assert [row.path_prefix for row in _granted(granted)] == ["/m/eng"]
     listed = await fs.grants("/m/eng/spec.md")
-    assert {row["path_prefix"] for row in _granted(listed)} == {"/m", "/m/eng"}
+    assert {row.path_prefix for row in _granted(listed)} == {"/m", "/m/eng"}
 
 
 async def test_a_grant_on_the_root_mount_needs_no_rebase(fs: AsyncVirtualFileSystem) -> None:
     result = await fs.set_posture("/", "read")
     assert result.success is True
-    assert _granted(result)[0]["path_prefix"] == "/"
+    assert _granted(result)[0].path_prefix == "/"
 
 
 async def test_the_grant_takes_effect_for_the_next_routed_read(fs: AsyncVirtualFileSystem) -> None:
@@ -147,16 +149,16 @@ async def test_garbage_grant_parameters_are_invalid_with_zero_dispatch(call) -> 
 
 async def test_grant_rows_render_as_a_table(fs: AsyncVirtualFileSystem) -> None:
     await fs.grant("/m/eng", "ann", "read")
-    text = render_result(await fs.grants("/m/eng"))
+    text = render_grants(await fs.grants("/m/eng"))
     assert "principal_id" in text and "/m/eng" in text and "ann" in text
-    revoked = render_result(await fs.revoke("/m/eng", "ann"))
+    revoked = render_grants(await fs.revoke("/m/eng", "ann"))
     assert "none" in revoked
 
 
 def test_a_grant_answer_with_no_rows_says_so() -> None:
-    assert render_result(Rows[Observation](ops=("grants",), grants=[])) == "No grants"
-    assert render_result(Rows[Observation](ops=("add_member",), members=[{"group_id": "group:e", "principal_id": "a"}]))
-    assert render_result(Rows[Observation](ops=("grant",))) == "No changes"
+    assert render_grants(Grants(ops=("grants",), grants=())) == "No grants"
+    assert render_grants(Grants(ops=("add_member",), members=(Membership(group_id="group:e", principal_id="a"),)))
+    assert render_grants(Grants(ops=("grant",))) == "No changes"
 
 
 @pytest.mark.parametrize("sub", ["*", "group:eng"])
@@ -179,10 +181,10 @@ async def test_writes_through_the_router_stamp_the_caller_as_owner(fs: AsyncVirt
 # ---------------------------------------------------------------------------
 
 
-def _granted(result: Rows[Observation]) -> list[dict[str, object]]:
-    """The ``grants=`` rows a grant verb answered with."""
-    rows = (result.model_extra or {}).get("grants")
-    assert isinstance(rows, list), result
+def _granted(result: Grants) -> tuple[Grant, ...]:
+    """The grants a grant verb answered with."""
+    rows = result.grants
+    assert rows is not None, result
     return rows
 
 
@@ -196,7 +198,7 @@ async def test_a_posture_beneath_the_meta_root_lands_in_the_mount_that_holds_it(
         listed = {
             name: await storage.grants(path=Path("/.vfs/bin"), authority=SYSTEM) for name, storage in storages.items()
         }
-        return {name: {row["path_prefix"] for row in _granted(result)} - {"/"} for name, result in listed.items()}
+        return {name: {row.path_prefix for row in _granted(result)} - {"/"} for name, result in listed.items()}
 
     assert (await fs.set_posture("/.vfs/bin", "list")).success is True
     assert await stored() == {"root": {"/.vfs/bin"}, "child": set()}

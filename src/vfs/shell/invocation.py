@@ -32,10 +32,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
+    from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Outcome, Ranking, ResultError, Rows
+    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -144,7 +144,7 @@ class Router(Protocol):
         minimal: bool,
         limit: int | None,
         authority: Authority | None,
-    ) -> Rows[Observation]: ...
+    ) -> Graph: ...
 
     async def write(
         self,
@@ -181,13 +181,11 @@ class Router(Protocol):
         self, *, source: str, target: str, edge_type: str, authority: Authority | None
     ) -> Rows[EdgeChange]: ...
 
-    async def grant(
-        self, path: str, principal: str, level: Rung, /, *, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    async def grant(self, path: str, principal: str, level: Rung, /, *, authority: Authority | None) -> Grants: ...
 
-    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
+    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Grants: ...
 
-    async def grants(self, path: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
+    async def grants(self, path: str, /, *, authority: Authority | None) -> Grants: ...
 
 
 class Caller(Protocol):

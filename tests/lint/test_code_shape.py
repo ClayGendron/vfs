@@ -37,6 +37,8 @@ EPHEMERAL_PORT_FLOOR = 32768
 TEST_PORT_BASE = 15400
 
 DOCUMENT_CITATION = re.compile(r"\b(spec|ADR|story) [0-9]{3}\b")
+# The answer type and the row every verb once shared, with the names that went with them.
+REMOVED_ANSWER_NAMES = r"(?<!\w)Result\(|\bObservation\b|\.observations\b|\bto_observation\b|\bOBSERVATION_"
 # vfs's own SHA-256 over the installed skill folder: sorted relative paths and bytes.
 SECURITY_SKILL_SHA256 = "ac796659de231c3ab76f6ee012836072bdc82928fb019199925c9062800e16c1"
 
@@ -360,6 +362,30 @@ def test_src_names_no_context_document() -> None:
         if DOCUMENT_CITATION.search(line)
     ]
     assert not hits, "\n".join(hits)
+
+
+def test_src_names_no_removed_answer_type() -> None:
+    """No module builds a ``Result``, names ``Observation`` or reads ``.observations``, in code or in a docstring.
+
+    Guards the one answer type, or the one row every verb shared, brought back beside the verbs' own types.
+    """
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert not hits, "\n".join(hits)
+
+
+def test_the_removed_names_are_read_whole_and_no_other_name_is() -> None:
+    """Guards a pattern that passes over a removed name, or reads one inside a name that stays."""
+    removed = {
+        "found.py": "answer = Result(rows=rows)\nrow: Observation | None\nfor row in found.observations:\n",
+        "entry.py": "row = entry.to_observation()\nfields = OBSERVATION_QUERY_FIELDS\n",
+    }
+    hits = _line_hits(removed, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert [hit.partition(": ")[0] for hit in hits] == [f"src/vfs/found.py:{n}" for n in (1, 2, 3)] + [
+        f"src/vfs/entry.py:{n}" for n in (1, 2)
+    ]
+    kept = "cursor = CursorResult(raw)\nerror = ResultError(kind=kind)\nobservations = result.rows\nan observation\n"
+    assert _line_hits({"kept.py": kept}, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type") == []
 
 
 def test_the_security_skill_is_installed_unchanged() -> None:

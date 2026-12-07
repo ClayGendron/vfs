@@ -80,11 +80,11 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import URL
 
     from vfs.authority import Authority
-    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -478,7 +478,12 @@ class SupportsRankedSearch(Protocol):
 
 @runtime_checkable
 class SupportsTraversal(Protocol):
-    """The traversal family: read-side traversals over the backend's own subgraph."""
+    """The traversal family: read-side traversals over the backend's own subgraph.
+
+    A walk answers a :class:`~vfs.results.Graph`: the nodes it reached,
+    each with its depth from the nearest start, and the edges among
+    them, apart. A walk that reached nothing answers an empty graph.
+    """
 
     async def traverse(
         self,
@@ -493,7 +498,7 @@ class SupportsTraversal(Protocol):
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Graph: ...
 
 
 @runtime_checkable
@@ -543,9 +548,12 @@ class SupportsGrants(Protocol):
     contribute < read_write``; ``set_posture`` writes the everyone row that
     sets what a caller with no grant holds, named by the same rungs
     (``none`` included). Membership is mount-wide, so the
-    membership verbs take no path. Answers ride as ``grants=`` and
-    ``members=`` extras, never as rows: a grant is not a row of
-    the namespace.
+    membership verbs take no path. Each verb answers a
+    :class:`~vfs.results.Grants`, which holds no rows, since a grant is
+    not a row of the namespace: ``grant``, ``revoke``, ``grants`` and
+    ``set_posture`` fill its ``grants``, ``add_member`` and
+    ``remove_member`` its ``members``, and ``set_posture`` its
+    ``relabel`` once the labels beneath the path are rewritten.
     """
 
     async def grant(
@@ -555,7 +563,7 @@ class SupportsGrants(Protocol):
         principal: str,
         level: GrantLevel,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
     async def revoke(
         self,
@@ -563,14 +571,14 @@ class SupportsGrants(Protocol):
         path: Path,
         principal: str,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
     async def grants(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
     async def set_posture(
         self,
@@ -578,7 +586,7 @@ class SupportsGrants(Protocol):
         path: Path,
         posture: Posture,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
     async def add_member(
         self,
@@ -586,7 +594,7 @@ class SupportsGrants(Protocol):
         group: str,
         member: str,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
     async def remove_member(
         self,
@@ -594,21 +602,22 @@ class SupportsGrants(Protocol):
         group: str,
         member: str,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Grants: ...
 
 
 HOLDS: Final = "holds"
-"""The name the rights question carries on its result. It is not a routed verb."""
+"""The name the rights question carries on its answer. It is not a routed verb."""
 
 
 @runtime_checkable
 class SupportsHolds(Protocol):
     """The rights question, which a storage that keeps grants answers for one caller, level and path.
 
-    ``holds`` reads the rights and writes nothing. A successful result means
-    the caller holds ``level`` at ``path``. A failed result says why it does
-    not, in the same words a verb would use. The path need not hold a row,
-    because a grant or a posture above it decides.
+    ``holds`` reads the rights and writes nothing. It answers the bare
+    :class:`~vfs.results.Outcome`, which says only whether it failed. A
+    successful answer means the caller holds ``level`` at ``path``. A failed
+    answer says why it does not, in the same words a verb would use. The path
+    need not hold a row, because a grant or a posture above it decides.
 
     This is not a routed verb. The :term:`kernel` asks it before it changes
     a :term:`mount`, so that a mount change needs ``read_write`` at the
@@ -621,7 +630,7 @@ class SupportsHolds(Protocol):
         path: Path,
         level: Rung,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Outcome: ...
 
 
 @runtime_checkable
@@ -745,11 +754,16 @@ class SupportsRebuild(Protocol):
     answer marks such a hit.
     Start refreshes at least four thirds of the search wall apart, or a
     search on an engine without a snapshot pin can exhaust its retries.
+
+    Each pass answers a :class:`~vfs.results.Maintenance`, which holds no
+    rows: ``rendering`` is what the pass rendered and ``embedding`` what it
+    embedded, each ``None`` when the pass did not touch that step, and its
+    warnings and its failure are the answer's errors.
     """
 
-    async def rebuild(self) -> Rows[Observation]: ...
+    async def rebuild(self) -> Maintenance: ...
 
-    async def refresh(self) -> Rows[Observation]: ...
+    async def refresh(self) -> Maintenance: ...
 
 
 @runtime_checkable
@@ -772,11 +786,11 @@ class SupportsInstallExtensions(Protocol):
 
     The router's ``install_extensions(path)`` reaches it through this. It is a developer's act, not an
     operation: no capability declares it and no mask hides it. The contract: the call is idempotent,
-    first touch never makes it, and every outcome, a role that may not install among them, is a
-    ``Rows`` and never a raise.
+    first touch never makes it, and every outcome, a role that may not install among them, is the bare
+    :class:`~vfs.results.Outcome`, which says only whether it failed, and never a raise.
     """
 
-    async def install_extensions(self) -> Rows[Observation]: ...
+    async def install_extensions(self) -> Outcome: ...
 
 
 @dataclass(frozen=True, slots=True)

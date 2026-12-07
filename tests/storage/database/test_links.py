@@ -30,8 +30,7 @@ from vfs.storage.ranking import Ranker, Signal
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
-    from vfs.models import Observation
-    from vfs.results import Rows
+    from vfs.results import Maintenance
 
 # A hub referenced three ways, a directory, a dead link, and a self-link.
 GUIDE = (
@@ -92,7 +91,7 @@ async def _stamps(storage: DatabaseStorage, path: str) -> tuple[str | None, str 
     return row.link_source_hash, row.link_generation
 
 
-def _link_notes(result: Rows[Observation]) -> list[dict]:
+def _link_notes(result: Maintenance) -> list[dict]:
     return [error.data for error in result.errors if error.data and error.data.get("leg") == "links"]
 
 

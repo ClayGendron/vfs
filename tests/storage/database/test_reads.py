@@ -36,7 +36,7 @@ from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Severity
+from vfs.results import ErrorKind, Graph, Severity
 from vfs.results.projection import ROW_FIELDS
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -1401,7 +1401,8 @@ class TestVidCost:
             statements = _statements_of(storage)
             result = await call()
             assert result.success is True, (verb, result.errors)
-            assert any(row.vid is not None for row in result.rows), verb
+            rows = result.nodes if isinstance(result, Graph) else result.rows
+            assert any(row.vid is not None for row in rows), verb
             counts[verb] = len(_own(statements))
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
         expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 7, "search": 8, "traverse": 3}

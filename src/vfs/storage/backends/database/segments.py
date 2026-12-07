@@ -34,9 +34,8 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select, update
 
-from vfs.models import Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import locked_lookup, membership
@@ -167,9 +166,7 @@ class EntryDelta:
     excess: list[str]
 
 
-async def collect_segment_drift(
-    session: AsyncSession, tables: VFSTables, state: SegmentRebuildState
-) -> Rows[Observation]:
+async def collect_segment_drift(session: AsyncSession, tables: VFSTables, state: SegmentRebuildState) -> Maintenance:
     """Diff the posting table against the recomputed segments of every path.
 
     A plain read — no writer is blocked. Each drifted entry's delta is
@@ -191,7 +188,7 @@ async def collect_segment_drift(
         if missing or excess:
             state.deltas.append(EntryDelta(row.entry_id, row.path, missing, excess))
     state.orphans = {entry_id: sorted(held) for entry_id, held in stored.items()}
-    return Rows[Observation](ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def repair_segment_drift(
@@ -200,7 +197,7 @@ async def repair_segment_drift(
     profile: DialectProfile,
     membership_budget: int,
     state: SegmentRebuildState,
-) -> Rows[Observation]:
+) -> Maintenance:
     """Apply the collected deltas, each guarded by the path it was computed from.
 
     The guard re-read locks the entry rows (:func:`~vfs.storage.backends.database.membership.locked_lookup`), so a rival
@@ -238,7 +235,7 @@ async def repair_segment_drift(
         await bulk_insert(session, segments, additions)
     warnings = [_drift_warning(delta) for delta in confirmed]
     warnings.extend(_orphan_warning(entry_id, held) for entry_id, held in orphaned.items())
-    return Rows[Observation](ops=("rebuild",), errors=warnings)
+    return Maintenance(ops=("rebuild",), errors=warnings)
 
 
 # ---------------------------------------------------------------------------

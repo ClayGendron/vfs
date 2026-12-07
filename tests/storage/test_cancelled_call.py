@@ -179,9 +179,9 @@ async def everything(kernel: AsyncVirtualFileSystem) -> list[tuple[str, str | No
     """Every entry under the root as its path, content and version, and every grant on ``/dir``, in order."""
     granted = await kernel.grants("/dir")
     assert granted.success, granted.errors
+    assert granted.grants is not None
     found: list[tuple[str, str | None, int | None]] = [
-        (f"{grant['path_prefix']} to {grant['principal_id']}", grant["level"], None)
-        for grant in (granted.model_extra or {})["grants"]
+        (f"{grant.path_prefix} to {grant.principal_id}", grant.level, None) for grant in granted.grants
     ]
     waiting = ["/"]
     while waiting:

@@ -28,7 +28,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Edge, Entry
 from vfs.ops import KEYED_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Outcome, ResultError, Severity
+from vfs.results import ErrorKind, Grants, Outcome, ResultError, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import replays as replays_module
@@ -256,15 +256,15 @@ CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]
     ),
 }
 
-# The echoed strings each case's answer must hold as an exact ``str``: in the ``grants`` extra, or in a warning's data.
+# The echoed strings each case's answer must hold as an exact ``str``: in its grants, or in a warning's data.
 _ECHOES = {"principal_id", "level", "granted_by"}
 
 
 def _echoed(result: Outcome) -> list[object]:
-    """Every echoed caller value in *result*'s ``grants`` extra and its errors' data."""
+    """Every echoed caller value in the grants *result* holds and in its errors' data."""
     values: list[object] = []
-    for row in (result.model_extra or {}).get("grants") or []:
-        values += [row[key] for key in _ECHOES if row.get(key) is not None]
+    for grant in (result.grants if isinstance(result, Grants) else None) or ():
+        values += [getattr(grant, key) for key in _ECHOES if getattr(grant, key) is not None]
     for error in result.errors:
         values += [value for key, value in (error.data or {}).items() if key in _ECHOES]
     return values
@@ -304,9 +304,9 @@ class ReplayContract:
             assert await world_counts(storage) == after_first
             assert all(type(value) is str for value in _echoed(plain))
         if case in {"grant", "grant-level-enum", "grant-by-subclass-sub"}:
-            [row] = (first.model_extra or {})["grants"]
-            [kept] = (plain.model_extra or {})["grants"]
-            assert type(kept["granted_at"]) is datetime and kept["granted_at"] == row["granted_at"]
+            [row] = first.grants
+            [kept] = plain.grants
+            assert type(kept.granted_at) is datetime and kept.granted_at == row.granted_at
         if case == "mkedge-not-finite":
             [change] = plain.rows
             assert math.isnan(change.weight or 0.0) and change.distance == math.inf

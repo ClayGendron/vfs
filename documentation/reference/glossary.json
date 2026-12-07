@@ -1,5 +1,10 @@
 [
   {
+    "term": "Answer",
+    "summary": "What a verb returns: the envelope every verb shares, and the verb's own data, such as rows, a graph or what a program printed.",
+    "types": ["Outcome", "Rows", "Ranking", "Graph", "Grants", "Run", "Maintenance"]
+  },
+  {
     "term": "Arm",
     "summary": "One plain file pattern, with no {a,b} choices in it.",
     "types": []
@@ -20,9 +25,19 @@
     "types": ["Entry"]
   },
   {
+    "term": "Envelope",
+    "summary": "The part every answer shares: the verbs that made it, its errors, and success, the verdict worked out from the errors.",
+    "types": ["Outcome"]
+  },
+  {
     "term": "Executable bit",
     "summary": "The one mode bit a file stores: set, the file may be run by naming it; grants, not bits, decide who reads or writes it.",
     "types": []
+  },
+  {
+    "term": "Hit",
+    "summary": "A row of grep or search: one entry the verb found, with the lines it matched or the score and regions that ranked it.",
+    "types": ["GrepHit", "SearchHit"]
   },
   {
     "term": "Interrupt",
@@ -53,6 +68,11 @@
     "term": "Policy",
     "summary": "A rule the application writes as a function, which sees each step before it runs and allows it, denies it, or asks a person.",
     "types": []
+  },
+  {
+    "term": "Row",
+    "summary": "One thing an answer names at a path: an entry with the facts the call fetched, or an edge.",
+    "types": ["Row", "EntryRow", "Change", "GrepHit", "SearchHit", "Node", "EdgeRow", "EdgeChange"]
   },
   {
     "term": "Session",

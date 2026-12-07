@@ -1627,7 +1627,8 @@ async def test_a_graph_walk_keeps_the_node_at_a_mount_point() -> None:
 
     async def walked() -> list[tuple[str, str | None]]:
         found = ok(await fs.traverse("outbound", path="/", depth=1, edge_types=("fs",)))
-        return [(row.path, row.edge_target) for row in found.rows]
+        nodes: list[tuple[str, str | None]] = [(node.path, None) for node in found.nodes]
+        return nodes + [(edge.source, edge.target) for edge in found.edges]
 
     plain = await walked()
     await fs.add_mount(InMemoryStorage(), "/m")

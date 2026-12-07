@@ -20,10 +20,10 @@ from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.statements import is_statistics_statement
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows, Severity
+from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database.dialects import PROFILES
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
@@ -31,6 +31,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
+
+    from vfs.results import Graph
 
 SYSTEM = Authority.system()
 BOB = Authority.of(Principal("bob"))
@@ -99,12 +101,12 @@ async def _chain(storage: InMemoryStorage) -> None:
     assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
 
 
-def _nodes(result: Rows[Observation]) -> dict[str, int]:
-    return {str(o.path): o.depth or 0 for o in result.rows if o.edge_target is None}
+def _nodes(result: Graph) -> dict[str, int]:
+    return {str(node.path): node.depth for node in result.nodes}
 
 
-def _edges(result: Rows[Observation]) -> set[tuple[str, str, str]]:
-    return {(str(o.path), str(o.edge_target), str(o.edge_type)) for o in result.rows if o.edge_target is not None}
+def _edges(result: Graph) -> set[tuple[str, str, str]]:
+    return {(str(edge.source), str(edge.target), edge.type) for edge in result.edges}
 
 
 # ---------------------------------------------------------------------------
@@ -181,16 +183,18 @@ class TestRights:
             assert (await storage.grant(path=Path(path), principal="bob", level=level, authority=SYSTEM)).success
         result = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=BOB)
         assert _nodes(result) == {CHAIN[0]: 0, CHAIN[1]: 1, CHAIN[2]: 2}
-        rows = {str(o.path): o for o in result.rows if o.edge_target is None}
+        rows = {str(node.path): node for node in result.nodes}
         assert rows[CHAIN[1]].populated == {"path", "kind", "depth"} and rows[CHAIN[1]].kind == "file"
         assert rows[CHAIN[0]].populated > {"path", "kind", "depth", "version"}
-        edges = {(str(o.path), str(o.edge_target)): o for o in result.rows if o.edge_target is not None}
+        edges = {(str(edge.source), str(edge.target)): edge for edge in result.edges}
         for key in ((CHAIN[0], CHAIN[1]), (CHAIN[1], CHAIN[2])):
-            assert edges[key].edge_weight is None and edges[key].edge_distance is None
-            assert edges[key].populated == {"path", "edge_target", "edge_type"}
+            assert edges[key].weight is None and edges[key].distance is None
+            # An edge has no mask: the fields that hold a value are its names alone.
+            assert set(edges[key].model_dump(exclude_none=True)) == {"path", "source", "type", "target"}
+            assert edges[key].path == edges[key].source and edges[key].type == "imports"
         whole = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=SYSTEM)
-        measured = next(o for o in whole.rows if o.edge_target == CHAIN[1])
-        assert measured.edge_weight == 1.0 and measured.edge_distance == 0.5
+        measured = next(edge for edge in whole.edges if edge.target == CHAIN[1])
+        assert measured.weight == 1.0 and measured.distance == 0.5
 
     async def test_a_road_directory_is_passed_as_a_bare_node(self, storage: InMemoryStorage) -> None:
         # Mutant: skip the road probe — the walk over fs would stop at the
@@ -206,7 +210,7 @@ class TestRights:
                 method="outbound", path=Path("/"), edge_types=("fs",), depth=None, authority=BOB
             )
         assert _nodes(walked) == {"/": 0, "/r": 1, "/r/deep": 2, "/r/deep/file.md": 3}
-        rows = {str(o.path): o for o in walked.rows if o.edge_target is None}
+        rows = {str(node.path): node for node in walked.nodes}
         assert rows["/r"].populated == rows["/r/deep"].populated == {"path", "kind", "depth"}
         assert rows["/r/deep/file.md"].populated > {"path", "kind", "depth"}
         assert _edges(walked) == {("/", "/r", "fs"), ("/r", "/r/deep", "fs"), ("/r/deep", "/r/deep/file.md", "fs")}
@@ -224,7 +228,7 @@ class TestRights:
         with recording(storage) as recorded:
             bare = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=None, authority=ANON)
         assert _nodes(bare) == {CHAIN[0]: 0, CHAIN[1]: 1, CHAIN[2]: 2}
-        assert all(o.populated == {"path", "kind", "depth"} for o in bare.rows if o.edge_target is None)
+        assert all(node.populated == {"path", "kind", "depth"} for node in bare.nodes)
         assert recorded.probes() == [] and len(recorded.hops()) == 3  # anonymous derives no road: no probe
         assert (await storage.write(entries=[Entry(path=Path("/x.md"), content="x")], authority=SYSTEM)).success
         refused = await storage.traverse(method="outbound", path=Path("/x.md"), authority=ANON)
@@ -438,6 +442,6 @@ async def test_a_seed_in_paths_starts_the_walk_and_columns_narrow_the_rows(stora
         method="outbound", paths=[Path(CHAIN[0])], columns=frozenset({"size_bytes", "content"})
     )
     assert _nodes(result) == {CHAIN[0]: 0, CHAIN[1]: 1}
-    rows = [o for o in result.rows if o.edge_target is None]
+    rows = result.nodes
     assert all(o.populated == {"path", "kind", "version", "vid", "size_bytes", "depth"} for o in rows)
     assert all(o.content is None and o.size_bytes == 1 for o in rows)

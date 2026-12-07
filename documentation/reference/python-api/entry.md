@@ -1,14 +1,14 @@
 # Entry
 
-An `Entry` is the full record of one file or directory. An `Observation` is what a `traverse` returns about an entry: an [entry row](results.md#vfs.EntryRow) and what the walk found of it. An `Edge` is a typed link from one entry to another. What a `grep` or a `search` returns about an entry is on [Results](results.md): a [`GrepHit`](results.md#vfs.GrepHit) and a [`SearchHit`](results.md#vfs.SearchHit).
+An `Entry` is the full record of one file or directory. An `Edge` is a typed link from one entry to another.
+
+What a call returns about an entry is a row, and the rows are on [Results](results.md). A `read` or a listing returns an [`EntryRow`](results.md#vfs.EntryRow), a `grep` a [`GrepHit`](results.md#vfs.GrepHit) and a `search` a [`SearchHit`](results.md#vfs.SearchHit). A `traverse` returns a [`Node`](results.md#vfs.Node) for each entry it reached and an [`EdgeRow`](results.md#vfs.EdgeRow) for each edge.
 
 ```python
-from vfs import Edge, Entry, Observation
+from vfs import Edge, Entry
 ```
 
 ::: vfs.Entry
-
-::: vfs.Observation
 
 ::: vfs.Edge
 

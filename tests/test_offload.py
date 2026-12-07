@@ -43,7 +43,7 @@ from vfs.offload import (
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_gates, compile_verifier
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, ResultError, Severity, classified
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
@@ -884,7 +884,7 @@ async def test_a_hop_captured_before_shutdown_is_served_inline(
     assert raced.success is True, raced.errors
     assert threads == [threading.main_thread().name], threads
     # Every match, and after a rebuild every chunk: the index tier answers with no scan.
-    found = raced if verb == "grep" else await storage.grep(pattern="return")
+    found = await storage.grep(pattern="return") if isinstance(raced, Maintenance) else raced
     assert found.success is True, found.errors
     assert sorted(str(row.path) for row in found.rows) == ["/f0.py", "/f1.py", "/f2.py"]
 

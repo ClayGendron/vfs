@@ -12,6 +12,7 @@ import pytest
 
 from tests.support.base_doubles import (
     BadCloseStorage,
+    BindableEchoStorage,
     BindableStorage,
     CannedStorage,
     DictStorage,
@@ -27,16 +28,16 @@ from tests.support.base_doubles import (
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import MountError
-from vfs.models import Change, Entry, EntryRow, Observation
+from vfs.models import Change, EdgeRow, Entry, EntryRow, Node
 from vfs.mounts import Mount, normalize_mount_path
 from vfs.paths import Path
 from vfs.permissions import read_only
-from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
+from vfs.results import ErrorKind, Grant, Grants, Graph, Membership, ResultError, Rows, Run, Severity, refused
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
 # ----------------------------------------------------------------------
 # file-local doubles
@@ -66,6 +67,29 @@ class GhostStorage(BindableStorage):
         self.calls.append(("tree", kwargs))
         rows = [EntryRow(path=self._mount, kind="directory"), self._ghost]
         return Rows[EntryRow](ops=("tree",), rows=rows)
+
+
+class GhostWalkStorage(BindableStorage):
+    """A storage whose walk answers a node beneath ``/a`` beside two of its own, and the three edges among them."""
+
+    async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Graph:
+        self.calls.append(("traverse", kwargs))
+        own, ghost, far = Path("/x.md"), Path("/a/ghost.md"), Path("/y.md")
+        nodes = (Node(path=own, depth=0), Node(path=ghost, depth=1), Node(path=far, depth=1))
+        edges = (
+            EdgeRow(source=own, type="ref", target=ghost),
+            EdgeRow(source=ghost, type="ref", target=far),
+            EdgeRow(source=own, type="ref", target=far),
+        )
+        return Graph(ops=("traverse",), nodes=nodes, edges=edges)
+
+
+class RunningStorage(BindableStorage):
+    """A storage whose ``exec`` prints one line and exits 3."""
+
+    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Run:
+        self.calls.append(("exec", kwargs))
+        return Run(ops=("exec",), stdout="ran\n", exit_code=3)
 
 
 # ----------------------------------------------------------------------
@@ -289,7 +313,7 @@ async def test_a_mount_whose_posture_write_outlasts_a_removal_at_its_path_is_ref
             self.entered = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def set_posture(self, **kwargs: Any) -> Rows[Observation]:
+        async def set_posture(self, **kwargs: Any) -> Grants:
             self.entered.set()
             await self.release.wait()
             return await super().set_posture(**kwargs)
@@ -1000,6 +1024,60 @@ async def test_shadow_filter_drops_tree_rows_beneath_a_deeper_mount() -> None:
     result = await root.tree("/")
     assert "/a/deep/ghost.txt" not in result.paths
     assert "/a" in result.paths
+
+
+async def above_a_deeper_mount(outer: BindableStorage) -> AsyncVirtualFileSystem:
+    """A file system with ``outer`` mounted at ``/m`` and a deeper mount at ``/m/a``."""
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(outer, "/m")
+    await fs.add_mount(RecorderStorage(), "/m/a")
+    return fs
+
+
+async def test_shadow_filter_drops_a_walks_nodes_beneath_a_deeper_mount_and_the_edges_that_leave_them() -> None:
+    """Breaks if such a walk raises, keeps a node there or an edge that leaves one, or drops an edge that ends there."""
+    fs = await above_a_deeper_mount(GhostWalkStorage())
+    walked = await fs.traverse("outbound", path="/m/x.md")
+    assert type(walked) is Graph and walked.success is True
+    assert [(node.path, node.depth) for node in walked.nodes] == [("/m/x.md", 0), ("/m/y.md", 1)]
+    assert walked.paths == ("/m/x.md", "/m/y.md")
+    edges = [(edge.source, edge.type, edge.target) for edge in walked.edges]
+    assert edges == [("/m/x.md", "ref", "/m/a/ghost.md"), ("/m/x.md", "ref", "/m/y.md")]
+
+
+# Each rights verb, sent to the mount at /m; the two member verbs name the mount by ``path`` alone.
+RIGHTS_ABOVE: dict[str, Callable[[AsyncVirtualFileSystem], Awaitable[Grants]]] = {
+    "grant": lambda fs: fs.grant("/m/eng", "bob", "read"),
+    "revoke": lambda fs: fs.revoke("/m/eng", "bob"),
+    "grants": lambda fs: fs.grants("/m/eng"),
+    "set_posture": lambda fs: fs.set_posture("/m/eng", "read"),
+    "add_member": lambda fs: fs.add_member("group:eng", "bob", path="/m"),
+    "remove_member": lambda fs: fs.remove_member("group:eng", "bob", path="/m"),
+}
+
+
+@pytest.mark.parametrize("op", sorted(RIGHTS_ABOVE))
+async def test_a_rights_verb_on_a_mount_above_a_deeper_mount_answers_its_grants_under_the_mount_once(op: str) -> None:
+    """Breaks if a rights verb sent to a mount above a deeper mount raises, or its prefix carries the mount twice."""
+    outer = BindableEchoStorage()
+    fs = await above_a_deeper_mount(outer)
+    answer = await RIGHTS_ABOVE[op](fs)
+    assert type(answer) is Grants and answer.success is True and answer.ops == (op,)
+    assert outer.calls[-1][0] == op
+    if op in ("add_member", "remove_member"):
+        assert answer.members == (Membership(principal_id="echo", group_id="group:echo"),)
+        assert answer.grants is None
+    else:
+        assert answer.grants == (Grant(principal_id="echo", path_prefix="/m/hit.md"),)
+        assert answer.members is None
+
+
+async def test_exec_on_a_mount_above_a_deeper_mount_answers_what_the_storage_ran() -> None:
+    """Breaks if an ``exec`` sent to a mount above a deeper mount raises, or loses what the storage printed."""
+    fs = await above_a_deeper_mount(RunningStorage())
+    ran = await fs.exec("/m/tool")
+    assert type(ran) is Run
+    assert (ran.success, ran.ops, ran.stdout, ran.exit_code) == (True, ("exec",), "ran\n", 3)
 
 
 # ----------------------------------------------------------------------

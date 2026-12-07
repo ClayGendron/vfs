@@ -48,8 +48,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import bindparam, cast, delete, exists, func, insert, literal, select, update
 
-from vfs.models import Observation
-from vfs.results import Rows
+from vfs.results import EmbeddingReport, Maintenance
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pages import covered_chunk_page
@@ -107,7 +106,7 @@ class EmbedRow(NamedTuple):
 
 @dataclass
 class EmbedReport:
-    """What the step did — the ``embedding`` extra on the rebuild result."""
+    """What the step did, counted as it runs — the ``embedding`` report of the pass's answer."""
 
     embedded: int = 0
     cached: int = 0
@@ -121,17 +120,18 @@ class EmbedReport:
     refusal: str | None = None
     """The first input refusal the step recorded, for the warning."""
 
-    def as_extra(self, model_id: str) -> dict[str, Any]:
-        return {
-            "model": model_id,
-            "embedded": self.embedded,
-            "cached": self.cached,
-            "tokens": self.tokens,
-            "requests": self.requests,
-            "truncated": self.truncated,
-            "unembedded": self.unembedded,
-            "refused": self.refused,
-        }
+    def embedding(self, model_id: str) -> EmbeddingReport:
+        """The counts, beside the model they were embedded with, as the ``embedding`` report the answer holds."""
+        return EmbeddingReport(
+            model=model_id,
+            embedded=self.embedded,
+            cached=self.cached,
+            tokens=self.tokens,
+            requests=self.requests,
+            truncated=self.truncated,
+            unembedded=self.unembedded,
+            refused=self.refused,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -199,14 +199,14 @@ async def read_identity(session: AsyncSession, tables: VFSTables) -> Identity | 
     return (row.embedding_model, row.embedding_dimension)
 
 
-async def clear_embeddings(session: AsyncSession, tables: VFSTables) -> Rows[Observation]:
+async def clear_embeddings(session: AsyncSession, tables: VFSTables) -> Maintenance:
     """The migration: every vector NULL and the identity unstamped, in one writer transaction."""
     await session.execute(update(tables.chunks).values(embedding=None))
     await session.execute(delete(tables.embed_refusals))
     await session.execute(
         update(tables.meta).where(tables.meta.c.id == 1).values(embedding_model=None, embedding_dimension=None)
     )
-    return Rows[Observation](ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def select_unembedded(
@@ -332,7 +332,7 @@ async def write_vectors(
     key: RefusalKey,
     profile: DialectProfile,
     membership_budget: int,
-) -> Rows[Observation]:
+) -> Maintenance:
     """Land *pairs* on rows still NULL, stamping *stamp* on the meta row when it is unclaimed.
 
     *refused* hashes are recorded under *key* in the same transaction:
@@ -372,7 +372,7 @@ async def write_vectors(
             for h in hashes
         ]
         await session.execute(insert(table), rows)
-    return Rows[Observation](ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def count_unembedded(session: AsyncSession, tables: VFSTables, key: RefusalKey) -> int:

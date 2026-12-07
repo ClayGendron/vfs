@@ -5,7 +5,7 @@ The central pair:
 - :class:`Entry` — the record of one namespace entity: a file or a directory.
   A pure :class:`pydantic.BaseModel`, never bound to a database session: it
   carries fields, the construction-time validators, and pure-data methods
-  (``with_content``, ``to_observation``, mount rebasing). Derived per-file
+  (``with_content``, ``to_row``, mount rebasing). Derived per-file
   metadata is not an ``Entry``: chunks, versions, and edges are entry-scoped
   models of their own (:class:`~vfs.models.chunk.Chunk`,
   :class:`~vfs.models.version.Version`, :class:`~vfs.models.edge.Edge`),
@@ -20,9 +20,9 @@ The central pair:
   ``Version.number``). :class:`Change` adds what a changing verb did,
   :class:`GrepHit` the lines ``grep`` matched or their count,
   :class:`SearchHit` the score and the regions ``search`` ranked, and
-  :class:`Observation` what a walk found (``depth``, and the ``edge_*``
-  trio that mirrors ``Edge``). :class:`EdgeChange` is the row of an edge
-  a verb made or removed.
+  :class:`Node` how far a walk went to reach the entry. :class:`EdgeRow`
+  is an edge a walk crossed, which mirrors ``Edge``, and
+  :class:`EdgeChange` an edge a verb made or removed.
 
 Persistence is a separate artifact entirely. The row definitions — columns,
 lengths, indexes, the id backbone — live beside the repository, the only
@@ -38,7 +38,6 @@ from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, field_validator, model_validator
 
-from vfs.models.edge import Edge
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
 from vfs.models.version import BodyMetrics, Version, measure_bytes, measure_text
 from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory
@@ -89,7 +88,7 @@ class Entry(BaseModel):
     An ``Entry`` is always the whole truth about its object. It exists in two
     ways only: a caller authors one (validators run, recording intent), or the
     repository hydrates one whole from a stored row. There is no partial
-    ``Entry`` — partial, query-time views are ``Observation`` rows. Database
+    ``Entry`` — partial, query-time views are :class:`EntryRow` rows. Database
     identifiers (the row ``id``, the ``*_id`` references) never appear on it,
     and neither does the per-entry ``version``: like the ids, it is minted and
     guarded inside the persistence layer and reported on observations — a
@@ -292,18 +291,17 @@ class Entry(BaseModel):
     # Projection
     # -----------------------------------------------------------------------
 
-    def to_observation(self) -> Observation:
-        """Project this entry to a frozen :class:`Observation`.
+    def to_row(self) -> EntryRow:
+        """Project this entry to a frozen :class:`EntryRow`.
 
         Every Entry-owned mirror is projected, ``content`` included — an Entry
-        is the whole truth, so its projection is a complete observation, and
-        the mask says so: every Entry-owned mirror is populated (a null mirror
-        is a true absence on the entry). Mirrors owned by other models
-        (``version``, the ``edge_*`` trio) stay unpopulated. Rows that
-        should not carry content (listings, search hits) are built from
-        column-projected reads, not from entries.
+        is the whole truth, so its projection is a complete row, and the mask
+        says so: every Entry-owned mirror is populated (a null mirror is a
+        true absence on the entry). ``version``, which another model owns,
+        stays unpopulated. Rows that should not carry content (listings,
+        search hits) are built from column-projected reads, not from entries.
         """
-        return Observation(
+        return EntryRow(
             path=self.path,
             kind=self.kind,
             content=self.content,
@@ -518,8 +516,9 @@ class EntryRow(Row):
     be projected.
 
     A row holds no fact about what a verb found or did. A change adds its
-    ``status`` (:class:`Change`), and a hit adds what was found in it
-    (:class:`Observation`).
+    ``status`` (:class:`Change`), a hit adds what was found in it
+    (:class:`GrepHit`, :class:`SearchHit`), and a node adds its depth
+    (:class:`Node`).
     """
 
     # Bytes cross the wire as base64 both ways; utf8 would garble a body.
@@ -679,62 +678,25 @@ class SearchHit(EntryRow):
         return math.nan if value is None else value
 
 
-class Observation(EntryRow):
-    """One entry with what a walk found of it.
+class Node(EntryRow):
+    """One entry a walk reached, with how far the walk went to reach it.
 
-    The row ``traverse`` answers with. ``depth`` is a walk's hops from
-    its nearest start, and the ``edge_*`` fields, which mirror
-    :class:`~vfs.models.edge.Edge` (see ``OBSERVATION_MIRROR_OWNERS``),
-    make the row an edge of a walk whose ``path`` is the edge's source.
-    None of them is persisted.
+    A node of the :class:`~vfs.results.Graph` that ``traverse`` answers
+    with. ``depth`` is the hops from the nearest start, and ``0`` for a
+    start. The entry's own facts are the entry row's, under its mask.
     """
 
-    # --- Model mirrors -------------------------------------------------------
-
-    edge_type: str | None = None
-    edge_target: Path | None = None
-    edge_weight: float | None = None
-    edge_distance: float | None = None
-
-    # --- Query-relative ------------------------------------------------------
-
-    in_degree: int | None = None
-    out_degree: int | None = None
-    depth: int | None = None
-
-    # -----------------------------------------------------------------------
-    # Mount rebasing
-    # -----------------------------------------------------------------------
-
-    def with_mount(self, mount: str) -> Self:
-        """Frozen copy re-rooted under *mount* — the router's outbound rebase.
-
-        ``edge_target`` names the same mount-local namespace as ``path``,
-        so a populated one rebases alongside it.
-        """
-        update: dict[str, Any] = {"path": self.path.with_mount(mount)}
-        if self.edge_target is not None:
-            update["edge_target"] = self.edge_target.with_mount(mount)
-        return self.model_copy(update=update)
-
-    def without_mount(self, mount: str) -> Self:
-        """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
-        update: dict[str, Any] = {"path": self.path.without_mount(mount)}
-        if self.edge_target is not None:
-            update["edge_target"] = self.edge_target.without_mount(mount)
-        return self.model_copy(update=update)
+    depth: int
 
 
-class EdgeChange(Row):
-    """One edge ``mkedge`` or ``rmedge`` acted on, addressed by its source.
+class EdgeRow(Row):
+    """One edge, named by its source, its type and its target.
 
-    ``source``, ``type`` and ``target`` name the edge, and ``weight`` and
-    ``distance`` are its measures as the call left them. ``status`` is
-    ``created``, ``updated`` for an edge whose measures the call replaced,
-    or ``deleted``. ``path`` is the ``source``, so an answer of edge
-    changes keys, counts and hands on its rows by the entry each edge
-    leaves. A row built with a ``path`` that is not its ``source`` is
-    refused.
+    An edge of the :class:`~vfs.results.Graph` that ``traverse`` answers
+    with, and the base of an :class:`EdgeChange`. ``weight`` and
+    ``distance`` are the edge's measures. ``path`` is the ``source``, so
+    edges key, count and hand on by the entry each one leaves. A row
+    built with a ``path`` that is not its ``source`` is refused.
     """
 
     # Never read: a row built without a path takes its source's, and one with another path is refused.
@@ -744,7 +706,6 @@ class EdgeChange(Row):
     target: Path
     weight: float | None = None
     distance: float | None = None
-    status: Literal["created", "updated", "deleted"]
 
     @model_validator(mode="before")
     @classmethod
@@ -757,7 +718,7 @@ class EdgeChange(Row):
     @model_validator(mode="after")
     def _path_is_the_source(self) -> Self:
         if self.path != self.source:
-            msg = f"an edge change is addressed by its source: path {self.path} is not source {self.source}"
+            msg = f"an edge is addressed by its source: path {self.path} is not source {self.source}"
             raise ValueError(msg)
         return self
 
@@ -772,36 +733,40 @@ class EdgeChange(Row):
         return self.model_copy(update={"path": source, "source": source, "target": self.target.without_mount(mount)})
 
 
-# Mirror/query partition of Observation's fields. The drift test pins every
+class EdgeChange(EdgeRow):
+    """One edge ``mkedge`` or ``rmedge`` acted on, addressed by its source.
+
+    The edge is an :class:`EdgeRow`'s, with its measures as the call left
+    them. ``status`` is ``created``, ``updated`` for an edge whose
+    measures the call replaced, or ``deleted``.
+    """
+
+    status: Literal["created", "updated", "deleted"]
+
+
+# Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
-OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {
-        "vid",
-        "in_degree",
-        "out_degree",
-        "depth",
-        "range_start",
-        "range_length",
-        "populated",
-    },
-)
-OBSERVATION_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(Observation.model_fields) - OBSERVATION_QUERY_FIELDS
+ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset({"vid", "range_start", "range_length", "populated"})
+ENTRY_ROW_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(EntryRow.model_fields) - ENTRY_ROW_QUERY_FIELDS
 
 # Which model owns each mirror, and under what field name there. The drift
 # test resolves every mirror through this map; ``Entry`` owns the rest.
-_NON_ENTRY_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {
-    "version": (Version, "number"),
-    "edge_type": (Edge, "edge_type"),
-    "edge_target": (Edge, "target"),
-    "edge_weight": (Edge, "weight"),
-    "edge_distance": (Edge, "distance"),
-}
-OBSERVATION_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {
-    field: _NON_ENTRY_MIRROR_OWNERS.get(field, (Entry, field)) for field in sorted(OBSERVATION_MIRROR_FIELDS)
+_NON_ENTRY_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {"version": (Version, "number")}
+ENTRY_ROW_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {
+    field: _NON_ENTRY_MIRROR_OWNERS.get(field, (Entry, field)) for field in sorted(ENTRY_ROW_MIRROR_FIELDS)
 }
 ENTRY_OWNED_MIRRORS: Final[frozenset[str]] = frozenset(
-    field for field, (owner, _) in OBSERVATION_MIRROR_OWNERS.items() if owner is Entry
+    field for field, (owner, _) in ENTRY_ROW_MIRROR_OWNERS.items() if owner is Entry
 )
+
+# The field of ``Edge`` each field of an edge row mirrors; ``path`` is the source again and mirrors none.
+EDGE_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
+    "source": "source",
+    "type": "edge_type",
+    "target": "target",
+    "weight": "weight",
+    "distance": "distance",
+}
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from tests.support.base_doubles import RecorderStorage, RunnerStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Severity
 from vfs.sync import VirtualFileSystem
@@ -114,14 +114,14 @@ async def test_the_storage_streams_and_status_reach_the_caller_through_a_mount()
 
 
 async def test_a_plain_result_from_a_storage_is_lifted() -> None:
-    plain = Rows[Observation](ops=("exec",), rows=[Observation(path=Path("/x"), kind="file")])
+    plain = Rows[EntryRow](ops=("exec",), rows=[EntryRow(path=Path("/x"), kind="file")])
     fs, _runner = await _mounted(plain)
     ran = await fs.exec("/tools/x")
     assert type(ran) is Run
     assert (ran.ops, ran.exit_code, ran.stdout, ran.stderr) == (("exec",), 0, "", "")
     # A Run holds no rows: the row a plain answer held is not carried, as a field or as an extra.
     assert "rows" not in ran.model_dump() and not ran.model_extra
-    fs, _runner = await _mounted(Rows[Observation](ops=("exec",), errors=[_fact(ErrorKind.not_found)]))
+    fs, _runner = await _mounted(Rows[EntryRow](ops=("exec",), errors=[_fact(ErrorKind.not_found)]))
     missing = await fs.exec("/tools/x")
     assert type(missing) is Run
     assert (missing.success, missing.exit_code) == (False, 127)

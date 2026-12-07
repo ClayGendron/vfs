@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
+from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.permissions import check_writable_composed
-from vfs.results import ErrorKind, ResultError, Rows, classified, refused
+from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
 from vfs.storage.request_keys import keeps_answers
@@ -33,9 +33,9 @@ from vfs.storage.request_keys import keeps_answers
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
 
-    from vfs.models import Observation
     from vfs.ops import Op
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
+    from vfs.results import Outcome
     from vfs.storage.grants import Posture
 
 # The check of a mount point runs as the system actor, not as any caller.
@@ -376,7 +376,7 @@ def require_gate_allows(
             raise MountError(msg, result=refusal)
 
 
-async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Rows[Observation] | None:
+async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Outcome | None:
     """Return why ``who`` may not change the :term:`mount` at ``mount_path``, or ``None`` when they may.
 
     ``owner`` is the mount that stores the mount-point directory. Its storage says, through ``holds``,
@@ -421,9 +421,7 @@ async def require_mount_rights(
     return judged
 
 
-def posture_refusal(
-    storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path
-) -> Rows[Observation] | None:
+def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Grants | None:
     """Return why no posture can be set on ``storage`` mounted at ``mount_path``, or ``None`` when one can.
 
     A storage keeps a posture when ``declared_caps`` holds ``set_posture`` and it has the grant methods.
@@ -527,16 +525,16 @@ def mount_table_refusal(
     return None
 
 
-def everyone_holds(answer: Rows[Observation], posture: Posture) -> bool:
+def everyone_holds(answer: Outcome, posture: Posture) -> bool:
     """Return whether ``answer``, a read of the grants at a storage's root, gives everyone ``posture`` there.
 
-    That needs a row for ``*`` at ``/`` whose level is ``posture``. A failed read never does.
+    That needs a grant for ``*`` at ``/`` whose level is ``posture``. A failed read never does, and
+    neither does an answer that is no :class:`~vfs.results.Grants`.
     """
-    rows = (answer.model_extra or {}).get("grants") if answer.success else None
-    return isinstance(rows, list) and any(
-        row.get("principal_id") == EVERYONE_NAME and row.get("path_prefix") == ROOT and row.get("level") == posture
-        for row in rows
-        if isinstance(row, dict)
+    held = answer.grants if isinstance(answer, Grants) and answer.success else None
+    return any(
+        grant.principal_id == EVERYONE_NAME and grant.path_prefix == ROOT and grant.level == posture
+        for grant in held or ()
     )
 
 
@@ -626,25 +624,3 @@ def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
             detail = "the storage mounted here keeps no answers, so a call there cannot carry a request_key"
             return classified(ErrorKind.unsupported, mount.path, detail=detail)
     return None
-
-
-# ---------------------------------------------------------------------------
-# Grant rows on a result
-# ---------------------------------------------------------------------------
-
-
-def rebase_grant_rows(result: Rows[Observation], mount: Path) -> Rows[Observation]:
-    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
-
-    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
-    prefix that is not a valid path is left as the storage sent it.
-    """
-    rows = (result.model_extra or {}).get("grants")
-    if mount == ROOT or not isinstance(rows, list):
-        return result
-    rebased: list[object] = []
-    for row in rows:
-        prefix = row.get("path_prefix") if isinstance(row, dict) else None
-        local = resolve_path(prefix).path if isinstance(prefix, str) else None
-        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
-    return result.model_copy(update={"grants": rebased})

@@ -106,7 +106,7 @@ async def test_a_batch_by_paths_is_what_the_batch_by_rows_was() -> None:
     assert (await fs.mkedge(source="/d/a.txt", target="/d/b.txt", edge_type="ref")).success
     assert (await fs.mkedge(source="/m/e/c.txt", target="/m/e/f.txt", edge_type="ref")).success
     walked = await fs.traverse("outbound", paths=["/d/a.txt", "/m/e/c.txt"])
-    nodes = sorted(str(row.path) for row in walked.rows if row.edge_target is None)
+    nodes = sorted(str(node.path) for node in walked.nodes)
     assert nodes == ["/d/a.txt", "/d/b.txt", "/m/e/c.txt", "/m/e/f.txt"]
     assert (await fs.read(paths=[])).rows == ()
 

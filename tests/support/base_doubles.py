@@ -14,9 +14,21 @@ from typing import TYPE_CHECKING, Any, cast
 
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, Entry, EntryRow, Row, SearchHit
+from vfs.models import Change, EdgeChange, EdgeRow, Entry, EntryRow, Node, Row, SearchHit
 from vfs.paths import ObjectKind, Path
-from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, Rows, Run, refused
+from vfs.results import (
+    ANSWERS,
+    ErrorKind,
+    Grant,
+    Grants,
+    Graph,
+    Membership,
+    Outcome,
+    ResultError,
+    Rows,
+    Run,
+    refused,
+)
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
@@ -25,25 +37,55 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
 
+# The rights verbs that answer memberships, which name no path; the other four answer grants.
+_MEMBER_OPS = frozenset({"add_member", "remove_member"})
+
 
 def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Rows[Any]:
     """A backend-composed failure — doubles have no router ``_error`` helper."""
     return refused(op, ResultError(kind=kind, message=message, path=path))
 
 
-def answer_of(op: str, rows: Sequence[Row] = ()) -> Any:
-    """An answer of the type *op* answers with, holding *rows*; a program's answer holds none."""
+def answer_of(op: str, rows: Sequence[Row | Grant | Membership] = ()) -> Any:
+    """An answer of the type *op* answers with, holding *rows*.
+
+    A walk's answer holds the nodes and the edges among *rows* apart. A rights verb's holds the grants
+    and the memberships among them, and leaves a field ``None`` when *rows* has none for it. Either
+    refuses an item it has no place for. A program's answer and the bare ``Outcome`` hold nothing.
+    """
     answer = ANSWERS[op]
-    return answer(ops=(op,), rows=rows) if issubclass(answer, Rows) else answer(ops=(op,))
+    if issubclass(answer, Rows):
+        return answer(ops=(op,), rows=rows)
+    if answer is Graph:
+        _refuse_strays(op, rows, (Node, EdgeRow))
+        nodes = tuple(item for item in rows if isinstance(item, Node))
+        return Graph(ops=(op,), nodes=nodes, edges=tuple(item for item in rows if isinstance(item, EdgeRow)))
+    if answer is Grants:
+        _refuse_strays(op, rows, (Grant, Membership))
+        grants = tuple(item for item in rows if isinstance(item, Grant))
+        members = tuple(item for item in rows if isinstance(item, Membership))
+        return Grants(ops=(op,), grants=grants or None, members=members or None)
+    return answer(ops=(op,))
 
 
 def row_of(op: str, path: Path, **facts: Any) -> Any:
-    """One row of the type *op* answers with, at *path*; an edge change runs from *path* to itself.
+    """One item of the type *op* answers with, at *path*; an edge change runs from *path* to itself.
 
+    A walk's item is a start, a node at depth ``0``. A rights verb's is a grant to ``echo`` whose prefix
+    is *path*, or for the two member verbs a membership of ``echo``, which names no path.
     A program's answer holds no row, so for ``cli`` and ``exec`` this is the bare row :func:`answer_of` drops.
     A search hit's score is required, so one the caller does not give is ``0.0``.
     """
     answer = ANSWERS[op]
+    if answer is Graph:
+        node: dict[str, Any] = {"depth": 0, **facts}
+        return Node(path=path, **node)
+    if answer is Grants:
+        if op in _MEMBER_OPS:
+            member: dict[str, Any] = {"principal_id": "echo", "group_id": "group:echo", **facts}
+            return Membership(**member)
+        grant: dict[str, Any] = {"principal_id": "echo", "path_prefix": str(path), **facts}
+        return Grant(**grant)
     if not issubclass(answer, Rows):
         return Row(path=path)
     row = cast("type[Rows[Any]]", answer)._row_type()
@@ -52,6 +94,14 @@ def row_of(op: str, path: Path, **facts: Any) -> Any:
     if row is SearchHit:
         return SearchHit(path=path, **{"score": 0.0, **facts})
     return row(path=path, **facts)
+
+
+def _refuse_strays(op: str, rows: Sequence[object], held: tuple[type, ...]) -> None:
+    """Raise when *rows* holds an item the answer of *op* has no field for, which it would drop in silence."""
+    strays = [type(item).__name__ for item in rows if not isinstance(item, held)]
+    if strays:
+        msg = f"the answer of {op} holds no {', '.join(sorted(set(strays)))}"
+        raise TypeError(msg)
 
 
 class RecorderStorage:
@@ -146,7 +196,7 @@ class RecorderStorage:
     async def chmod(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("chmod", kwargs, authority)
 
-    async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Graph:
         return self._answer("traverse", kwargs, authority)
 
     async def mkedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
@@ -158,25 +208,25 @@ class RecorderStorage:
     async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("exec", kwargs, authority)
 
-    async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("grant", kwargs, authority)
 
-    async def revoke(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def revoke(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("revoke", kwargs, authority)
 
-    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("grants", kwargs, authority)
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("set_posture", kwargs, authority)
 
-    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
 
-    async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("add_member", kwargs, authority)
 
-    async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+    async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("remove_member", kwargs, authority)
 
 
@@ -460,7 +510,7 @@ class RunnerStorage(RecorderStorage):
 
 
 class EchoStorage(RecorderStorage):
-    """Recorder whose ops answer with one observation at a fixed local path."""
+    """Recorder whose ops answer with one row, node or grant at a fixed local path; a program's answer holds none."""
 
     def __init__(self, echo_path: str = "/hit.md", **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -509,7 +559,7 @@ class RecorderFS(AsyncVirtualFileSystem):
 
 
 class EchoFS(RecorderFS):
-    """Recorder node whose backend echoes one observation per dispatch."""
+    """Recorder node whose backend echoes one row per dispatch."""
 
     def __init__(self, echo_path: str = "/hit.md", storage: RecorderStorage | None = None, **kwargs: Any) -> None:
         super().__init__(storage=storage if storage is not None else EchoStorage(echo_path), **kwargs)
@@ -654,9 +704,9 @@ class InstallingStorage(BindableStorage):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.installs = 0
-        self.answer: Rows[Any] = answer_of("install_extensions")
+        self.answer: Outcome = answer_of("install_extensions")
 
-    async def install_extensions(self) -> Rows[Any]:
+    async def install_extensions(self) -> Outcome:
         self.installs += 1
         self.calls.append(("install_extensions", {}))
         return self.answer

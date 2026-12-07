@@ -874,15 +874,19 @@ def test_a_private_docstring_that_marks_an_unknown_term_refuses_the_export(tmp_p
 
 def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
     """A real term whose summary or type did not survive the export shows an empty entry on the site."""
-    terms = ["Arm", "Deleted row", "Destroy", "Entry", "Executable bit", "Interrupt", "Job", "Kernel", "Mount"]
-    terms += ["Page", "Policy"]
+    terms = ["Answer", "Arm", "Deleted row", "Destroy", "Entry", "Envelope", "Executable bit", "Hit", "Interrupt"]
+    terms += ["Job", "Kernel", "Mount", "Page", "Policy", "Row"]
     assert list(real_export["glossary"]) == [*terms, "Session", "Stamp", "Step", "Storage", "Trash", "Turn", "Vid"]
     assert all(term["summary"] for term in real_export["glossary"].values())
-    assert real_export["glossary"]["Entry"]["related"] == ["Arm", "Deleted row", "Mount", "Storage", "Vid"]
-    assert real_export["glossary"]["Mount"]["related"] == ["Destroy", "Entry", "Kernel", "Page", "Storage", "Trash"]
+    related = ["Answer", "Arm", "Deleted row", "Hit", "Mount", "Row", "Storage", "Vid"]
+    assert real_export["glossary"]["Entry"]["related"] == related
+    related = ["Destroy", "Entry", "Kernel", "Page", "Row", "Storage", "Trash"]
+    assert real_export["glossary"]["Mount"]["related"] == related
     listings = ["AsyncVirtualFileSystem.glob", "AsyncVirtualFileSystem.ls", "AsyncVirtualFileSystem.tree"]
     assert [cited["name"] for cited in real_export["glossary"]["Page"]["code"]] == listings
-    assert real_export["glossary"]["Page"]["related"] == ["Mount"]
+    assert real_export["glossary"]["Page"]["related"] == ["Answer", "Hit", "Mount", "Row"]
+    answers = ["Outcome", "Rows", "Ranking", "Graph", "Grants", "Run", "Maintenance"]
+    assert [cited["name"] for cited in real_export["glossary"]["Answer"]["types"]] == answers
     assert [cited["name"] for cited in real_export["glossary"]["Entry"]["types"]] == ["Entry"]
     assert [cited["name"] for cited in real_export["glossary"]["Vid"]["types"]] == ["Vid"]
 

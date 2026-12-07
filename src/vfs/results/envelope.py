@@ -16,7 +16,7 @@ step fetched:
     found = await vfs.glob("**/*.py")
     hits = await vfs.grep("auth", paths=found.paths)
     print(hits)                             # CLI text render
-    obs = hits.first()                      # Observation | None
+    hit = hits.first()                      # GrepHit | None
 
 The envelope carries **evidence**: frozen error values with severity,
 provenance (``source``), and pinned locus semantics. Every verdict —
@@ -514,7 +514,7 @@ class Rows(Outcome, Generic[R]):
       over it. Overlapping paths merge **left wins by mask**: the right
       fills only fields the left never fetched, masks union, and a version
       disagreement stamps the merged version null (see
-      :meth:`~vfs.models.Observation.fused_with`). Each of the three
+      :meth:`~vfs.models.EntryRow.fused_with`). Each of the three
       answers with a plain ``Rows`` of the left side's row. Policy lives
       outside the algebra: ``merge`` is the plain fold, ``merge_branches``
       adds fan-out demotion.

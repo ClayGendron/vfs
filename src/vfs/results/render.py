@@ -1,10 +1,12 @@
-"""Text rendering for Rows — the human/agent-facing string surface.
+"""Text rendering for answers — the human/agent-facing string surface.
 
-One entry point, :func:`render_result`, dispatches on the result's ``op``
-into a per-arrangement renderer: ripgrep-style lines for grep, an ASCII
-tree, the walk's hierarchy with its edge types for traverse, verbatim content
-for read, Markdown tables for everything tabular, one-liners for actions,
-and a dedicated write formatter. A bytes body is never printed: one
+For an answer of rows, :func:`render_result` dispatches on the result's
+``op`` into a per-arrangement renderer: ripgrep-style lines for grep, an
+ASCII tree, verbatim content for read, Markdown tables for everything
+tabular, one-liners for actions, and a dedicated write formatter.
+:func:`render_graph` draws a walk's hierarchy with its edge types, and
+:func:`render_grants` the table of a rights verb's grants or members.
+A bytes body is never printed: one
 placeholder line, ``[binary <path> <mime> <size>B v<version>]``, names it
 wherever its body or its ``data`` would print. Errors render one
 agent-facing line for each distinct fact — severity, locus, cause, contract
@@ -26,7 +28,6 @@ from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
     ACTION_FUNCTIONS,
-    GRANT_FUNCTIONS,
     RENDER_ONLY_FIELDS,
     ROW_FIELDS,
     resolve_projection,
@@ -36,8 +37,10 @@ from vfs.results.projection import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.models import Change, GrepHit, Observation, Row, SearchHit
+    from vfs.models import Change, EdgeRow, GrepHit, Row, SearchHit
     from vfs.results import ResultError, Rows
+    from vfs.results.grants import Grants
+    from vfs.results.graph import Graph
 
 
 _EMPTY_WORDS: dict[str, str] = {
@@ -50,8 +53,8 @@ _EMPTY_WORDS: dict[str, str] = {
 """The body of a successful listing or matching result that holds no rows."""
 _NO_ROWS = "(no rows)"
 """The body of any other successful result with no rows, so no text is ever silent."""
-_SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS | GRANT_FUNCTIONS
-"""The verbs whose arrangement already words an empty answer: ``No changes``, ``No grants``."""
+_SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS
+"""The verbs whose arrangement already words an empty answer: ``No changes``."""
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +63,7 @@ _SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS | GRANT_FUNCTIONS
 
 
 def render_result(result: Rows[Any], *, projection: tuple[str, ...] | list[str] | None = None) -> str:
-    """Render *result* to text. *projection* selects Observation columns to show.
+    """Render *result* to text. *projection* selects the columns of a row to show.
 
     - ``None`` → the op's default projection.
     - Tuple/list of field names, possibly with ``default`` / ``all`` sentinels.
@@ -70,8 +73,8 @@ def render_result(result: Rows[Any], *, projection: tuple[str, ...] | list[str] 
       to the error block alone.
     - A successful result with no rows is never the empty string:
       ``ls`` and ``tree`` read ``(no entries)``, ``glob``, ``grep`` and
-      ``search`` read ``(no matches)``, the action and grant verbs keep their
-      own words, and every other op reads ``(no rows)``.
+      ``search`` read ``(no matches)``, the action verbs keep their own
+      words, and every other op reads ``(no rows)``.
     - A listing page with a key appends ``more: after=<key>`` after the
       body, so a reader sees the listing goes on and what to pass next.
     - Any remaining errors (warnings, info, partial failures) append as an
@@ -109,6 +112,22 @@ def render_errors(errors: list[ResultError]) -> str:
     what it printed.
     """
     return _render_errors(errors)
+
+
+def render_graph(graph: Graph) -> str:
+    """A walk's answer as text: its hierarchy, then its errors. A failed walk that reached nothing is its errors."""
+    held = bool(graph.nodes or graph.edges)
+    if not graph.success and not held:
+        return _render_errors(graph.errors)
+    body = _render_walk(graph) if held else _NO_ROWS
+    return "\n\n".join(block for block in (body, _render_errors(graph.errors)) if block)
+
+
+def render_grants(grants: Grants) -> str:
+    """A rights verb's answer as text: the table of its grants or members, then its errors. A refusal is its errors."""
+    if not grants.success:
+        return _render_errors(grants.errors)
+    return "\n\n".join(block for block in (_render_grants_table(grants), _render_errors(grants.errors)) if block)
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +242,7 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
 
 # Functions whose body ignores per-field projection columns — a
 # "not populated" note about columns is meaningless under them.
-_PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree", "traverse"}) | ACTION_FUNCTIONS | GRANT_FUNCTIONS
+_PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree"}) | ACTION_FUNCTIONS
 
 
 def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str, ...] | None) -> str:
@@ -291,16 +310,12 @@ def _render_body(result: Rows[Any], projection: tuple[str, ...]) -> str:
         return _render_search(result, projection)
     if fn == "tree":
         return _render_tree(result)
-    if fn == "traverse":
-        return _render_traverse(result)
     if fn == "read":
         return _render_read(result, projection)
     if fn == "stat":
         return _render_block(result, projection)
     if fn in ACTION_FUNCTIONS:
         return _render_action(result)
-    if fn in GRANT_FUNCTIONS:
-        return _render_grant_rows(result)
     return _render_path_list(result, projection)
 
 
@@ -627,78 +642,101 @@ def _render_tree(result: Rows[EntryRow]) -> str:
     return "\n".join(lines)
 
 
-def _render_traverse(result: Rows[Observation]) -> str:
-    """The walk as a hierarchy: seeds as roots, every node under the node one level up that reached it.
+def _render_walk(graph: Graph) -> str:
+    """The walk as a hierarchy: starts as roots, every node under the node one level up that reached it.
 
-    A node row's parent is the returned node one level shallower that an
-    edge row joins it to, the least by ``(edge_type, path)`` when several
-    qualify; a seed, and any node with no such neighbour, is a root. The
-    line names the edge type and the arrow's direction (``→`` when the
-    parent is the source, ``←`` when the child points at the parent) and
-    the depth in brackets. Every further edge prints where its source
-    sits, marked ``↑ cycle`` when its target is an ancestor in the rendered
-    tree and ``↑ shown`` otherwise. Measures append only when populated.
+    A node's parent is the node one level shallower that an edge joins
+    it to, the least by ``(type, path)`` when several qualify; a start,
+    and any node with no such neighbour, is a root. The line names the
+    edge's type and the arrow's direction (``→`` when the parent is the
+    source, ``←`` when the child points at the parent) and the depth in
+    brackets. Every further edge prints where its source sits, marked
+    ``↑ cycle`` when its target is an ancestor in the rendered tree and
+    ``↑ shown`` otherwise. Measures append only when the edge has them.
     """
-    nodes = [o for o in result.rows if o.edge_target is None]
-    edges = [o for o in result.rows if o.edge_target is not None]
-    depth: dict[str, int] = {str(o.path): o.depth if o.depth is not None else 0 for o in nodes}
-    touching: dict[str, list[tuple[str, Observation]]] = {}
-    for edge in edges:
-        source, target = str(edge.path), str(edge.edge_target)
+    depth: dict[str, int] = {str(node.path): node.depth for node in graph.nodes}
+    touching: dict[str, list[tuple[str, EdgeRow]]] = {}
+    for edge in graph.edges:
+        source, target = str(edge.source), str(edge.target)
         touching.setdefault(source, []).append((target, edge))
         touching.setdefault(target, []).append((source, edge))
-    parent: dict[str, tuple[str, Observation]] = {}
+    parent: dict[str, tuple[str, EdgeRow]] = {}
     for path, level in depth.items():
-        candidates = [
-            (str(edge.edge_type), other, edge)
-            for other, edge in touching.get(path, ())
-            if depth.get(other) == level - 1
-        ]
+        above = [(other, edge) for other, edge in touching.get(path, ()) if depth.get(other) == level - 1]
+        candidates = [(edge.type, other, edge) for other, edge in above]
         if candidates:
             _type, other, edge = min(candidates, key=lambda c: (c[0], c[1]))
             parent[path] = (other, edge)
-    children: dict[str, list[tuple[str, Observation]]] = {}
+    children: dict[str, list[tuple[str, EdgeRow]]] = {}
     for path, (above, edge) in parent.items():
         children.setdefault(above, []).append((path, edge))
     tree_edges = {id(edge) for _above, edge in parent.values()}
-    extras: dict[str, list[Observation]] = {}
-    for edge in edges:
+    extras: dict[str, list[EdgeRow]] = {}
+    for edge in graph.edges:
         if id(edge) not in tree_edges:
-            extras.setdefault(str(edge.path), []).append(edge)
+            extras.setdefault(str(edge.source), []).append(edge)
 
     lines: list[str] = []
 
     def walk(path: str, prefix: str, ancestors: frozenset[str]) -> None:
-        below = sorted(children.get(path, ()), key=lambda item: (str(item[1].edge_type), item[0]))
-        further = sorted(extras.get(path, ()), key=lambda e: (str(e.edge_type), str(e.edge_target)))
-        items: list[tuple[str, Observation]] = [*below, *((str(e.edge_target), e) for e in further)]
+        below = sorted(children.get(path, ()), key=lambda item: (item[1].type, item[0]))
+        further = sorted(extras.get(path, ()), key=lambda e: (e.type, str(e.target)))
+        items: list[tuple[str, EdgeRow]] = [*below, *((str(e.target), e) for e in further)]
         for index, (target, edge) in enumerate(items):
             last = index == len(items) - 1
             connector = "└── " if last else "├── "
             if index < len(below):
-                arrow = "→" if str(edge.path) == path else "←"
-                line = f"{edge.edge_type} {arrow} {target}  [{depth[target]}]{_measures(edge)}"
+                arrow = "→" if str(edge.source) == path else "←"
+                line = f"{edge.type} {arrow} {target}  [{depth[target]}]{_edge_measures(edge)}"
                 lines.append(f"{prefix}{connector}{line}")
                 walk(target, prefix + ("    " if last else "│   "), ancestors | {path})
             else:
                 mark = "↑ cycle" if target in ancestors or target == path else "↑ shown"
-                lines.append(f"{prefix}{connector}{edge.edge_type} → {target}  {mark}{_measures(edge)}")
+                lines.append(f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}")
 
     for root in sorted(path for path in depth if path not in parent):
         lines.append(f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]")
         walk(root, "", frozenset())
-    lines.append(f"edges: {len(edges)} among {_pluralize('node', len(nodes))}")
+    lines.append(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}")
     return "\n".join(lines)
 
 
-def _measures(edge: Observation) -> str:
-    """The populated measures of an edge row as a parenthesised suffix, or nothing."""
+def _edge_measures(edge: EdgeRow) -> str:
+    """The measures an edge has as a parenthesised suffix, or nothing."""
     parts = [
         f"{name} {_format_field(name, value)}"
-        for name, value in (("weight", edge.edge_weight), ("distance", edge.edge_distance))
+        for name, value in (("weight", edge.weight), ("distance", edge.distance))
         if value is not None
     ]
     return f"  ({', '.join(parts)})" if parts else ""
+
+
+# The columns a rights verb's grants and members print, in order.
+_GRANTS_COLUMNS: dict[str, tuple[str, ...]] = {
+    "grants": ("path_prefix", "principal_id", "level", "granted_by", "granted_at"),
+    "members": ("group_id", "principal_id"),
+}
+
+
+def _render_grants_table(grants: Grants) -> str:
+    """The grants or the members as a Markdown table; a revoke shows level ``none``.
+
+    A column no row has a value for is dropped, apart from ``level``, so
+    a revoke prints its two names and ``none``, and a listing adds who
+    granted each row and when.
+    """
+    for key, columns in _GRANTS_COLUMNS.items():
+        listed = getattr(grants, key)
+        if listed is None:
+            continue
+        if not listed:
+            return f"No {key}"
+        shown = [c for c in columns if c == "level" or any(getattr(row, c) is not None for row in listed)]
+        cells = [
+            [_format_field(c, getattr(row, c) or ("none" if c == "level" else None)) for c in shown] for row in listed
+        ]
+        return _markdown_table(shown, cells)
+    return "No changes"
 
 
 def _render_action(result: Rows[Any]) -> str:
@@ -710,33 +748,6 @@ def _render_action(result: Rows[Any]) -> str:
     if count == 1:
         return f"{verb} {result.one().path}"
     return f"{verb} {count} paths"
-
-
-# The extras a grant verb answers with, and the columns each renders.
-_GRANT_ROW_COLUMNS: dict[str, tuple[str, ...]] = {
-    "grants": ("path_prefix", "principal_id", "level", "granted_by", "granted_at"),
-    "members": ("group_id", "principal_id"),
-}
-
-
-def _render_grant_rows(result: Rows[Observation]) -> str:
-    """The ``grants=`` or ``members=`` rows as a Markdown table; a revoke shows level ``none``.
-
-    A column no row carries is dropped, so a written grant renders its
-    three facts and a listing adds who granted it and when.
-    """
-    extras = result.model_extra or {}
-    for key, columns in _GRANT_ROW_COLUMNS.items():
-        listed = extras.get(key)
-        if not isinstance(listed, list):
-            continue
-        rows = [row for row in listed if isinstance(row, dict)]
-        if not rows:
-            return f"No {key}"
-        shown = [column for column in columns if any(column in row for row in rows)]
-        cells = [[_format_field(c, row.get(c) or ("none" if c == "level" else None)) for c in shown] for row in rows]
-        return _markdown_table(shown, cells)
-    return "No changes"
 
 
 # Kinds counted in the write-success summary.

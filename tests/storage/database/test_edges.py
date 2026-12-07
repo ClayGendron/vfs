@@ -29,7 +29,7 @@ from tests.support.commit_worlds import replace as replace_row
 from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer, purge
 from vfs.models import Edge, Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, Severity
+from vfs.results import ErrorKind, Maintenance, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -536,7 +536,9 @@ class TestEdgeRebuild:
         async def flag() -> None:
             lost.set()
 
-        claimed = await storage._execute_maintenance("rebuild", lambda s: claim_index_lease(s, tables, "MINE"))
+        claimed = await storage._execute_maintenance(
+            "rebuild", lambda s: claim_index_lease(s, tables, "MINE"), Maintenance
+        )
         assert claimed.success is True
         with installed("rebuild:before-reclaim", flag):
             result = await maintenance_module._rebuild_phases(storage._maintenance(), tables, lost, "MINE")

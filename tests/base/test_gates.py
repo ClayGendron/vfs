@@ -30,7 +30,7 @@ from vfs.exceptions import (
     exception_for_kind,
     raise_if_failed,
 )
-from vfs.models import Change, Edge, Entry, EntryRow, Observation
+from vfs.models import Change, Edge, Entry, EntryRow
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
@@ -112,7 +112,7 @@ def test_raise_if_failed_maps_single_error_to_kind_exception() -> None:
 
 def test_raise_if_failed_groups_multiple_errors() -> None:
     # A fan-out failure reports every downed terminal, not just the first.
-    failed = Rows[Observation](
+    failed = Rows[EntryRow](
         errors=[
             ResultError(kind=ErrorKind.not_found, message="gone"),
             ResultError(kind=ErrorKind.read_only, message="frozen"),

@@ -16,9 +16,9 @@ from sqlalchemy import func, select
 
 from tests.support.database_helpers import _url
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, refused
+from vfs.results import ErrorKind, ResultError, Severity, refused
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import signals as phase
@@ -27,6 +27,8 @@ from vfs.storage.ranking import Log1p, PageRank, PathShape, Ranker, Signal
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
+
+    from vfs.results import Maintenance
 
 CENTRALITY = Signal("centrality", weight=0.5)
 
@@ -188,7 +190,7 @@ class TestPhase:
         await storage.close()
 
     async def test_a_failed_publish_fails_the_rebuild(self, tmp_path, monkeypatch) -> None:
-        async def broken(session, tables, signal, generation, values) -> Rows[Observation]:
+        async def broken(session, tables, signal, generation, values) -> Maintenance:
             return refused("rebuild", ResultError(kind=ErrorKind.internal, message="publish broke"))
 
         monkeypatch.setattr(maintenance_module, "publish_signal", broken)

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import Ranking, Rows
+from vfs.results import Grants, Graph, Ranking, Rows
 from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
@@ -386,10 +386,10 @@ class Session:
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Graph:
         return self._result(
             "traverse",
-            Rows[Observation],
+            Graph,
             self._session.traverse,
             method,
             path,
@@ -423,27 +423,23 @@ class Session:
     # grants
     # -------------------------------------------------------------------
 
-    def grant(
-        self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None
-    ) -> Rows[Observation]:
-        return self._result(
-            "grant", Rows[Observation], self._session.grant, path, principal, level, request_key=request_key
-        )
+    def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Grants:
+        return self._result("grant", Grants, self._session.grant, path, principal, level, request_key=request_key)
 
-    def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Rows[Observation]:
-        return self._result("revoke", Rows[Observation], self._session.revoke, path, principal, request_key=request_key)
+    def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Grants:
+        return self._result("revoke", Grants, self._session.revoke, path, principal, request_key=request_key)
 
-    def grants(self, path: str) -> Rows[Observation]:
-        return self._result("grants", Rows[Observation], self._session.grants, path)
+    def grants(self, path: str) -> Grants:
+        return self._result("grants", Grants, self._session.grants, path)
 
-    def set_posture(self, path: str, posture: Posture) -> Rows[Observation]:
-        return self._result("set_posture", Rows[Observation], self._session.set_posture, path, posture)
+    def set_posture(self, path: str, posture: Posture) -> Grants:
+        return self._result("set_posture", Grants, self._session.set_posture, path, posture)
 
-    def add_member(self, group: str, member: str, *, path: str = "/") -> Rows[Observation]:
-        return self._result("add_member", Rows[Observation], self._session.add_member, group, member, path=path)
+    def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
+        return self._result("add_member", Grants, self._session.add_member, group, member, path=path)
 
-    def remove_member(self, group: str, member: str, *, path: str = "/") -> Rows[Observation]:
-        return self._result("remove_member", Rows[Observation], self._session.remove_member, group, member, path=path)
+    def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
+        return self._result("remove_member", Grants, self._session.remove_member, group, member, path=path)
 
     # -------------------------------------------------------------------
     # Internal helpers

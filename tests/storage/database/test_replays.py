@@ -58,7 +58,6 @@ from vfs.models import (
     EntryRow,
     GrepHit,
     GrepLine,
-    Observation,
     Row,
     SearchHit,
     SearchRegion,
@@ -66,7 +65,22 @@ from vfs.models import (
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import KEYED_OPS
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ANSWERS, ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, classified
+from vfs.results import (
+    ANSWERS,
+    EmbeddingReport,
+    ErrorKind,
+    Grant,
+    Grants,
+    Maintenance,
+    Outcome,
+    Ranking,
+    RelabelReport,
+    RenderingReport,
+    ResultError,
+    Rows,
+    Severity,
+    classified,
+)
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -95,13 +109,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 KEY = "job-7/step-1"
-# What a keyed verb answers with: changes, edge changes, or the rows of a grant or a revoke.
-KeyedAnswer = Rows[Change] | Rows[EdgeChange] | Rows[Observation]
-# The row each keyed verb answers with.
-KEYED_ROWS: dict[str, type[Row]] = {
+# What a keyed verb answers with: changes, edge changes, or the grants of a grant or a revoke.
+KeyedAnswer = Rows[Change] | Rows[EdgeChange] | Grants
+# The row each keyed verb answers with, and the grant a grant or a revoke answers with in its place.
+KEYED_ROWS: dict[str, type[BaseModel]] = {
     **dict.fromkeys(("write", "edit", "mkdir", "delete", "restore", "copy", "move"), Change),
     **dict.fromkeys(("mkedge", "rmedge"), EdgeChange),
-    **dict.fromkeys(("grant", "revoke"), Observation),
+    **dict.fromkeys(("grant", "revoke"), Grant),
 }
 TRASH = Path(TRASH_ROOT)
 LEGS = [pytest.param(None, id="sqlite"), *DRIVER_LEGS]
@@ -481,8 +495,8 @@ async def _lawful_answers() -> list[tuple[str, KeyedAnswer]]:
     """The successful answers of the eleven verbs to keyless calls, their corner cases among them.
 
     Written from a read of every success path of the eleven verbs and every warning or info record they
-    build: ``rmedge``'s missing edge and ``revoke``'s missing grant are the only two, and ``grants`` is the
-    only extra, which ``grant`` and ``revoke`` fill.
+    build: ``rmedge``'s missing edge and ``revoke``'s missing grant are the only two, and no answer holds
+    an extra: ``grant`` and ``revoke`` fill the ``grants`` of their own answer.
     """
     storage = InMemoryStorage()
     system = Authority.system()
@@ -615,8 +629,12 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
     for label, answer in [*await _lawful_answers(), *_built_answers()]:
         packed = encode_answer(answer)
         back = decode_answer(answer.ops[0], [(0, packed)])
-        assert isinstance(back, Rows), label
+        assert isinstance(back, Rows | Grants), label
         assert same_answer(answer, back), label
+        if isinstance(answer, Grants) or isinstance(back, Grants):
+            # A grant is no row: its answer holds its grants in a field of its own, and nothing as an extra.
+            assert type(back) is Grants and not back.model_extra, label
+            continue
         # An edge change holds no mask; every row of an entry does.
         masks = [row.populated for row in back.rows if isinstance(row, EntryRow)]
         assert masks == [row.populated for row in answer.rows if isinstance(row, EntryRow)], label
@@ -639,7 +657,22 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
     assert [type(value) for value in (back.errors[0].data or {}).values()] == [str, str, str, int]
 
 
-class Special(Observation):
+def test_the_codec_keeps_a_report_an_answer_holds_as_one_model() -> None:
+    """Breaks if a field that holds one model, a posture's relabel or a pass's report, is lost or kept as an extra."""
+    everyone = Grant(principal_id="*", path_prefix="/", level="read")
+    relabel = RelabelReport(rows=3, statements=2, transactions=1)
+    rendering, embedding = RenderingReport(rendered=2, cached=1), EmbeddingReport(model="m@8", embedded=3)
+    answers: list[Outcome] = [
+        Grants(ops=("set_posture",), grants=(everyone,), relabel=relabel),
+        Maintenance(ops=("rebuild",), rendering=rendering, embedding=embedding),
+    ]
+    for answer in answers:
+        back = decode_answer(answer.ops[0], [(0, encode_answer(answer))])
+        assert back is not None
+        assert type(back) is type(answer) and back == answer and not back.model_extra, answer.ops
+
+
+class Special(Change):
     """A row of a model the codec has no plan for."""
 
 
@@ -661,7 +694,8 @@ async def test_a_keyed_write_that_sets_the_executable_bit_is_kept_with_its_bit(t
 def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
     """Breaks if the tests' equality calls two answers equal across a model, a float's type, a key or a length."""
     unequal = [
-        (Rows[Observation](ops=("write",)), Observation(path=Path("/a"))),
+        (Rows[Change](ops=("write",)), Change(path=Path("/a"))),
+        (Grants(ops=("grants",), grants=()), Grants(ops=("grants",))),
         (1.0, 1),
         ({"a": 1}, {"b": 1}),
         ([1, 2], [1]),
@@ -672,13 +706,13 @@ def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
 
 
 _REFUSED: list[tuple[str, Outcome, str, list[Any]]] = [
-    ("model subclass", Rows[Observation](ops=("write",), rows=[Special(path=Path("/a"))]), "Special", ["rows", 0]),
-    ("unparametrized rows", Rows(ops=("write",), rows=[Observation(path=Path("/a"))]), "Rows", []),
+    ("model subclass", Rows[Change](ops=("write",), rows=[Special(path=Path("/a"))]), "Special", ["rows", 0]),
+    ("unparametrized rows", Rows(ops=("write",), rows=[Change(path=Path("/a"))]), "Rows", []),
     ("the bare envelope", Outcome(ops=("write",)), "Outcome", []),
-    ("tuple in an extra", Rows[Observation](ops=("write",), bad=("x",)), "tuple", ["bad"]),
+    ("tuple in an extra", Rows[Change](ops=("write",), bad=("x",)), "tuple", ["bad"]),
     (
         "tuple in error data",
-        Rows[Observation](
+        Rows[Change](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"t": (1,)})],
         ),
@@ -687,16 +721,16 @@ _REFUSED: list[tuple[str, Outcome, str, list[Any]]] = [
     ),
     (
         "datetime in a tuple",
-        Rows[Observation](ops=("write",), bad=[(datetime(2026, 1, 1, tzinfo=UTC),)]),
+        Rows[Change](ops=("write",), bad=[(datetime(2026, 1, 1, tzinfo=UTC),)]),
         "tuple",
         ["bad", 0],
     ),
-    ("frozenset", Rows[Observation](ops=("write",), bad=frozenset({"x"})), "frozenset", ["bad"]),
-    ("set", Rows[Observation](ops=("write",), bad={"x"}), "set", ["bad"]),
-    ("int key", Rows[Observation](ops=("write",), bad={1: "x"}), "a dict key of type int", ["bad"]),
+    ("frozenset", Rows[Change](ops=("write",), bad=frozenset({"x"})), "frozenset", ["bad"]),
+    ("set", Rows[Change](ops=("write",), bad={"x"}), "set", ["bad"]),
+    ("int key", Rows[Change](ops=("write",), bad={1: "x"}), "a dict key of type int", ["bad"]),
     (
         "None key",
-        Rows[Observation](
+        Rows[Change](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"n": {None: 1}})],
         ),
@@ -705,7 +739,7 @@ _REFUSED: list[tuple[str, Outcome, str, list[Any]]] = [
     ),
     (
         "float subclass",
-        Rows[Observation](
+        Rows[Change](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"w": Wide(1.5)})],
         ),
@@ -714,14 +748,14 @@ _REFUSED: list[tuple[str, Outcome, str, list[Any]]] = [
     ),
     (
         "plain enum",
-        Rows[Observation](
+        Rows[Change](
             ops=("write",),
             errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"e": Plain.ONE})],
         ),
         "Plain",
         ["errors", 0, "data", "e"],
     ),
-    ("object", Rows[Observation](ops=("write",), bad=object()), "object", ["bad"]),
+    ("object", Rows[Change](ops=("write",), bad=object()), "object", ["bad"]),
 ]
 
 
@@ -757,36 +791,65 @@ _ENTRY_ROW_RULES = {
     "range_length": "integer",
     "populated": "text list",
 }
+# The rule of every field of an edge's row, which an edge change carries too.
+_EDGE_ROW_RULES = {
+    "path": "text",
+    "source": "text",
+    "type": "text",
+    "target": "text",
+    "weight": "float",
+    "distance": "float",
+}
 # The rule of every field of each row a plain answer of rows holds, by the row's name.
 _ROW_RULES = {
     "EntryRow": _ENTRY_ROW_RULES,
     "Change": _ENTRY_ROW_RULES | {"status": "text"},
     "GrepHit": _ENTRY_ROW_RULES | {"lines": "GrepLine list", "count": "integer"},
-    "Observation": _ENTRY_ROW_RULES
-    | {
-        "edge_type": "text",
-        "edge_target": "text",
-        "edge_weight": "float",
-        "edge_distance": "float",
-        "in_degree": "integer",
-        "out_degree": "integer",
-        "depth": "integer",
-    },
-    "EdgeChange": {
-        "path": "text",
-        "source": "text",
-        "type": "text",
-        "target": "text",
-        "weight": "float",
-        "distance": "float",
-        "status": "text",
-    },
+    "EdgeChange": _EDGE_ROW_RULES | {"status": "text"},
 }
-# The rule of every field of an answer of rows but its rows, which are a list of its row.
-_ROWS_RULES = {"ops": "text list", "errors": "ResultError list", "next_after": "text", "(extras)": "free-form"}
+# The rule of every field of the envelope, which every answer carries, and of an answer of rows but its rows.
+_OUTCOME_RULES = {"ops": "text list", "errors": "ResultError list", "(extras)": "free-form"}
+_ROWS_RULES = _OUTCOME_RULES | {"next_after": "text"}
 # The rule of every field of a search's answer, which names its own fields, and of the hit it holds.
 _RANKING_RULES = _ROWS_RULES | {"rows": "SearchHit list", "legs": "free-form", "lexical_stats": "free-form"}
 _SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list"}
+# The rule of every field of each answer that holds no rows, and of each model it holds, by the model's name.
+_ROWLESS_RULES = {
+    "Outcome": _OUTCOME_RULES,
+    "Graph": _OUTCOME_RULES | {"nodes": "Node list", "edges": "EdgeRow list"},
+    "Node": _ENTRY_ROW_RULES | {"depth": "integer"},
+    "EdgeRow": _EDGE_ROW_RULES,
+    "Grants": _OUTCOME_RULES | {"grants": "Grant list", "members": "Membership list", "relabel": "RelabelReport"},
+    "Grant": {
+        "principal_id": "text",
+        "path_prefix": "text",
+        "level": "text",
+        "granted_by": "text",
+        "granted_at": "datetime",
+        "revision": "integer",
+    },
+    "Membership": {"principal_id": "text", "group_id": "text", "granted_by": "text", "granted_at": "datetime"},
+    "RelabelReport": {"rows": "integer", "statements": "integer", "transactions": "integer"},
+    "Maintenance": _OUTCOME_RULES | {"rendering": "RenderingReport", "embedding": "EmbeddingReport"},
+    "RenderingReport": {
+        "rendered": "integer",
+        "empty": "integer",
+        "unsupported": "integer",
+        "failed": "integer",
+        "cached": "integer",
+        "unrendered": "integer",
+    },
+    "EmbeddingReport": {
+        "model": "text",
+        "embedded": "integer",
+        "cached": "integer",
+        "tokens": "integer",
+        "requests": "integer",
+        "truncated": "integer",
+        "unembedded": "integer",
+        "refused": "integer",
+    },
+}
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.
 _RULES = {
@@ -798,6 +861,7 @@ _RULES = {
     **{(row, name): rule for row, fields in _ROW_RULES.items() for name, rule in fields.items()},
     **{("Ranking", name): rule for name, rule in _RANKING_RULES.items()},
     **{("SearchHit", name): rule for name, rule in _SEARCH_HIT_RULES.items()},
+    **{(model, name): rule for model, fields in _ROWLESS_RULES.items() for name, rule in fields.items()},
     ("Run", "ops"): "text list",
     ("Run", "errors"): "ResultError list",
     ("Run", "stdout"): "text",
@@ -874,13 +938,20 @@ async def test_a_stored_answer_reads_back_as_its_verbs_type() -> None:
         back = decode_answer(op, [(0, encode_answer(answer))])
         assert back is not None, label
         assert type(back) is ANSWERS[op] is type(answer), label
-        assert isinstance(back, Rows) and same_answer(answer, back), label
+        assert isinstance(back, Rows | Grants) and same_answer(answer, back), label
         # The rows first returned and the rows read back are of the verb's own row, never another's.
-        assert [type(row) for row in answer.rows] == [KEYED_ROWS[op]] * len(answer.rows), label
-        assert [type(row) for row in back.rows] == [KEYED_ROWS[op]] * len(answer.rows), label
-        rows_seen.update(type(row) for row in back.rows)
+        first = (answer.grants or ()) if isinstance(answer, Grants) else answer.rows
+        kept = (back.grants or ()) if isinstance(back, Grants) else back.rows
+        assert [type(row) for row in first] == [KEYED_ROWS[op]] * len(first), label
+        assert [type(row) for row in kept] == [KEYED_ROWS[op]] * len(first), label
+        rows_seen.update(type(row) for row in kept)
+        if isinstance(back, Grants):
+            # A grant's answer holds nothing as an extra, and the time of a grant written is a datetime.
+            assert not back.model_extra, label
+            stamps = [type(grant.granted_at) for grant in back.grants or ()]
+            assert stamps == [datetime if op == "grant" else type(None)] * len(first), label
     assert seen == KEYED_OPS == set(KEYED_ROWS)
-    assert rows_seen >= {Change, EdgeChange}
+    assert rows_seen >= {Change, EdgeChange, Grant}
     # Read as an unparametrized Rows, the same record's rows hold a path alone: the verb's type is the reader.
     _label, written = (await _lawful_answers())[0]
     bare = Rows.model_validate_json(written.model_dump_json())
@@ -946,7 +1017,7 @@ def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
         return [update(pages).where(where, pages.c.page == 1).values(payload=b"\x00" * 16)]
     if case == "byte-appended":
         return [update(pages).where(where, pages.c.page == last.page).values(payload=last.payload + b"\x00")]
-    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":3', b'"format":4', 1)
+    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":4', b'"format":5', 1)
     return [
         delete(pages).where(where),
         insert(pages).values(
@@ -959,22 +1030,23 @@ _ANSWER = '{"ops":["write"],"rows":[],"errors":[]}'
 _OLD_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
 _NO_PLACES = '{"datetimes":[],"floats":[]}'
 _BAD_RECORDS = {
-    "no result": f'{{"format":3,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
+    "no result": f'{{"format":4,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
     "a float spelled as a number": (
-        f'{{"format":3,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
+        f'{{"format":4,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
     ),
     "a datetime in a declared field": (
-        f'{{"format":3,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
+        f'{{"format":4,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
     ),
-    "another op": f'{{"format":3,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
+    "another op": f'{{"format":4,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
     "a failure": (
-        f'{{"format":3,"places":{_NO_PLACES},"result":'
+        f'{{"format":4,"places":{_NO_PLACES},"result":'
         '{"ops":["write"],"errors":[{"kind":"vfs.internal","message":"m","severity":"error"}]}}'
     ),
     "the first format": f'{{"format":1,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
-    "the first format's shape under this format": f'{{"format":3,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
+    "the first format's shape under this format": f'{{"format":4,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
     "this shape under the first format": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}',
-    "the format before this one": f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER}}}',
+    "the second format": f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER}}}',
+    "the format before this one": f'{{"format":3,"places":{_NO_PLACES},"result":{_ANSWER}}}',
 }
 
 
@@ -982,7 +1054,7 @@ _BAD_RECORDS = {
 def test_a_record_out_of_the_codecs_layout_decodes_to_nothing(record: str) -> None:
     """Breaks if a record the encoder cannot have written is served as an answer of the op that asks for it."""
     assert decode_answer("write", [(0, zlib.compress(record.encode(), 1))]) is None
-    good = f'{{"format":3,"places":{_NO_PLACES},"result":{_ANSWER}}}'
+    good = f'{{"format":4,"places":{_NO_PLACES},"result":{_ANSWER}}}'
     assert decode_answer("write", [(0, zlib.compress(good.encode(), 1))]) is not None
 
 
@@ -992,7 +1064,7 @@ _DAMAGES = [
     "last-page-deleted",
     "bytes-replaced",
     "byte-appended",
-    "format-4",
+    "format-5",
 ]
 _DAMAGED = (
     "the answer kept for this request_key is damaged; the first send committed its change, "
@@ -1000,7 +1072,7 @@ _DAMAGED = (
 )
 
 
-# What a row of an earlier format held beside an entry's facts: a hit's fields and an edge's, on every row.
+# What a row of the first two formats held beside an entry's facts: a hit's fields and an edge's, on every row.
 _EARLIER_ROW_FIELDS = (
     "edge_type",
     "edge_target",
@@ -1012,14 +1084,18 @@ _EARLIER_ROW_FIELDS = (
     "out_degree",
     "depth",
 )
-# Each earlier format, with the name its record held the rows under.
-_EARLIER_FORMATS = [pytest.param(1, "observations", id="format-1"), pytest.param(2, "rows", id="format-2")]
+# Each earlier format, with the name its record held the rows under and what a row held beside a change's fields.
+_EARLIER_FORMATS = [
+    pytest.param(1, "observations", _EARLIER_ROW_FIELDS, id="format-1"),
+    pytest.param(2, "rows", _EARLIER_ROW_FIELDS, id="format-2"),
+    pytest.param(3, "rows", (), id="format-3"),
+]
 
 
-@pytest.mark.parametrize(("number", "held"), _EARLIER_FORMATS)
+@pytest.mark.parametrize(("number", "held", "beside"), _EARLIER_FORMATS)
 @pytest.mark.parametrize("env_var", LEGS)
 async def test_a_record_of_the_old_format_is_refused_and_changes_nothing(
-    env_var: str | None, number: int, held: str, tmp_path: pathlib.Path
+    env_var: str | None, number: int, held: str, beside: tuple[str, ...], tmp_path: pathlib.Path
 ) -> None:
     """Breaks if an answer kept in a format before this one is served, read as empty, or run again."""
     async with _storage(env_var, tmp_path) as storage:
@@ -1028,8 +1104,8 @@ async def test_a_record_of_the_old_format_is_refused_and_changes_nothing(
         first = await storage.write(entries=entries, request_key=KEY, authority=ALICE)
         assert first.success
         [head] = [row for row in await heads(storage) if row["request_id"] == request_id_of(ALICE, KEY)]
-        # The record the codec wrote in that format: the same answer, each row with a hit's fields and its status.
-        fields = {**dict.fromkeys(_EARLIER_ROW_FIELDS), **first.rows[0].model_dump(mode="json"), "status": "created"}
+        # The record the codec wrote in that format: the same answer, each row with that format's fields and its status.
+        fields = {**dict.fromkeys(beside), **first.rows[0].model_dump(mode="json"), "status": "created"}
         result = f'{{"ops":["write"],"{held}":[{json.dumps(fields)}],"errors":[]}}'
         old = f'{{"format":{number},"places":{_NO_PLACES},"result":{result}}}'
         async with storage._host.session_factory() as session:

@@ -606,8 +606,8 @@ class TestPlannerStatistics:
         internal: list[Any] = []
         original = storage._execute_maintenance
 
-        async def spied(op: str, fn: Any) -> Any:
-            result = await original(op, fn)
+        async def spied(op: str, fn: Any, answer: Any) -> Any:
+            result = await original(op, fn, answer)
             if op == "rebuild":
                 internal.append(result)
             return result

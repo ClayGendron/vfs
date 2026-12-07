@@ -12,9 +12,9 @@ from tests.support.base_doubles import BindableStorage, InstallingStorage, ReadF
 from vfs import AsyncVirtualFileSystem, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
-from vfs.models import Change, Observation
+from vfs.models import Change
 from vfs.ops import GRANT_OPS
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Outcome, Rows
 from vfs.storage import TransportError
 
 if TYPE_CHECKING:
@@ -261,7 +261,7 @@ async def test_an_install_asks_one_question_and_the_system_actor_asks_none() -> 
 class UnreachableRights(BindableStorage):
     """A storage whose peer is gone when it is asked what a caller holds."""
 
-    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         raise TransportError("the peer hung up")
 
 
@@ -281,10 +281,10 @@ class SlowRights(BindableStorage):
         self.asked = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         self.asked.set()
         await self.release.wait()
-        return Rows[Observation](ops=("holds",))
+        return Outcome(ops=("holds",))
 
 
 async def test_a_mount_added_above_while_rights_were_judged_refuses_the_change() -> None:

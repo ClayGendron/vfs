@@ -27,10 +27,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from vfs.base import AsyncVirtualFileSystem
-    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -391,7 +391,7 @@ class AsyncSession:
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Graph:
         return await self._fs.traverse(
             method,
             path,
@@ -427,22 +427,20 @@ class AsyncSession:
     # grants
     # -------------------------------------------------------------------
 
-    async def grant(
-        self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None
-    ) -> Rows[Observation]:
+    async def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Grants:
         return await self._fs.grant(path, principal, level, request_key=request_key, authority=self._authority)
 
-    async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Rows[Observation]:
+    async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Grants:
         return await self._fs.revoke(path, principal, request_key=request_key, authority=self._authority)
 
-    async def grants(self, path: str) -> Rows[Observation]:
+    async def grants(self, path: str) -> Grants:
         return await self._fs.grants(path, authority=self._authority)
 
-    async def set_posture(self, path: str, posture: Posture) -> Rows[Observation]:
+    async def set_posture(self, path: str, posture: Posture) -> Grants:
         return await self._fs.set_posture(path, posture, authority=self._authority)
 
-    async def add_member(self, group: str, member: str, *, path: str = "/") -> Rows[Observation]:
+    async def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
         return await self._fs.add_member(group, member, path=path, authority=self._authority)
 
-    async def remove_member(self, group: str, member: str, *, path: str = "/") -> Rows[Observation]:
+    async def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
         return await self._fs.remove_member(group, member, path=path, authority=self._authority)

@@ -189,7 +189,7 @@ _EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge mode
 _EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")
 _EDGE_TARGET: Final = ParamSpec("target", "path", doc="sugar form: edge head endpoint")
 _EDGE_TYPE: Final = ParamSpec("edge_type", "str", doc="sugar form: edge label, one path segment")
-_COLUMNS: Final = ParamSpec("columns", "str_set", doc="observation fields to fetch and render")
+_COLUMNS: Final = ParamSpec("columns", "str_set", doc="row fields to fetch and render")
 _PATHS: Final = ParamSpec("paths", "path_seq", doc="batch form: the entries addressed, each by its path")
 _SCOPE_PATHS: Final = ParamSpec(
     "paths", "str_seq", nullable=False, default=(), doc="scope paths; empty means every entry"
@@ -456,7 +456,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             minimum=1,
             maximum=INT_CEILING,
             default=TRAVERSE_LIMIT_DEFAULT,
-            doc="node rows to return, nearest first; None returns every row",
+            doc="nodes to return, nearest first; None returns every node",
         ),
         _COLUMNS,
         _AUTHORITY,

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation, Row, SearchHit
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Node, Row, SearchHit
 from vfs.ops import GRANT_OPS, MUTATING_OPS
 
 if TYPE_CHECKING:
@@ -30,8 +30,11 @@ if TYPE_CHECKING:
 # Field and function vocabularies
 # ---------------------------------------------------------------------------
 
-ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, GrepHit, SearchHit, Observation, EdgeChange)
-"""Every row an answer holds. A projection names a field of any of them, and a row without it reads empty."""
+ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, GrepHit, SearchHit, Node, EdgeChange)
+"""Every row an answer holds, a walk's nodes and edges with them.
+
+A projection names a field of any of them, and a row without it reads
+empty. An edge change holds every field of an edge."""
 # Each field once, in the order ``all`` shows them. The mask is about the row and is no column.
 _FIELD_ORDER: tuple[str, ...] = tuple(
     dict.fromkeys(name for row in ROW_TYPES for name in row.model_fields if name != "populated")
@@ -50,8 +53,8 @@ PROJECTION_SENTINELS: frozenset[str] = frozenset({"default", "all"})
 # and permission vocabularies cannot drift apart.
 ACTION_FUNCTIONS: frozenset[str] = MUTATING_OPS
 
-# The grant verbs answer with ``grants=`` / ``members=`` rows, not
-# observations; they render as a table of those rows.
+# The rights verbs answer grants and memberships, which are no rows; their
+# answer prints a table of its own and reads no projection.
 GRANT_FUNCTIONS: frozenset[str] = GRANT_OPS
 
 FALLBACK_PROJECTION: tuple[str, ...] = ("path",)

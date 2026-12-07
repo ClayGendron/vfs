@@ -106,7 +106,7 @@ class Reranker(Protocol):
 class RankedMerge(NamedTuple):
     """The merge's answer: ordered rows, the records it minted, and its explanation."""
 
-    observations: list[SearchHit]
+    rows: list[SearchHit]
     records: list[ResultError]
     legs: dict[str, Any]
 

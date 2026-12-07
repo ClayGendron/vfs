@@ -91,7 +91,7 @@ _REPLAY_TAG: Final = "vfs.replay.1"
 _CALL_TAG: Final = "vfs.call.1"
 
 # The kept answer's layout; a change to it moves the number, and a reader refuses any other.
-_FORMAT: Final = 3
+_FORMAT: Final = 4
 
 # The fields of an entry the router stamps anew on every call, and its body, which the measured hash stands for.
 _UNFINGERPRINTED: Final = frozenset(
@@ -151,7 +151,7 @@ class _Claim(NamedTuple):
 
 
 class _Field(NamedTuple):
-    """One field of an answer's model, the rule the codec carries it by, and the model a list of it holds."""
+    """One field of an answer's model, the rule the codec carries it by, and the model it holds, alone or in a list."""
 
     name: str
     rule: str
@@ -218,6 +218,7 @@ def fingerprint_of(op: str, arguments: Mapping[str, object]) -> str:
 def answer_rules(model: type[BaseModel]) -> dict[tuple[str, str], str]:
     """Every field *model* and the models it holds can carry, by model and name, with the codec's rule for it.
 
+    A field that holds one model has that model's name as its rule, and a list of them the name and ``list``.
     An open model's extras are ``(extras)``, carried free-form. A field whose annotation has no rule raises
     ``TypeError`` naming the model and the field.
     """
@@ -233,8 +234,11 @@ def encode_answer(result: Outcome) -> bytes:
     """*result* as one compressed record: its JSON, and the places of what JSON cannot hold as itself.
 
     Raises :class:`UnkeptAnswerError` for a shape JSON would give back as another type or value, and
-    for an answer of a type no verb answers with, an unparametrized ``Rows`` among them.
+    for an answer that is not of the type its one verb answers with: an unparametrized ``Rows`` and a
+    bare envelope under a verb of rows among them, since the record is read back by the verb's type.
     """
+    if type(result) is not ANSWERS.get(result.op or ""):
+        raise UnkeptAnswerError(type(result).__name__, [])
     places: dict[str, list[Any]] = {"datetimes": [], "floats": []}
     _walk(result, [], places)
     record = f'{{"format":{_FORMAT},"places":{_json(places)},"result":{result.model_dump_json()}}}'
@@ -598,7 +602,7 @@ class _NoRuleError(Exception):
 
 
 def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
-    """The codec's rule for one annotation, and the model a list of it holds."""
+    """The codec's rule for one annotation, and the model it holds, alone or in a list."""
     origin, args = get_origin(annotation), get_args(annotation)
     if origin is Annotated:
         return _rule_of(args[0])
@@ -621,6 +625,8 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
         return "free-form", None
     if annotation is bool:
         return "boolean", None
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation.__name__, annotation
     if isinstance(annotation, type) and issubclass(annotation, str):
         return "text", None
     if annotation in _LEAF_RULES:
@@ -649,6 +655,8 @@ def _walk(model: BaseModel, place: list[str | int], places: dict[str, list[Any]]
         here: list[str | int] = [*place, field.name]
         if field.rule == "float" and value is not None and not math.isfinite(value):
             places["floats"].append([here, _spelling(value)])
+        elif field.nested is not None and isinstance(value, BaseModel):
+            _walk(value, here, places)
         elif field.nested is not None and value is not None:
             for index, item in enumerate(value):
                 _walk(item, [*here, index], places)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, select, update
@@ -22,13 +22,13 @@ from tests.support.documents import (
     xlsx_bytes,
 )
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.models.media import DOCX, OCTET_STREAM, OOXML_TYPES, PDF, RENDER_STATUSES, RENDERED_STATUSES
 from vfs.models.version import line_count
 from vfs.paths import Path
 from vfs.rendering import Builder, RendererRegistry, Rendering, RenderLimits, RenderSource
 from vfs.rendering.pdf import PdfRenderer
-from vfs.results import ErrorKind, Rows, Severity, refused
+from vfs.results import ErrorKind, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
@@ -44,6 +44,9 @@ from vfs.storage.backends.database.render import (
     unrendered_records,
 )
 from vfs.storage.backends.database.seams import installed
+
+if TYPE_CHECKING:
+    from vfs.results import Maintenance
 
 QUOKKA_PDF = pdf_bytes(["The quokka smiles", None, "Last page"])
 WOMBAT_DOCX = docx_bytes(["A wombat digs"], title="Burrows")
@@ -93,8 +96,11 @@ def _content_writes(statements: list[str]) -> list[str]:
     return [s for s in statements if s.startswith(("DELETE", "INSERT")) and "vfs_content" in s]
 
 
-def _report(result: Rows[Observation]) -> dict[str, int]:
-    return (result.model_extra or {})["rendering"]
+def _report(result: Maintenance) -> dict[str, int]:
+    """The rendering report of an index pass as its six counts; the pass must hold one."""
+    report = result.rendering
+    assert report is not None
+    return report.model_dump()
 
 
 def _counts(**named: int) -> dict[str, int]:
@@ -160,21 +166,20 @@ class TestRenderings:
         assert await _chunk_count(storage, "/q.pdf") >= 1
         await storage.close()
 
-    async def test_a_text_only_mount_reports_no_rendering_extra(self, tmp_path) -> None:
+    async def test_a_text_only_mount_reports_no_rendering(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         assert (await storage.write(entries=[Entry(path=Path("/a.md"), content="# a\n")])).success is True
         result = await storage.rebuild()
         assert result.success is True
-        assert "rendering" not in (result.model_extra or {})
+        assert result.rendering is None
         await storage.close()
 
-    async def test_the_extra_survives_the_embed_step(self, tmp_path) -> None:
+    async def test_the_rendering_report_survives_the_embed_step(self, tmp_path) -> None:
         storage = _mount(tmp_path, embedder=HashEmbeddingProvider())
         await _put(storage, "/q.pdf", QUOKKA_PDF)
         result = await storage.rebuild()
         assert result.success is True
-        extras = result.model_extra or {}
-        assert "rendering" in extras and "embedding" in extras
+        assert result.rendering is not None and result.embedding is not None
         await storage.close()
 
 
@@ -191,7 +196,7 @@ class TestSkipLaw:
         assert (await storage.rebuild()).success is True
         await _put(storage, "/q.pdf", QUOKKA_PDF)
         assert (await _row(storage, "/q.pdf")).render_status == "ok"
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_bytes_written_away_and_back_render_once_more_and_settle(self, tmp_path) -> None:
@@ -206,7 +211,7 @@ class TestSkipLaw:
         result = await storage.rebuild()
         assert _report(result) == _counts(rendered=1)
         assert (await _row(storage, "/q.pdf")).render_status == "ok"
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_a_settled_row_is_not_touched_again(self, tmp_path) -> None:
@@ -218,7 +223,7 @@ class TestSkipLaw:
         _record_into(storage, statements)
         result = await storage.rebuild()
         assert result.success is True
-        assert "rendering" not in (result.model_extra or {})
+        assert result.rendering is None
         assert _content_writes(statements) == []
         await storage.close()
 
@@ -360,7 +365,7 @@ class TestStatuses:
         assert _report(result) == _counts(**{counted: 1})
         # Settled: the next run leaves it alone.
         again = await storage.rebuild()
-        assert "rendering" not in (again.model_extra or {})
+        assert again.rendering is None
         await storage.close()
 
     async def test_a_missing_extra_is_unavailable_and_an_install_retries(self, tmp_path) -> None:
@@ -492,7 +497,7 @@ class TestLanding:
         real = maintenance_module.land_renderings
         landings: list[int] = []
 
-        async def counted(session: Any, **kwargs: Any) -> Rows[Observation]:
+        async def counted(session: Any, **kwargs: Any) -> Maintenance:
             landings.append(len(landings))
             return await real(session, **kwargs)
 
@@ -523,7 +528,7 @@ class TestLanding:
         real = maintenance_module.land_renderings
         landings: list[int] = []
 
-        async def refused_then_taken(session: Any, **kwargs: Any) -> Rows[Observation]:
+        async def refused_then_taken(session: Any, **kwargs: Any) -> Maintenance:
             # On SQLite no rival commits inside a landing, so the claim's effect is staged in its own session.
             landings.append(len(landings))
             if len(landings) == 1:
@@ -543,7 +548,7 @@ class TestLanding:
         storage = _mount(tmp_path)
         await _put(storage, "/q.pdf", QUOKKA_PDF)
 
-        async def refusing(*args: Any, **kwargs: Any) -> Rows[Observation]:
+        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
             return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="disk"))
 
         monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
@@ -600,7 +605,7 @@ class TestPaging:
         landings = 0
         real = maintenance_module.land_renderings
 
-        async def counting(*args: Any, **kwargs: Any) -> Rows[Observation]:
+        async def counting(*args: Any, **kwargs: Any) -> Maintenance:
             nonlocal landings
             landings += 1
             return await real(*args, **kwargs)
@@ -681,7 +686,7 @@ class TestPoison:
         bad_id = (await _row(storage, "/bad.pdf")).entry_id
         real = maintenance_module.land_renderings
 
-        async def refusing(*args: Any, rendered: list[Any], report: Any, **kwargs: Any) -> Rows[Observation]:
+        async def refusing(*args: Any, rendered: list[Any], report: Any, **kwargs: Any) -> Maintenance:
             poisoned = [item for item in rendered if item.entry_id == bad_id and item.rendering.status == "ok"]
             if poisoned:
                 refusal = backend_module.ResultError(kind=ErrorKind.unavailable, message="engine refused the bind")
@@ -696,14 +701,14 @@ class TestPoison:
         assert (bad.render_status, bad.render_detail) == ("failed", "landing refused: engine refused the bind")
         assert (await _row(storage, "/good.pdf")).render_status == "ok"
         assert "/bad.pdf" not in await _content_rows(storage)
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_a_row_refused_even_as_failed_ends_the_run_classified(self, tmp_path, monkeypatch) -> None:
         storage = _mount(tmp_path)
         await _put(storage, "/q.pdf", QUOKKA_PDF)
 
-        async def refusing(*args: Any, **kwargs: Any) -> Rows[Observation]:
+        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
             return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="down"))
 
         monkeypatch.setattr(maintenance_module, "land_renderings", refusing)

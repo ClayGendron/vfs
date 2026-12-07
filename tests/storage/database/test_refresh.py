@@ -29,11 +29,11 @@ from tests.support.oracles.postings import decode_postings
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.statements import is_statistics_statement
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.models.chunking import chunk_generation
 from vfs.paths import Path
 from vfs.rendering.pdf import PdfRenderer
-from vfs.results import ErrorKind, Rows, Severity
+from vfs.results import ErrorKind, Maintenance, Severity
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import lexical as lexical_store
@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vfs.results import EmbeddingReport
 
 SUFFIXES = (
     "before-render",
@@ -179,7 +181,7 @@ async def _made_stale(storage: DatabaseStorage) -> None:
 async def _claimed(storage: DatabaseStorage, token: str = "MINE") -> str:
     tables = storage._host.tables
     claim = await storage._execute_maintenance(
-        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token)
+        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token), Maintenance
     )
     assert claim.success, claim.errors
     return token
@@ -239,7 +241,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[Any]
     return results
 
 
-def _only(result: Rows[Observation]) -> Any:
+def _only(result: Maintenance) -> Any:
     [error] = result.errors
     return error
 
@@ -696,7 +698,7 @@ class TestRefusals:
         assert result.success is True and result.ops == ("refresh",), result.errors
         [warning] = [error for error in result.errors if error.kind == ErrorKind.unavailable]
         assert warning.retryable is True and "run refresh again" in warning.message, warning.message
-        assert (result.model_extra or {})["rendering"]["unrendered"] == 1
+        assert result.rendering is not None and result.rendering.unrendered == 1
         await storage.close()
 
     async def test_a_lost_lease_stops_the_refresh_before_its_publish(self, tmp_path) -> None:
@@ -803,7 +805,7 @@ class TestPhases:
         with installed("refresh:before-embed", counted):
             result = await storage.refresh()
         assert result.success is True and result.ops == ("refresh",), result.errors
-        assert embeds and (result.model_extra or {})["embedding"]["unembedded"] == 0
+        assert embeds and result.embedding is not None and result.embedding.unembedded == 0
         chunks = storage._host.tables.chunks
         missing = select(func.count()).select_from(chunks).where(chunks.c.embedding.is_(None))
         assert await _scalar(storage, missing) == 0
@@ -1158,10 +1160,10 @@ class _Replayed(NamedTuple):
 
 
 class _PassReplay(NamedTuple):
-    """Every statement of one refresh, replayed in order, with the embedding extra and the chunk rows it wrote."""
+    """Every statement of one refresh, replayed in order, with the embedding report and the chunk rows it wrote."""
 
     statements: list[_Replayed]
-    embedding: dict[str, Any]
+    embedding: EmbeddingReport | None
     new_chunks: int
     refused_chunks: int
 
@@ -1222,12 +1224,12 @@ async def _pass_replay(tmp_path: Any, files: int, *, analyzed: bool, embedder: b
     new_chunks = await _scalar(storage, written)
     refused_chunks = await _scalar(storage, written.where(chunks.c.content.contains(REFUSED_MARK)))
     await storage.close()
-    return _PassReplay(statements, (result.model_extra or {}).get("embedding", {}), new_chunks, refused_chunks)
+    return _PassReplay(statements, result.embedding, new_chunks, refused_chunks)
 
 
 async def _refresh_replayed(
     storage: DatabaseStorage, tmp_path: Any, options: dict[str, Any]
-) -> tuple[DatabaseStorage, Rows[Observation], list[_Replayed]]:
+) -> tuple[DatabaseStorage, Maintenance, list[_Replayed]]:
     """*storage* closed and copied, reopened, refreshed with every statement recorded, and each statement replayed
     in order on the copy; the reopened store is the caller's to close."""
     path = str(storage._host.engine.url.database)
@@ -1333,7 +1335,8 @@ class TestScale:
                 assert replay.refused_chunks > 0
                 expected = (replay.new_chunks - replay.refused_chunks, replay.refused_chunks, 0)
                 embedding = replay.embedding
-                assert (embedding["embedded"], embedding["refused"], embedding["unembedded"]) == expected, embedding
+                assert embedding is not None
+                assert (embedding.embedded, embedding.refused, embedding.unembedded) == expected, embedding
 
     @pytest.mark.slow
     async def test_every_statement_of_a_refresh_is_flat_on_stale_statistics(self, tmp_path, monkeypatch) -> None:
@@ -1386,9 +1389,11 @@ LEFT_FOR_REBUILD = "; the chunks this pass left without a vector are embedded by
 MODEL_CHANGED = "the embedding model changed since the last rebuild; run rebuild"
 
 
-def _embedding(result: Rows[Observation]) -> dict[str, Any]:
+def _embedding(result: Maintenance) -> EmbeddingReport:
     assert result.success is True, result.errors
-    return (result.model_extra or {})["embedding"]
+    report = result.embedding
+    assert report is not None
+    return report
 
 
 async def _chunk_rows(storage: DatabaseStorage, *paths: str) -> list[Any]:
@@ -1403,7 +1408,7 @@ async def _chunk_rows(storage: DatabaseStorage, *paths: str) -> list[Any]:
 async def _stragglers(tmp_path: Any) -> None:
     storage = DatabaseStorage(url=_url(tmp_path), embedder=HashEmbeddingProvider(8))
     await _written(storage, {"/a.txt": "alpha body words", "/b.txt": "bravo body words"})
-    assert _embedding(await storage.rebuild())["unembedded"] == 0
+    assert _embedding(await storage.rebuild()).unembedded == 0
     [(straggler, _vector)] = await _chunk_rows(storage, "/a.txt")
     chunks = storage._host.tables.chunks
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -1412,14 +1417,14 @@ async def _stragglers(tmp_path: Any) -> None:
     with _recorded(storage) as statements:
         embedding = _embedding(await storage.refresh())
     fresh = await _chunk_rows(storage, "/c.txt", "/d.txt")
-    assert (embedding["embedded"], embedding["unembedded"]) == (len(fresh), 0) and fresh, embedding
+    assert (embedding.embedded, embedding.unembedded) == (len(fresh), 0) and fresh, embedding
     assert all(vector is not None for _id, vector in fresh)
     assert await _chunk_rows(storage, "/a.txt") == [(straggler, None)]
     finding = [sql for sql, _params in statements if sql.startswith("SELECT")]
     nulls = [sql for sql in finding if "vfs_chunks.embedding IS NULL" in sql]  # the reads that find the work
     keyed = ("vfs_chunks.entry_id IN (", "vfs_chunks.id IN (")  # the pass's entries, then the rows they hold
     assert nulls and all(any(term in sql for term in keyed) for sql in nulls), nulls
-    assert _embedding(await storage.rebuild())["embedded"] == 1
+    assert _embedding(await storage.rebuild()).embedded == 1
     assert [vector is not None for _id, vector in await _chunk_rows(storage, "/a.txt")] == [True]
     await storage.close()
 
@@ -1433,13 +1438,13 @@ async def _refused(tmp_path: Any) -> None:
     result = await storage.refresh()
     embedding = _embedding(result)
     ok, no = await _chunk_rows(storage, "/ok.txt"), await _chunk_rows(storage, "/no.txt")
-    assert (embedding["embedded"], embedding["refused"], embedding["unembedded"]) == (len(ok), len(no), 0)
+    assert (embedding.embedded, embedding.refused, embedding.unembedded) == (len(ok), len(no), 0)
     [invalid] = [error for error in result.errors if error.kind is ErrorKind.invalid]
     assert str(invalid.path) == "/no.txt", invalid
     assert await _scalar(storage, select(func.count()).select_from(storage._host.tables.embed_refusals)) == 1
     calls = len(provider.calls)
     embedding = _embedding(await storage.refresh())
-    assert (embedding["embedded"], embedding["refused"], embedding["unembedded"]) == (0, 0, 0)
+    assert (embedding.embedded, embedding.refused, embedding.unembedded) == (0, 0, 0)
     assert len(provider.calls) == calls
     await storage.close()
 
@@ -1473,7 +1478,7 @@ async def _identity(tmp_path: Any) -> None:
     assert [vector for chunk_id, vector in after if chunk_id not in dict(stored)] == [None]
     assert second.batches == []
     migrated = _embedding(await storage.rebuild())
-    assert (migrated["model"], migrated["embedded"], migrated["unembedded"]) == (second.model_id, 3, 0), migrated
+    assert (migrated.model, migrated.embedded, migrated.unembedded) == (second.model_id, 3, 0), migrated
     assert all(vector is not None for _id, vector in _stored_vectors(storage))
     await storage.close()
 
@@ -1491,9 +1496,9 @@ async def _outage(tmp_path: Any) -> None:
     assert (warning.severity, warning.retryable) == (Severity.warning, False)
     assert warning.message.endswith(LEFT_FOR_REBUILD) and "rebuild" in warning.message, warning.message
     calls = len(provider.calls)
-    assert _embedding(await storage.refresh())["embedded"] == 0 and len(provider.calls) == calls
+    assert _embedding(await storage.refresh()).embedded == 0 and len(provider.calls) == calls
     provider.fail_after = None
-    assert _embedding(await storage.rebuild())["embedded"] == len(await _chunk_rows(storage, "/b.txt", "/c.txt"))
+    assert _embedding(await storage.rebuild()).embedded == len(await _chunk_rows(storage, "/b.txt", "/c.txt"))
     await _written(storage, {"/d.txt": "delta fresh words"})
     provider.fail_after = len(provider.batches)
     result = await storage.rebuild()
@@ -1531,7 +1536,7 @@ class TestEmbed:
         async def taken() -> None:
             lost.set()
 
-        passed = Rows[Observation](ops=("refresh",))
+        passed = Maintenance(ops=("refresh",))
         with installed("refresh:before-embed", taken):
             result = await maintenance_module._embedded(context, tables, lost, token, passed, cursor.resplit)
         assert maintenance_module.lease_lost(result), result.errors

@@ -58,9 +58,9 @@ from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
-from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.paths import Path
-from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
+from vfs.results import ErrorKind, Grants, Maintenance, Outcome, Ranking, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -1210,7 +1210,7 @@ class TestSearchChunkConsistency:
             assert (await storage.write(entries=entries, parents=True)).success
             assert (await storage.rebuild()).success is True
 
-            async def commit_rival() -> Rows[Change] | Rows[Observation]:
+            async def commit_rival() -> Rows[Change] | Maintenance:
                 if rival == "destroy":
                     return await purge(storage, "/notes.txt")
                 rewritten = [Entry(path=Path("/notes.txt"), content="A stream of tokens, rewritten.\n")]
@@ -1311,7 +1311,7 @@ async def _beat(beater: DatabaseStorage) -> None:
     async with beater._host.engine.connect() as conn:
         token = (await conn.execute(select(tables.index_state.c.lease_holder))).scalar_one()
     beat = await beater._execute_maintenance(
-        "rebuild", lambda s: maintenance_module.heartbeat_index_lease(s, tables, token)
+        "rebuild", lambda s: maintenance_module.heartbeat_index_lease(s, tables, token), Maintenance
     )
     assert beat.success, beat.errors
 
@@ -1359,7 +1359,7 @@ class TestBuildAgreement:
             received: dict[str, int] = {}
             real_publish = maintenance_module.publish_epoch
 
-            async def capturing(session: Any, *args: Any) -> Rows[Observation]:
+            async def capturing(session: Any, *args: Any) -> Maintenance:
                 received.update(args[-1].covered)
                 return await real_publish(session, *args)
 
@@ -1790,7 +1790,7 @@ class TestGenerationConsistency:
             rival = sibling(env_var, storage)
             attempts: list[int] = []
             held, release = asyncio.Event(), asyncio.Event()
-            background: list[asyncio.Task[Rows[Observation]]] = []
+            background: list[asyncio.Task[Maintenance]] = []
             windows: list[int] = []
 
             async def at_pointer() -> None:
@@ -2552,7 +2552,7 @@ class TestRightsAtCommit:
             returned: list[Rows[EntryRow] | Rows[GrepHit] | Ranking | Rows[Change]] = []
             still_waiting: list[bool] = []
 
-            async def beside_the_open_posture_write() -> Rows[Observation]:
+            async def beside_the_open_posture_write() -> Grants:
                 for path, minter in zip(created, (None, BOB), strict=True):
                     entries = [Entry(path=Path(path), content="minted probe\n")]
                     creates.append(asyncio.ensure_future(callers.write(entries=entries, authority=minter)))
@@ -2567,7 +2567,7 @@ class TestRightsAtCommit:
                 creates.append(asyncio.ensure_future(callers.delete(path=sibling_file, authority=BOB)))
                 returned.extend([await callers.read(path=existing, authority=r) for r in (None, BOB, CAROL, ANONYMOUS)])
                 still_waiting.append(not creates[-1].done())
-                return Rows[Observation](ops=("set_posture",))
+                return Grants(ops=("set_posture",))
 
             handler, _ = _self_clearing("posture:after-stamp", beside_the_open_posture_write)
             try:
@@ -2608,7 +2608,7 @@ class TestRightsAtCommit:
             outcomes: set[tuple[str, bool]] = set()
             landed: list[bool] = []
 
-            def tally(result: Rows[Change] | Rows[Observation]) -> None:
+            def tally(result: Rows[Change] | Grants) -> None:
                 outcomes.update((error.kind, error.retryable) for error in result.errors)
 
             async def writer(index: int) -> None:
@@ -2636,7 +2636,7 @@ class TestRightsAtCommit:
                     await handle.close()
             assert outcomes <= {(ErrorKind.conflict, True)}, outcomes
             # A posture call that lost a chunk leaves its mark for the next call; run what that call would.
-            assert (await storage._settled(Rows[Observation](ops=("set_posture",)))).success is True
+            assert (await storage._settled(Grants(ops=("set_posture",)))).success is True
             assert await _relabel_marks(storage) == 0
             entry = storage._host.tables.entry
             async with storage._host.session_factory() as session:
@@ -2668,7 +2668,7 @@ class TestRightsAtCommit:
             second = sibling(env_var, storage)
             sessions = attempts(monkeypatch, storage)
             fired: list[int] = []
-            granted: list[Rows[Observation]] = []
+            granted: list[Grants] = []
 
             async def rival() -> None:
                 fired.append(len(sessions))
