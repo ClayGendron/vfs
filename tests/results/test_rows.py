@@ -49,6 +49,13 @@ def _entry(path: str, **facts: Any) -> EntryRow:
     return EntryRow(path=Path(path), **facts)
 
 
+def _cells(table: str) -> list[list[str]]:
+    """The cells of a rendered Markdown table, row by row, without its rule line or a trailing note."""
+    lines = [line for line in table.splitlines() if line.startswith("|")]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+    return [row for row in rows if not all(set(cell) <= set("-:") for cell in row)]
+
+
 # ---------------------------------------------------------------------------
 # The row types
 # ---------------------------------------------------------------------------
@@ -159,6 +166,37 @@ def test_an_answer_of_edge_changes_renders_under_every_projection() -> None:
         assert one.to_str(projection=projection) == "Connected /a.md"
         assert both.to_str(projection=projection).splitlines()[0].startswith(("/a.md", "| path", "path"))
     assert "/c.md" in both.to_str(projection=("all",))
+
+
+def test_a_projection_names_a_field_of_any_row() -> None:
+    """Breaks if a change's status or an edge change's edge can no longer be asked for by name, or shown by ``all``."""
+    wrote = Rows[Change](ops=("write",), rows=(Change(path=Path("/a.md"), kind="file", status="created"),))
+    made = Rows[Change](ops=("mkdir",), rows=(Change(path=Path("/d"), kind="directory", status="unchanged"),))
+    changed = wrote | made
+    assert _cells(changed.to_str(projection=("path", "status"))) == [
+        ["path", "status"],
+        ["/a.md", "created"],
+        ["/d", "unchanged"],
+    ]
+    assert _cells(changed.to_str(projection=("all",))) == [
+        ["path", "kind", "status"],
+        ["/a.md", "file", "created"],
+        ["/d", "directory", "unchanged"],
+    ]
+    edge = EdgeChange(source=Path("/a.md"), type="ref", target=Path("/b.md"), weight=2.0, status="created")
+    gone = EdgeChange(source=Path("/c.md"), type="ref", target=Path("/b.md"), status="deleted")
+    edges = Rows[EdgeChange](ops=("mkedge", "rmedge"), rows=(edge, gone))
+    assert _cells(edges.to_str(projection=("path", "type", "target", "status"))) == [
+        ["path", "type", "target", "status"],
+        ["/a.md", "ref", "/b.md", "created"],
+        ["/c.md", "ref", "/b.md", "deleted"],
+    ]
+    # ``all`` over edge changes shows each field one of them holds, the path first.
+    assert _cells(edges.to_str(projection=("all",)))[0] == ["path", "source", "status", "type", "target", "weight"]
+    # A name no row has is still refused, and a field of another row reads empty.
+    with pytest.raises(ValueError, match="unknown field 'colour'"):
+        changed.to_str(projection=("path", "colour"))
+    assert _cells(changed.to_str(projection=("path", "target")))[1] == ["/a.md", ""]
 
 
 def test_a_write_renders_the_status_of_its_changes() -> None:

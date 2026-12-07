@@ -27,8 +27,8 @@ from vfs.results.preview import select_preview
 from vfs.results.projection import (
     ACTION_FUNCTIONS,
     GRANT_FUNCTIONS,
-    OBSERVATION_FIELDS,
     RENDER_ONLY_FIELDS,
+    ROW_FIELDS,
     resolve_projection,
     validate_projection,
 )
@@ -245,7 +245,7 @@ def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str
     missing: list[str] = []
     seen: set[str] = set()
     for name in projection:
-        if name not in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS or name in seen:
+        if name not in ROW_FIELDS | RENDER_ONLY_FIELDS or name in seen:
             continue
         seen.add(name)
         if _field_unpopulated(result.op, name, observations):

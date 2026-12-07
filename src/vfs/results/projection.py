@@ -1,7 +1,7 @@
-"""Projection — which Observation fields an operation fetches and renders.
+"""Projection — which fields of a row an operation fetches and renders.
 
-A projection is an ordered tuple of :class:`vfs.models.Observation` field
-names. It does double duty: the renderer uses it to pick the columns shown in
+A projection is an ordered tuple of field names of the rows an answer
+holds (:data:`ROW_TYPES`). It does double duty: the renderer uses it to pick the columns shown in
 text output, and the backends use it to narrow the SQL SELECT to just the
 columns the caller will see. Two sentinels expand at resolve time —
 ``default`` (the function's default projection) and ``all`` (every field
@@ -20,23 +20,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vfs.models import EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, Observation, Row
 from vfs.ops import GRANT_OPS, MUTATING_OPS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.models import Row
-
 # ---------------------------------------------------------------------------
 # Field and function vocabularies
 # ---------------------------------------------------------------------------
 
-# The populated-field mask is metadata about the row, not a column: it is
-# never projectable and never renders.
-OBSERVATION_FIELDS: frozenset[str] = frozenset(Observation.model_fields) - {"populated"}
+ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, Observation, EdgeChange)
+"""Every row an answer holds. A projection names a field of any of them, and a row without it reads empty."""
+# Each field once, in the order ``all`` shows them. The mask is about the row and is no column.
+_FIELD_ORDER: tuple[str, ...] = tuple(
+    dict.fromkeys(name for row in ROW_TYPES for name in row.model_fields if name != "populated")
+)
+ROW_FIELDS: frozenset[str] = frozenset(_FIELD_ORDER)
 RENDER_ONLY_FIELDS: frozenset[str] = frozenset({"rank"})
-"""Projection names for columns the renderer draws itself: no ``Observation`` field, never fetched.
+"""Projection names for columns the renderer draws itself: no field of a row, never fetched.
 
 ``rank`` is a search hit's one-based position in the result, printed ``#N``.
 ``all`` never expands to one, since no row carries it.
@@ -53,7 +55,6 @@ ACTION_FUNCTIONS: frozenset[str] = MUTATING_OPS
 GRANT_FUNCTIONS: frozenset[str] = GRANT_OPS
 
 FALLBACK_PROJECTION: tuple[str, ...] = ("path",)
-_PATH: frozenset[str] = frozenset(FALLBACK_PROJECTION)
 """Default projection for an op this client does not recognize."""
 
 # Per-op default projection, overridden by the ``projection=`` kwarg on ``to_str``. Grep and
@@ -106,7 +107,7 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
     would otherwise iterate character-by-character into an ``unknown field
     'p'`` error, and dict/set/generator inputs hide caller bugs. An empty
     projection is rejected: pass ``None`` for the function default. Every
-    name must be a known ``Observation`` field, a render-only name
+    name must be a field of a row (:data:`ROW_FIELDS`), a render-only name
     (``rank``) or a sentinel (``default`` / ``all``); unknowns raise
     ``ValueError``.
     """
@@ -129,7 +130,7 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
         if not isinstance(name, str):
             msg = f"projection items must be field-name strings, got {name!r}"
             raise TypeError(msg)
-        if name not in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS | PROJECTION_SENTINELS:
+        if name not in ROW_FIELDS | RENDER_ONLY_FIELDS | PROJECTION_SENTINELS:
             msg = f"unknown field {name!r}"
             raise ValueError(msg)
         result.append(name)
@@ -141,12 +142,13 @@ def resolve_projection(
     function: str | None,
     observations: Sequence[Row],
 ) -> tuple[str, ...]:
-    """Expand ``default`` / ``all`` sentinels into concrete Observation field names.
+    """Expand ``default`` / ``all`` sentinels into concrete field names of a row.
 
     - ``default`` → ``default_projection(function)``
-    - ``all`` → every field populated on at least one observation, read
-      from the ``populated`` masks — a fetched-but-null column counts,
-      a never-fetched one does not.
+    - ``all`` → every field populated on at least one row, read from the
+      ``populated`` masks — a fetched-but-null column counts, a
+      never-fetched one does not. A row with no mask, an edge change,
+      counts the fields it holds a value for.
     Order is preserved; duplicates are dropped (first-win).
     """
     if projection is None:
@@ -164,11 +166,22 @@ def resolve_projection(
             for field in default_projection(function):
                 _add(field)
         elif name == "all":
-            # A row with no mask, an edge change, projects its path alone.
-            populated = frozenset().union(*(o.populated if isinstance(o, EntryRow) else _PATH for o in observations))
-            for field in Observation.model_fields:
-                if field in populated and field in OBSERVATION_FIELDS:
+            populated = frozenset().union(*(_held(row) for row in observations))
+            for field in _FIELD_ORDER:
+                if field in populated:
                     _add(field)
         else:
             _add(name)
     return tuple(out)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _held(row: Row) -> frozenset[str]:
+    """The fields *row* holds: an entry row's mask, and for a row with no mask each field with a value."""
+    if isinstance(row, EntryRow):
+        return row.populated
+    return frozenset(name for name in type(row).model_fields if getattr(row, name) is not None)

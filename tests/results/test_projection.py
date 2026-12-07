@@ -8,11 +8,13 @@ import pytest
 
 from vfs.models import EntryRow, Observation
 from vfs.paths import Path
+from vfs.results import ANSWERS, Rows
 from vfs.results.projection import (
     FALLBACK_PROJECTION,
     KNOWN_FUNCTIONS,
-    OBSERVATION_FIELDS,
     RENDER_ONLY_FIELDS,
+    ROW_FIELDS,
+    ROW_TYPES,
     default_projection,
     is_known_function,
     resolve_projection,
@@ -29,18 +31,22 @@ def entry(path: str, **kwargs: Any) -> EntryRow:
 
 
 class TestVocabulary:
-    def test_observation_fields_track_the_model(self) -> None:
-        assert frozenset(Observation.model_fields) - {"populated"} == OBSERVATION_FIELDS
+    def test_the_fields_track_every_row_an_answer_holds(self) -> None:
+        """Breaks if a row type's field cannot be named: a row moved to a type of its own takes its fields along."""
+        held = {row for answer in ANSWERS.values() if issubclass(answer, Rows) for row in [answer._row_type()]}
+        assert set(ROW_TYPES) == held
+        assert {name for row in ROW_TYPES for name in row.model_fields} - {"populated"} == ROW_FIELDS
+        assert {"status", "target", "depth", "size_bytes"} <= ROW_FIELDS
 
     def test_the_mask_is_not_projectable(self) -> None:
-        assert "populated" not in OBSERVATION_FIELDS
+        assert "populated" not in ROW_FIELDS
         with pytest.raises(ValueError, match="unknown field 'populated'"):
             validate_projection(("path", "populated"))
 
     def test_every_default_projection_uses_real_fields(self) -> None:
         for function in KNOWN_FUNCTIONS:
             for field in default_projection(function):
-                assert field in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS, f"{function}: {field}"
+                assert field in ROW_FIELDS | RENDER_ONLY_FIELDS, f"{function}: {field}"
 
     def test_is_known_function(self) -> None:
         assert is_known_function("grep")
@@ -62,7 +68,7 @@ class TestDefaultProjection:
 class TestValidateProjection:
     def test_rank_is_admitted_as_a_render_only_name(self) -> None:
         assert validate_projection(("path", "rank")) == ("path", "rank")
-        assert "rank" not in OBSERVATION_FIELDS and "rank" not in Observation.model_fields
+        assert "rank" not in ROW_FIELDS
 
     def test_none_passes_through(self) -> None:
         assert validate_projection(None) is None

@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.base.test_authority import CALLS
-from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
+from vfs import AsyncSession, AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, Session, VirtualFileSystem
+from vfs.authority import Authority
 from vfs.models import Change, EdgeChange, EntryRow, Observation
 from vfs.ops import ALL_OPS, FRONT_METHODS
 from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.storage import protocol
+
+if TYPE_CHECKING:
+    import pathlib
 
 # The methods that answer and are no routed verb: a storage's maintenance and its probe of a rung.
 _UNROUTED = frozenset({"rebuild", "refresh", "install_extensions", "holds"})
@@ -83,6 +87,20 @@ async def test_a_refusal_of_a_verb_is_an_empty_answer_of_its_type() -> None:
     line = await fs.cli("ls /", limits=3)  # ty: ignore[invalid-argument-type]
     assert type(line) is Run
     assert (line.ops, line.success, line.stdout) == (("cli",), False, "")
+
+
+async def test_a_storage_that_cannot_be_reached_refuses_each_verb_as_its_type(tmp_path: pathlib.Path) -> None:
+    """Breaks if a storage's own runner refuses a verb with another verb's type: its file's directory is missing."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/no/such/directory/x.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        for op in sorted(ALL_OPS):
+            answer = await getattr(fs, op)(**CALLS[op], authority=Authority.system())
+            assert type(answer) is ANSWERS[op], op
+            assert answer.success is False, op
+            assert not isinstance(answer, Rows) or answer.rows == (), op
+    finally:
+        await fs.close()
 
 
 def test_a_refusal_built_by_hand_is_the_tables_type_or_the_one_it_is_handed() -> None:

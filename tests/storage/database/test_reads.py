@@ -37,7 +37,7 @@ from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
 from vfs.pattern_matching import glob as glob_module
 from vfs.results import ErrorKind, Severity
-from vfs.results.projection import OBSERVATION_FIELDS
+from vfs.results.projection import ROW_FIELDS
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
@@ -290,7 +290,7 @@ class TestReadFamily:
         # Drift pin: the servable set is exactly the Observation fields
         # the entries table backs — a new mirrored column must land here.
         cols = {c.name for c in build_vfs_tables().entry.columns}
-        assert OBSERVATION_FIELDS & cols == ENTRY_OBSERVATION_FIELDS
+        assert ROW_FIELDS & cols == ENTRY_OBSERVATION_FIELDS
 
     async def test_glob_matches_names_and_full_paths(self, storage: DatabaseStorage) -> None:
         by_name = await storage.glob(patterns=("*.txt",))

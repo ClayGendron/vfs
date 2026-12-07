@@ -6,9 +6,9 @@ it and its structured errors. It has no truth of its own: ``bool()`` of an
 answer raises, ``success`` says whether the call failed, and ``len()`` of
 an answer of rows says what it found.
 
-:class:`Rows` is the answer of rows. It carries ``rows`` —
-the frozen :class:`vfs.models.Observation` rows uniform across grep, glob,
-search, graph queries, read/stat/ls, and writes — beside the envelope.
+:class:`Rows` is the answer of rows. It carries ``rows`` — frozen rows
+of the one type its verb names, an entry row for a read and a change for
+a write — beside the envelope.
 Set algebra and ``.filter`` operate in memory. One step hands the next
 its paths, and never its rows, so no answer depends on what an earlier
 step fetched:
@@ -482,7 +482,7 @@ R = TypeVar("R", bound=Row)
 class Rows(Outcome, Generic[R]):
     """An answer of rows: the envelope, the rows a verb found, and where its listing stopped.
 
-    A verb names the row it answers with, ``Rows[Observation]``, and that
+    A verb names the row it answers with, as in ``Rows[EntryRow]``, and that
     type is what reads a payload back: an unparametrized ``Rows`` knows a
     row only as a path.
 
