@@ -40,7 +40,7 @@ The anonymous principal holds only the everyone level. Nothing else can be grant
 
 For one day the router refused any call that named nobody. That rule moved. The refusal now belongs to the mount, next to the posture, because that is where the policy lives and because the answer is per target. A single call that spans a `read_write` root and a `none` mount returns the open side's rows and one `unauthenticated` error for the closed side, which is the same per-target classification every verb already does for other errors.
 
-The error's hint names the fix: open a session with an authority, or configure a default. Identity arrives in a developer's mental model at the moment they set a posture and the next anonymous call says "who are you", not at the first line of the first script.
+The error's hint names the fix: pass an authority, or configure a default. Identity arrives in a developer's mental model at the moment they set a posture and the next anonymous call says "who are you", not at the first line of the first script.
 
 ## Loud at the edge
 

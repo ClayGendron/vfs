@@ -309,6 +309,51 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
     assert result.exit_code == 2
 
 
+@pytest.mark.parametrize("program", ["glob '*.md' docs", "search alpha docs", "grep -rl alpha docs"])
+async def test_a_host_program_in_a_loop_leaves_the_loops_input(program: str) -> None:
+    fs = await _seeded(seed=True)
+    line = f"printf 'a\\nb\\nc\\n' | while read f; do {program} >/dev/null; echo \"$f\"; done"
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\nc\n"
+
+
+async def test_a_host_program_takes_none_of_a_pipe_it_does_not_read() -> None:
+    fs = await _seeded(seed=True)
+    line = "printf 'a\\nb\\n' | { glob '*.md' docs >/dev/null; cat; }; seq 1 200000 | grep -rl alpha docs >/dev/null"
+    result = await fs.cli(f"{line}; echo ${{PIPESTATUS[@]}}", cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\n141 0\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "piped"),
+    [
+        ("echo x | grep -rl alpha docs", [True]),
+        ("grep -rl alpha docs < docs/a.md", [True]),
+        ("glob '*.md' docs", [False]),
+        ("echo x | { glob '*.md' docs; }", [False]),
+        ("glob '*.md' docs </dev/null; echo x | grep -rl alpha docs; glob '*.md' docs", [False, True, False]),
+    ],
+)
+async def test_a_start_tells_the_host_whether_its_input_is_piped(
+    monkeypatch: pytest.MonkeyPatch, line: str, piped: list[bool]
+) -> None:
+    fs = await _seeded(seed=True)
+    seen: list[object] = []
+    start = host_module._Host._start
+
+    async def spy(self: Any, args: dict[str, Any]) -> tuple[str, object]:
+        seen.append(args["piped"])
+        return await start(self, args)
+
+    monkeypatch.setattr(host_module._Host, "_start", spy)
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.exit_code == 0
+    assert seen == piped
+
+
 async def test_a_limit_that_is_no_ascii_number_is_a_misuse() -> None:
     result = await AsyncVirtualFileSystem().cli("search -n \u00b2 alpha; echo $?", authority=ADA)
     assert result.stdout == "2\n"
@@ -932,14 +977,12 @@ async def test_the_facts_a_line_keeps_are_bounded_and_the_rest_counted() -> None
 
 async def test_every_line_result_names_its_call() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
-    await session.close()
     results = [
         await fs.cli("echo hi", authority=ADA),
         await fs.cli("if", authority=ADA),
         await fs.cli("echo hi", authority=SYSTEM),
         await run_line(fs, "echo hi", ADA, limits={"nope": 1}),
-        await session.cli("echo hi"),
+        await fs.session(ADA).cli("if"),
     ]
     assert [r.ops for r in results] == [("cli",)] * 5
     assert [r.success for r in results] == [True, False, False, False, False]
@@ -976,30 +1019,26 @@ async def test_a_line_result_prints_its_output_then_its_facts() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_session_runs_a_line_as_its_authority_until_closed() -> None:
+async def test_a_session_runs_a_line_as_its_authority() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
+    session = fs.session(ADA)
     assert (await session.cli("echo $((6 * 7))")).stdout == "42\n"
-    await session.close()
-    assert (await session.cli("echo hi")).success is False
 
 
 def test_the_sync_facade_runs_a_line() -> None:
     with VirtualFileSystem() as fs:
         assert fs.cli("printf '%s\\n' a b | wc -l", authority=ADA).stdout == "2\n"
-        with fs.open_session(ADA) as session:
-            assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
+        session = fs.session(ADA)
+        assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
 
 
 def test_a_closed_facade_answers_a_line_with_a_classified_refusal() -> None:
     fs = VirtualFileSystem()
-    session = fs.open_session(ADA)
-    session.close()
-    closed_session = session.cli("echo hi")
+    session = fs.session(ADA)
     fs.close()
     closed_facade = fs.cli("echo hi", authority=ADA)
-    assert [r.ops for r in (closed_session, closed_facade)] == [("cli",), ("cli",)]
-    assert closed_session.errors[0].kind == ErrorKind.invalid
+    assert session.cli("echo hi") == closed_facade
+    assert closed_facade.ops == ("cli",)
     assert closed_facade.errors[0].kind == ErrorKind.backend_unavailable
     assert closed_facade.success is False
     assert closed_facade.exit_code == 2

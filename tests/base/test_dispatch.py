@@ -1267,8 +1267,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
         reset()
         if face == "AsyncVirtualFileSystem":
             return await call(fs, authority=ALICE, **kw)
-        async with fs.open_session(ALICE) as session:
-            return await call(session, **kw)
+        return await call(fs.session(ALICE), **kw)
 
     if face.startswith("Async"):
         result = asyncio.run(on_the_async_faces())
@@ -1279,8 +1278,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
             if face == "VirtualFileSystem":
                 result = call(sync_fs, authority=ALICE, **kw)
             else:
-                with sync_fs.open_session(ALICE) as sync_session:
-                    result = call(sync_session, **kw)
+                result = call(sync_fs.session(ALICE), **kw)
     assert result.success is True, (face, result)
     return [root, child]
 
@@ -1780,11 +1778,12 @@ async def test_every_guarded_funnel_arm_backstops_a_missing_family(op: str) -> N
     assert result.op == op
 
 
-async def test_run_dispatches_through_the_funnel_to_the_backend() -> None:
+async def test_exec_dispatches_through_the_funnel_to_the_backend() -> None:
     fs = RecorderFS()
-    result = await fs.run("/tool", arguments={"x": 1})
+    result = await fs.exec("/tool", arguments={"x": 1})
     assert result.success is True
-    assert fs.calls == [("run", {"path": "/tool", "arguments": {"x": 1}})]
+    handed = {"path": "/tool", "args": (), "arguments": {"x": 1}, "stdin": None, "cwd": "/", "env": None}
+    assert fs.calls == [("exec", handed)]
 
 
 async def test_funnel_fails_loud_on_an_unknown_op() -> None:
@@ -2107,7 +2106,7 @@ async def test_multiple_impl_bugs_raise_an_exception_group() -> None:
         ("move", lambda fs: fs.move("/a", "/b")),
         ("copy", lambda fs: fs.copy("/a", "/b")),
         ("traverse", lambda fs: fs.traverse("outbound", "/nope")),
-        ("run", lambda fs: fs.run("/nope")),
+        ("exec", lambda fs: fs.exec("/nope")),
         ("glob", lambda fs: fs.glob("*", paths=("/nope",))),
         ("grep", lambda fs: fs.grep("x", paths=("/nope",))),
         ("search", lambda fs: fs.search("q", paths=("/nope",))),
@@ -2309,8 +2308,8 @@ def test_all_read_faces_serve_the_same_range() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         assert fs.write(path="/a.txt", content="a😀z").success
         assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
-        with fs.open_session(Authority.system()) as session:
-            assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
 
 
 async def test_both_async_read_faces_serve_the_same_range() -> None:
@@ -2318,8 +2317,8 @@ async def test_both_async_read_faces_serve_the_same_range() -> None:
     try:
         assert (await fs.write(path="/a.txt", content="a😀z")).success
         assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
-        async with fs.open_session(Authority.system()) as session:
-            assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
+        session = fs.session(Authority.system())
+        assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
     finally:
         await fs.close()
 

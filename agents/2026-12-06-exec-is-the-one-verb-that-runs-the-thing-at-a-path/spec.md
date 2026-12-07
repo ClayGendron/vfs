@@ -2,6 +2,8 @@
 
 A draft, written on 2026-12-06 from rulings of that day. It is not reviewed, and nothing is built. The facts were read and probed on the branch `the-rulings-of-2026-12-05-are-written-into-their-specs`, built on `dev` at `64179203`, and in [the memo of that day](research/2026-12-06-one-call-runs-every-kind-of-program-in-unix-and-a-separate-right-exists-only-where-someone-else-runs-the-code.md) and its four studies. It is short on purpose: it states the rulings, the decisions taken to carry them, what they reverse and the choices they leave, and it is written out in full before it is reviewed. It rules roadmap decision D63 and choice 2 of [the wire-adapter spec](../2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md), which held the verb `run` for a session of its own.
 
+The first cut, the rename of `run` to `exec` with words, input, a directory, an environment, two streams and an exit status for a path a mounted storage serves, is specified in [its own spec](../2026-12-06-run-is-renamed-exec-and-takes-words-and-input/spec.md).
+
 ## The outcome wanted
 
 One verb runs the thing at a path, whatever kind of thing it is.

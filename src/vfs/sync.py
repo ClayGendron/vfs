@@ -36,6 +36,7 @@ from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Result, classified
+from vfs.results.execution import exec_result
 from vfs.shell import refused_line
 from vfs.sync_session import Session
 
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
+    from vfs.results import ExecResult
     from vfs.shell import LineResult
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
@@ -265,9 +267,14 @@ class VirtualFileSystem(Kernel):
     ) -> EdgeLocation:
         return self._await("locate_edge", self._fs.locate_edge, source, target, exists=exists, authority=authority)
 
-    def open_session(self, authority: Authority) -> Session:
-        """Open an authority-scoped twin of the router's session: the verbs without the identity argument."""
-        return Session(self, authority)
+    def session(self, authority: Authority | None = None, id: str | None = None) -> Session:
+        """Return a handle to the session named ``id``, whose calls are made as ``authority``, with no hop.
+
+        It takes the arguments and raises the errors of the kernel's own ``session``, and its verbs
+        are the facade's verbs with the identity argument filled in.
+        """
+        handle = self._fs.session(authority, id)
+        return Session(self, handle.authority, handle.id)
 
     def capabilities(self) -> frozenset[str]:
         return self._fs.capabilities()
@@ -677,14 +684,20 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def run(
+    def exec(
         self,
         path: str,
+        args: tuple[str, ...] | list[str] = (),
         *,
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("run", self._fs.run, path, arguments=arguments, authority=authority)
+    ) -> ExecResult:
+        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
+        return exec_result(self._result("exec", self._fs.exec, path, args, **asked))
 
     def cli(
         self,

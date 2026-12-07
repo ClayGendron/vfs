@@ -339,14 +339,12 @@ def test_every_session_coroutine_has_a_sync_twin(name: str) -> None:
 
 
 def test_the_constructors_and_the_context_managers_are_twins() -> None:
-    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 2  # close, and cli, which is no op
+    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 1  # cli, which is no op
     _assert_twins(AsyncVirtualFileSystem.__init__, VirtualFileSystem.__init__)
     _assert_twins(AsyncSession.__init__, Session.__init__)
-    _assert_twins(AsyncVirtualFileSystem.open_session, VirtualFileSystem.open_session)
+    _assert_twins(AsyncVirtualFileSystem.session, VirtualFileSystem.session)
     _assert_twins(AsyncVirtualFileSystem.mounts, VirtualFileSystem.mounts)
     _assert_twins(AsyncVirtualFileSystem.capabilities, VirtualFileSystem.capabilities)
-    _assert_twins(AsyncSession.__aexit__, Session.__exit__)
-    _assert_twins(AsyncSession.__aenter__, Session.__enter__)
     # The router has no async context manager; the facade's exists because it owns a thread.
     assert not hasattr(AsyncVirtualFileSystem, "__aenter__")
     assert callable(VirtualFileSystem.__enter__) and callable(VirtualFileSystem.__exit__)
@@ -845,43 +843,33 @@ def test_a_sync_session_verb_is_the_facade_call_with_the_authority_filled_in(op:
         VirtualFileSystem(storage=session_storage) as routed,
     ):
         expected = getattr(direct, op)(**CALLS[op], authority=ALICE)
-        with routed.open_session(ALICE) as s:
-            assert isinstance(s, Session)
-            assert s.authority == ALICE and s.closed is False
-            result = getattr(s, op)(**CALLS[op])
+        s = routed.session(ALICE, "c")
+        assert isinstance(s, Session)
+        assert s.authority == ALICE and s.id == "c"
+        result = getattr(s, op)(**CALLS[op])
     assert result == expected
     assert seen(session_storage) == seen(direct_storage)
     assert all(authority == ALICE for _op, authority in seen(session_storage))
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))
-def test_a_closed_sync_session_refuses_and_dispatches_nothing(op: Op) -> None:
-    """One closed fact, held by the wrapped session and read through the twin."""
+def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
+    """One closed fact, the facade's: a handle has none of its own."""
     storage = RecorderStorage()
-    with VirtualFileSystem(storage=storage) as fs:
-        with fs.open_session(ALICE) as s:
-            pass
-        assert s.closed is True
-        assert s._session.closed is True
-        result = getattr(s, op)(**CALLS[op])
+    fs = VirtualFileSystem(storage=storage)
+    s = fs.session(ALICE, "c")
+    fs.close()
+    result = getattr(s, op)(**CALLS[op])
     assert result.success is False
-    assert result.errors[0].kind is ErrorKind.invalid
-    assert "closed" in result.errors[0].message
+    assert result == getattr(fs, op)(**CALLS[op], authority=ALICE)
     assert storage.calls == []
-
-    async def the_async_refusal() -> Result:
-        router = AsyncVirtualFileSystem(storage=RecorderStorage())
-        closed = router.open_session(ALICE)
-        await closed.close()
-        return await getattr(closed, op)(**CALLS[op])
-
-    assert result == asyncio.run(the_async_refusal())
 
 
 def test_the_sync_faces_forward_a_request_key() -> None:
     """Breaks if a sync twin, or the sync session, drops ``request_key`` on its way to the router."""
     storage = RecorderStorage(replay=True)
-    with VirtualFileSystem(storage=storage) as fs, fs.open_session(ALICE) as s:
+    with VirtualFileSystem(storage=storage) as fs:
+        s = fs.session(ALICE)
         for face in (fs, s):
             extra = {"authority": ALICE} if face is fs else {}
             for key in ("K-1", None):
@@ -900,17 +888,8 @@ def test_the_sync_face_and_a_session_filter_rows_in_hand() -> None:
             assert fs.write(path=path, content="a lantern").success is True
         rows = list(fs.glob("/*").observations)
         assert fs.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
-        with fs.open_session(ALICE) as s:
-            assert s.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
-
-
-def test_sync_closed_is_final() -> None:
-    with VirtualFileSystem(storage=RecorderStorage()) as fs:
-        s = fs.open_session(ALICE)
-        s.close()
-        s.close()
-        with pytest.raises(ValueError, match="cannot reopen"), s:
-            pass
+        s = fs.session(ALICE)
+        assert s.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
 
 
 # ---------------------------------------------------------------------------
@@ -994,7 +973,7 @@ async def test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves() -> 
         with warnings.catch_warnings(record=True) as rest:
             warnings.simplefilter("always")
             assert fs.read("/a.txt").success is True
-            assert fs.open_session(ALICE).read("/a.txt").success is True
+            assert fs.session(ALICE).read("/a.txt").success is True
             fs.locate("/a.txt")
     assert [w.category for w in first] == [RuntimeWarning]
     assert "VirtualFileSystem.write" in str(first[0].message) and "AsyncVirtualFileSystem" in str(first[0].message)
@@ -1002,7 +981,7 @@ async def test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves() -> 
     assert rest == []
     with VirtualFileSystem(storage=InMemoryStorage()) as other, warnings.catch_warnings(record=True) as again:
         warnings.simplefilter("always")
-        assert other.open_session(ALICE).ls("/").success is True
+        assert other.session(ALICE).ls("/").success is True
     assert [w.category for w in again] == [RuntimeWarning]
     assert "VirtualFileSystem.ls" in str(again[0].message)
     assert again[0].filename == __file__

@@ -172,26 +172,27 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
 
 
 # ----------------------------------------------------------------------
-# capabilities gate + run verb
+# capabilities gate + exec verb
 # ----------------------------------------------------------------------
 
 
-async def test_run_on_default_root_is_unsupported() -> None:
-    # The default backend (InMemoryStorage) never declares run — every path
+async def test_exec_on_default_root_is_unsupported() -> None:
+    # The default backend (InMemoryStorage) never declares exec — every path
     # answers unsupported at the gate, not not_found: the root entry always
     # resolves, it just cannot execute anything.
     root = AsyncVirtualFileSystem()
-    r = await root.run("/nope/tool")
+    r = await root.exec("/nope/tool")
     assert r.success is False
     assert r.errors[0].kind is ErrorKind.unsupported
 
 
-async def test_run_routes_to_child_and_rebases() -> None:
+async def test_exec_routes_to_child_and_rebases() -> None:
     root = AsyncVirtualFileSystem()
     catalog = RunnerStorage()
     await root.add_mount(catalog, "/nonvfs")
-    r = await root.run("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
-    assert catalog.calls == [("run", {"path": "/clone-repo", "arguments": {"repo": "org/proj"}})]
+    r = await root.exec("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
+    handed = {"args": (), "arguments": {"repo": "org/proj"}, "stdin": None, "cwd": "/", "env": None}
+    assert catalog.calls == [("exec", {"path": "/clone-repo", **handed})]
     assert r.success is True
     assert r.paths == ("/nonvfs/clone-repo",)
 
@@ -200,7 +201,7 @@ async def test_capabilities_gate_blocks_unsupported_op() -> None:
     root = AsyncVirtualFileSystem()
     catalog = RunnerStorage(caps=frozenset({"read"}))
     await root.add_mount(catalog, "/nonvfs")
-    blocked = await root.run("/nonvfs/clone-repo")
+    blocked = await root.exec("/nonvfs/clone-repo")
     assert blocked.success is False
     assert blocked.errors[0].kind is ErrorKind.unsupported
     assert catalog.calls == []  # never dispatched
@@ -323,8 +324,7 @@ ADA = Authority.of(Principal("ada"))
 
 
 async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
-    async with fs.open_session(ADA) as session:
-        return await session.write(path="/mine/../course/x.md", content="x")
+    return await fs.session(ADA).write(path="/mine/../course/x.md", content="x")
 
 
 @pytest.mark.parametrize(
@@ -514,15 +514,16 @@ async def test_the_meta_root_refusal_is_the_same_for_every_caller() -> None:
     assert statements == []
 
 
-async def test_run_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
+async def test_exec_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
     root = AsyncVirtualFileSystem()
     for path in ("/.vfs/bin/paint", "/.vfs", "/.vfs/trash/x"):
-        result = await root.run(path)
+        result = await root.exec(path)
         assert [e.kind for e in result.errors] == [ErrorKind.unsupported], path
     catalog = RunnerStorage()
     await root.add_mount(catalog, "/legacy")
-    assert (await root.run("/legacy/.vfs/bin/paint")).success is True
-    assert catalog.calls == [("run", {"path": "/.vfs/bin/paint", "arguments": None})]
+    assert (await root.exec("/legacy/.vfs/bin/paint")).success is True
+    handed = {"args": (), "arguments": None, "stdin": None, "cwd": "/", "env": None}
+    assert catalog.calls == [("exec", {"path": "/.vfs/bin/paint", **handed})]
 
 
 # ----------------------------------------------------------------------
