@@ -109,7 +109,7 @@ def test_the_verb_budget_is_one_named_default_the_machine_shares() -> None:
 async def test_a_host_budget_applies_to_every_line_on_the_router(sent: list[str]) -> None:
     fs = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 5})
     first = await fs.cli(touches(100), authority=ADA)
-    second = await fs.open_session(ADA).cli(touches(100))
+    second = await fs.session(ADA).cli(touches(100))
     spent(first)
     spent(second)
     assert len(sent) == 10
@@ -220,7 +220,7 @@ async def test_the_router_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -
 
 
 async def test_the_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
-    session = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).open_session(ADA)
+    session = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).session(ADA)
     await _every_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
@@ -240,7 +240,7 @@ def test_the_sync_facade_lowers_a_budget_and_refuses_a_raise(sent: list[str]) ->
 
 def test_the_sync_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
     with VirtualFileSystem(shell_budgets={"verb_calls": 8}) as fs:
-        session = fs.open_session(ADA)
+        session = fs.session(ADA)
         _sync_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 

@@ -977,14 +977,12 @@ async def test_the_facts_a_line_keeps_are_bounded_and_the_rest_counted() -> None
 
 async def test_every_line_result_names_its_call() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
-    await session.close()
     results = [
         await fs.cli("echo hi", authority=ADA),
         await fs.cli("if", authority=ADA),
         await fs.cli("echo hi", authority=SYSTEM),
         await run_line(fs, "echo hi", ADA, limits={"nope": 1}),
-        await session.cli("echo hi"),
+        await fs.session(ADA).cli("if"),
     ]
     assert [r.ops for r in results] == [("cli",)] * 5
     assert [r.success for r in results] == [True, False, False, False, False]
@@ -1021,30 +1019,26 @@ async def test_a_line_result_prints_its_output_then_its_facts() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_session_runs_a_line_as_its_authority_until_closed() -> None:
+async def test_a_session_runs_a_line_as_its_authority() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.open_session(ADA)
+    session = fs.session(ADA)
     assert (await session.cli("echo $((6 * 7))")).stdout == "42\n"
-    await session.close()
-    assert (await session.cli("echo hi")).success is False
 
 
 def test_the_sync_facade_runs_a_line() -> None:
     with VirtualFileSystem() as fs:
         assert fs.cli("printf '%s\\n' a b | wc -l", authority=ADA).stdout == "2\n"
-        with fs.open_session(ADA) as session:
-            assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
+        session = fs.session(ADA)
+        assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
 
 
 def test_a_closed_facade_answers_a_line_with_a_classified_refusal() -> None:
     fs = VirtualFileSystem()
-    session = fs.open_session(ADA)
-    session.close()
-    closed_session = session.cli("echo hi")
+    session = fs.session(ADA)
     fs.close()
     closed_facade = fs.cli("echo hi", authority=ADA)
-    assert [r.ops for r in (closed_session, closed_facade)] == [("cli",), ("cli",)]
-    assert closed_session.errors[0].kind == ErrorKind.invalid
+    assert session.cli("echo hi") == closed_facade
+    assert closed_facade.ops == ("cli",)
     assert closed_facade.errors[0].kind == ErrorKind.backend_unavailable
     assert closed_facade.success is False
     assert closed_facade.exit_code == 2

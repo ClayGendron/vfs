@@ -1,95 +1,92 @@
-"""AsyncSession — an authority-scoped facade over one ``AsyncVirtualFileSystem``.
+"""AsyncSession, a handle to one session of an ``AsyncVirtualFileSystem``.
 
-A session holds exactly one :class:`~vfs.authority.Authority` and its own
-lifecycle, nothing more. Every verb delegates into the router's ordinary
-funnel with ``authority=`` filled in, so a session-mediated call and the
-direct call with the same authority return the same result — there is no
-second dispatch path. The session is sugar; the funnel is the gate.
+A session is vfs's side of one conversation. The handle names it by its id and holds the one
+:class:`~vfs.authority.Authority` every call through it is made as. Every verb delegates into the
+kernel's ordinary funnel with ``authority=`` filled in, so a call through a handle and the direct
+call with the same authority return the same result. There is no second dispatch path.
 
-    async with vfs.open_session(Authority.of(Principal("alice"))) as s:
-        result = await s.read("/reports/q2.md")      # no identity argument
+Asking for a handle does no I/O and stores nothing, and there is nothing to open or close. A host
+asks for one at the top of every request, and two processes that ask for one id each hold a handle
+to the same session.
 
-Closed is final: a verb on a closed session refuses with a structured
-error, and the session never reopens.
+```python
+s = fs.session(Authority.of(Principal("alice")), "conv_123")
+result = await s.read("/reports/q2.md")  # no identity argument
+```
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
 
+from vfs.authority import Authority
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import ErrorKind, ExecResult, Result, classified
-from vfs.results.execution import exec_result
-from vfs.shell import LineResult, refused_line
+from vfs.session_ids import check_session_id, session_refusal
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from types import TracebackType
 
-    from vfs.authority import Authority
     from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Edge, Entry, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
+    from vfs.results import ExecResult, Result
+    from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
+# Every anonymous caller is one principal, so a session it owned would be every anonymous caller's.
+_ANONYMOUS_OWNER_DETAIL: Final = "an anonymous caller owns no session; pass an authority that names the caller"
+# What crosses a process boundary in place of a handle.
+_UNPICKLABLE_DETAIL: Final = (
+    "a session handle cannot be pickled; pass its authority and its id, and ask for the handle again with fs.session"
+)
+
 
 # ---------------------------------------------------------------------------
-# The closed fact
+# The handle
 # ---------------------------------------------------------------------------
-
-
-CLOSED_SESSION_DETAIL: Final = "the session is closed and cannot reopen; open a new one"
-"""The one sentence of the closed fact: the refusal's detail and the reopen error's message, in either shape."""
-
-
-def closed_refusal(op: str) -> Result:
-    """The one refusal a closed session answers every verb with, in either shape."""
-    fact = classified(ErrorKind.invalid, detail=CLOSED_SESSION_DETAIL)
-    return Result(ops=(op,), errors=[fact])
 
 
 class AsyncSession:
-    """One authority, one filesystem, one lifecycle.
+    """A handle to one session: its file system, the authority its calls are made as, and its id.
 
-    Open it as an async context manager or call :meth:`close` yourself;
-    either way a closed session stays closed. The held authority is a
-    value — rights are re-derived by the funnel on every call, never
-    cached here.
+    ``AsyncSession(fs, authority, id)`` makes the handle that ``fs.session(authority, id)`` returns,
+    and all three arguments are required. It raises ``TypeError`` when ``authority`` is not an
+    :class:`~vfs.authority.Authority` or ``id`` is not a ``str``. It raises
+    :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
+    authority and for an id that :func:`~vfs.session_ids.check_session_id` refuses.
+
+    Nothing on a handle changes after it is made, so several calls may run through one handle at once.
+    A handle stores no right. Every call is judged on the handle's authority at the time of the call,
+    so a right taken away binds the next call through every handle. A handle compares by identity, and
+    pickling or copying one raises ``TypeError``.
     """
 
-    __slots__ = ("_authority", "_closed", "_fs")
+    __slots__ = ("_authority", "_fs", "_id")
 
-    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority) -> None:
+    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority, id: str) -> None:
+        if not isinstance(authority, Authority):
+            msg = f"authority must be an Authority, got {type(authority).__name__}"
+            raise TypeError(msg)
+        if authority.is_anonymous:
+            raise session_refusal(_ANONYMOUS_OWNER_DETAIL)
         self._fs = fs
         self._authority = authority
-        self._closed = False
+        self._id = check_session_id(id)
 
     @property
     def authority(self) -> Authority:
+        """The authority every call through the handle is made as."""
         return self._authority
 
     @property
-    def closed(self) -> bool:
-        return self._closed
+    def id(self) -> str:
+        """The session's id, exactly as given, or as vfs made it."""
+        return self._id
 
-    async def close(self) -> None:
-        """Close the session — idempotent, and final."""
-        self._close_now()
-
-    async def __aenter__(self) -> AsyncSession:
-        if self._closed:
-            raise ValueError(CLOSED_SESSION_DETAIL)
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        await self.close()
+    def __reduce__(self) -> NoReturn:
+        raise TypeError(_UNPICKLABLE_DETAIL)
 
     # -------------------------------------------------------------------
     # reads
@@ -103,8 +100,6 @@ class AsyncSession:
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("read")) is not None:
-            return refusal
         return await self._fs.read(path, observations, columns=columns, authority=self._authority, range=range)
 
     async def stat(
@@ -114,8 +109,6 @@ class AsyncSession:
         *,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("stat")) is not None:
-            return refusal
         return await self._fs.stat(path, observations, columns=columns, authority=self._authority)
 
     async def ls(
@@ -127,8 +120,6 @@ class AsyncSession:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("ls")) is not None:
-            return refusal
         return await self._fs.ls(
             path, observations, after=after, limit=limit, columns=columns, authority=self._authority
         )
@@ -142,8 +133,6 @@ class AsyncSession:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("tree")) is not None:
-            return refusal
         return await self._fs.tree(
             path, max_depth, after=after, limit=limit, columns=columns, authority=self._authority
         )
@@ -163,8 +152,6 @@ class AsyncSession:
         append: bool = False,
         parents: bool = False,
     ) -> Result:
-        if (refusal := self._refuse_closed("write")) is not None:
-            return refusal
         return await self._fs.write(
             entries,
             path=path,
@@ -185,8 +172,6 @@ class AsyncSession:
         observations: list[Observation] | None = None,
         replace_all: bool = False,
     ) -> Result:
-        if (refusal := self._refuse_closed("edit")) is not None:
-            return refusal
         return await self._fs.edit(path, old, new, edits, observations, replace_all, authority=self._authority)
 
     async def delete(
@@ -196,8 +181,6 @@ class AsyncSession:
         *,
         cascade: bool = True,
     ) -> Result:
-        if (refusal := self._refuse_closed("delete")) is not None:
-            return refusal
         return await self._fs.delete(path, observations, cascade=cascade, authority=self._authority)
 
     async def restore(
@@ -205,18 +188,12 @@ class AsyncSession:
         path: str | None = None,
         observations: list[Observation] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("restore")) is not None:
-            return refusal
         return await self._fs.restore(path, observations, authority=self._authority)
 
     async def destroy(self, path: str = "/.vfs/trash") -> Result:
-        if (refusal := self._refuse_closed("destroy")) is not None:
-            return refusal
         return await self._fs.destroy(path, authority=self._authority)
 
     async def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
-        if (refusal := self._refuse_closed("mkdir")) is not None:
-            return refusal
         return await self._fs.mkdir(path, parents=parents, exist_ok=exist_ok, authority=self._authority)
 
     async def mkedge(
@@ -228,8 +205,6 @@ class AsyncSession:
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
     ) -> Result:
-        if (refusal := self._refuse_closed("mkedge")) is not None:
-            return refusal
         return await self._fs.mkedge(
             edges,
             source=source,
@@ -247,8 +222,6 @@ class AsyncSession:
         target: str | None = None,
         edge_type: str | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("rmedge")) is not None:
-            return refusal
         return await self._fs.rmedge(
             edges, source=source, target=target, edge_type=edge_type, authority=self._authority
         )
@@ -259,8 +232,6 @@ class AsyncSession:
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("move")) is not None:
-            return refusal
         return await self._fs.move(src, dest, moves, authority=self._authority)
 
     async def copy(
@@ -269,8 +240,6 @@ class AsyncSession:
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("copy")) is not None:
-            return refusal
         return await self._fs.copy(src, dest, copies, authority=self._authority)
 
     # -------------------------------------------------------------------
@@ -293,8 +262,6 @@ class AsyncSession:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("glob")) is not None:
-            return refusal
         return await self._fs.glob(
             pattern,
             paths=paths,
@@ -332,8 +299,6 @@ class AsyncSession:
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("grep")) is not None:
-            return refusal
         return await self._fs.grep(
             pattern,
             paths=paths,
@@ -368,8 +333,6 @@ class AsyncSession:
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("search")) is not None:
-            return refusal
         return await self._fs.search(
             query,
             limit=limit,
@@ -396,8 +359,6 @@ class AsyncSession:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
     ) -> Result:
-        if (refusal := self._refuse_closed("traverse")) is not None:
-            return refusal
         return await self._fs.traverse(
             method,
             path,
@@ -414,8 +375,6 @@ class AsyncSession:
     async def cli(
         self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
     ) -> LineResult:
-        if (refusal := self._refuse_closed("cli")) is not None:
-            return refused_line(refusal.errors[0])
         return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
 
     async def exec(
@@ -428,9 +387,6 @@ class AsyncSession:
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
     ) -> ExecResult:
-        """:meth:`AsyncVirtualFileSystem.exec` as this session's authority; a closed session answers status 2."""
-        if (refusal := self._refuse_closed("exec")) is not None:
-            return exec_result(refusal)
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         return await self._fs.exec(path, args, authority=self._authority, **asked)
 
@@ -439,43 +395,19 @@ class AsyncSession:
     # -------------------------------------------------------------------
 
     async def grant(self, path: str, principal: str, level: GrantLevel) -> Result:
-        if (refusal := self._refuse_closed("grant")) is not None:
-            return refusal
         return await self._fs.grant(path, principal, level, authority=self._authority)
 
     async def revoke(self, path: str, principal: str) -> Result:
-        if (refusal := self._refuse_closed("revoke")) is not None:
-            return refusal
         return await self._fs.revoke(path, principal, authority=self._authority)
 
     async def grants(self, path: str) -> Result:
-        if (refusal := self._refuse_closed("grants")) is not None:
-            return refusal
         return await self._fs.grants(path, authority=self._authority)
 
     async def set_posture(self, path: str, posture: Posture) -> Result:
-        if (refusal := self._refuse_closed("set_posture")) is not None:
-            return refusal
         return await self._fs.set_posture(path, posture, authority=self._authority)
 
     async def add_member(self, group: str, member: str, *, path: str = "/") -> Result:
-        if (refusal := self._refuse_closed("add_member")) is not None:
-            return refusal
         return await self._fs.add_member(group, member, path=path, authority=self._authority)
 
     async def remove_member(self, group: str, member: str, *, path: str = "/") -> Result:
-        if (refusal := self._refuse_closed("remove_member")) is not None:
-            return refusal
         return await self._fs.remove_member(group, member, path=path, authority=self._authority)
-
-    # -------------------------------------------------------------------
-    # Internal helpers
-    # -------------------------------------------------------------------
-
-    def _close_now(self) -> None:
-        """The one line of closing, synchronous so the sync twin can close without a loop."""
-        self._closed = True
-
-    def _refuse_closed(self, op: str) -> Result | None:
-        """The structured refusal a closed session answers every verb with."""
-        return None if not self._closed else closed_refusal(op)

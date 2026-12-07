@@ -124,6 +124,7 @@ from vfs.results import ErrorKind, ExecResult, Result, ResultError, classified, 
 from vfs.results.execution import exec_result
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
+from vfs.session_ids import new_session_id
 from vfs.shell.host import host_budgets, run_cli
 from vfs.storage import (
     ResolvedPair,
@@ -674,15 +675,24 @@ class AsyncVirtualFileSystem(Kernel):
             reason = f"the target does not exist: {tgt.path}"
         return EdgeLocation(source=src, target=tgt, same_storage=same, reason=reason)
 
-    def open_session(self, authority: Authority) -> AsyncSession:
-        """Open a session, which is the kernel's verbs for one caller.
+    def session(self, authority: Authority | None = None, id: str | None = None) -> AsyncSession:
+        """Return a handle to the :term:`session` named ``id``, whose calls are made as ``authority``.
 
-        Every verb of the session is the same call on the :term:`kernel` with ``authority`` filled in,
-        so a result through a session equals the direct one. The call returns a new
-        :class:`AsyncSession` each time. Use it with ``async with`` or close it yourself. A closed
-        session stays closed.
+        Every verb of the handle is the same call on the :term:`kernel` with ``authority`` filled in,
+        so a result through a handle equals the direct one. The call does no I/O and stores nothing,
+        and there is nothing to close. It returns a new :class:`AsyncSession` each time, and the same
+        call names the same session whether or not that session has stored anything.
+
+        If ``authority`` is ``None``, the kernel's ``default_authority`` is used, else the anonymous
+        caller. If ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as
+        given. It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
+
+        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
+        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
+        caller, who owns no session, and for an unlawful id.
         """
-        return AsyncSession(self, authority)
+        caller = caller_for(authority, self._default_authority, op="session")
+        return AsyncSession(self, caller, new_session_id() if id is None else id)
 
     def capabilities(self) -> frozenset[str]:
         """Return the operations this kernel can answer, which is every capability of every :term:`mount`.

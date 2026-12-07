@@ -30,6 +30,8 @@ code, never from a caller.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 from collections.abc import Mapping
@@ -81,6 +83,9 @@ grant or membership column stores, and the most a token's id may carry."""
 MAX_TOKEN_BYTES: Final = 16 * 1024
 """The longest compact bearer token the edge admits, and the longest
 ``scope`` claim the token door reads; both are checked before any scan."""
+
+OWNER_KEY_DOMAIN: Final = "vfs.owner.v1"
+"""The first item of the text an owner key hashes, so the key of an owner is never another hash's."""
 
 _INVALID_IDENTITY: Final = "invalid token identity"
 # A NUL or an unpaired surrogate: neither can be stored in a Postgres text column.
@@ -402,6 +407,29 @@ def owner_for(authority: Authority | None, declared: str | None = None) -> str |
     if authority.is_system:
         return None if owner_refusal(declared) is not None else declared
     return authority.owner_subject
+
+
+def owner_key(authority: Authority) -> str:
+    """Return the owner key of ``authority``, 64 lower-case hexadecimal characters.
+
+    The key is a SHA-256 over a JSON array of three items: :data:`OWNER_KEY_DOMAIN`, the actor's
+    ``sub``, and the subjects' distinct ``sub`` values in sorted order. JSON quotes each name, and the
+    text is hashed as UTF-8 with each character kept as itself, so two different owners never hash the
+    same text. A character outside the Basic Multilingual Plane and the surrogate pair that would encode
+    it are two names with two keys. A lone surrogate is encoded as its own three bytes, so a name that
+    holds one still has a key.
+
+    Only the names count. A principal's ``kind`` and ``scopes``, the provenance, the source identity
+    and the narrowing change nothing, so a token renewed with other scopes is the same owner. The order
+    of the subjects changes nothing either. Every authority has a key, the anonymous and the system
+    authority included, so a job and a log row can name whoever made the call.
+
+    The key is not secret, since anyone who knows the names can work it out. It is only ever computed
+    from an :class:`Authority`, and never accepted from a caller.
+    """
+    names = sorted(set(authority.subject_names))
+    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # ---------------------------------------------------------------------------

@@ -267,9 +267,9 @@ async def test_a_session_verb_is_the_direct_call_with_the_authority_filled_in(op
     direct = AsyncVirtualFileSystem(storage=direct_storage)
     routed = AsyncVirtualFileSystem(storage=session_storage)
     expected = await getattr(direct, op)(**CALLS[op], authority=ALICE)
-    async with routed.open_session(ALICE) as s:
-        assert s.authority == ALICE and s.closed is False
-        result = await getattr(s, op)(**CALLS[op])
+    s = routed.session(ALICE, "c")
+    assert s.authority == ALICE and s.id == "c"
+    result = await getattr(s, op)(**CALLS[op])
     assert result == expected
     assert seen(session_storage) == seen(direct_storage)
     assert all(authority == ALICE for _op, authority in seen(session_storage))
@@ -289,47 +289,25 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
     ]
 
 
-@pytest.mark.parametrize("op", sorted(ALL_OPS))
-async def test_a_closed_session_refuses_and_dispatches_nothing(op: Op) -> None:
-    storage = RecorderStorage()
-    fs = AsyncVirtualFileSystem(storage=storage)
-    async with fs.open_session(ALICE) as s:
-        pass
-    assert s.closed is True
-    result = await getattr(s, op)(**CALLS[op])
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.invalid
-    assert "closed" in result.errors[0].message
-    assert storage.calls == []
-
-
-async def test_closed_is_final() -> None:
-    fs = AsyncVirtualFileSystem(storage=RecorderStorage())
-    s = fs.open_session(ALICE)
-    await s.close()
-    await s.close()  # idempotent
-    with pytest.raises(ValueError, match="cannot reopen"):
-        async with s:
-            pass
-
-
 @pytest.mark.parametrize("face", [AsyncSession, Session])
 def test_a_session_cannot_reach_a_mount(face: type) -> None:
     # A mount carries its storage, and reaching the storage would go around
-    # permissions: a session is the verbs, cli and its own lifecycle, nothing else.
+    # permissions: a session is the verbs, cli, its authority and its id, nothing else.
     public = {name for name in dir(face) if not name.startswith("_")}
-    assert public == ALL_OPS | {"authority", "closed", "close", "cli"}
+    assert public == ALL_OPS | {"authority", "cli", "id"}
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
-        assert returns in {"Result", "LineResult", "ExecResult", "Authority", "bool", "None"}, name
+        assert returns in {"Result", "LineResult", "ExecResult", "Authority", "str"}, name
+    lifecycle = {"close", "closed", "__enter__", "__exit__", "__aenter__", "__aexit__"}
+    assert lifecycle.isdisjoint(dir(face))
 
 
 async def test_a_session_needs_no_default_on_the_filesystem() -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    async with fs.open_session(ALICE) as s:
-        assert (await s.ls("/")).success is True
+    s = fs.session(ALICE)
+    assert (await s.ls("/")).success is True
     assert seen(storage) == [("ls", ALICE)]
 
 

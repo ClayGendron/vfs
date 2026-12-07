@@ -154,35 +154,33 @@ async def test_a_call_sent_twice_runs_twice() -> None:
 
 
 async def test_every_face_answers_exec_with_an_exec_result() -> None:
-    """Four faces, three states each, the facade's loop refusal, and the sync session over a closed facade."""
+    """Four faces, served and unserved and closed, the facade's loop refusal, and a session over a closed face."""
     statuses: dict[str, int] = {}
 
     router = AsyncVirtualFileSystem(storage=RecorderStorage())
     statuses["router served"] = _status(await router.exec("/tool"))
     unserved = AsyncVirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC))
     statuses["router unsupported"] = _status(await unserved.exec("/tool"))
-    async with router.open_session(ALICE) as session:
-        statuses["async session served"] = _status(await session.exec("/tool"))
-    statuses["async session closed"] = _status(await session.exec("/tool"))
-    async with unserved.open_session(ALICE) as session:
-        statuses["async session unsupported"] = _status(await session.exec("/tool"))
+    session = router.session(ALICE)
+    statuses["async session served"] = _status(await session.exec("/tool"))
+    statuses["async session unsupported"] = _status(await unserved.session(ALICE).exec("/tool"))
     await router.close()
     statuses["router closed"] = _status(await router.exec("/tool"))
+    statuses["async session over a closed router"] = _status(await session.exec("/tool"))
 
     await asyncio.to_thread(_the_sync_faces, statuses)
     assert statuses == {
         "router served": 0,
         "router unsupported": 126,
         "async session served": 0,
-        "async session closed": 2,
         "async session unsupported": 126,
         "router closed": 126,
+        "async session over a closed router": 126,
         "facade served": 0,
         "facade unsupported": 126,
         "facade on its own loop": 2,
         "sync session served": 0,
         "sync session unsupported": 126,
-        "sync session closed": 2,
         "sync session over a closed facade": 126,
         "facade closed": 126,
     }
@@ -192,8 +190,7 @@ def _the_sync_faces(statuses: dict[str, int]) -> None:
     """Drive the facade and its session on a thread of their own, as a caller without a loop does."""
     with VirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC)) as unserved:
         statuses["facade unsupported"] = _status(unserved.exec("/tool"))
-        with unserved.open_session(ALICE) as session:
-            statuses["sync session unsupported"] = _status(session.exec("/tool"))
+        statuses["sync session unsupported"] = _status(unserved.session(ALICE).exec("/tool"))
     fs = VirtualFileSystem(storage=RecorderStorage())
     statuses["facade served"] = _status(fs.exec("/tool"))
 
@@ -201,12 +198,10 @@ def _the_sync_faces(statuses: dict[str, int]) -> None:
         return fs.exec("/tool")
 
     statuses["facade on its own loop"] = _status(asyncio.run_coroutine_threadsafe(from_the_loop(), fs._loop).result(60))
-    with fs.open_session(ALICE) as session:
-        statuses["sync session served"] = _status(session.exec("/tool"))
-    statuses["sync session closed"] = _status(session.exec("/tool"))
-    open_session = fs.open_session(ALICE)
+    session = fs.session(ALICE)
+    statuses["sync session served"] = _status(session.exec("/tool"))
     fs.close()
-    statuses["sync session over a closed facade"] = _status(open_session.exec("/tool"))
+    statuses["sync session over a closed facade"] = _status(session.exec("/tool"))
     statuses["facade closed"] = _status(fs.exec("/tool"))
 
 
