@@ -59,6 +59,8 @@ GlobChannel = Literal["pattern", "globs", "globs_not"]
 GLOB_CHANNEL_LABELS: Final[Mapping[GlobChannel, str]] = MappingProxyType(
     {"pattern": "glob pattern", "globs": "grep glob", "globs_not": "glob exclusion"}
 )
+# The verb the ``globs`` label names by default; a channel expanded for another verb names that one.
+_GLOBS_LABEL_VERB: Final = "grep"
 
 # The row facts `GlobGates` reads beside the path: storage rides these
 # columns on every candidate fetch so the gate never builds a Path.
@@ -208,22 +210,27 @@ def expand_pattern(pattern: str) -> tuple[str, ...]:
     return admitted.arms
 
 
-def expand_channel(channel: GlobChannel, patterns: Sequence[str]) -> tuple[str, ...]:
+def expand_channel(channel: GlobChannel, patterns: Sequence[str], *, verb: str = _GLOBS_LABEL_VERB) -> tuple[str, ...]:
     """One glob channel's deduped arms, or :class:`PatternError` naming the channel.
 
     The channel form of :func:`expand_pattern`, for every surface that
     admits a whole channel at once — the router's verbs and the storage
     seam alike: each pattern is admitted in turn, the first refusal
     refuses the channel whole, prefixed with the channel's one label
-    (``glob exclusion '{a': unclosed '{' — …``). Only the producing verb
-    stays the caller's to stamp.
+    (``glob exclusion '{a': unclosed '{' — …``). The label of ``globs``
+    names the verb that took the channel, so *verb* stands in it for
+    ``grep`` (``search glob '{a': …``); no other label names a verb.
+    Only the producing verb stays the caller's to stamp.
     """
+    label = GLOB_CHANNEL_LABELS[channel]
+    if channel == "globs":
+        label = label.replace(_GLOBS_LABEL_VERB, verb, 1)
     expanded: list[str] = []
     for pattern in patterns:
         try:
             expanded.extend(expand_pattern(pattern))
         except PatternError as exc:
-            raise PatternError(f"{GLOB_CHANNEL_LABELS[channel]} {exc}") from exc
+            raise PatternError(f"{label} {exc}") from exc
     return tuple(dict.fromkeys(expanded))
 
 

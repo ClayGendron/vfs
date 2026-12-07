@@ -122,7 +122,8 @@ async def test_a_batch_requires_a_vid_by_path() -> None:
     assert [e.kind for e in stale.errors] == [ErrorKind.conflict] * 2
     outside = await fs.delete(paths=["/d/a.txt"], if_vids={"/d/b.txt": held["/d/a.txt"]})
     [error] = outside.errors
-    assert (error.kind, "a path in paths" in error.message) == (ErrorKind.invalid, True)
+    assert error.kind is ErrorKind.invalid
+    assert "each key of if_vids must be the path of one of paths" in error.message
 
 
 @pytest.mark.parametrize("op", sorted(_BATCHED))

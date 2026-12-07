@@ -10,7 +10,7 @@ included, so a caller reads ``exit_code`` without asking what came back:
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final, NoReturn
 
 from pydantic import Field
 
@@ -19,8 +19,14 @@ from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
 NOT_RUN: Final = 126
 """The status of a thing found and not run: refused for rights, unsupported, closed or unavailable."""
+
+# What ``Run.merge`` raises with: the envelope's merge would answer a run with empty streams.
+_NO_MERGE: Final = "a Run is not merged: one program ran, and its output is not joined"
 
 # The status of a refusal by its kind; a kind's children take its status unless named here.
 _EXIT_STATUS: Final[dict[str, int]] = {
@@ -77,6 +83,16 @@ class Run(Outcome):
     fuel_used: int = 0
     """The instructions a line executed inside the machine's module, a function of the line and its replies.
     0 for ``exec``."""
+
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Run`` has no merge, and so no fan-out merge either.
+
+        One program ran, on one mount, and what it printed and how it exited
+        are its answer; the streams and statuses of two runs do not join into
+        one. :meth:`Outcome.merge` still joins the envelopes of runs.
+        """
+        raise TypeError(_NO_MERGE)
 
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
         """The standard output, then the standard error, then the facts after a blank line.

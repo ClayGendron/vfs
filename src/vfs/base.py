@@ -1812,7 +1812,7 @@ class AsyncVirtualFileSystem(Kernel):
         if refusal is not None:
             return refusal
         try:
-            globs = expand_channel("globs", globs)
+            globs = expand_channel("globs", globs, verb="search")
             globs_not = expand_channel("globs_not", globs_not)
         except PatternError as exc:
             return self._error(ErrorKind.invalid, op="search", detail=str(exc))
@@ -2207,7 +2207,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return err
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sites, mounts, noun="a path in paths", verb=op)
+        keyed = routed_vids(required or {}, sites, mounts, noun="one of paths", verb=op)
         if isinstance(keyed, ResultError):
             return refused(op, keyed)
         if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:

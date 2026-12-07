@@ -217,6 +217,29 @@ async def test_ten_thousand_roots_stay_two_calls() -> None:
     assert len(probe["paths"]) == 10_000
 
 
+async def test_ten_thousand_search_roots_stay_two_calls() -> None:
+    """Guards: a search over a contract-scale hand-off that fails, calls its storage once per path, or drops roots.
+
+    The same route as grep's: one probe of every root and one search, each root a literal beside the one arm.
+    """
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    data = RecorderStorage()
+    await fs.add_mount(data, "/data")
+    handed = tuple(f"/data/part{i:05}" for i in range(10_000))
+    result = await fs.search("needle", paths=handed)
+    assert result.success is True, result.errors
+    assert [op for op, _ in data.calls] == ["stat", "search"]
+    [search_call] = [kw for op, kw in data.calls if op == "search"]
+    assert len(search_call["globs"]) == 10_000
+    assert all("*" not in glob for glob in search_call["globs"])
+    scope = search_call["scope"]
+    assert len(scope.roots) == 10_000
+    assert scope.arms == ("**",)
+    [probe] = [kw for op, kw in data.calls if op == "stat"]
+    assert len(probe["paths"]) == 10_000
+    await fs.close()
+
+
 async def test_capability_skips_survive_only_where_the_globs_reach() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     await fs.add_mount(RecorderStorage(caps=frozenset({"read"})), "/thin")

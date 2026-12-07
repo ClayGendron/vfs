@@ -324,14 +324,18 @@ async def test_paths_in_two_mounts_merge_at_the_depth_and_the_filters_reach_each
 
 
 @pytest.mark.parametrize("channel", ["globs", "globs_not"])
-async def test_a_glob_that_cannot_be_parsed_is_refused_as_grep_refuses_it(channel: str) -> None:
+async def test_a_glob_that_cannot_be_parsed_is_refused_once_in_the_verbs_own_name(channel: str) -> None:
+    """Guards: a search refusal that names grep, or a bad glob refused by each mount and not once at the router."""
     root, low, high = await _two_mounts()
     bad: dict[str, Any] = {channel: ("{a",)}
     searched = await root.search("lease", paths=HELD, **bad)
     grepped = await root.grep("lease", paths=HELD, **bad)
     [error] = searched.errors
     [expected] = grepped.errors
-    assert searched.success is False and error.kind is ErrorKind.invalid and error.message == expected.message
+    assert searched.success is False and error.kind is ErrorKind.invalid
+    label = "search glob" if channel == "globs" else "glob exclusion"
+    assert error.message == f"Invalid: {label} '{{a': unclosed '{{' — every brace group needs its '}}'"
+    assert expected.message == error.message.replace("search glob", "grep glob")
     assert searched.ops == ("search",)
     assert low.calls == [] and high.calls == []
 

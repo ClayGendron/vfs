@@ -99,6 +99,16 @@ def test_a_run_survives_the_payload() -> None:
     assert back.statuses == ((0,), (1, 0))
 
 
+def test_a_run_has_no_merge() -> None:
+    """Guards: runs merged into one whose streams and status are silently empty."""
+    ran = Run(ops=("exec",), stdout="out\n", exit_code=1)
+    for merge in (Run.merge, Run.merge_branches):
+        with pytest.raises(TypeError, match="a Run is not merged: one program ran, and its output is not joined"):
+            merge([ran, ran])
+    with pytest.raises(TypeError, match="a Run is not merged"):
+        Run.merge([], op="exec")
+
+
 def test_an_exit_status_outside_a_byte_is_a_fault() -> None:
     for status in (256, -1):
         with pytest.raises(ValidationError):

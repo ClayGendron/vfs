@@ -1400,10 +1400,10 @@ BATCH: dict[str, Callable[..., Awaitable[Rows[Observation]]]] = {
 }
 NOUNS = {
     "write": "a file in entries",
-    "edit": "a path in paths",
-    "delete": "a path in paths",
+    "edit": "one of paths",
+    "delete": "one of paths",
     "move": "a source in moves",
-    "restore": "a path in paths",
+    "restore": "one of paths",
 }
 
 
