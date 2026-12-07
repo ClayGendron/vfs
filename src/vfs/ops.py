@@ -16,14 +16,14 @@ its own copy. A verb's class decides how it is routed and gated:
 re-enters through these ops' public methods, so every gate fires on the
 real verb. It spans every mount and no storage answers it, so it is a
 front, in ``FRONT_METHODS``, and not an op: it is in no capability set and
-no mount can mask it. ``Result.ops`` still names it, as ``("cli",)``.
+no mount can mask it. The answer's ``ops`` still names it, as ``("cli",)``.
 
 The ``traverse`` op routes and reports as one verb: traversal only —
 ``outbound`` follows each edge from its source to its target, ``inbound``
 follows it back, ``neighborhood`` ignores the arrow, and ``meet`` returns
 the subgraph that joins the seeds — with its own hierarchical rendering.
 Centrality is an index-time background process, not a query-time verb.
-The envelope's ``Result.ops`` speaks this same vocabulary; per-method
+The envelope's ``ops`` speaks this same vocabulary; per-method
 function names are retired.
 """
 

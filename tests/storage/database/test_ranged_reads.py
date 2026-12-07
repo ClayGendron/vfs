@@ -104,7 +104,7 @@ async def test_a_text_range_serves_the_whole_characters_it_touches(env_var: str 
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         for offset, length in CASES:
             result = await root.read("/m/t.txt", range=(offset, length))
-            [row] = result.observations
+            [row] = result.rows
             assert (row.content, row.range_start, row.range_length) == _oracle(offset, length), (offset, length)
             assert {"range_start", "range_length"} <= row.populated
             assert row.size_bytes == len(TEXT.encode())
@@ -115,9 +115,7 @@ async def test_a_text_range_serves_the_whole_characters_it_touches(env_var: str 
 async def test_a_data_range_serves_the_raw_bytes(env_var: str | None, sliced: bool, tmp_path) -> None:
     async with _mounted(env_var, tmp_path, sliced=sliced) as root:
         for offset, length in [(0, 4096), (1000, 3), (16380, 100), (20000, 5), (5, 0)]:
-            [row] = (
-                await root.read("/m/b.bin", columns=frozenset({"data"}), range=ByteRange(offset, length))
-            ).observations
+            [row] = (await root.read("/m/b.bin", columns=frozenset({"data"}), range=ByteRange(offset, length))).rows
             expected = RAW[offset : offset + length]
             assert (row.data, row.range_start, row.range_length) == (expected, offset, len(expected))
 
@@ -150,10 +148,10 @@ async def test_the_generic_floor_reads_whole_and_cuts(env_var: str | None, tmp_p
         storage = _storage_of(root)
         assert "read_range" not in storage.traits()
         moved.clear()
-        [row] = (await root.read("/m/b.bin", columns=frozenset({"data"}), range=(1000, 64))).observations
+        [row] = (await root.read("/m/b.bin", columns=frozenset({"data"}), range=(1000, 64))).rows
         assert row.data == RAW[1000:1064] and moved == [len(RAW)]
         direct = await storage.read(path=Path._brand("/b.bin"), columns=frozenset({"data"}), range=ByteRange(1000, 64))
-        assert direct.observations[0].data == RAW[1000:1064] and moved == [len(RAW), len(RAW)]
+        assert direct.rows[0].data == RAW[1000:1064] and moved == [len(RAW), len(RAW)]
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -163,11 +161,11 @@ async def test_an_engine_slice_skips_the_hash_and_a_derived_one_keeps_it(env_var
         await plant_hash(storage, "/t.txt", "0" * 64)
         whole = await root.read("/m/t.txt")
         assert [error.kind for error in whole.errors] == [ErrorKind.integrity]
-        [row] = (await root.read("/m/t.txt", range=(0, 1))).observations
+        [row] = (await root.read("/m/t.txt", range=(0, 1))).rows
         assert (row.content, row.range_start, row.range_length) == ("a", 0, 1)
         storage._host._profile = replace(storage._host.profile, body_slice=None)
         derived = await root.read("/m/t.txt", range=(0, 1))
-        assert derived.observations == [] and [error.kind for error in derived.errors] == [ErrorKind.integrity]
+        assert derived.rows == () and [error.kind for error in derived.errors] == [ErrorKind.integrity]
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -177,10 +175,10 @@ async def test_a_range_refuses_what_a_whole_read_refuses(env_var: str | None, tm
         for path in ("/m/d", "/m/missing.txt"):
             whole, ranged = await root.read(path), await root.read(path, range=(0, 4))
             assert [(e.kind, e.path) for e in ranged.errors] == [(e.kind, e.path) for e in whole.errors]
-            assert ranged.observations == []
+            assert ranged.rows == ()
         empty = await root.write(path="/m/e.txt", content="")
         assert empty.success
-        [row] = (await root.read("/m/e.txt", range=(0, 4))).observations
+        [row] = (await root.read("/m/e.txt", range=(0, 4))).rows
         assert (row.content, row.range_start, row.range_length) == ("", 0, 0)
 
 
@@ -190,18 +188,10 @@ async def test_a_ranged_batch_keeps_the_membership_chunks(env_var: str | None, t
         paths = [f"/m/f{i}.txt" for i in range(7)]
         for path in paths:
             assert (await root.write(path=path, content="héllo")).success
-        held = await _stats(root, paths)
         moved.clear()
-        batch = await root.read(observations=held, range=(1, 2))
-        assert [(row.content, row.range_start) for row in batch.observations] == [("é", 1)] * 7
+        batch = await root.read(paths=paths, range=(1, 2))
+        assert [(row.content, row.range_start) for row in batch.rows] == [("é", 1)] * 7
         assert len(moved) == 1 and moved[0] <= 7 * (2 + 6)
-
-
-async def _stats(root: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
-    rows = []
-    for path in paths:
-        rows.extend((await root.stat(path)).observations)
-    return rows
 
 
 async def test_a_window_that_is_not_utf8_is_refused_for_text_and_warned_for_a_rendering(tmp_path) -> None:
@@ -214,12 +204,12 @@ async def test_a_window_that_is_not_utf8_is_refused_for_text_and_warned_for_a_re
                 await session.execute(text(_BYTES), {"data": b"caf\xff", "path": path})
             await session.commit()
         refused = await root.read("/m/t.txt", range=(0, 4))
-        assert refused.observations == []
+        assert refused.rows == ()
         assert [(e.kind, e.severity, e.retryable) for e in refused.errors] == [
             (ErrorKind.unavailable, Severity.error, False)
         ]
         warned = await root.read("/m/b.bin", range=(0, 4))
-        [row] = warned.observations
+        [row] = warned.rows
         assert (row.content, row.range_start) == (None, None) and "range_start" not in row.populated
         assert [(e.kind, e.severity) for e in warned.errors] == [(ErrorKind.unavailable, Severity.warning)]
 
@@ -259,7 +249,7 @@ async def test_a_missing_body_is_refused_alike_on_every_path(env_var: str | None
                 for r in (whole, native, derived)
             ]
             assert answers == [[(ErrorKind.integrity, path, True)]] * 3, path
-            assert [r.observations for r in (whole, native, derived)] == [[], [], []]
+            assert [r.rows for r in (whole, native, derived)] == [(), (), ()]
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -271,7 +261,7 @@ async def test_ranged_body_masks_and_render_notes(env_var: str | None, sliced: b
             await session.execute(_status(storage, "empty"))
             await session.commit()
         for offset in (0, 2):
-            [row] = (await root.read("/m/b.bin", range=(offset, 4))).observations
+            [row] = (await root.read("/m/b.bin", range=(offset, 4))).rows
             assert (row.content, row.range_start, row.range_length) == ("", offset, 0)
             assert row.populated >= RANGE_FIELDS
         async with storage._host.session_factory() as session:
@@ -279,11 +269,11 @@ async def test_ranged_body_masks_and_render_notes(env_var: str | None, sliced: b
             await session.commit()
         whole, ranged = await root.read("/m/b.bin"), await root.read("/m/b.bin", range=(0, 4))
         assert [(e.kind, e.severity) for e in ranged.errors] == [(e.kind, e.severity) for e in whole.errors]
-        [row] = ranged.observations
+        [row] = ranged.rows
         assert row.content is None and not RANGE_FIELDS & row.populated
-        [text_data] = (await root.read("/m/t.txt", columns=frozenset({"data"}), range=(0, 4))).observations
+        [text_data] = (await root.read("/m/t.txt", columns=frozenset({"data"}), range=(0, 4))).rows
         assert text_data.data is None and "data" in text_data.populated and not RANGE_FIELDS & text_data.populated
-        [plain] = (await root.read("/m/t.txt")).observations
+        [plain] = (await root.read("/m/t.txt")).rows
         assert not RANGE_FIELDS & plain.populated
 
 
@@ -296,7 +286,7 @@ async def test_a_bad_range_never_touches_the_database(env_var: str | None, slice
         for span in (ByteRange(-5, 10), ByteRange(3, -1), ByteRange(2**40, 4), ByteRange(0, 2**31)):
             result = await storage.read(path=Path._brand("/t.txt"), range=span)
             assert [(e.kind, "read range" in e.message) for e in result.errors] == [(ErrorKind.invalid, True)]
-            assert result.observations == []
+            assert result.rows == ()
         assert list(statements) == []
 
 
@@ -306,7 +296,7 @@ async def test_a_direct_generic_ranged_read_refuses_a_damaged_body(env_var: str 
         storage = _storage_of(root)
         await plant_hash(storage, "/t.txt", "0" * 64)
         result = await storage.read(path=Path._brand("/t.txt"), range=ByteRange(0, 1))
-        assert result.observations == [] and [e.kind for e in result.errors] == [ErrorKind.integrity]
+        assert result.rows == () and [e.kind for e in result.errors] == [ErrorKind.integrity]
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -317,7 +307,7 @@ async def test_paging_from_the_served_end_rebuilds_the_source(env_var: str | Non
             pages, offset, calls = [], 0, 0
             while True:
                 calls += 1
-                [row] = (await root.read("/m/t.txt", range=(offset, length))).observations
+                [row] = (await root.read("/m/t.txt", range=(offset, length))).rows
                 assert row.range_start is not None and row.range_length is not None and row.content is not None
                 pages.append(row.content.encode()[max(0, offset - row.range_start) :])
                 offset = row.range_start + row.range_length
@@ -334,14 +324,13 @@ async def test_a_reduced_budget_chunks_a_ranged_batch_as_a_whole_read(env_var: s
         paths = [f"/m/f{i:02}.txt" for i in range(25)]
         for path in paths:
             assert (await root.write(path=path, content="héllo")).success
-        held = await _stats(root, paths)
         storage._host._profile = replace(storage._host.profile, in_list_budget=10)
         statements = recorded(storage)
-        whole = await root.read(observations=held)
+        whole = await root.read(paths=paths)
         whole_sent = list(statements)
         statements.clear()
-        ranged = await root.read(observations=held, range=(1, 2))
-        assert whole.success and ranged.success and len(ranged.observations) == 25
+        ranged = await root.read(paths=paths, range=(1, 2))
+        assert whole.success and ranged.success and len(ranged.rows) == 25
         sliced = [sql for sql in statements if "substr" in sql]
         assert len(sliced) == -(-27 // storage._host.membership_budget) and len(list(statements)) == len(whole_sent)
 
@@ -363,10 +352,10 @@ async def test_a_range_exposes_only_what_a_whole_read_exposes(env_var: str | Non
                 whole = await root.read(path, authority=caller)
                 ranged = await root.read(path, authority=caller, range=(0, 0))
                 assert [(e.kind, e.path) for e in ranged.errors] == [(e.kind, e.path) for e in whole.errors]
-                assert len(ranged.observations) == len(whole.observations), (who, path)
-                for row in ranged.observations:
+                assert len(ranged.rows) == len(whole.rows), (who, path)
+                for row in ranged.rows:
                     assert (row.content, row.range_start, row.range_length) == ("", 0, 0)
-                served[who, path] = len(ranged.observations)
+                served[who, path] = len(ranged.rows)
         # The matrix denies: a list grant, no grant and no identity each serve no slice.
         assert [served["bob", path] for path in ("/m/shown.txt", "/m/listed.txt", "/m/hidden.txt")] == [1, 0, 0]
         assert sum(count for (who, _), count in served.items() if who in {"eve", "anonymous"}) == 0

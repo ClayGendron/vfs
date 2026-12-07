@@ -139,7 +139,7 @@ class TestAGuardedCommit:
         result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
         [error] = result.errors
         assert (error.kind, error.retry_class, error.retryable) == (ErrorKind.in_doubt, RetryClass.refresh, False)
-        assert (error.path, error.data, result.observations) == (None, None, [])
+        assert (error.path, error.data, result.rows) == (None, None, ())
         assert error.message.endswith("write failed at its commit: lost")
         assert guard.entered == 1
         assert (await storage.stat(path=Path("/f.txt"))).success is True
@@ -152,7 +152,7 @@ class TestAGuardedCommit:
         result = await storage.write(entries=[Entry(path=Path("/f.txt"), content="x")])
         [error] = result.errors
         assert (error.kind, error.retry_class, error.retryable) == (ErrorKind.in_doubt, RetryClass.refresh, False)
-        assert (error.path, error.data, result.observations) == (None, None, [])
+        assert (error.path, error.data, result.rows) == (None, None, ())
         assert guard.entered == 1
         assert [e.kind for e in (await storage.stat(path=Path("/f.txt"))).errors] == [ErrorKind.not_found]
 
@@ -235,7 +235,7 @@ class TestAGuardedCommit:
         result = await storage.set_posture(path=Path("/p"), posture="read")
         assert result.success is False
         assert [e.kind for e in result.errors] == [ErrorKind.in_doubt]
-        assert "grants" in (result.model_extra or {})
+        assert result.grants is not None
         assert (await storage.set_posture(path=Path("/p"), posture="read")).success is True
 
     async def test_a_held_advisory_rides_an_in_doubt_answer_once(

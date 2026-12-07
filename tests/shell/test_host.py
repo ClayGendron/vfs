@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy.exc import DBAPIError
 
+from tests.support.base_doubles import RunnerStorage
 from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
 from vfs.native import extension
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Run
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
@@ -29,6 +30,9 @@ from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from vfs.models import Change, EntryRow
+    from vfs.results import A, Ranking, Rows
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -45,7 +49,7 @@ ENVIRONMENT = (
 )
 
 
-def ok(result: Result) -> Result:
+def ok(result: A) -> A:
     assert result.success is True, result.error_message
     return result
 
@@ -179,7 +183,7 @@ async def test_a_command_that_only_prints_writes_its_file_once(monkeypatch: pyte
     writes: list[dict[str, Any]] = []
     real_write = fs.write
 
-    async def spy(**kwargs: Any) -> Result:
+    async def spy(**kwargs: Any) -> Rows[Change]:
         writes.append(kwargs)
         return await real_write(**kwargs)
 
@@ -298,7 +302,7 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
     calls: list[tuple[str, Authority | None]] = []
     real_search = fs.search
 
-    async def spy(query: str, **kwargs: Any) -> Result:
+    async def spy(query: str, **kwargs: Any) -> Ranking:
         calls.append((query, kwargs.get("authority")))
         return await real_search(query, **kwargs)
 
@@ -366,7 +370,7 @@ def _counted_reads(monkeypatch: pytest.MonkeyPatch, fs: AsyncVirtualFileSystem, 
     reads: list[str] = []
     real_read = fs.read
 
-    async def counted(*args: Any, **kwargs: Any) -> Result:
+    async def counted(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         result = await real_read(*args, **kwargs)
         reads.append(args[0] if args else kwargs.get("path", ""))
         if after is not None:
@@ -552,7 +556,7 @@ async def test_rm_ri_keeps_a_directory_a_child_arrived_in(monkeypatch: pytest.Mo
     ok(await fs.grant("/", "ada", "read_write", authority=SYSTEM))
     real_ls = fs.ls
 
-    async def arriving(*args: Any, **kwargs: Any) -> Result:
+    async def arriving(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         result = await real_ls(*args, **kwargs)
         if (args[0] if args else kwargs.get("path")) == "/w/d":
             ok(await fs.write(path="/w/d/new.txt", content="new\n", authority=SYSTEM))
@@ -872,7 +876,7 @@ async def test_refusals_read_as_unix_errors() -> None:
     assert "mkdir: cannot create directory \u2018docs\u2019: File exists" in result.stderr
     assert result.stdout.endswith("2\n")
     body = frozenset({"content", "data"})
-    data = (await fs.read("/work/bin.dat", columns=body, authority=SYSTEM)).observations[0].data
+    data = (await fs.read("/work/bin.dat", columns=body, authority=SYSTEM)).rows[0].data
     assert data == b"\xff\xfe"
 
 
@@ -909,7 +913,7 @@ async def test_chmod_is_one_verb_call_as_the_caller_for_each_operand(monkeypatch
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     chmod = fs.chmod
 
-    async def spied(*args: Any, **kwargs: Any) -> Result:
+    async def spied(*args: Any, **kwargs: Any) -> Rows[Change]:
         calls.append((args, kwargs))
         return await chmod(*args, **kwargs)
 
@@ -1009,15 +1013,15 @@ async def test_a_verb_refused_inside_a_line_is_a_warning_and_the_line_runs() -> 
     assert result.success is True
     assert result.stdout == "0\n"
     assert result.exit_code == 0
-    assert result.statuses == [[1, 0]]
+    assert result.statuses == ((1, 0),)
     assert [(e.kind, e.severity) for e in result.errors] == [(ErrorKind.not_found, Severity.warning)]
 
 
 async def test_each_top_level_pipeline_that_ran_is_one_entry_of_statuses() -> None:
     fs = AsyncVirtualFileSystem()
-    assert (await fs.cli("false; true | false; false && true", authority=ADA)).statuses == [[1], [0, 1], [1]]
+    assert (await fs.cli("false; true | false; false && true", authority=ADA)).statuses == ((1,), (0, 1), (1,))
     looped = await fs.cli("for i in {1..1000}; do false | true; done", authority=ADA)
-    assert looped.statuses == [[1, 0]]
+    assert looped.statuses == ((1, 0),)
 
 
 async def test_a_line_a_wall_stopped_keeps_the_statuses_before_it() -> None:
@@ -1025,13 +1029,13 @@ async def test_a_line_a_wall_stopped_keeps_the_statuses_before_it() -> None:
     stopped = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"loop_iterations": 1 << 40}, fuel=FUEL)
     assert stopped.success is False
     assert stopped.errors[-1].data == {"limit": "fuel"} or "fuel" in (stopped.errors[-1].message or "")
-    assert stopped.statuses == [[0, 1]]
+    assert stopped.statuses == ((0, 1),)
 
 
 async def test_a_program_vfs_refuses_is_a_warning_and_its_own_exit_is_none() -> None:
     result = await AsyncVirtualFileSystem().cli("curl http://x; echo y | grep -q x; false", authority=ADA)
     assert result.success is True
-    assert result.statuses == [[126], [0, 1], [1]]
+    assert result.statuses == ((126,), (0, 1), (1,))
     assert [(e.kind, e.severity) for e in result.errors] == [(ErrorKind.unsupported, Severity.warning)]
 
 
@@ -1067,10 +1071,22 @@ async def test_every_line_result_names_its_call() -> None:
 
 async def test_a_line_result_crosses_the_wire_whole() -> None:
     result = await AsyncVirtualFileSystem().cli("echo out; echo err >&2; cat /nope; false | true", authority=ADA)
-    back = host_module.LineResult.from_payload(result.to_payload(), strict=True)
-    assert isinstance(back, host_module.LineResult)
+    back = Run.from_payload(result.to_payload(), strict=True)
+    assert type(back) is Run
     assert back == result
-    assert back.statuses == [[0], [0], [1], [1, 0]]
+    assert back.statuses == ((0,), (0,), (1,), (1, 0))
+
+
+async def test_cli_and_exec_answer_with_one_type() -> None:
+    """Breaks if either front answers with a type of its own, or ``exec`` fills what only a line has."""
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(RunnerStorage(answer=Run(ops=("exec",), stdout="ran\n", exit_code=3)), "/tools")
+    line = await fs.cli("false | true; echo hi", authority=ADA)
+    thing = await fs.exec("/tools/x", authority=ADA)
+    assert type(line) is type(thing) is Run
+    assert (line.ops, line.stdout, line.exit_code, line.statuses) == (("cli",), "hi\n", 0, ((1, 0), (0,)))
+    assert line.fuel_used > 0
+    assert (thing.ops, thing.stdout, thing.exit_code, thing.statuses, thing.fuel_used) == (("exec",), "ran\n", 3, (), 0)
 
 
 async def test_a_line_result_rolled_up_at_the_wire_keeps_what_the_line_printed() -> None:
@@ -1134,4 +1150,4 @@ async def test_a_sandboxed_sed_writes_no_file_through_the_router() -> None:
     ok(await fs.write(path="/work/f.txt", content="a\n", authority=SYSTEM))
     result = await fs.cli("sed --sandbox 'w /work/out' /work/f.txt; echo st=$?", authority=ADA)
     assert result.stdout == "st=1\n"
-    assert not (await fs.stat("/work/out", authority=SYSTEM)).observations
+    assert not (await fs.stat("/work/out", authority=SYSTEM)).rows

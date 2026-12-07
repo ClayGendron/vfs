@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
 from pydantic import BaseModel
@@ -28,7 +28,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Edge, Entry
 from vfs.ops import KEYED_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, Grants, Outcome, ResultError, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import replays as replays_module
@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     from sqlalchemy import Table
 
     from tests.support.statements import Recorded
+    from vfs.models import Change
+    from vfs.results import Rows
+
+A = TypeVar("A", bound=Outcome)
+"""The answer a helper is handed and gives back as the type it came."""
 
 SYSTEM = Authority.system()
 ALICE = Authority.of(Principal("alice"))
@@ -103,7 +108,7 @@ def same_answer(first: object, second: object) -> bool:
     return type(first) is type(second) and first == second
 
 
-def replayed_apart(result: Result) -> tuple[Result, list[ResultError]]:
+def replayed_apart(result: A) -> tuple[A, list[ResultError]]:
     """*result* without its ``vfs.replayed`` records, and those records."""
     marks = [error for error in result.errors if error.kind == ErrorKind.replayed]
     kept = [error for error in result.errors if error.kind != ErrorKind.replayed]
@@ -251,15 +256,15 @@ CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]
     ),
 }
 
-# The echoed strings each case's answer must hold as an exact ``str``: in the ``grants`` extra, or in a warning's data.
+# The echoed strings each case's answer must hold as an exact ``str``: in its grants, or in a warning's data.
 _ECHOES = {"principal_id", "level", "granted_by"}
 
 
-def _echoed(result: Result) -> list[object]:
-    """Every echoed caller value in *result*'s ``grants`` extra and its errors' data."""
+def _echoed(result: Outcome) -> list[object]:
+    """Every echoed caller value in the grants *result* holds and in its errors' data."""
     values: list[object] = []
-    for row in (result.model_extra or {}).get("grants") or []:
-        values += [row[key] for key in _ECHOES if row.get(key) is not None]
+    for grant in (result.grants if isinstance(result, Grants) else None) or ():
+        values += [getattr(grant, key) for key in _ECHOES if getattr(grant, key) is not None]
     for error in result.errors:
         values += [value for key, value in (error.data or {}).items() if key in _ECHOES]
     return values
@@ -299,12 +304,12 @@ class ReplayContract:
             assert await world_counts(storage) == after_first
             assert all(type(value) is str for value in _echoed(plain))
         if case in {"grant", "grant-level-enum", "grant-by-subclass-sub"}:
-            [row] = (first.model_extra or {})["grants"]
-            [kept] = (plain.model_extra or {})["grants"]
-            assert type(kept["granted_at"]) is datetime and kept["granted_at"] == row["granted_at"]
+            [row] = first.grants
+            [kept] = plain.grants
+            assert type(kept.granted_at) is datetime and kept.granted_at == row.granted_at
         if case == "mkedge-not-finite":
-            [observation] = plain.observations
-            assert math.isnan(observation.edge_weight or 0.0) and observation.edge_distance == math.inf
+            [change] = plain.rows
+            assert math.isnan(change.weight or 0.0) and change.distance == math.inf
 
     async def test_a_changed_call_under_a_live_key_is_refused_and_reveals_nothing(
         self, storage: DatabaseStorage
@@ -314,7 +319,7 @@ class ReplayContract:
         assert (await storage.write(entries=[entry], request_key=KEY, authority=ALICE)).success
         before = await world_counts(storage)
         other = Entry(path=Path("/b.txt"), content="beta\n")
-        changed: dict[str, Callable[[], Awaitable[Result]]] = {
+        changed: dict[str, Callable[[], Awaitable[Rows[Change]]]] = {
             "verb": lambda: storage.mkdir(path=Path("/a.txt"), request_key=KEY, authority=ALICE),
             "path": lambda: storage.write(entries=[_file("/z.txt", "alpha\n")], request_key=KEY, authority=ALICE),
             "body": lambda: storage.write(entries=[_file("/a.txt", "omega\n")], request_key=KEY, authority=ALICE),
@@ -449,7 +454,7 @@ class ReplayContract:
         """Breaks if a batch's answer is cut, held in one unbounded row, or a resend reads more than one select."""
         entries = [_file(f"/batch/d{i % 100:03}/f{i:05}.txt", f"body {i}\n") for i in range(10_000)]
         first = await storage.write(entries=entries, parents=True, request_key=KEY, authority=ALICE)
-        assert first.success is True and len(first.observations) == 10_000
+        assert first.success is True and len(first.rows) == 10_000
         pages = storage._host.tables.replay_pages
         async with storage._host.session_factory() as session:
             sizes = [len(row.payload) for row in (await session.execute(select(pages.c.payload))).all()]

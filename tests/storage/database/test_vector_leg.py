@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
     import pytest
 
+    from vfs.results import Ranking
+
 
 class PlantedProvider:
     """Vectors from a table: a document's vector is the query's when the table pairs them.
@@ -81,7 +83,12 @@ async def _indexed(tmp_path: Any, files: dict[str, str] | None = None, **kwargs:
 
 
 def _paths(result: Any) -> list[str]:
-    return [str(o.path) for o in result.observations]
+    return [str(o.path) for o in result.rows]
+
+
+def _legs(result: Ranking) -> dict[str, Any]:
+    assert result.legs is not None
+    return result.legs
 
 
 class TestTheLeg:
@@ -91,14 +98,14 @@ class TestTheLeg:
         storage = await _indexed(tmp_path, embedder=provider)
         result = await storage.search(query="meaning", limit=2)
         assert result.success is True, result.errors
-        assert _paths(result)[0] == "/notes/two.md" and result.observations[0].score == 1.0
-        legs = result.legs  # ty: ignore[unresolved-attribute]
+        assert _paths(result)[0] == "/notes/two.md" and result.rows[0].score == 1.0
+        legs = _legs(result)
         assert legs["lexical"] == {"hits": 0, "terms": []}
         assert legs["vector"]["tier"] == "native_exact" and legs["vector"]["model"] == provider.model_id
         assert legs["vector"]["hits"] == len(FILES) and legs["vector"]["depth"] == search_module.VECTOR_DEPTH_FLOOR
         assert legs["fusion"] == "Convex({'vector': 0.5, 'lexical': 0.5})"
-        [match] = result.observations[0].matches or []
-        assert match.content == FILES["/notes/two.md"] and match.preview is not None
+        [region] = result.rows[0].regions
+        assert region.content == FILES["/notes/two.md"] and region.preview is not None
         assert result.errors == []
         await storage.close()
 
@@ -118,7 +125,7 @@ class TestTheLeg:
         rank_only = DatabaseStorage(url=_url(tmp_path), embedder=provider, ranker=Ranker(fusion=RRF(k=1)))
         rrf = await rank_only.search(query="alpha", limit=4)
         assert set(_paths(rrf)[:2]) == {"/notes/one.md", "/src/four.py"}
-        assert rrf.legs["fusion"] == "RRF(k=1, weights={'vector': 1.0, 'lexical': 1.0})"  # ty: ignore[unresolved-attribute]
+        assert _legs(rrf)["fusion"] == "RRF(k=1, weights={'vector': 1.0, 'lexical': 1.0})"
         await storage.close()
         await heavy.close()
         await rank_only.close()
@@ -126,10 +133,10 @@ class TestTheLeg:
     async def test_scores_stay_on_the_unit_scale_best_first(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path, embedder=HashEmbeddingProvider(16))
         result = await storage.search(query="alpha bravo", limit=4)
-        scores = [o.score for o in result.observations]
+        scores = [o.score for o in result.rows]
         assert scores[0] == 1.0 and scores == sorted(scores, reverse=True) and scores[-1] == 0.0
-        for row in result.observations:
-            assert row.matches and row.matches[0].score == row.score
+        for row in result.rows:
+            assert row.regions and row.regions[0].score == row.score
         await storage.close()
 
     async def test_the_narrow_rung_merges_per_chunk_lists_and_the_wide_rung_gates(
@@ -142,7 +149,7 @@ class TestTheLeg:
         monkeypatch.setattr(search_module, "SCOPE_ID_BUDGET", 0)
         wide = await storage.search(query="meaning", globs=("src/**",))
         assert _paths(wide) == _paths(narrow)
-        assert [o.score for o in wide.observations] == [o.score for o in narrow.observations]
+        assert [o.score for o in wide.rows] == [o.score for o in narrow.rows]
         await storage.close()
 
     async def test_the_wide_rung_deepens_once_when_the_gate_starves_it(
@@ -166,9 +173,9 @@ class TestTheLeg:
             {"nothing": "## Section 7\n\nlantern words in section 7, plain prose.\n\n"}, dimension=64
         )
         storage = await _indexed(tmp_path, {"/big.md": sections, "/small.md": "quiet river stone\n"}, embedder=provider)
-        [row, *_] = (await storage.search(query="nothing", limit=1)).observations
-        assert str(row.path) == "/big.md" and len(row.matches or []) == 3
-        bounds = [(m.start, m.end) for m in row.matches or []]
+        [row, *_] = (await storage.search(query="nothing", limit=1)).rows
+        assert str(row.path) == "/big.md" and len(row.regions) == 3
+        bounds = [(region.start, region.end) for region in row.regions]
         assert len(set(bounds)) == 3 and bounds == sorted(bounds)
         await storage.close()
 
@@ -183,7 +190,7 @@ class TestTheLeg:
 
         monkeypatch.setattr(storage, "_vector_leg_for", with_prelude)
         result = await storage.search(query="alpha")
-        assert result.success is True and result.legs["vector"]["hits"] == len(FILES)  # ty: ignore[unresolved-attribute]
+        assert result.success is True and _legs(result)["vector"]["hits"] == len(FILES)
         assert storage.ranker == Ranker()
         await storage.close()
 
@@ -196,7 +203,7 @@ class TestTheLeg:
         assert (await storage.write(entries=[Entry(path=Path("/late.md"), content="late arrival\n")])).success
         late = await storage.search(query="arrival", limit=2)
         assert _paths(late)[0] == "/late.md"  # the overlay serves it lexically; the vector leg has no row for it
-        assert late.legs["vector"]["hits"] == len(FILES) - 1  # ty: ignore[unresolved-attribute]
+        assert _legs(late)["vector"]["hits"] == len(FILES) - 1
         await storage.close()
 
     async def test_a_vector_chunk_gone_before_its_text_read_answers_from_the_live_body(
@@ -207,7 +214,7 @@ class TestTheLeg:
         provider = PlantedProvider({"meaning": FILES["/notes/two.md"]})
         storage = await _indexed(tmp_path, embedder=provider)
         undisturbed = await storage.search(query="meaning", limit=2)
-        assert undisturbed.legs["lexical"]["hits"] == 0  # ty: ignore[unresolved-attribute]
+        assert _legs(undisturbed)["lexical"]["hits"] == 0
         real = search_module._chunk_texts
         reads: list[int] = []
 
@@ -221,14 +228,12 @@ class TestTheLeg:
         monkeypatch.setattr(search_module, "_chunk_texts", losing)
         result = await storage.search(query="meaning", limit=2)
         assert result.success is True, result.errors
-        assert [(str(o.path), o.score) for o in result.observations] == [
-            (str(o.path), o.score) for o in undisturbed.observations
-        ]
+        assert [(str(o.path), o.score) for o in result.rows] == [(str(o.path), o.score) for o in undisturbed.rows]
         assert _paths(result)[0] == "/notes/two.md"
-        [match] = result.observations[0].matches or []
-        [chunk] = undisturbed.observations[0].matches or []
-        assert (match.start, match.end, match.content, match.score) == (1, 1, None, chunk.score)
-        assert match.preview == chunk.preview == "delta echo foxtrot"
+        [whole] = result.rows[0].regions
+        [chunk] = undisturbed.rows[0].regions
+        assert (whole.start, whole.end, whole.content, whole.score) == (1, 1, None, chunk.score)
+        assert whole.preview == chunk.preview == "delta echo foxtrot"
         assert len(reads) == 1
         await storage.close()
 
@@ -240,7 +245,7 @@ class TestRecords:
         [note] = result.errors
         assert note.severity == Severity.info and note.kind == ErrorKind.unavailable
         assert note.data == {"leg": "vector", "reason": "no_provider"}
-        assert result.legs["vector"] is None and _paths(result) == ["/notes/one.md"]  # ty: ignore[unresolved-attribute]
+        assert _legs(result)["vector"] is None and _paths(result) == ["/notes/one.md"]
         assert storage.traits()["search_signals"] == "lexical"
         await storage.close()
 
@@ -252,7 +257,7 @@ class TestRecords:
         [note] = [e for e in result.errors if e.severity == Severity.warning]
         assert note.kind == ErrorKind.conflict and note.data is not None
         assert note.data["reason"] == "stale_identity" and note.data["stored"] == "scripted/one@8"
-        assert result.legs["vector"] is None and _paths(result) == ["/notes/one.md"]  # ty: ignore[unresolved-attribute]
+        assert _legs(result)["vector"] is None and _paths(result) == ["/notes/one.md"]
         assert other.traits()["search_signals"] == "hybrid"
         await other.close()
 

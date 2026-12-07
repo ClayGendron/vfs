@@ -30,7 +30,7 @@ from vfs.storage.ranking import Ranker, Signal
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
-    from vfs.results import Result
+    from vfs.results import Maintenance
 
 # A hub referenced three ways, a directory, a dead link, and a self-link.
 GUIDE = (
@@ -91,7 +91,7 @@ async def _stamps(storage: DatabaseStorage, path: str) -> tuple[str | None, str 
     return row.link_source_hash, row.link_generation
 
 
-def _link_notes(result: Result) -> list[dict]:
+def _link_notes(result: Maintenance) -> list[dict]:
     return [error.data for error in result.errors if error.data and error.data.get("leg") == "links"]
 
 
@@ -327,4 +327,4 @@ class TestEngineLegs:
             assert {key for key in edges if key[0] == "/docs/guide.md"} == {("/docs/guide.md", "/hub.md", "links")}
             assert edges[("/docs/guide.md", "/hub.md", "links")][1] == 1.0
             search = await storage.search(query="hub")
-            assert search.success is True and search.observations[0].path == "/hub.md"
+            assert search.success is True and search.rows[0].path == "/hub.md"

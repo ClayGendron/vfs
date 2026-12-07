@@ -31,13 +31,13 @@ from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
 from vfs.authority import Authority
-from vfs.models import Edge, Entry, Observation, content_digest
+from vfs.models import Edge, Entry, EntryRow, content_digest
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Severity
-from vfs.results.projection import OBSERVATION_FIELDS
+from vfs.results import ErrorKind, Graph, Severity
+from vfs.results.projection import ROW_FIELDS
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
@@ -66,7 +66,7 @@ from vfs.vid import VidMint
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.results import Result
+    from vfs.results import Rows
 
 # ---------------------------------------------------------------------------
 # Read family + glob — seeded directly through Core (writes land later)
@@ -151,7 +151,7 @@ class TestReadFamily:
     async def test_read_returns_content(self, storage: DatabaseStorage) -> None:
         result = await storage.read(path=Path("/docs/a.txt"))
         assert result.success is True
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.content == "alpha"
         assert row.kind == "file"
         assert row.version is not None
@@ -165,22 +165,22 @@ class TestReadFamily:
         assert result.errors[0].data == {"kind": "directory"}
 
     async def test_read_batch_keeps_good_rows_and_classifies_misses(self, storage: DatabaseStorage) -> None:
-        targets = [Observation(path=Path("/docs/a.txt")), Observation(path=Path("/missing.txt"))]
-        result = await storage.read(observations=targets)
+        targets = [Path("/docs/a.txt"), Path("/missing.txt")]
+        result = await storage.read(paths=targets)
         assert result.success is False
-        assert [o.path for o in result.observations] == ["/docs/a.txt"]
+        assert [o.path for o in result.rows] == ["/docs/a.txt"]
         assert result.errors[0].kind == ErrorKind.not_found
         assert result.errors[0].path == "/missing.txt"
         assert result.errors[0].data is None  # the locus already names the row; no second entry
 
     async def test_stat_shapes_and_mask(self, storage: DatabaseStorage) -> None:
-        file_row = (await storage.stat(path=Path("/docs/a.txt"))).observations[0]
+        file_row = (await storage.stat(path=Path("/docs/a.txt"))).rows[0]
         assert file_row.kind == "file"
         assert file_row.size_bytes == len(b"alpha")
         assert file_row.content is None
         assert {"path", "kind", "version"} <= file_row.populated
 
-        dir_row = (await storage.stat(path=Path("/docs"))).observations[0]
+        dir_row = (await storage.stat(path=Path("/docs"))).rows[0]
         assert dir_row.kind == "directory"
         assert dir_row.size_bytes is None  # the NOT NULL 0 never reads as a size
         assert "size_bytes" in dir_row.populated  # fetched-and-null stays masked
@@ -200,15 +200,15 @@ class TestReadFamily:
             assert result.errors[0].path == "/top.txt"
 
     async def test_sibling_misses_under_one_dead_ancestor_stay_distinct(self, storage: DatabaseStorage) -> None:
-        targets = [Observation(path=Path("/dead/x")), Observation(path=Path("/dead/y"))]
-        result = await storage.stat(observations=targets)
+        targets = [Path("/dead/x"), Path("/dead/y")]
+        result = await storage.stat(paths=targets)
         assert len(result.errors) == 2
         assert {e.path for e in result.errors} == {"/dead"}
         assert {(e.data or {}).get("vfs.target") for e in result.errors} == {"/dead/x", "/dead/y"}
 
     async def test_ls_orders_children_by_byte_value(self, storage: DatabaseStorage) -> None:
         result = await storage.ls(path=Path("/docs"))
-        assert [o.path for o in result.observations] == [
+        assert [o.path for o in result.rows] == [
             "/docs/Zed.txt",  # Z (0x5A) sorts before a (0x61) under binary collation
             "/docs/a.txt",
             "/docs/b.md",
@@ -217,15 +217,15 @@ class TestReadFamily:
 
     async def test_ls_defaults_to_the_root(self, storage: DatabaseStorage) -> None:
         result = await storage.ls()
-        assert [o.path for o in result.observations] == ["/docs", "/top.txt"]
+        assert [o.path for o in result.rows] == ["/docs", "/top.txt"]
 
     async def test_ls_file_target_lists_itself(self, storage: DatabaseStorage) -> None:
         result = await storage.ls(path=Path("/top.txt"))
-        assert [o.path for o in result.observations] == ["/top.txt"]
+        assert [o.path for o in result.rows] == ["/top.txt"]
 
     async def test_tree_orders_by_path_and_budgets_depth(self, storage: DatabaseStorage) -> None:
         full = await storage.tree(path=Path("/docs"))
-        assert [o.path for o in full.observations] == [
+        assert [o.path for o in full.rows] == [
             "/docs/Zed.txt",
             "/docs/a.txt",
             "/docs/b.md",
@@ -233,7 +233,7 @@ class TestReadFamily:
             "/docs/sub/c.txt",
         ]
         shallow = await storage.tree(path=Path("/docs"), max_depth=1)
-        assert [o.path for o in shallow.observations] == [
+        assert [o.path for o in shallow.rows] == [
             "/docs/Zed.txt",
             "/docs/a.txt",
             "/docs/b.md",
@@ -242,11 +242,11 @@ class TestReadFamily:
 
     async def test_tree_from_the_root_excludes_the_root_row(self, storage: DatabaseStorage) -> None:
         result = await storage.tree(path=Path("/"), max_depth=1)
-        assert [o.path for o in result.observations] == ["/docs", "/top.txt"]
+        assert [o.path for o in result.rows] == ["/docs", "/top.txt"]
 
     async def test_tree_on_a_file_returns_just_that_row(self, storage: DatabaseStorage) -> None:
         result = await storage.tree(path=Path("/top.txt"))
-        assert [o.path for o in result.observations] == ["/top.txt"]
+        assert [o.path for o in result.rows] == ["/top.txt"]
 
     async def test_tree_rejects_a_sub_one_max_depth_without_touching_the_database(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -258,17 +258,17 @@ class TestReadFamily:
 
     async def test_projection_narrows_the_select_and_stamps_the_mask(self, storage: DatabaseStorage) -> None:
         result = await storage.stat(path=Path("/docs/a.txt"), columns=frozenset({"size_bytes", "mime_type"}))
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.populated == {"path", "kind", "version", "vid", "size_bytes", "mime_type"}
         assert row.mime_type is None  # fetched, and null
         assert row.content_hash is None
         assert "content_hash" not in row.populated  # not fetched
 
     async def test_read_projection_controls_the_content_fetch(self, storage: DatabaseStorage) -> None:
-        without = (await storage.read(path=Path("/docs/a.txt"), columns=frozenset({"path"}))).observations[0]
+        without = (await storage.read(path=Path("/docs/a.txt"), columns=frozenset({"path"}))).rows[0]
         assert without.content is None
         assert "content" not in without.populated
-        with_content = (await storage.read(path=Path("/docs/a.txt"), columns=frozenset({"content"}))).observations[0]
+        with_content = (await storage.read(path=Path("/docs/a.txt"), columns=frozenset({"content"}))).rows[0]
         assert with_content.content == "alpha"
         assert "content" in with_content.populated
 
@@ -276,52 +276,54 @@ class TestReadFamily:
         # Exact equality, not subset: the name/ext ride serves the row
         # gate and must never leak into a narrow columns= observation.
         result = await storage.glob(patterns=("*.txt",), columns=frozenset({"path"}))
-        assert result.observations
-        assert all(o.populated == {"path", "kind", "version", "vid"} for o in result.observations)
+        assert result.rows
+        assert all(o.populated == {"path", "kind", "version", "vid"} for o in result.rows)
 
     async def test_projection_of_an_unbacked_field_serves_identity_only(self, storage: DatabaseStorage) -> None:
         # A requested field with no entries-table column is dropped from
         # the mask, never a raw column lookup that would raise past _execute.
         result = await storage.stat(path=Path("/docs/a.txt"), columns=frozenset({"score", "content"}))
         assert result.success is True
-        assert result.observations[0].populated == {"path", "kind", "version", "vid"}
+        assert result.rows[0].populated == {"path", "kind", "version", "vid"}
 
     def test_entry_observation_fields_track_the_column_vocabulary(self) -> None:
-        # Drift pin: the servable set is exactly the Observation fields
+        # Drift pin: the servable set is exactly the entry row's fields
         # the entries table backs — a new mirrored column must land here.
         cols = {c.name for c in build_vfs_tables().entry.columns}
-        assert OBSERVATION_FIELDS & cols == ENTRY_OBSERVATION_FIELDS
+        assert set(EntryRow.model_fields) & cols == ENTRY_OBSERVATION_FIELDS
+        # A grep hit's lines share a name with the table's line count and are no column of it.
+        assert (ROW_FIELDS - set(EntryRow.model_fields)) & cols == {"lines"}
 
     async def test_glob_matches_names_and_full_paths(self, storage: DatabaseStorage) -> None:
         by_name = await storage.glob(patterns=("*.txt",))
-        assert [o.path for o in by_name.observations] == [
+        assert [o.path for o in by_name.rows] == [
             "/docs/Zed.txt",
             "/docs/a.txt",
             "/docs/sub/c.txt",
             "/top.txt",
         ]
         by_path = await storage.glob(patterns=("/docs/*.txt",))
-        assert [o.path for o in by_path.observations] == ["/docs/Zed.txt", "/docs/a.txt"]
+        assert [o.path for o in by_path.rows] == ["/docs/Zed.txt", "/docs/a.txt"]
         recursive = await storage.glob(patterns=("/docs/**/*.txt",))
-        assert [o.path for o in recursive.observations] == ["/docs/Zed.txt", "/docs/a.txt", "/docs/sub/c.txt"]
+        assert [o.path for o in recursive.rows] == ["/docs/Zed.txt", "/docs/a.txt", "/docs/sub/c.txt"]
 
     async def test_glob_scope_ext_and_max_count(self, storage: DatabaseStorage) -> None:
         scoped = await storage.glob(patterns=("/docs/**/*",))
-        assert all(str(o.path).startswith("/docs") for o in scoped.observations)
+        assert all(str(o.path).startswith("/docs") for o in scoped.rows)
         by_ext = await storage.glob(patterns=("*",), ext=("md",))
-        assert [o.path for o in by_ext.observations] == ["/docs/b.md"]
+        assert [o.path for o in by_ext.rows] == ["/docs/b.md"]
         capped = await storage.glob(patterns=("*.txt",), max_count=2)
-        assert len(capped.observations) == 2
+        assert len(capped.rows) == 2
 
     async def test_glob_character_class_falls_back_to_fnmatch(self, storage: DatabaseStorage) -> None:
         result = await storage.glob(patterns=("[ab]*.txt",))
-        assert [o.path for o in result.observations] == ["/docs/a.txt"]
+        assert [o.path for o in result.rows] == ["/docs/a.txt"]
 
     async def test_glob_escapes_like_metacharacters(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _seed(storage, [("/da_a.txt", "file", "x"), ("/daxa.txt", "file", "x")])
         result = await storage.glob(patterns=("da_a.txt",))
-        assert [o.path for o in result.observations] == ["/da_a.txt"]
+        assert [o.path for o in result.rows] == ["/da_a.txt"]
         await storage.close()
 
     async def test_read_family_emits_selects_only_and_ls_keys_on_parent_id(self, tmp_path) -> None:
@@ -353,9 +355,9 @@ class TestReadFamily:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _seed(storage, [("/da_a/x.txt", "file", "in"), ("/daxa/y.txt", "file", "out")])
         subtree = await storage.tree(path=Path("/da_a"))
-        assert [str(o.path) for o in subtree.observations] == ["/da_a/x.txt"]
+        assert [str(o.path) for o in subtree.rows] == ["/da_a/x.txt"]
         scoped = await storage.glob(patterns=("/da_a/**/*",))
-        assert [str(o.path) for o in scoped.observations] == ["/da_a/x.txt"]
+        assert [str(o.path) for o in scoped.rows] == ["/da_a/x.txt"]
         await storage.close()
 
 
@@ -428,7 +430,7 @@ class TestExtPushdown:
         await _seed(storage, [("/a.py", "file", "x"), ("/b.txt", "file", "x")])
         statements = self._recorded(storage)
         result = await storage.glob(patterns=("*",), ext=("py",))
-        assert [str(o.path) for o in result.observations] == ["/a.py"]
+        assert [str(o.path) for o in result.rows] == ["/a.py"]
         assert any("ext IN" in s for s in statements), statements
         await storage.close()
 
@@ -437,7 +439,7 @@ class TestExtPushdown:
         await _seed(storage, [("/a.txt", "file", "x"), ("/b.py", "file", "x")])
         statements = self._recorded(storage)
         result = await storage.glob(patterns=("**/*.txt",))
-        assert [str(o.path) for o in result.observations] == ["/a.txt"]
+        assert [str(o.path) for o in result.rows] == ["/a.txt"]
         derived = [s for s in statements if "ext = " in s]
         assert derived and all("name = " in s for s in derived), statements
         await storage.close()
@@ -450,7 +452,7 @@ class TestExtPushdown:
         oversized = (*(f"e{i}" for i in range(storage._host.membership_budget + 1)), "py")
         statements = self._recorded(storage)
         result = await storage.glob(patterns=("*",), ext=oversized)
-        assert [str(o.path) for o in result.observations] == ["/a.py"]
+        assert [str(o.path) for o in result.rows] == ["/a.py"]
         assert not any("ext IN" in s for s in statements), statements
         await storage.close()
 
@@ -496,7 +498,7 @@ class TestExtPushdown:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _seed(storage, [("/README", "file", "x"), ("/a.py", "file", "x")])
         result = await storage.glob(patterns=("*",), ext=(".",))
-        assert [str(o.path) for o in result.observations] == ["/README"]
+        assert [str(o.path) for o in result.rows] == ["/README"]
         await storage.close()
 
     def test_the_rideability_pair_travels_together(self) -> None:
@@ -524,7 +526,7 @@ class TestPatternFan:
         statements = _recorded(storage)
         patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
         result = await storage.glob(patterns=patterns, kind="file")
-        assert [str(o.path) for o in result.observations] == ["/part00042/a.parquet"]
+        assert [str(o.path) for o in result.rows] == ["/part00042/a.parquet"]
         host = storage._host
         ride = ext_membership(host.tables.entry, frozenset(), host.membership_budget)
         chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
@@ -546,7 +548,7 @@ class TestPatternFan:
                 statements.append(statement)
 
             result = await storage.glob(patterns=("/a/**/*.py", "/b/**/*.txt"), ext=("py",))
-            assert [str(o.path) for o in result.observations] == ["/a/x.py"]
+            assert [str(o.path) for o in result.rows] == ["/a/x.py"]
             [fan] = [s for s in statements if "LIKE" in s]
             assert ".txt" not in fan
         finally:
@@ -566,7 +568,7 @@ class TestPatternFan:
         await storage._host.settle_statistics()
         recorded = _recorded(storage)
         result = await storage.glob(patterns=("/d000/**/*.py", "/d001/**/*.txt"), ext=("py", "txt"))
-        assert len(result.observations) == 10
+        assert len(result.rows) == 10
         [(fan, params)] = [(s, p) for s, p in recorded if "LIKE" in s and s.startswith("SELECT")]
         async with storage._host.session_factory() as session:
             plan = (await session.execute(text("EXPLAIN QUERY PLAN " + _literal(fan, params)))).all()
@@ -600,7 +602,7 @@ class TestPatternFan:
             statements.append(statement)
 
         result = await storage.glob(patterns=tuple(f"/part{i:05}/**/*.parquet" for i in range(patterns)))
-        assert [str(o.path) for o in result.observations] == ["/part00000/a.parquet"]
+        assert [str(o.path) for o in result.rows] == ["/part00000/a.parquet"]
         assert len([s for s in statements if "LIKE" in s and s.startswith("SELECT")]) == fan
         assert checkouts == 1
         await storage.close()
@@ -627,7 +629,7 @@ class TestPatternFan:
         composed = tuple(f"/d{i:02}/**/*" for i in range(12))
         result = await storage.glob(patterns=composed)
         assert result.success is True  # dead patterns match nothing, loudness is the router's probe
-        assert [str(o.path) for o in result.observations] == ["/d00/a.py"]
+        assert [str(o.path) for o in result.rows] == ["/d00/a.py"]
         fan = [s for s in statements if "LIKE" in s and s.startswith("SELECT")]
         assert len(fan) > 1, fan  # the arms chunked across statements
         assert checkouts == 1
@@ -651,59 +653,59 @@ class TestNamespaceScopes:
         await storage.close()
 
     async def test_enumeration_hides_the_meta_subtree_and_the_deleted(self, storage: DatabaseStorage) -> None:
-        assert [o.path for o in (await storage.ls(path=Path("/"))).observations] == ["/real.txt"]
-        assert [o.path for o in (await storage.tree(path=Path("/"))).observations] == ["/real.txt"]
-        assert [o.path for o in (await storage.glob(patterns=("*",))).observations] == ["/real.txt"]
+        assert [o.path for o in (await storage.ls(path=Path("/"))).rows] == ["/real.txt"]
+        assert [o.path for o in (await storage.tree(path=Path("/"))).rows] == ["/real.txt"]
+        assert [o.path for o in (await storage.glob(patterns=("*",))).rows] == ["/real.txt"]
 
     async def test_direct_meta_address_bypasses_the_meta_exclusion(self, storage: DatabaseStorage) -> None:
         doc = Path("/.vfs/docs/a.txt")
         stat = await storage.stat(path=doc)
         assert stat.success is True
-        assert stat.observations[0].kind == "file"
+        assert stat.rows[0].kind == "file"
         read = await storage.read(path=doc)
-        assert read.observations[0].content == "meta doc text"
+        assert read.rows[0].content == "meta doc text"
         listing = await storage.ls(path=doc.parent_dir)
-        assert [o.path for o in listing.observations] == [str(doc)]
+        assert [o.path for o in listing.rows] == [str(doc)]
 
     async def test_batch_ls_keeps_liveness_scopes_apart(self, storage: DatabaseStorage) -> None:
         # One batch, every liveness class: the meta target serves its
         # children (the trash view among them), the non-meta parent's
         # listing stays meta-free, and the view lists the deleted roots.
-        batch = [Observation(path=Path("/")), Observation(path=Path("/.vfs")), Observation(path=Path("/.vfs/trash"))]
-        listing = await storage.ls(observations=batch)
+        batch = [Path("/"), Path("/.vfs"), Path("/.vfs/trash")]
+        listing = await storage.ls(paths=batch)
         assert listing.success is True
         listed = ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/.vfs/trash/gone.txt"]
-        assert [str(o.path) for o in listing.observations] == listed
+        assert [str(o.path) for o in listing.rows] == listed
 
     async def test_glob_meta_bypass_is_per_pattern_not_query_wide(self, storage: DatabaseStorage) -> None:
         # A broad arm plus a meta-prefixed arm: only the meta-prefixed
         # arm serves meta rows — sibling meta trees stay hidden.
         result = await storage.glob(patterns=("/**/*", "/.vfs/docs/**/*"))
-        assert [str(o.path) for o in result.observations] == ["/.vfs/docs/a.txt", "/real.txt"]
+        assert [str(o.path) for o in result.rows] == ["/.vfs/docs/a.txt", "/real.txt"]
 
     async def test_the_trash_view_sits_beside_other_meta_children(self, storage: DatabaseStorage) -> None:
         # The view is a synthesized directory: ls of /.vfs lists it, and
         # tree of /.vfs walks the stored meta rows alone.
         listing = await storage.ls(path=Path("/.vfs"))
-        assert [str(o.path) for o in listing.observations] == ["/.vfs/docs", "/.vfs/trash"]
+        assert [str(o.path) for o in listing.rows] == ["/.vfs/docs", "/.vfs/trash"]
         subtree = await storage.tree(path=Path("/.vfs"))
-        assert [str(o.path) for o in subtree.observations] == ["/.vfs/docs", "/.vfs/docs/a.txt"]
+        assert [str(o.path) for o in subtree.rows] == ["/.vfs/docs", "/.vfs/docs/a.txt"]
         head = await storage.stat(path=Path("/.vfs/trash"))
-        assert head.success is True and head.observations[0].kind == "directory"
+        assert head.success is True and head.rows[0].kind == "directory"
 
     async def test_a_deleted_row_serves_through_every_read_verb_under_the_view(self, storage: DatabaseStorage) -> None:
         viewed = Path("/.vfs/trash/gone.txt")
         read = await storage.read(path=viewed)
-        assert read.observations[0].content == "needle in the trash"
-        assert str(read.observations[0].path) == "/.vfs/trash/gone.txt"
-        assert (await storage.stat(path=viewed)).observations[0].kind == "file"
+        assert read.rows[0].content == "needle in the trash"
+        assert str(read.rows[0].path) == "/.vfs/trash/gone.txt"
+        assert (await storage.stat(path=viewed)).rows[0].kind == "file"
         listing = await storage.ls(path=Path("/.vfs/trash"))
-        assert [str(o.path) for o in listing.observations] == ["/.vfs/trash/gone.txt"]
-        assert all(o.deleted_at is not None for o in listing.observations)
+        assert [str(o.path) for o in listing.rows] == ["/.vfs/trash/gone.txt"]
+        assert all(o.deleted_at is not None for o in listing.rows)
         scoped = await storage.glob(patterns=("/.vfs/trash/**/*",))
-        assert [str(o.path) for o in scoped.observations] == ["/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in scoped.rows] == ["/.vfs/trash/gone.txt"]
         found = await storage.grep(pattern="needle", globs=("/.vfs/trash/**",))
-        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/gone.txt"]
+        assert [str(o.path) for o in found.rows] == ["/.vfs/trash/gone.txt"]
 
     async def test_descent_through_a_deleted_file_names_it_with_the_hint(self, storage: DatabaseStorage) -> None:
         # A child under a deleted FILE classifies not_found naming the
@@ -862,7 +864,7 @@ class TestUnlandedVerbStubs:
         storage = DatabaseStorage(url=_url(tmp_path))
         result = await storage.read()
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         await storage.close()
 
 
@@ -883,19 +885,19 @@ class TestUnicodeAndCollation:
         # UTF-8 byte order equals codepoint order, so the binary-collated
         # column must reproduce Python's str sort exactly.
         result = await storage.ls(path=Path("/dir"))
-        assert [o.path.name for o in result.observations] == sorted(self.names)
+        assert [o.path.name for o in result.rows] == sorted(self.names)
 
     async def test_case_pair_siblings_are_distinct_rows(self, storage: DatabaseStorage) -> None:
         upper = await storage.stat(path=Path("/dir/A.txt"))
         lower = await storage.stat(path=Path("/dir/a.txt"))
         assert upper.success is True and lower.success is True
-        assert upper.observations[0].version != lower.observations[0].version
+        assert upper.rows[0].version != lower.rows[0].version
 
     async def test_glob_stays_case_sensitive_through_the_pool(self, storage: DatabaseStorage) -> None:
         # The LIKE prefilter must not case-fold: case_sensitive_like=ON is
         # stamped per checkout, and fnmatchcase is the authority.
         result = await storage.glob(patterns=("A*",))
-        assert [o.path.name for o in result.observations] == ["A.txt"]
+        assert [o.path.name for o in result.rows] == ["A.txt"]
 
     async def test_point_read_misses_on_case_difference(self, storage: DatabaseStorage) -> None:
         result = await storage.stat(path=Path("/dir/a.TXT"))
@@ -916,15 +918,15 @@ class TestBytesReads:
         assert effective_columns(frozenset({"data", "content"}), content=False) == {"path", "kind", "version", "vid"}
 
     def test_render_notes_leave_text_rows_and_rendered_bytes_rows_alone(self) -> None:
-        text = Observation(path=Path("/a.md"), content="x", source="text")
-        rendered = Observation(path=Path("/r.pdf"), content="# r", source="bytes", render_status="ok")
+        text = EntryRow(path=Path("/a.md"), content="x", source="text")
+        rendered = EntryRow(path=Path("/r.pdf"), content="# r", source="bytes", render_status="ok")
         rows, notes = render_notes([text, rendered])
         assert rows == [text, rendered] and notes == []
 
     def test_render_notes_name_the_pending_the_cut_and_the_failed(self) -> None:
-        pending = Observation(path=Path("/p.pdf"), source="bytes", render_status="pending")
-        cut = Observation(path=Path("/c.xlsx"), content="|a|", source="bytes", render_status="truncated")
-        failed = Observation(path=Path("/f.pdf"), source="bytes", render_status="encrypted")
+        pending = EntryRow(path=Path("/p.pdf"), source="bytes", render_status="pending")
+        cut = EntryRow(path=Path("/c.xlsx"), content="|a|", source="bytes", render_status="truncated")
+        failed = EntryRow(path=Path("/f.pdf"), source="bytes", render_status="encrypted")
         rows, notes = render_notes([pending, cut, failed])
         assert rows == [pending, cut, failed]
         assert [(n.kind, n.severity, n.retryable, str(n.path)) for n in notes] == [
@@ -936,7 +938,7 @@ class TestBytesReads:
         assert [n.data for n in notes] == [{"render_status": s} for s in ("pending", "truncated", "encrypted")]
 
     def test_render_notes_serve_an_empty_rendering_as_the_empty_string(self) -> None:
-        empty = Observation(path=Path("/scan.pdf"), source="bytes", render_status="empty")
+        empty = EntryRow(path=Path("/scan.pdf"), source="bytes", render_status="empty")
         rows, notes = render_notes([empty])
         assert rows[0].content == "" and notes == []
 
@@ -946,13 +948,13 @@ class TestBytesReads:
         assert (await storage.write(entries=[Entry(path=Path("/r.pdf"), data=body)])).success is True
         default = await storage.read(path=Path("/r.pdf"))
         assert default.success is True
-        [row] = default.observations
+        [row] = default.rows
         assert row.content is None and row.data is None
         assert (row.source, row.render_status) == ("bytes", "pending")
         assert "data" not in row.populated and "content" in row.populated
         assert [(e.kind, e.severity) for e in default.errors] == [(ErrorKind.unavailable, Severity.warning)]
         projected = await storage.read(path=Path("/r.pdf"), columns=frozenset({"data", "content_hash"}))
-        [row] = projected.observations
+        [row] = projected.rows
         assert row.data == body and row.content is None and projected.errors == []
         assert row.populated == {"path", "kind", "version", "vid", "data", "content_hash"}
         await storage.close()
@@ -964,7 +966,7 @@ class TestBytesReads:
         assert placeholder == "[binary /r.pdf application/pdf 9B v1]" and warning.startswith("WARNING /r.pdf:")
         projected = await storage.read(path=Path("/r.pdf"), columns=frozenset({"data"}))
         assert str(projected) == "[binary /r.pdf ? ?B v1]"
-        assert "data" not in projected.to_payload()["observations"][0]
+        assert "data" not in projected.to_payload()["rows"][0]
         await storage.close()
 
 
@@ -1019,7 +1021,7 @@ class TestGlobWall:
         spy = _SetSpy(monkeypatch, ticker=ticker)
         result = await storage.glob(patterns=("*.txt",))
         ticker.stop()
-        assert [str(o.path) for o in result.observations] == ["/a.txt", "/b.txt"]
+        assert [str(o.path) for o in result.rows] == ["/a.txt", "/b.txt"]
         assert (ticker.hops, spy.builds) == (1, 1)
         await storage.close()
 
@@ -1027,7 +1029,7 @@ class TestGlobWall:
         storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=1e-9)
         await _seed(storage, [("/a.txt", "file", "x"), ("/b.txt", "file", "x"), ("/c.txt", "file", "x")])
         result = await storage.glob(patterns=("*.txt",))
-        assert result.observations == []
+        assert result.rows == ()
         [error] = result.errors
         assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
         assert error.message == (
@@ -1054,10 +1056,10 @@ class TestGlobWall:
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
         spy = _SetSpy(monkeypatch)
         live = await storage.glob(patterns=("*.txt",))
-        assert [str(o.path) for o in live.observations] == ["/live.txt"]
+        assert [str(o.path) for o in live.rows] == ["/live.txt"]
         assert len(spy.threads) == 1
         both = await storage.glob(patterns=("/.vfs/trash/*.txt", "*.txt"))
-        assert [str(o.path) for o in both.observations] == ["/.vfs/trash/gone.txt", "/live.txt"]
+        assert [str(o.path) for o in both.rows] == ["/.vfs/trash/gone.txt", "/live.txt"]
         assert len(spy.threads) == 3
         assert all(name.startswith("vfs-offload") for name in spy.threads), spy.threads
         await storage.close()
@@ -1071,7 +1073,7 @@ class TestGlobWall:
         await _seed(storage, [("/a.txt", "file", "x"), ("/b.txt", "file", "x"), ("/c.txt", "file", "x")])
         _SetSpy(monkeypatch, unjudged=0)
         result = await storage.glob(patterns=("*.txt",), max_count=1)
-        assert len(result.observations) == 1
+        assert len(result.rows) == 1
         [error] = result.errors
         assert (error.kind, error.severity) == (ErrorKind.truncated, Severity.warning)
         await storage.close()
@@ -1095,9 +1097,9 @@ def _counted(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]
     return calls
 
 
-def _paths(result: Result) -> list[str]:
+def _paths(result: Rows[EntryRow]) -> list[str]:
     """The paths of the rows *result* serves, in the order it serves them."""
-    return [str(row.path) for row in result.observations]
+    return [str(row.path) for row in result.rows]
 
 
 def _recorded(storage: DatabaseStorage) -> list[tuple[str, Any]]:
@@ -1143,7 +1145,7 @@ class TestScopeChannel:
         # A count pin never reads the runner's clock: a loaded machine must not end this glob at its wall.
         monkeypatch.setattr(deadline_module, "monotonic", lambda: 0.0)
         result = await storage.glob(patterns=(), scope=ScopeChannel(roots=roots, arms=arms))
-        assert [str(o.path) for o in result.observations] == ["/d00007/x.e05"]
+        assert [str(o.path) for o in result.rows] == ["/d00007/x.e05"]
         assert len(root_arms) == 10_000
         assert [len(call[2].arms) for call in facts] == [64]
         assert pattern_arms == []
@@ -1167,7 +1169,7 @@ class TestScopeChannel:
         built_patterns = _counted(monkeypatch, "pattern_arm")
         built_roots = _counted(monkeypatch, "scope_root_arm")
         result = await storage.glob(patterns=(), scope=scope)
-        assert [str(o.path) for o in result.observations] == (["/d00/x.e00"] if arms else [])
+        assert [str(o.path) for o in result.rows] == (["/d00/x.e00"] if arms else [])
         assert (len(built_patterns), len(built_roots)) == (pattern_arms, root_arms)
         await storage.close()
 
@@ -1197,7 +1199,7 @@ class TestScopeChannel:
                     await session.commit()
             statements.clear()
             result = await storage.glob(patterns=(), scope=scope)
-            assert len(result.observations) == 60
+            assert len(result.rows) == 60
             [(statement, parameters)] = _scope_statements(statements)
             assert ") AND (" in statement
             async with storage._host.session_factory() as session:
@@ -1230,7 +1232,7 @@ class TestScopeChannel:
         statements = _recorded(storage)
         roots = tuple(Path(f"/d{i:05}") for i in range(10_000))
         result = await storage.glob(patterns=(), ext=ext, kind="file", scope=ScopeChannel(roots=roots, arms=arms))
-        assert [str(o.path) for o in result.observations] == ["/d00042/mb.py"]
+        assert [str(o.path) for o in result.rows] == ["/d00042/mb.py"]
         fan = _scope_statements(statements)
         assert len(fan) == math.ceil(10_000 / chunk)
         assert all(len(parameters) <= budget for _statement, parameters in fan)
@@ -1399,7 +1401,8 @@ class TestVidCost:
             statements = _statements_of(storage)
             result = await call()
             assert result.success is True, (verb, result.errors)
-            assert any(row.vid is not None for row in result.observations), verb
+            rows = result.nodes if isinstance(result, Graph) else result.rows
+            assert any(row.vid is not None for row in rows), verb
             counts[verb] = len(_own(statements))
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
         expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 7, "search": 8, "traverse": 3}
@@ -1421,14 +1424,14 @@ class TestVidCost:
 
         monkeypatch.setattr(VidMint, "mint", counted)
         whole = await storage.glob(patterns=("/d/*.txt",))
-        assert len(whole.observations) == 10_000
+        assert len(whole.rows) == 10_000
         assert len(minted) == 10_000
         minted.clear()
         system = Authority.system()
         assert (await storage.set_posture(path=Path("/"), posture="list", authority=system)).success is True
         bare = await storage.glob(patterns=("/d/*.txt",), authority=Authority.anonymous())
-        assert len(bare.observations) == 10_000
-        assert sum(row.vid is not None for row in bare.observations) == 0
+        assert len(bare.rows) == 10_000
+        assert sum(row.vid is not None for row in bare.rows) == 0
         assert len(minted) == 0
         await storage.close()
 
@@ -1527,7 +1530,7 @@ class TestFoldedFan:
             await _seed(storage, [("/Docs/README.MD", "file", "x"), ("/docs/readme.md", "file", "x")])
             recorded = _recorded(storage)
             result = await storage.glob(patterns=("/docs/readme.md",), case_mode="insensitive")
-            assert [str(o.path) for o in result.observations] == ["/Docs/README.MD", "/docs/readme.md"]
+            assert [str(o.path) for o in result.rows] == ["/Docs/README.MD", "/docs/readme.md"]
             [fan] = [s for s, _ in recorded if s.startswith("SELECT") and "lower(" in s]
             assert "vfs_entries.name LIKE" not in fan and "vfs_entries.path LIKE" not in fan
             assert "vfs_entries.ext =" not in fan and "vfs_entries.name =" not in fan
@@ -1542,7 +1545,7 @@ class TestFoldedFan:
             for arm in ("*.MD", "*.md"):
                 scope = ScopeChannel(roots=(Path("/Repo"),), arms=(arm,))
                 result = await storage.glob(patterns=(), scope=scope, case_mode="smart")
-                answers[arm] = sorted(str(o.path) for o in result.observations)
+                answers[arm] = sorted(str(o.path) for o in result.rows)
             assert answers == {"*.MD": ["/Repo/c.MD"], "*.md": ["/Repo/b.md", "/Repo/c.MD"]}
         finally:
             await storage.close()
@@ -1553,7 +1556,7 @@ class TestFoldedFan:
             await _seed(storage, [("/2024/11/Report.MD", "file", "x"), ("/2024/12/report.md", "file", "x")])
             recorded = _recorded(storage)
             result = await storage.glob(patterns=("/2024/11/report.md",), case_mode="insensitive")
-            assert [str(o.path) for o in result.observations] == ["/2024/11/Report.MD"]
+            assert [str(o.path) for o in result.rows] == ["/2024/11/Report.MD"]
             [(_fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "lower(" in s]
             assert {"/2024/11/", "/2024/110"} <= set(params)
         finally:
@@ -1588,7 +1591,7 @@ class TestFoldedFan:
             recorded = _recorded(storage)
             scope = ScopeChannel(roots=(Path("/r0"), Path("/r1"), Path("/r2")), arms=("src/*.py", "*.py"))
             result = await storage.glob(patterns=(), scope=scope, case_mode="insensitive")
-            assert sorted(str(o.path) for o in result.observations) == [f"/r{i}/src/A.PY" for i in range(3)]
+            assert sorted(str(o.path) for o in result.rows) == [f"/r{i}/src/A.PY" for i in range(3)]
             selects = [(s, p) for s, p in recorded if s.startswith("SELECT") and reads_a_root(s)]
             sent = [value for _, params in selects for value in params if isinstance(value, str)]
             bounds = sorted(value for value in sent if value[:2] == "/r")
@@ -1627,7 +1630,7 @@ class TestFoldedFan:
             names = ["README.md", "readme.txt", "ReadMe"] + [f"note{i:03}.md" for i in range(997)]
             await _seed(storage, [(f"/{name}", "file", "x") for name in names])
             result = await storage.glob(patterns=("readme*",), case_mode="insensitive")
-            assert sorted(str(o.path) for o in result.observations) == ["/README.md", "/ReadMe", "/readme.txt"]
+            assert sorted(str(o.path) for o in result.rows) == ["/README.md", "/ReadMe", "/readme.txt"]
             return sum(handed)
         finally:
             await storage.close()

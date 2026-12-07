@@ -21,11 +21,11 @@ from ulid import ULID
 from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority
-from vfs.models import Entry
+from vfs.models import Entry, EntryRow
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.descent import hinted
@@ -201,7 +201,7 @@ class TestWriteVsTopologyCoherence:
         assert result.success is False
         [error] = result.errors
         assert error.kind == ErrorKind.conflict
-        assert (await storage.read(path=Path("/d/f.txt"))).observations[0].content == "old"
+        assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "old"
         await storage.close()
 
     async def test_write_never_adopts_a_row_whose_stored_path_disagrees(self, tmp_path) -> None:
@@ -281,7 +281,7 @@ class TestWriteVsTopologyCoherence:
         copied = await storage.copy(operations=[ResolvedPair(src=Path("/src.txt"), dest=Path("/copy.txt"))])
         assert copied.success is True
         back = await storage.read(path=Path("/copy.txt"), columns=frozenset({"content", "content_hash"}))
-        assert back.observations[0].content == "original body"
+        assert back.rows[0].content == "original body"
         await storage.close()
 
     async def test_delete_claim_misses_when_a_rival_lands_post_collect(self, tmp_path) -> None:
@@ -1032,7 +1032,7 @@ class TestWriteVsTopologyCoherence:
             stored = (await session.execute(select(entry.c.version).where(entry.c.path == "/x"))).scalar_one()
             await session.rollback()
         assert result.success is True, result.errors
-        by_path = {str(o.path): o for o in result.observations}
+        by_path = {str(o.path): o for o in result.rows}
         assert by_path["/x"].status == "unchanged"
         assert by_path["/x/f.txt"].status == "created"
         # The adopted parent is affirmed: attaching f.txt bumped the
@@ -1089,8 +1089,8 @@ class TestWriteVsTopologyCoherence:
             adopted = (await session.execute(select(entry.c.version).where(entry.c.path == "/x"))).scalar_one()
             await session.rollback()
         assert result.success is True, result.errors
-        assert result.observations[0].status == "unchanged"
-        assert result.observations[0].version == 1
+        assert result.rows[0].status == "unchanged"
+        assert result.rows[0].version == 1
         assert adopted == 1
         assert root_after == root_before
         await storage.close()
@@ -1101,7 +1101,7 @@ class TestWriteVsTopologyCoherence:
         # committed under an unaffirmed parent.
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.mkdir(path=Path("/d"))).success
-        parent_version = (await storage.stat(path=Path("/d"))).observations[0].version
+        parent_version = (await storage.stat(path=Path("/d"))).rows[0].version
         dialect = storage._host.engine.sync_engine.dialect
         monkeypatch.setattr(dialect, "supports_sane_rowcount", False)
         monkeypatch.setattr(dialect, "supports_sane_multi_rowcount", False)
@@ -1110,7 +1110,7 @@ class TestWriteVsTopologyCoherence:
         assert [e.kind for e in result.errors] == [ErrorKind.unsupported]
         monkeypatch.undo()
         assert (await storage.stat(path=Path("/d/f.txt"))).success is False
-        assert (await storage.stat(path=Path("/d"))).observations[0].version == parent_version
+        assert (await storage.stat(path=Path("/d"))).rows[0].version == parent_version
         await storage.close()
 
     async def test_read_retry_exhaustion_classifies_conflict(self, tmp_path, monkeypatch) -> None:
@@ -1119,7 +1119,7 @@ class TestWriteVsTopologyCoherence:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()
 
-        async def exhausted(fn: object) -> Result:
+        async def exhausted(fn: object) -> Rows[EntryRow]:
             raise StaleSnapshot("a retryable engine conflict outlived 3 attempts")
 
         monkeypatch.setattr(storage._host, "with_retry", exhausted)
@@ -1136,7 +1136,7 @@ class TestWriteVsTopologyCoherence:
         # is the same classified conflict, never a raw internal raise.
         storage = DatabaseStorage(url=_url(tmp_path))
 
-        async def exhausted(fn: object) -> Result:
+        async def exhausted(fn: object) -> Rows[EntryRow]:
             raise StaleSnapshot("a retryable engine conflict outlived 3 attempts")
 
         monkeypatch.setattr(storage._host, "with_retry", exhausted)

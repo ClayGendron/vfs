@@ -29,7 +29,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from vfs.models import Observation
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
@@ -39,7 +38,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Result
+    from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Invocation
 
 USAGE: Final[dict[str, str]] = {
@@ -112,10 +111,10 @@ async def glob(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not isinstance(roots, _Roots):
         return roots
     result = await caller.fs.glob(
-        operands[0], paths=tuple(roots.named), kind=kind, max_count=count, authority=caller.authority
+        operands[0], paths=tuple(roots.named) or None, kind=kind, max_count=count, authority=caller.authority
     )
     trouble = report(caller, out, "glob", result, roots.named)
-    rows = sorted(str(row.path) for row in result.observations)
+    rows = sorted(str(row.path) for row in result.rows)
     for row in rows:
         out.out(f"{row}\n")
     return out.done(2 if trouble or roots.refused else 0 if rows else 1)
@@ -137,15 +136,18 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not isinstance(roots, _Roots):
         return roots
     result = await caller.fs.search(
-        operands[0], limit=10 if limit is None else limit, paths=tuple(roots.named), authority=caller.authority
+        operands[0],
+        limit=10 if limit is None else limit,
+        paths=tuple(roots.named) or None,
+        authority=caller.authority,
     )
     # A ranking is cut at its recall budgets as a matter of course; only its time budget is trouble.
     trouble = report(caller, out, "search", result, roots.named, cuts="wall")
-    for row in result.observations:
+    for row in result.rows:
         out.out(f"{row.path}\n")
     # Status 1 says nothing is there, which a cut answer with no row cannot say.
-    unsure = not result.observations and any(cut_short(fact) for fact in result.errors)
-    return out.done(2 if trouble or roots.refused or unsure else 0 if result.observations else 1)
+    unsure = not result.rows and any(cut_short(fact) for fact in result.errors)
+    return out.done(2 if trouble or roots.refused or unsure else 0 if result.rows else 1)
 
 
 async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
@@ -188,7 +190,7 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
     roots = await _roots(caller, out, asked, options, starts)
     if not isinstance(roots, _Roots):
         return roots
-    starting = [Observation(path=path) for path in roots.named]
+    starting = list(roots.named)
     result = await caller.fs.traverse(
         method,
         None,
@@ -200,22 +202,20 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         limit=TRAVERSE_LIMIT_DEFAULT if limit is None else limit,
         authority=caller.authority,
     )
-    # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
+    # The walk's one cut is at the limit its line set, so the nodes are the answer asked for.
     trouble = report(caller, out, "traverse", result, roots.named, cuts="limit") or roots.refused
-    nodes = {str(row.path) for row in result.observations if row.edge_type is None}
-    absent = [row for row in starting if str(row.path) not in nodes]
+    nodes = {str(node.path) for node in result.nodes}
+    absent = [path for path in starting if path not in nodes]
     if absent and result.success:
         there = await caller.fs.stat(None, absent, authority=caller.authority)
         trouble = report(caller, out, "traverse", there, roots.named) or trouble
-    printed = False
-    for row in result.observations:
-        if "e" in options and row.edge_type is not None:
-            out.out(f"{row.path}\t{row.edge_type}\t{row.edge_target}\n")
-            printed = True
-        elif "e" not in options and row.edge_type is None:
-            out.out(f"{row.path}\n")
-            printed = True
-    return out.done(2 if trouble else 0 if printed else 1)
+    if "e" in options:
+        lines = [f"{edge.source}\t{edge.type}\t{edge.target}\n" for edge in result.edges]
+    else:
+        lines = [f"{node.path}\n" for node in result.nodes]
+    for line in lines:
+        out.out(line)
+    return out.done(2 if trouble else 0 if lines else 1)
 
 
 # ---------------------------------------------------------------------------
@@ -258,8 +258,8 @@ async def grants(caller: Caller, asked: Invocation) -> Ran:
     out = Out("grants")
     if report(caller, out, "grants", result, {target: path}):
         return out.done(1)
-    for row in (result.model_extra or {}).get("grants") or []:
-        out.out(f"{row['path_prefix']}\t{row['principal_id']}\t{row['level']}\n")
+    for held in result.grants or ():
+        out.out(f"{held.path_prefix}\t{held.principal_id}\t{held.level}\n")
     return out.done(0)
 
 
@@ -442,7 +442,7 @@ async def _edge(caller: Caller, name: str, asked: Invocation) -> Ran:
     return _acted(caller, name, result, typed)
 
 
-def _acted(caller: Caller, name: str, result: Result, typed: dict[str, str]) -> Ran:
+def _acted(caller: Caller, name: str, result: Outcome, typed: dict[str, str]) -> Ran:
     """An action program's end: silent and 0 when the verb acted, its refusal and 1 when not."""
     out = Out(name)
     return out.done(1 if report(caller, out, name, result, typed) else 0)
@@ -462,8 +462,8 @@ async def _roots(
     """The paths a finding program looks at: its typed operands, then the paths of its list.
 
     A pipe the line handed the program and did not tell it to read is refused. A line that named
-    paths and is left with none ends here, status 1 for an empty list and 2 for refused paths:
-    the verbs read no path as every mount, so the program never passes none for some.
+    paths and is left with none ends here, status 1 for an empty list and 2 for refused paths, and
+    calls no verb. A line that named none has no root, and its program asks the verb for every mount.
     """
     name = out.name
     given = options.get(FILES_FROM, [])

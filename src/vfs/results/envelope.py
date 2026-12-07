@@ -1,15 +1,22 @@
 """Composable result envelope for VFS — evidence in, verdict derived.
 
-Every VFS operation returns ``Result``. Results carry ``observations`` —
-the frozen :class:`vfs.models.Observation` rows uniform across grep, glob,
-search, graph queries, read/stat/ls, and writes — plus structured errors.
-Chaining (set algebra, ``.sort``, ``.top``, ``.filter``) operates in-memory,
-and a result's observations are the standard input when operations chain:
+Every VFS operation returns an :class:`Outcome` or a subclass of it. The
+``Outcome`` is the envelope every answer shares: the ``ops`` that produced
+it and its structured errors. It has no truth of its own: ``bool()`` of an
+answer raises, ``success`` says whether the call failed, and ``len()`` of
+an answer of rows says what it found.
+
+:class:`Rows` is the answer of rows. It carries ``rows`` — frozen rows
+of the one type its verb names, an entry row for a read and a change for
+a write — beside the envelope.
+Set algebra and ``.filter`` operate in memory. One step hands the next
+its paths, and never its rows, so no answer depends on what an earlier
+step fetched:
 
     found = await vfs.glob("**/*.py")
-    hits = await vfs.grep("auth", observations=found.observations)
-    print(hits.top(3))                      # CLI text render
-    obs = hits.first()                      # Observation | None
+    hits = await vfs.grep("auth", paths=found.paths)
+    print(hits)                             # CLI text render
+    hit = hits.first()                      # GrepHit | None
 
 The envelope carries **evidence**: frozen error values with severity,
 provenance (``source``), and pinned locus semantics. Every verdict —
@@ -35,13 +42,12 @@ travels; text is rendered once, at the final human/agent boundary, via
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, Self
+from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from vfs.models import Observation
+from vfs.models import Row
 from vfs.paths import MAX_PATH_LENGTH, Path, rebase_overflows
 from vfs.result_errors import (
     KIND_CONTRACTS,
@@ -53,7 +59,8 @@ from vfs.result_errors import (
     classified,
     kind_family,
 )
-from vfs.results.render import render_result
+from vfs.results.projection import validate_projection
+from vfs.results.render import render_errors, render_result
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -66,9 +73,10 @@ __all__ = [
     "KIND_CONTRACTS",
     "ErrorKind",
     "KindContract",
-    "Result",
+    "Outcome",
     "ResultError",
     "RetryClass",
+    "Rows",
     "Severity",
     "classified",
     "kind_family",
@@ -120,73 +128,65 @@ def validation_message(exc: ValidationError) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Result — unified envelope
+# Outcome — the envelope every answer shares
 # ---------------------------------------------------------------------------
 
+AMBIGUOUS_TRUTH: Final = (
+    "the truth of an answer is ambiguous: use .success for whether the call failed, "
+    "or len() for whether it found anything"
+)
+"""What ``bool()`` of an answer raises with."""
 
-class Result(BaseModel):
-    """Unified result from every VFS operation — evidence in, verdict derived.
+OLD_SHAPE: Final = (
+    "an answer of the old shape: it holds its rows under `observations`, and an answer holds them under `rows`"
+)
+"""Why an answer that holds the key ``observations`` is refused: unread, its rows would be lost as an extra."""
 
-    - **Envelope:** ``ops`` records every op whose rows were merged in
-      (ordered union under ``|``) — one vocabulary with the router's
-      ``vfs.ops``, where a front such as ``cli`` also names the call it
-      made, kept open ``str`` because a peer may report ops this
-      client predates. The ``.op`` property yields the sole op, or
-      ``None`` for a cross-op merge — renderers fall back to a generic
-      arrangement on ``None``.
-    - **Rows:** ``observations`` is the frozen row list (``Observation``).
-    - **Errors:** ``errors`` carries structured evidence; ``success`` is a
-      **property** — true iff no fatal-severity entry — serialized
-      outbound by ``to_payload`` and ignored inbound (``from_payload``
-      re-derives it). The lying verdict-beside-evidence state is
-      unrepresentable.
 
-    The model is open (``extra='allow'``): unknown fields from newer peers
-    round-trip through this hop instead of being stripped.
+class Outcome(BaseModel):
+    """The envelope of every answer: the verbs that made it, its errors, and the verdict derived from them.
 
-    Supports:
+    Each verb answers with an ``Outcome`` or a subclass that adds the verb's
+    own data: rows, a graph, what a program printed. Success and failure
+    share this one envelope, so a caller asks any answer the same questions.
 
-    - Row access: ``.first()``, ``.one()``, ``.paths``, and the sequence
-      protocol (``len``, iteration, indexing, ``in`` by path).
-    - Set algebra: ``&`` (intersection), ``|`` (union), ``-`` (difference).
-      ``|`` is a pure fold — associative, idempotent over path-distinct
-      rows, with ``Result()`` as identity — and rebase distributes over
-      it. Overlapping paths merge **left wins by mask**: the right fills
-      only fields the left never fetched, masks union, and a version
-      disagreement stamps the merged version null (see
-      :meth:`_merge_observation`). Policy lives outside the algebra:
-      ``merge`` is the plain fold, ``merge_branches`` adds fan-out
-      demotion.
-    - Enrichment: ``.sort()``, ``.top()``, ``.filter()``, ``.kinds()``.
-    - Routing: ``.with_mount()`` / ``.without_mount()`` rebase every row
-      and error across a mount boundary and stamp error provenance.
-    - Paging: ``next_after`` is the path of the last row of a listing
-      page, passed back as ``after=`` for the next one, and ``None`` when
-      the listing is done. Enrichment and ``model_copy`` keep it, because
-      the listing's position is unchanged. Set algebra, ``merge`` and
-      ``merge_branches`` clear it, because two listings have no one
-      position. The rebase pair moves it like a row path.
-    - Serialization: ``.to_payload()`` / ``.from_payload()`` (open,
-      per-item-lenient wire dict), ``.to_json()``, ``.to_str()``.
+    ``success`` is derived from ``errors`` and never stored, so a verdict
+    that disagrees with its evidence cannot be built. ``bool()`` of an
+    answer raises ``TypeError``: "did it fail" is ``.success`` and "did it
+    find anything" is ``len()``, and a truth test would say neither.
+
+    The model is open (``extra='allow'``), so a field a newer peer sends
+    rides through a hop instead of being stripped.
+
+    ```python
+    answer = await fs.read("/reports/q2.md")
+    answer.success  # no fatal error: the call did not fail
+    answer.errors  # the classified facts, fatal or not
+    answer.op  # "read"
+    ```
     """
 
     model_config = ConfigDict(extra="allow")
 
     ops: tuple[str, ...] = ()
-    observations: list[Observation] = []
     errors: list[ResultError] = []
-    next_after: Path | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _drop_stored_verdict(cls, data: Any) -> Any:
-        """Drop any stored verdict before validation.
+        """Drop any stored verdict before validation, and refuse an answer of the old shape.
 
         ``success`` on inbound data is ignored and re-derived — a wire
         payload cannot assert a verdict its evidence does not support,
-        and the emitted key must not ride along as an extra field.
+        and the emitted key must not ride along as an extra field. The
+        key ``observations`` raises: the model is open, so it would
+        validate as an extra and its rows would be lost unseen.
         """
-        if isinstance(data, dict) and "success" in data:
+        if not isinstance(data, dict):
+            return data
+        if "observations" in data:
+            raise ValueError(OLD_SHAPE)
+        if "success" in data:
             data = dict(data)
             data.pop("success")
         return data
@@ -215,7 +215,7 @@ class Result(BaseModel):
 
     @property
     def warnings(self) -> list[ResultError]:
-        """Warning-severity entries — loss on record, rows still trustworthy."""
+        """Warning-severity entries — loss on record, the answer still trustworthy."""
         return [e for e in self.errors if e.severity == Severity.warning]
 
     @property
@@ -223,101 +223,52 @@ class Result(BaseModel):
         """All error messages joined as a single string."""
         return "; ".join(e.message for e in self.errors)
 
-    # -------------------------------------------------------------------
-    # Row access
-    # -------------------------------------------------------------------
-
-    @property
-    def paths(self) -> tuple[Path, ...]:
-        """All observation paths as a tuple."""
-        return tuple(o.path for o in self.observations)
-
-    def first(self) -> Observation | None:
-        """First observation, or ``None`` if empty."""
-        return next(iter(self.observations), None)
-
-    def one(self) -> Observation:
-        """The sole observation. Raises ``ValueError`` unless exactly one row."""
-        match self.observations:
-            case [sole]:
-                return sole
-        fn = f" (op={self.op!r})" if self.op else ""
-        msg = f"expected exactly one observation, got {len(self.observations)}{fn}"
-        raise ValueError(msg)
-
-    # -------------------------------------------------------------------
-    # Sequence protocol
-    # -------------------------------------------------------------------
-
-    def __iter__(self) -> Iterator[Observation]:  # ty: ignore[invalid-method-override]
-        # Overrides BaseModel's (key, value) iteration: a result reads as a
-        # sequence of rows. model_dump/model_dump_json are unaffected.
-        return iter(self.observations)
-
-    def __getitem__(self, index: int | slice) -> Observation | list[Observation]:
-        return self.observations[index]
-
-    def __len__(self) -> int:
-        return len(self.observations)
-
     def __bool__(self) -> bool:
-        # Truthiness is success, nothing more: a successful glob with zero
-        # matches is truthy. Emptiness is a separate fact — use len()/first().
-        return self.success
-
-    def __contains__(self, path: str) -> bool:
-        return path in self.paths
+        # "Did not fail" and "found something" are two questions, and a truth test names neither.
+        raise TypeError(AMBIGUOUS_TRUTH)
 
     # -------------------------------------------------------------------
-    # Set algebra — left-wins-by-mask merge on overlap
+    # Merge policy — the router's seams
     # -------------------------------------------------------------------
-    # Algebra keys rows by path: left rows survive in order; right rows
-    # merge first-wins-by-mask where paths overlap, append otherwise.
 
-    def _as_dict(self) -> dict[str, Observation]:
-        """Path → first observation with that path."""
-        out: dict[str, Observation] = {}
-        for o in self.observations:
-            out.setdefault(o.path, o)
-        return out
+    @classmethod
+    def merge(cls, results: Iterable[Self], *, op: str | None = None) -> Self:
+        """Join *results* into one answer of this type: the ops in order, each once, and each distinct error once.
 
-    @staticmethod
-    def _merge_observation(a: Observation, b: Observation) -> Observation:
-        """Mask-driven fill: left wins every field it fetched; the right
-        fills only fields absent from the left's mask; masks union.
-
-        Presence is the ``populated`` mask, never value-nullness — a left
-        field fetched-and-null is a fact and is never overwritten (the
-        statx/NFS discipline; a null check would be the 9P wstat sentinel
-        conflation the mask exists to kill). Filled list fields are copied
-        so frozen rows never share a mutable list across results.
-
-        ``version`` is the row's snapshot coordinate, not fillable state:
-        when both sides carry differing versions the merged row stamps
-        ``version=None`` (still masked) — a composite of two snapshots
-        claims no single one, and a version-guarded consumer must re-stat.
-        Same-version and one-sided merges keep the value, so the rule is
-        agree-or-null: associative, commutative, idempotent. ``vid`` rides
-        with it: a vid both sides agree on is kept, and either one's
-        disagreement nulls both, since one path at one version under two
-        vids is two entries and the version names neither.
+        *op* seeds the envelope's verb for an empty merge. A subclass joins
+        its own data too. Any fatal entry fails the merged answer.
         """
-        updates: dict[str, Any] = {}
-        for name in Observation.model_fields:
-            if name == "populated" or name in a.populated or name not in b.populated:
-                continue
-            value = getattr(b, name)
-            updates[name] = list(value) if isinstance(value, list) else value
-        # Two vids of one path at one version are two entries, so either disagreement nulls both.
-        both = {"version", "vid"} & a.populated & b.populated
-        if any(getattr(a, name) != getattr(b, name) for name in both):
-            updates |= dict.fromkeys({"version", "vid"} & (a.populated | b.populated), None)
-        mask = a.populated | b.populated
-        if mask != a.populated:
-            updates["populated"] = mask
-        return a.model_copy(update=updates) if updates else a
+        merged_ops, errors = _merged_envelope(results, op)
+        return cls(ops=merged_ops, errors=errors)
 
-    def _combined_errors(self, other: Result) -> list[ResultError]:
+    @classmethod
+    def merge_branches(cls, results: Iterable[Self], *, op: str | None = None) -> Self:
+        """Fan-out merge under the **zero-progress rule** — the only
+        demotion seam.
+
+        If any branch produced something or succeeded, failed branches'
+        fatal entries demote to warnings — kind, source, data, and retry
+        class intact — and the envelope succeeds: one dead mount among live
+        ones is loss on record, not failure. If every branch failed,
+        errors stay fatal. For unscoped fan-out and tree descent only;
+        scoped dispatch never demotes — an entry the caller named fails
+        loudly.
+        """
+        branches = list(results)
+        if any(r._produced() or r.success for r in branches):
+            branches = [r if r.success else r._demoted() for r in branches]
+        return cls.merge(branches, op=op)
+
+    def _produced(self) -> bool:
+        """Whether this answer holds any data of its own; the bare envelope holds none."""
+        return False
+
+    def _demoted(self) -> Self:
+        """Copy with every fatal entry demoted to warning severity."""
+        errors = [e.model_copy(update={"severity": Severity.warning}) if e.is_fatal else e for e in self.errors]
+        return self.model_copy(update={"errors": errors})
+
+    def _combined_errors(self, other: Outcome) -> list[ResultError]:
         """Concatenate errors, dropping repeats by **value equality**.
 
         Diamond-shaped chains (``(a | b) & b``) carry the same error fact
@@ -333,52 +284,384 @@ class Result(BaseModel):
                 combined.append(e)
         return combined
 
-    def _merged_ops(self, other: Result) -> tuple[str, ...]:
+    def _merged_ops(self, other: Outcome) -> tuple[str, ...]:
         """Ordered union — lossless, both sides' op names survive."""
         return self.ops + tuple(o for o in other.ops if o not in self.ops)
 
-    def __and__(self, other: Result) -> Result:
-        """Intersection — observations present on both sides, left wins by mask."""
-        right = other._as_dict()
-        merged = [self._merge_observation(o, right[o.path]) for o in self.observations if o.path in right]
-        return Result(
-            ops=self._merged_ops(other),
-            observations=merged,
-            errors=self._combined_errors(other),
+    # -------------------------------------------------------------------
+    # Mount rebasing
+    # -------------------------------------------------------------------
+
+    def with_mount(self, mount: str) -> Self:
+        """New answer re-rooted under *mount*: every error rebases and gains its ``source``.
+
+        The router's outbound rebase. It keeps the answer's own type and
+        fields, and a subclass rebases its own data too. An empty *mount*
+        is the identity; a root *mount* still stamps provenance.
+        """
+        if not mount:
+            return self
+        return self.model_copy(update={"errors": [e.with_mount(Path(mount)) for e in self.errors]})
+
+    def without_mount(self, mount: str) -> Self:
+        """New answer with the *mount* prefix stripped from every error; the inbound rebase."""
+        if not mount or mount == "/":
+            return self
+        return self.model_copy(update={"errors": [e.without_mount(mount) for e in self.errors]})
+
+    # -------------------------------------------------------------------
+    # Serialization
+    # -------------------------------------------------------------------
+
+    def to_payload(
+        self, *, include_bytes: bool = False, exclude_none: bool = True, max_errors: int | None = None
+    ) -> dict[str, Any]:
+        """JSON-safe dict for the wire — MCP ``structured_content``.
+
+        Emits the **derived** ``success`` (so ``is_error = not success``
+        can never lie) beside the evidence. No bytes by default: every row
+        leaves its ``data`` behind and its mask drops ``"data"``, so
+        :meth:`from_payload` restores it as a row whose bytes were not
+        fetched. *include_bytes* keeps them as base64, four characters for
+        every three bytes with no bound of its own, so a boundary that sends
+        them owns the bound. With it the payload is lossless with
+        :meth:`from_payload`: dropped ``None`` fields restore as defaults.
+        A row whose only sign of a bytes body was its ``data``, as from a
+        read with ``columns={"data"}``, restores with neither, so text
+        rendered after the hop prints no placeholder for it; a hop that
+        renders passes *include_bytes* or projects ``source``.
+        One caveat: non-finite floats (``nan`` / ``inf``) serialize as
+        ``null`` — JSON has no encoding for them — so a non-finite score
+        restores as not-a-number. Built through ``model_dump_json`` so the
+        payload is strict-JSON-safe and always agrees with :meth:`to_json`.
+
+        *max_errors* caps the boundary, never the algebra: when the error
+        list exceeds it, errors group by ``(kind, severity)`` — each group
+        ships its head plus one rollup entry carrying
+        ``data["vfs.rollup"] = {count, sources}``. Severity is preserved
+        per group, so the derived verdict is invariant under rollup.
+        In-process, nothing is ever dropped.
+        """
+        target = self if include_bytes else self._without_bytes()
+        if max_errors is not None and len(self.errors) > max_errors:
+            target = target.model_copy(update={"errors": self._rolled_errors()})
+        payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
+        payload.pop("success", None)
+        return {"success": self.success} | payload
+
+    @classmethod
+    def from_payload(cls, payload: Any, *, strict: bool = False) -> Self:
+        """Reconstruct an answer of this type from a wire payload — the inbound MCP half.
+
+        Lenient by default and **never raises**: rows and errors
+        validate per item, so one malformed row from a peer quarantines
+        as a warning-severity ``vfs.internal`` entry (raw item preserved
+        in ``data["vfs.quarantine"]``) instead of destroying its
+        siblings; a malformed error quarantines at error severity (a
+        failure fact was asserted, so the envelope must not silently
+        succeed); a malformed envelope-level field quarantines as a
+        warning with every validated item salvaged. A structurally
+        hopeless payload returns a fatal ``vfs.internal`` answer, and so
+        does one of the old shape, which holds the key ``observations``.
+        Any ``success`` claim is ignored and
+        re-derived — except the one reconciliation rule: a peer claiming
+        failure with no classifiable error synthesizes a fatal
+        ``vfs.internal`` entry carrying the claim in
+        ``data["vfs.claim"]``. *strict=True* restores raise-on-invalid
+        for tests.
+        """
+        if strict:
+            return cls.model_validate(payload)
+        try:
+            if not isinstance(payload, Mapping):
+                msg = f"payload is {type(payload).__name__}, not a mapping"
+                return cls._hopeless(payload, msg)
+            if "observations" in payload:
+                return cls._hopeless(payload, OLD_SHAPE)
+            data = dict(payload)
+            items, errors = cls._validated_items(data)
+            if data.get("success") is False and not any(e.is_fatal for e in errors):
+                errors.append(
+                    ResultError(
+                        kind=ErrorKind.internal,
+                        message="Peer payload claimed failure but carried no classifiable error",
+                        data={"vfs.claim": {"success": False}},
+                    )
+                )
+            try:
+                return cls.model_validate(data | items | {"errors": errors})
+            except ValidationError as exc:
+                errors.append(_quarantine(dict(data), exc, Severity.warning, "envelope fields"))
+                return cls(**items, errors=errors)
+        except Exception as exc:  # the lenient boundary never raises
+            return cls._hopeless(payload, str(exc))
+
+    def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
+        """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
+        return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
+
+    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+        """The answer as text: for the bare envelope, its errors alone. A bad *projection* raises."""
+        validate_projection(projection)
+        return render_errors(self.errors)
+
+    def __str__(self) -> str:
+        """Delegate to ``to_str()`` for default text rendering."""
+        return self.to_str()
+
+    # -------------------------------------------------------------------
+    # Internal helpers
+    # -------------------------------------------------------------------
+
+    def _without_bytes(self) -> Self:
+        """A copy that carries no bytes; the bare envelope carries none."""
+        return self
+
+    def _rolled_errors(self) -> list[ResultError]:
+        """Group errors by (kind, severity, retryable); keep each head, roll each tail.
+
+        ``retryable`` is part of the key and stamped on the rollup entry —
+        the transient signal survives the boundary for every grouped error.
+        """
+        groups: dict[tuple[str, str, bool], list[ResultError]] = {}
+        for e in self.errors:
+            groups.setdefault((str(e.kind), str(e.severity), e.retryable), []).append(e)
+        rolled: list[ResultError] = []
+        for members in groups.values():
+            head, *tail = members
+            rolled.append(head)
+            if tail:
+                sources = [str(e.source) for e in tail if e.source is not None]
+                rolled.append(
+                    ResultError(
+                        kind=head.kind,
+                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
+                        severity=head.severity,
+                        retryable=head.retryable,
+                        data={"vfs.rollup": {"count": len(tail), "sources": sources}},
+                    )
+                )
+        return rolled
+
+    @classmethod
+    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+        """The item lists of *data*, validated one item at a time and popped from it: the fields, and the errors."""
+        errors: list[ResultError] = []
+        raw_errors = data.pop("errors", None) or []
+        if not isinstance(raw_errors, list):
+            raw_errors = [raw_errors]
+        for item in raw_errors:
+            try:
+                errors.append(ResultError.model_validate(item))
+            except Exception as exc:  # quarantine, never poison siblings
+                errors.append(_quarantine(item, exc, Severity.error, "error"))
+        return {}, errors
+
+    @classmethod
+    def _hopeless(cls, payload: Any, reason: str) -> Self:
+        """Fatal ``vfs.internal`` answer for a structurally unusable payload."""
+        return cls(
+            errors=[
+                ResultError(
+                    kind=ErrorKind.internal,
+                    message="Peer payload could not be parsed as an answer",
+                    data={"vfs.quarantine": {"item": _clip(repr(payload)), "reason": _clip(reason)}},
+                )
+            ]
         )
 
-    def __or__(self, other: Result) -> Result:
-        """Union — all observations; left wins by mask on overlap."""
-        right = other._as_dict()
-        left_paths = {o.path for o in self.observations}
-        merged = [self._merge_observation(o, right[o.path]) if o.path in right else o for o in self.observations]
-        merged += [o for o in other.observations if o.path not in left_paths]
-        return Result(
-            ops=self._merged_ops(other),
-            observations=merged,
-            errors=self._combined_errors(other),
-        )
 
-    def __sub__(self, other: Result) -> Result:
-        """Difference — observations in left whose path is not in right.
+# ---------------------------------------------------------------------------
+# Rows — an answer of rows
+# ---------------------------------------------------------------------------
+
+R = TypeVar("R", bound=Row)
+"""The row an answer of rows holds: :class:`~vfs.models.Row` or a subclass of it."""
+
+S = TypeVar("S", bound=Row)
+"""The row of a right side that ``-`` takes: any row, since its path alone is read."""
+
+
+class Rows(Outcome, Generic[R]):
+    """An answer of rows: the envelope, the rows a verb found, and where its listing stopped.
+
+    A verb names the row it answers with, as in ``Rows[EntryRow]``, and that
+    type is what reads a payload back: an unparametrized ``Rows`` knows a
+    row only as a path.
+
+    - **Envelope:** ``ops`` records every op whose rows were merged in
+      (ordered union under ``|``) — one vocabulary with the router's
+      ``vfs.ops``, where a front such as ``cli`` also names the call it
+      made, kept open ``str`` because a peer may report ops this
+      client predates. The ``.op`` property yields the sole op, or
+      ``None`` for a cross-op merge — renderers fall back to a generic
+      arrangement on ``None``.
+    - **Rows:** ``rows`` is the frozen rows, a tuple: ``sorted``, a slice
+      and a comprehension order, cut and choose among them.
+    - **Errors:** ``errors`` carries structured evidence; ``success`` is a
+      **property** — true iff no fatal-severity entry — serialized
+      outbound by ``to_payload`` and ignored inbound (``from_payload``
+      re-derives it). The lying verdict-beside-evidence state is
+      unrepresentable.
+
+    The model is open (``extra='allow'``): unknown fields from newer peers
+    round-trip through this hop instead of being stripped.
+
+    Supports:
+
+    - Row access: ``.first()``, ``.one()``, ``.paths``, and the sequence
+      protocol (``len``, iteration, indexing, ``in`` by path).
+    - Set algebra: ``&`` (intersection), ``|`` (union), ``-`` (difference).
+      ``|`` is a pure fold — associative, idempotent over path-distinct
+      rows, with the empty answer as identity — and rebase distributes
+      over it. Overlapping paths merge **left wins by mask**: the right
+      fills only fields the left never fetched, masks union, and a version
+      disagreement stamps the merged version null (see
+      :meth:`~vfs.models.EntryRow.fused_with`). Each of the three
+      answers with a plain ``Rows`` of the left side's row. Policy lives
+      outside the algebra: ``merge`` is the plain fold, ``merge_branches``
+      adds fan-out demotion.
+    - Choosing: ``.filter()`` keeps the rows a function accepts.
+    - Routing: ``.with_mount()`` / ``.without_mount()`` rebase every row
+      and error across a mount boundary and stamp error provenance.
+    - Paging: ``next_after`` is the path of the last row of a listing
+      page, passed back as ``after=`` for the next one, and ``None`` when
+      the listing is done. ``filter`` and ``model_copy`` keep it, because
+      the listing's position is unchanged. Set algebra, ``merge`` and
+      ``merge_branches`` clear it, because two listings have no one
+      position. The rebase pair moves it like a row path.
+    - Serialization: ``.to_payload()`` / ``.from_payload()`` (open,
+      per-item-lenient wire dict), ``.to_json()``, ``.to_str()``.
+    """
+
+    rows: tuple[R, ...] = ()
+    next_after: Path | None = None
+
+    # -------------------------------------------------------------------
+    # Row access
+    # -------------------------------------------------------------------
+
+    @property
+    def paths(self) -> tuple[Path, ...]:
+        """The path of every row, in order."""
+        return tuple(row.path for row in self.rows)
+
+    def first(self) -> R | None:
+        """The first row, or ``None`` when there is none."""
+        return next(iter(self.rows), None)
+
+    def one(self) -> R:
+        """The sole row. Raises ``ValueError`` unless there is exactly one."""
+        match self.rows:
+            case (sole,):
+                return sole
+        fn = f" (op={self.op!r})" if self.op else ""
+        msg = f"expected exactly one row, got {len(self.rows)}{fn}"
+        raise ValueError(msg)
+
+    # -------------------------------------------------------------------
+    # Sequence protocol
+    # -------------------------------------------------------------------
+
+    def __iter__(self) -> Iterator[R]:  # ty: ignore[invalid-method-override]
+        # Overrides BaseModel's (key, value) iteration: an answer of rows reads as a
+        # sequence of rows. model_dump/model_dump_json are unaffected.
+        return iter(self.rows)
+
+    @overload
+    def __getitem__(self, index: int) -> R: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> tuple[R, ...]: ...
+
+    def __getitem__(self, index: int | slice) -> R | tuple[R, ...]:
+        return self.rows[index]
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __contains__(self, path: str) -> bool:
+        return path in self.paths
+
+    # -------------------------------------------------------------------
+    # Set algebra — left-wins-by-mask merge on overlap
+    # -------------------------------------------------------------------
+    # Algebra keys rows by path: left rows survive in order; right rows
+    # merge first-wins-by-mask where paths overlap, append otherwise.
+
+    def _as_dict(self) -> dict[str, R]:
+        """Path → first row with that path."""
+        out: dict[str, R] = {}
+        for row in self.rows:
+            out.setdefault(row.path, row)
+        return out
+
+    def __and__(self, other: Rows[R]) -> Rows[R]:
+        """Intersection — rows present on both sides, left wins by mask; ``TypeError`` between two row types."""
+        self._one_row_type(other, "&")
+        right = other._as_dict()
+        merged = tuple(row.fused_with(right[row.path]) for row in self.rows if row.path in right)
+        return self._plain(self._merged_ops(other), merged, self._combined_errors(other))
+
+    def __or__(self, other: Rows[R]) -> Rows[R]:
+        """Union — all rows; left wins by mask on overlap; ``TypeError`` between two row types."""
+        self._one_row_type(other, "|")
+        right = other._as_dict()
+        left_paths = {row.path for row in self.rows}
+        merged = [row.fused_with(right[row.path]) if row.path in right else row for row in self.rows]
+        merged += [row for row in other.rows if row.path not in left_paths]
+        return self._plain(self._merged_ops(other), tuple(merged), self._combined_errors(other))
+
+    def __sub__(self, other: Rows[S]) -> Rows[R]:
+        """Difference — rows in left whose path is not in right.
 
         Only the right side's *paths* are consumed; its errors do not
-        propagate (subtracting a failed result is not a failure).
+        propagate (subtracting a failed answer is not a failure). The
+        right side may hold any row, since no row of it is joined to one
+        of the left.
         """
         right_paths = set(other.paths)
-        remaining = [o for o in self.observations if o.path not in right_paths]
-        return Result(
-            ops=self.ops,
-            observations=remaining,
-            errors=self.errors,
-        )
+        remaining = tuple(row for row in self.rows if row.path not in right_paths)
+        return self._plain(self.ops, remaining, self.errors)
+
+    def _one_row_type(self, other: Rows[R], sign: str) -> None:
+        """Raise ``TypeError`` unless *other* is an answer of this answer's row.
+
+        Two rows of one path are joined field by field, and a row of
+        another verb holds fields this one has no place for: joined, one
+        side's would be dropped without a word.
+        """
+        mine = self._row_type()
+        theirs = other._row_type() if isinstance(other, Rows) else type(other)
+        if mine is not theirs:
+            msg = (
+                f"{sign} joins answers of one row type, and these hold two row types, "
+                f"{mine.__name__} and {theirs.__name__}; use - to keep the left side's rows whole"
+            )
+            raise TypeError(msg)
+
+    def _plain(self, ops: tuple[str, ...], rows: tuple[R, ...], errors: list[ResultError]) -> Rows[R]:
+        """A plain answer of this answer's row, which carries no field a subclass adds."""
+        made = cast("type[Rows[R]]", Rows.__class_getitem__(self._row_type()))
+        return made(ops=ops, rows=rows, errors=errors)
+
+    @classmethod
+    def _row_type(cls) -> type[R]:
+        """The row this answer is parametrized with, or the base row when it names none."""
+        (row, *_rest) = get_args(cls.model_fields["rows"].annotation)
+        return row if isinstance(row, type) else cast("type[R]", Row)
 
     # -------------------------------------------------------------------
     # Merge policy — the router's seams over the pure fold
     # -------------------------------------------------------------------
 
     @classmethod
-    def merge(cls, results: Iterable[Result], *, op: str | None = None) -> Result:
+    def merge(  # ty: ignore[invalid-method-override]
+        cls,
+        results: Iterable[Self],
+        *,
+        op: str | None = None,
+    ) -> Self:
         """The ``|`` fold over *results* — no policy, fully lawful.
 
         For scoped and grouped dispatch, where every branch answers for an
@@ -395,97 +678,37 @@ class Result(BaseModel):
         Computed as one linear pass over a running path index,
         equivalent to the pairwise fold without its quadratic rescans.
         """
-        merged_ops: tuple[str, ...] = (op,) if op else ()
-        rows: list[Observation] = []
+        branches = list(results)
+        merged_ops, errors = _merged_envelope(branches, op)
+        rows: list[R] = []
         at: dict[str, list[int]] = {}
-        errors: list[ResultError] = []
-        # An error's data is a dict, so it cannot hash; equal errors share this key, and only they are compared.
-        alike: dict[tuple[ErrorKind | str, str | None, str], list[ResultError]] = {}
-        for r in results:
-            merged_ops += tuple(o for o in r.ops if o not in merged_ops)
-            fresh = [o for o in r.observations if o.path not in at]
+        for r in branches:
+            fresh = [row for row in r.rows if row.path not in at]
             for path, row in r._as_dict().items():
                 for index in at.get(path, ()):
-                    rows[index] = cls._merge_observation(rows[index], row)
-            for o in fresh:
-                at.setdefault(o.path, []).append(len(rows))
-                rows.append(o)
-            for e in r.errors:
-                seen = alike.setdefault((e.kind, e.path, e.message), [])
-                if e not in seen:
-                    seen.append(e)
-                    errors.append(e)
-        return cls(ops=merged_ops, observations=rows, errors=errors)
+                    rows[index] = rows[index].fused_with(row)
+            for row in fresh:
+                at.setdefault(row.path, []).append(len(rows))
+                rows.append(row)
+        return cls(ops=merged_ops, rows=tuple(rows), errors=errors)
 
-    @classmethod
-    def merge_branches(cls, results: Iterable[Result], *, op: str | None = None) -> Result:
-        """Fan-out merge under the **zero-progress rule** — the only
-        demotion seam.
+    def _produced(self) -> bool:
+        """A branch that holds a row has produced something."""
+        return bool(self.rows)
 
-        If any branch produced rows or succeeded, failed branches' fatal
-        entries demote to warnings — kind, source, data, and retry class
-        intact — and the envelope succeeds: one dead mount among live
-        ones is loss on record, not failure. If every branch failed,
-        errors stay fatal. For unscoped fan-out and tree descent only;
-        scoped dispatch never demotes — an entry the caller named fails
-        loudly.
-        """
-        branches = list(results)
-        if any(r.observations or r.success for r in branches):
-            branches = [r if r.success else r._demoted() for r in branches]
-        return cls.merge(branches, op=op)
-
-    def _demoted(self) -> Result:
-        """Copy with every fatal entry demoted to warning severity."""
+    def _demoted(self) -> Self:
+        """A copy of the envelope, the rows and the listing's position, every fatal entry a warning."""
         errors = [e.model_copy(update={"severity": Severity.warning}) if e.is_fatal else e for e in self.errors]
-        return Result(ops=self.ops, observations=self.observations, errors=errors, next_after=self.next_after)
+        return type(self)(ops=self.ops, rows=self.rows, errors=errors, next_after=self.next_after)
 
     # -------------------------------------------------------------------
-    # Enrichment chains (local, no backend call)
+    # Choosing among the rows (local, no backend call)
     # -------------------------------------------------------------------
 
-    def _with_observations(self, observations: list[Observation]) -> Result:
-        """Return a new result with the given *observations*, preserving envelope."""
-        return Result(
-            ops=self.ops,
-            observations=observations,
-            errors=self.errors,
-            next_after=self.next_after,
-        )
-
-    def sort(
-        self,
-        *,
-        key: Callable[[Observation], Any] | None = None,
-        reverse: bool = True,
-    ) -> Result:
-        """Re-order observations. Default key is ``score`` (None/NaN treated as ``-inf``)."""
-        if key is None:
-
-            def key(o: Observation) -> float:
-                score = o.score
-                if score is None or math.isnan(score):
-                    return float("-inf")
-                return score
-
-        return self._with_observations(sorted(self.observations, key=key, reverse=reverse))
-
-    def top(self, k: int) -> Result:
-        """Top *k* observations by score. *k* must be >= 1."""
-        if k < 1:
-            msg = f"k must be >= 1, got {k}"
-            raise ValueError(msg)
-        sorted_result = self.sort()
-        return sorted_result._with_observations(sorted_result.observations[:k])
-
-    def filter(self, fn: Callable[[Observation], bool]) -> Result:
-        """Keep observations where *fn(observation)* is truthy."""
-        return self._with_observations([o for o in self.observations if fn(o)])
-
-    def kinds(self, *kinds: str) -> Result:
-        """Filter observations by kind."""
-        kind_set = set(kinds)
-        return self.filter(lambda o: o.kind in kind_set)
+    def filter(self, fn: Callable[[R], bool]) -> Rows[R]:
+        """A plain answer of the rows *fn* accepts, with this answer's envelope and listing position."""
+        kept = self._plain(self.ops, tuple(row for row in self.rows if fn(row)), self.errors)
+        return kept.model_copy(update={"next_after": self.next_after})
 
     # -------------------------------------------------------------------
     # Mount rebasing
@@ -517,15 +740,15 @@ class Result(BaseModel):
         mount = Path(mount)
         errors = [e.with_mount(mount) for e in self.errors]
         if mount == "/":
-            return self.model_copy(update={"observations": list(self.observations), "errors": errors})
-        observations: list[Observation] = []
+            return self.model_copy(update={"errors": errors})
+        rows: list[R] = []
         overflowed: dict[str, int] = {}
-        for o in self.observations:
-            if rebase_overflows(mount, o.path):
-                overflowed[o.path] = len(errors)
-                errors.append(_unaddressable(mount, {"local_path": str(o.path)}))
+        for row in self.rows:
+            if rebase_overflows(mount, row.path):
+                overflowed[row.path] = len(errors)
+                errors.append(_unaddressable(mount, {"local_path": str(row.path)}))
                 continue
-            observations.append(o.with_mount(mount))
+            rows.append(row.with_mount(mount))
         key = self.next_after
         if key is not None and rebase_overflows(mount, key):
             # The listing ends loudly: the row the key names was dropped above, or never shown.
@@ -537,7 +760,7 @@ class Result(BaseModel):
             key = None
         elif key is not None:
             key = key.with_mount(mount)
-        return self.model_copy(update={"observations": observations, "errors": errors, "next_after": key})
+        return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_after": key})
 
     def without_mount(self, mount: str) -> Self:
         """New result with the *mount* prefix stripped from every row and error.
@@ -550,7 +773,7 @@ class Result(BaseModel):
             return self
         return self.model_copy(
             update={
-                "observations": [o.without_mount(mount) for o in self.observations],
+                "rows": tuple(row.without_mount(mount) for row in self.rows),
                 "errors": [e.without_mount(mount) for e in self.errors],
                 "next_after": None if self.next_after is None else self.next_after.without_mount(mount),
             }
@@ -560,177 +783,31 @@ class Result(BaseModel):
     # Serialization
     # -------------------------------------------------------------------
 
-    def to_payload(
-        self, *, include_bytes: bool = False, exclude_none: bool = True, max_errors: int | None = None
-    ) -> dict[str, Any]:
-        """JSON-safe dict for the wire — MCP ``structured_content``.
-
-        Emits the **derived** ``success`` (so ``is_error = not success``
-        can never lie) beside the evidence. No bytes by default: every row
-        leaves its ``data`` behind and its mask drops ``"data"``, so
-        :meth:`from_payload` restores it as a row whose bytes were not
-        fetched. *include_bytes* keeps them as base64, four characters for
-        every three bytes with no bound of its own, so a boundary that sends
-        them owns the bound. With it the payload is lossless with
-        :meth:`from_payload`: dropped ``None`` fields restore as defaults.
-        A row whose only sign of a bytes body was its ``data``, as from a
-        read with ``columns={"data"}``, restores with neither, so text
-        rendered after the hop prints no placeholder for it; a hop that
-        renders passes *include_bytes* or projects ``source``.
-        One caveat: non-finite floats (``nan`` / ``inf``) serialize as
-        ``null`` — JSON has no encoding for them — so a non-finite score
-        restores as ``None``. Built through ``model_dump_json`` so the
-        payload is strict-JSON-safe and always agrees with :meth:`to_json`.
-
-        *max_errors* caps the boundary, never the algebra: when the error
-        list exceeds it, errors group by ``(kind, severity)`` — each group
-        ships its head plus one rollup entry carrying
-        ``data["vfs.rollup"] = {count, sources}``. Severity is preserved
-        per group, so the derived verdict is invariant under rollup.
-        In-process, nothing is ever dropped.
-        """
-        target = self if include_bytes else self._without_bytes()
-        if max_errors is not None and len(self.errors) > max_errors:
-            target = target.model_copy(update={"errors": self._rolled_errors()})
-        payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
-        payload.pop("success", None)
-        return {"success": self.success} | payload
-
-    @classmethod
-    def from_payload(cls, payload: Any, *, strict: bool = False) -> Result:
-        """Reconstruct a result from a wire payload — the inbound MCP half.
-
-        Lenient by default and **never raises**: observations and errors
-        validate per item, so one malformed row from a peer quarantines
-        as a warning-severity ``vfs.internal`` entry (raw item preserved
-        in ``data["vfs.quarantine"]``) instead of destroying its
-        siblings; a malformed error quarantines at error severity (a
-        failure fact was asserted, so the envelope must not silently
-        succeed); a malformed envelope-level field quarantines as a
-        warning with every validated item salvaged. A structurally
-        hopeless payload returns a fatal ``vfs.internal`` result. Any ``success`` claim is ignored and
-        re-derived — except the one reconciliation rule: a peer claiming
-        failure with no classifiable error synthesizes a fatal
-        ``vfs.internal`` entry carrying the claim in
-        ``data["vfs.claim"]``. *strict=True* restores raise-on-invalid
-        for tests.
-        """
-        if strict:
-            return cls.model_validate(payload)
-        try:
-            if not isinstance(payload, Mapping):
-                msg = f"payload is {type(payload).__name__}, not a mapping"
-                return cls._hopeless(payload, msg)
-            data = dict(payload)
-            observations, errors = cls._validated_items(data)
-            if data.get("success") is False and not any(e.is_fatal for e in errors):
-                errors.append(
-                    ResultError(
-                        kind=ErrorKind.internal,
-                        message="Peer payload claimed failure but carried no classifiable error",
-                        data={"vfs.claim": {"success": False}},
-                    )
-                )
-            try:
-                return cls.model_validate(data | {"observations": observations, "errors": errors})
-            except ValidationError as exc:
-                errors.append(_quarantine(dict(data), exc, Severity.warning, "envelope fields"))
-                return cls(observations=observations, errors=errors)
-        except Exception as exc:  # the lenient boundary never raises
-            return cls._hopeless(payload, str(exc))
-
-    def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
-        """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
-        return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
-
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
         """Render to text via :func:`vfs.results.render.render_result`.
 
-        *projection* selects Observation columns; ``None`` uses the
+        *projection* selects the columns of a row; ``None`` uses the
         function's default. Arrangement is function-specific.
         """
         return render_result(self, projection=projection)
-
-    def __str__(self) -> str:
-        """Delegate to ``to_str()`` for default text rendering."""
-        return self.to_str()
 
     # -------------------------------------------------------------------
     # Internal helpers
     # -------------------------------------------------------------------
 
-    def _without_bytes(self) -> Result:
+    def _without_bytes(self) -> Self:
         """A copy with no row's bytes and no mask naming ``data``; ``self`` when no row has either."""
-        carrying = [o.data is not None or "data" in o.populated for o in self.observations]
-        if not any(carrying):
+        rows = tuple(row.without_bytes() for row in self.rows)
+        if all(bare is row for bare, row in zip(rows, self.rows, strict=True)):
             return self
-        rows = [
-            o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) if carries else o
-            for o, carries in zip(self.observations, carrying, strict=True)
-        ]
-        return self.model_copy(update={"observations": rows})
-
-    def _rolled_errors(self) -> list[ResultError]:
-        """Group errors by (kind, severity, retryable); keep each head, roll each tail.
-
-        ``retryable`` is part of the key and stamped on the rollup entry —
-        the transient signal survives the boundary for every grouped error.
-        """
-        groups: dict[tuple[str, str, bool], list[ResultError]] = {}
-        for e in self.errors:
-            groups.setdefault((str(e.kind), str(e.severity), e.retryable), []).append(e)
-        rolled: list[ResultError] = []
-        for members in groups.values():
-            head, *tail = members
-            rolled.append(head)
-            if tail:
-                sources = [str(e.source) for e in tail if e.source is not None]
-                rolled.append(
-                    ResultError(
-                        kind=head.kind,
-                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
-                        severity=head.severity,
-                        retryable=head.retryable,
-                        data={"vfs.rollup": {"count": len(tail), "sources": sources}},
-                    )
-                )
-        return rolled
+        return self.model_copy(update={"rows": rows})
 
     @classmethod
-    def _validated_items(cls, data: dict[str, Any]) -> tuple[list[Observation], list[ResultError]]:
-        """Per-item validation with quarantine — pops the item lists from *data*."""
-        observations: list[Observation] = []
-        errors: list[ResultError] = []
-        raw_observations = data.pop("observations", None) or []
-        raw_errors = data.pop("errors", None) or []
-        if not isinstance(raw_observations, list):
-            raw_observations = [raw_observations]
-        if not isinstance(raw_errors, list):
-            raw_errors = [raw_errors]
-        for item in raw_observations:
-            try:
-                observations.append(Observation.model_validate(item))
-            except Exception as exc:  # quarantine, never poison siblings
-                errors.append(_quarantine(item, exc, Severity.warning, "observation"))
-        for item in raw_errors:
-            try:
-                errors.append(ResultError.model_validate(item))
-            except Exception as exc:  # quarantine, never poison siblings
-                errors.append(_quarantine(item, exc, Severity.error, "error"))
-        return observations, errors
-
-    @classmethod
-    def _hopeless(cls, payload: Any, reason: str) -> Result:
-        """Fatal ``vfs.internal`` result for a structurally unusable payload."""
-        return cls(
-            errors=[
-                ResultError(
-                    kind=ErrorKind.internal,
-                    message="Peer payload could not be parsed as a Result",
-                    data={"vfs.quarantine": {"item": _clip(repr(payload)), "reason": _clip(reason)}},
-                )
-            ]
-        )
+    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+        """The rows of *data* one at a time, a bad one quarantined as a warning, then the envelope's errors."""
+        rows, quarantined = _validated_each(data.pop("rows", None) or [], cls._row_type(), "row")
+        _, errors = super()._validated_items(data)
+        return {"rows": rows}, quarantined + errors
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +815,22 @@ class Result(BaseModel):
 # ---------------------------------------------------------------------------
 
 _QUARANTINE_CLIP = 512  # bound raw peer junk carried in quarantine records
+
+
+def _merged_envelope(results: Iterable[Outcome], op: str | None) -> tuple[tuple[str, ...], list[ResultError]]:
+    """The ops of *results* in order, each once, seeded with *op*, and their errors, each distinct one once."""
+    merged_ops: tuple[str, ...] = (op,) if op else ()
+    errors: list[ResultError] = []
+    # An error's data is a dict, so it cannot hash; equal errors share this key, and only they are compared.
+    alike: dict[tuple[ErrorKind | str, str | None, str], list[ResultError]] = {}
+    for r in results:
+        merged_ops += tuple(o for o in r.ops if o not in merged_ops)
+        for e in r.errors:
+            seen = alike.setdefault((e.kind, e.path, e.message), [])
+            if e not in seen:
+                seen.append(e)
+                errors.append(e)
+    return merged_ops, errors
 
 
 def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
@@ -752,6 +845,27 @@ def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
         source=mount,
         data={"vfs.overflow": overflow},
     )
+
+
+_M = TypeVar("_M", bound=BaseModel)
+
+
+def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...], list[ResultError]]:
+    """The items of *raw* that validate as *model*, and one warning for each that does not.
+
+    *raw* is a list of items, or one item sent bare; ``None`` is no item.
+    A bad item is quarantined under the name *what* and never costs the
+    answer its siblings.
+    """
+    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
+    valid: list[_M] = []
+    quarantined: list[ResultError] = []
+    for item in items:
+        try:
+            valid.append(model.model_validate(item))
+        except Exception as exc:  # quarantine, never poison siblings
+            quarantined.append(_quarantine(item, exc, Severity.warning, what))
+    return tuple(valid), quarantined
 
 
 def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> ResultError:

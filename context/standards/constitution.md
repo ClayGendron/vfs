@@ -82,13 +82,13 @@ A revision is *not* stored history. The stamp tells you *that* the Entry changed
 
 VFS is designed for agent callers. "Agent-first" is not branding; it is four testable contract invariants. A PR that violates any of them fails review.
 
-1. **One envelope.** Every public operation MUST return `VFSResult` (`src/vfs/results.py:250`). Success, failure, and data share one shape. Errors MUST belong to a closed taxonomy: `NotFound | PermissionDenied | UnsupportedCapability | Conflict | CrossMount | BackendUnavailable | Invalid`. Raw transport or driver errors MUST be mapped into this taxonomy before crossing the public boundary.
+1. **One envelope.** Every public operation MUST return an `Outcome` or a subclass of it (`src/vfs/results/envelope.py`). Success and failure share one envelope, the `ops` that produced the answer and its classified `errors`, and the data is the verb's own type on that envelope: a program's answer is a `Run`, an answer of rows holds its rows. An answer has no truth of its own: `bool()` of one raises, `success` says whether the call failed, and `len()` of an answer of rows says what it found. Errors MUST belong to a closed taxonomy: `NotFound | PermissionDenied | UnsupportedCapability | Conflict | CrossMount | BackendUnavailable | Invalid`. Raw transport or driver errors MUST be mapped into this taxonomy before crossing the public boundary.
 
 2. **Declared capabilities.** A filesystem MUST be able to answer whether it supports a given operation on a given path *without executing the operation*. Agents MUST NOT be required to probe via trial-and-error.
 
 3. **Bounded output by default.** Every listing, search, or traversal op MUST accept a limit and MUST return a deterministic cap with a refine or cursor mechanism when the limit is reached. Unbounded reads are reserved for operations that address a single known path.
 
-4. **Composable results.** Two results of compatible function class MUST combine under set algebra (`&`, `|`, `-`) without reserialization. Cross-class combinations MUST coerce to a documented envelope (`function="hybrid"`) or refuse with `Invalid`.
+4. **Composable results.** Two answers of rows of compatible function class MUST combine under set algebra (`&`, `|`, `-`) without reserialization. The article holds for answers of rows: an answer that holds no rows (a program's `Run`, a walk's `Graph`, a rights verb's `Grants`, an index pass's `Maintenance`) carries no algebra, and two walks are joined by `Graph.merge`, nodes by path and edges by source, type and target. An answer of rows names the one type of row it holds, and two answers are compatible when they name the same one. Across two row types `&` and `|` MUST raise `TypeError`, since each would fuse the rows of two verbs into one that neither verb answers with; `-` MUST answer with the left side's rows whole, reading the right side's paths alone, so it stands between any two answers of rows.
 
 A pattern fails this article if it forces an agent to guess, retry blindly, or parse prose to learn state.
 

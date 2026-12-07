@@ -15,8 +15,16 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.
-- [`Observation`](entry.md#vfs.Observation): what a call returns about one entry.
-- [`Match`](entry.md#vfs.Match): one region of an entry that a search found.
+- [`EntryRow`](results.md#vfs.EntryRow): what a `read`, `stat`, `ls`, `tree` or `glob` returns about one entry.
+- [`Change`](results.md#vfs.Change): an entry a verb changed, and what the change was.
+- [`ChangeStatus`](results.md#vfs.ChangeStatus): what a changing verb did to an entry.
+- [`EdgeChange`](results.md#vfs.EdgeChange): an edge a verb made or removed.
+- [`GrepHit`](results.md#vfs.GrepHit): what a `grep` returns about one entry it matched.
+- [`GrepLine`](results.md#vfs.GrepLine): one line a `grep` matched, with the lines of context around it.
+- [`SearchHit`](results.md#vfs.SearchHit): what a `search` returns about one entry it ranked.
+- [`SearchRegion`](results.md#vfs.SearchRegion): one ranked region of an entry that a `search` found.
+- [`Node`](results.md#vfs.Node): one entry a `traverse` reached, and how far the walk went to reach it.
+- [`EdgeRow`](results.md#vfs.EdgeRow): one edge a `traverse` found, named by its source, type and target.
 - [`Edge`](entry.md#vfs.Edge): a typed link from one entry to another.
 - [`ObjectKind`](entry.md#vfs.ObjectKind): what an entry is, a file or a directory.
 - [`Source`](entry.md#vfs.Source): what an entry's body was written as, text or bytes.
@@ -33,13 +41,24 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`TwoPathOperation`](operations.md#vfs.TwoPathOperation): one pair of paths for `move` or `copy`.
 - [`CaseMode`](operations.md#vfs.CaseMode): how `grep` treats letter case.
 - [`GrepOutputMode`](operations.md#vfs.GrepOutputMode): what `grep` returns.
+- [`ByteRange`](operations.md#vfs.ByteRange): the part of a body that a ranged `read` asks for.
 
 ## Results
 
-- [`Result`](results.md#vfs.Result): what every call returns.
-- [`ResultError`](results.md#vfs.ResultError): one failure carried on a result.
-- [`LineResult`](results.md#vfs.LineResult): what a line of the shell printed and exited with.
-- [`ExecResult`](results.md#vfs.ExecResult): what the thing at a path printed and exited with.
+- [`Outcome`](results.md#vfs.Outcome): the envelope every answer shares.
+- [`Rows`](results.md#vfs.Rows): an answer of rows.
+- [`Ranking`](results.md#vfs.Ranking): the answer of a `search`, its hits best first.
+- [`Row`](results.md#vfs.Row): what every row of an answer holds.
+- [`Graph`](results.md#vfs.Graph): the answer of a `traverse`, its nodes and its edges apart.
+- [`Grants`](results.md#vfs.Grants): the answer of a rights verb, such as `grant` or `add_member`.
+- [`Grant`](results.md#vfs.Grant): one grant, the level one person or group holds at a path.
+- [`Membership`](results.md#vfs.Membership): one member of one group.
+- [`RelabelReport`](results.md#vfs.RelabelReport): what a posture change rewrote on the entries beneath it.
+- [`Maintenance`](results.md#vfs.Maintenance): the answer of a storage backend's index pass.
+- [`RenderingReport`](results.md#vfs.RenderingReport): what an index pass rendered to text.
+- [`EmbeddingReport`](results.md#vfs.EmbeddingReport): what an index pass embedded, and with which model.
+- [`ResultError`](results.md#vfs.ResultError): one failure carried on an answer.
+- [`Run`](results.md#vfs.Run): what a line of the shell, or the thing at a path, printed and exited with.
 - [`ErrorKind`](results.md#vfs.ErrorKind): what went wrong.
 - [`Severity`](results.md#vfs.Severity): how much to trust the rest of the result.
 - [`RetryClass`](results.md#vfs.RetryClass): whether trying again can help.
@@ -51,6 +70,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`PrincipalKind`](authority.md#vfs.PrincipalKind): what a principal is, such as a person or a service.
 - [`Provenance`](authority.md#vfs.Provenance): how an authority was proven.
 - [`Narrowing`](authority.md#vfs.Narrowing): what a session has given up.
+- [`authority_from_token`](authority.md#vfs.authority_from_token): the authority a verified bearer token proves.
 
 ## Permissions
 
@@ -78,6 +98,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ResolvedPair`](storage.md#vfs.ResolvedPair): the two checked paths a backend gets for a move or a copy.
 - [`ScopeChannel`](storage.md#vfs.ScopeChannel): the scope of a search, as a backend gets it.
 - [`RecordPlace`](storage.md#vfs.RecordPlace): the database a root storage names for the file system's records.
+- [`VidMint`](storage.md#vfs.VidMint): what a storage backend makes its vids with.
 
 ## Search
 

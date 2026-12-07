@@ -78,7 +78,7 @@ def test_a_rule_on_a_path_does_not_reach_the_same_name_beneath_the_meta_root() -
     # A writable hole at /synthesis opens nothing under /.vfs, and a read rule elsewhere refuses nothing there.
     denied = check_writable(read_only(write=["/synthesis"]), "set_posture", Path("/.vfs/synthesis"))
     assert denied is not None
-    assert (denied.errors[0].kind, denied.errors[0].message) == (ErrorKind.read_only, "Read-only: by the mount default")
+    assert (denied.kind, denied.message) == (ErrorKind.read_only, "Read-only: by the mount default")
     assert check_writable(read_write(read=["/p/locked"]), "destroy", Path("/.vfs/p"), subtree=True) is None
     assert check_writable(read_write(read=["/trash"]), "destroy", Path("/.vfs/trash")) is None
 
@@ -91,9 +91,8 @@ def test_a_rule_on_a_path_does_not_reach_the_same_name_beneath_the_meta_root() -
 def test_a_read_rule_beneath_refuses_a_subtree_op() -> None:
     rules = read_write(read=["/p/locked"])
     for op in ("delete", "move", "copy"):
-        refused = check_writable(rules, op, Path("/p"), subtree=True)
-        assert refused is not None, op
-        error = refused.errors[0]
+        error = check_writable(rules, op, Path("/p"), subtree=True)
+        assert error is not None, op
         assert error.kind == ErrorKind.read_only
         assert error.path == Path("/p")
         assert error.data == {"rule_prefix": "/p/locked"}
@@ -106,7 +105,7 @@ def test_a_read_rule_beneath_refuses_a_subtree_op() -> None:
 def test_the_subtree_check_covers_the_root() -> None:
     rules = read_write(read=["/p/locked"])
     at_root = check_writable(rules, "delete", Path("/"), subtree=True)
-    assert at_root is not None and at_root.errors[0].kind == ErrorKind.read_only
+    assert at_root is not None and at_root.kind == ErrorKind.read_only
 
 
 def test_the_scan_takes_neither_a_name_prefix_nor_a_carve_out_for_a_rule_beneath() -> None:

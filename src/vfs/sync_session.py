@@ -9,19 +9,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results.execution import exec_result
+from vfs.results import Grants, Graph, Ranking, Rows
 from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Edge, Entry, Observation
+    from vfs.models import Edge, Entry
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import ExecResult, Result
-    from vfs.shell import LineResult
+    from vfs.results import A, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.sync import VirtualFileSystem
@@ -68,32 +68,34 @@ class Session:
     def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
-    ) -> Result:
-        return self._result("read", self._session.read, path, observations, columns=columns, range=range)
+    ) -> Rows[EntryRow]:
+        return self._result("read", Rows[EntryRow], self._session.read, path, paths, columns=columns, range=range)
 
     def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
-    ) -> Result:
-        return self._result("stat", self._session.stat, path, observations, columns=columns)
+    ) -> Rows[EntryRow]:
+        return self._result("stat", Rows[EntryRow], self._session.stat, path, paths, columns=columns)
 
     def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
-        return self._result("ls", self._session.ls, path, observations, after=after, limit=limit, columns=columns)
+    ) -> Rows[EntryRow]:
+        return self._result(
+            "ls", Rows[EntryRow], self._session.ls, path, paths, after=after, limit=limit, columns=columns
+        )
 
     def tree(
         self,
@@ -103,8 +105,10 @@ class Session:
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
-        return self._result("tree", self._session.tree, path, max_depth, after=after, limit=limit, columns=columns)
+    ) -> Rows[EntryRow]:
+        return self._result(
+            "tree", Rows[EntryRow], self._session.tree, path, max_depth, after=after, limit=limit, columns=columns
+        )
 
     # -------------------------------------------------------------------
     # mutations
@@ -122,9 +126,10 @@ class Session:
         parents: bool = False,
         executable: bool | None = None,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "write",
+            Rows[Change],
             self._session.write,
             entries,
             path=path,
@@ -143,44 +148,50 @@ class Session:
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
-            "edit", self._session.edit, path, old, new, edits, observations, replace_all, request_key=request_key
+            "edit", Rows[Change], self._session.edit, path, old, new, edits, paths, replace_all, request_key=request_key
         )
 
     def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
-            "delete", self._session.delete, path, observations, cascade=cascade, request_key=request_key
+            "delete", Rows[Change], self._session.delete, path, paths, cascade=cascade, request_key=request_key
         )
 
     def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
-        return self._result("restore", self._session.restore, path, observations, request_key=request_key)
+    ) -> Rows[Change]:
+        return self._result("restore", Rows[Change], self._session.restore, path, paths, request_key=request_key)
 
-    def destroy(self, path: str = "/.vfs/trash") -> Result:
-        return self._result("destroy", self._session.destroy, path)
+    def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
+        return self._result("destroy", Rows[Change], self._session.destroy, path)
 
     def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
-            "mkdir", self._session.mkdir, path, parents=parents, exist_ok=exist_ok, request_key=request_key
+            "mkdir",
+            Rows[Change],
+            self._session.mkdir,
+            path,
+            parents=parents,
+            exist_ok=exist_ok,
+            request_key=request_key,
         )
 
     def mkedge(
@@ -192,9 +203,10 @@ class Session:
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return self._result(
             "mkedge",
+            Rows[EdgeChange],
             self._session.mkedge,
             edges,
             source=source,
@@ -212,9 +224,10 @@ class Session:
         target: str | None = None,
         edge_type: str | None = None,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return self._result(
             "rmedge",
+            Rows[EdgeChange],
             self._session.rmedge,
             edges,
             source=source,
@@ -230,8 +243,8 @@ class Session:
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
-        return self._result("move", self._session.move, src, dest, moves, request_key=request_key)
+    ) -> Rows[Change]:
+        return self._result("move", Rows[Change], self._session.move, src, dest, moves, request_key=request_key)
 
     def copy(
         self,
@@ -240,22 +253,22 @@ class Session:
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
-        return self._result("copy", self._session.copy, src, dest, copies, request_key=request_key)
+    ) -> Rows[Change]:
+        return self._result("copy", Rows[Change], self._session.copy, src, dest, copies, request_key=request_key)
 
     def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Set or clear a file's executable bit as the session's caller, blocking until it is done.
 
         The session's own ``chmod``, run on the filesystem's loop: the rung of an edit or the file's owner,
         ``unchanged`` when the file already holds the bit, ``unsupported`` where the storage keeps none.
         """
-        return self._result("chmod", self._session.chmod, path, observations, executable=executable)
+        return self._result("chmod", Rows[Change], self._session.chmod, path, paths, executable=executable)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -265,8 +278,7 @@ class Session:
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -276,13 +288,13 @@ class Session:
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return self._result(
             "glob",
+            Rows[EntryRow],
             self._session.glob,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -298,8 +310,7 @@ class Session:
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -314,13 +325,13 @@ class Session:
         max_count: int | None = None,
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Rows[GrepHit]:
         return self._result(
             "grep",
+            Rows[GrepHit],
             self._session.grep,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -342,21 +353,20 @@ class Session:
         query: str,
         *,
         limit: int = 10,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Ranking:
         return self._result(
             "search",
+            Ranking,
             self._session.search,
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -368,7 +378,7 @@ class Session:
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -376,13 +386,14 @@ class Session:
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Graph:
         return self._result(
             "traverse",
+            Graph,
             self._session.traverse,
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,
@@ -400,42 +411,42 @@ class Session:
         stdin: bytes | None = None,
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         """:meth:`AsyncSession.exec`, synchronous; the facade's own refusals are lifted as the facade lifts them."""
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
-        return exec_result(self._result("exec", self._session.exec, path, args, **asked))
+        return self._facade._run(self._session.exec, path, args, **asked)
 
-    def cli(
-        self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
-    ) -> LineResult:
+    def cli(self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None) -> Run:
         return self._facade._line(self._session.cli, line, cwd=cwd, stdin=stdin, limits=limits)
 
     # -------------------------------------------------------------------
     # grants
     # -------------------------------------------------------------------
 
-    def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Result:
-        return self._result("grant", self._session.grant, path, principal, level, request_key=request_key)
+    def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Grants:
+        return self._result("grant", Grants, self._session.grant, path, principal, level, request_key=request_key)
 
-    def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Result:
-        return self._result("revoke", self._session.revoke, path, principal, request_key=request_key)
+    def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Grants:
+        return self._result("revoke", Grants, self._session.revoke, path, principal, request_key=request_key)
 
-    def grants(self, path: str) -> Result:
-        return self._result("grants", self._session.grants, path)
+    def grants(self, path: str) -> Grants:
+        return self._result("grants", Grants, self._session.grants, path)
 
-    def set_posture(self, path: str, posture: Posture) -> Result:
-        return self._result("set_posture", self._session.set_posture, path, posture)
+    def set_posture(self, path: str, posture: Posture) -> Grants:
+        return self._result("set_posture", Grants, self._session.set_posture, path, posture)
 
-    def add_member(self, group: str, member: str, *, path: str = "/") -> Result:
-        return self._result("add_member", self._session.add_member, group, member, path=path)
+    def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
+        return self._result("add_member", Grants, self._session.add_member, group, member, path=path)
 
-    def remove_member(self, group: str, member: str, *, path: str = "/") -> Result:
-        return self._result("remove_member", self._session.remove_member, group, member, path=path)
+    def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
+        return self._result("remove_member", Grants, self._session.remove_member, group, member, path=path)
 
     # -------------------------------------------------------------------
     # Internal helpers
     # -------------------------------------------------------------------
 
-    def _result(self, op: Op, call: Callable[..., Coroutine[Any, Any, Result]], *args: Any, **kwargs: Any) -> Result:
-        """The facade's own hop, which holds the one closed fact."""
-        return self._facade._result(op, call, *args, **kwargs)
+    def _result(
+        self, op: Op, answer: type[A], call: Callable[..., Coroutine[Any, Any, A]], *args: Any, **kwargs: Any
+    ) -> A:
+        """The facade's own hop, which holds the one closed fact and refuses as an empty *answer*."""
+        return self._facade._result(op, answer, call, *args, **kwargs)

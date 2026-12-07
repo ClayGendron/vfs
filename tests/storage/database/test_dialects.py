@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from tests.support.database_helpers import _SqliteError, _url, purge
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind
@@ -279,7 +279,7 @@ class TestDialectPolicy:
 
         monkeypatch.setattr(AsyncSession, "connection", spy)
         read = await storage.read(path=Path("/f.txt"))
-        assert read.observations[0].content == "x"
+        assert read.rows[0].content == "x"
         write = await storage.write(entries=[Entry(path=Path("/g.txt"), content="y")])
         assert write.success is True
         assert {"isolation_level": "SERIALIZABLE"} in stamped  # the read op
@@ -635,27 +635,27 @@ class TestMembershipChunking:
             entries=[Entry(path=p, content=f"row {i}") for i, p in enumerate(paths)], parents=True
         )
         assert written.success is True, written.errors
-        stats = await storage.stat(observations=written.observations)
-        assert {str(o.path) for o in stats.observations} >= {str(p) for p in paths}
+        stats = await storage.stat(paths=list(written.paths))
+        assert {str(o.path) for o in stats.rows} >= {str(p) for p in paths}
         edited = await storage.edit(
             edits=[EditOperation(old="row", new="line")],
-            observations=[o for o in written.observations if o.path in paths],
+            paths=[p for p in written.paths if p in paths],
         )
         assert edited.success is True, edited.errors
         reread = await storage.read(path=paths[0])
-        assert reread.observations[0].content == "line 0"
+        assert reread.rows[0].content == "line 0"
         # Misses beyond the budget still classify per-target, and glob's
         # pattern fan chunks: 60 composed arms across many statements.
-        misses = await storage.stat(observations=[Observation(path=Path(f"/ghost/g{i}.txt")) for i in range(40)])
+        misses = await storage.stat(paths=[Path(f"/ghost/g{i}.txt") for i in range(40)])
         assert len(misses.errors) == 40
         assert {e.kind for e in misses.errors} == {ErrorKind.not_found}
         scoped = await storage.glob(patterns=tuple(f"{p.parent_dir}/**/*.txt" for p in paths))
-        assert len(scoped.observations) == 60
+        assert len(scoped.rows) == 60
         # Batch ls spans chunk boundaries: 60 anchors at 16 per statement,
         # each parent's single child arriving whole through the merge.
-        listing = await storage.ls(observations=[Observation(path=p.parent_dir) for p in paths])
+        listing = await storage.ls(paths=[p.parent_dir for p in paths])
         assert listing.success is True
-        assert sorted(str(o.path) for o in listing.observations) == sorted(str(p) for p in paths)
+        assert sorted(str(o.path) for o in listing.rows) == sorted(str(p) for p in paths)
         await storage.close()
 
     async def test_wide_pattern_fan_survives_the_expression_depth_cap(self, tmp_path) -> None:
@@ -669,7 +669,7 @@ class TestMembershipChunking:
         composed = ("/d/**/*", *(f"/ghost{i:04}/**/*" for i in range(1_099)))
         result = await storage.glob(patterns=composed)
         assert result.success is True
-        assert [str(o.path) for o in result.observations] == ["/d/a.txt"]
+        assert [str(o.path) for o in result.rows] == ["/d/a.txt"]
         await storage.close()
 
     async def test_nested_root_patterns_dedupe_across_chunks(self, tmp_path, monkeypatch) -> None:
@@ -684,7 +684,7 @@ class TestMembershipChunking:
         composed = ("/top/**/*", *(f"{p.parent_dir}/**/*" for p in files))
         result = await storage.glob(patterns=composed)
         expected = sorted([*(str(p.parent_dir) for p in files), *(str(p) for p in files)])
-        assert [str(o.path) for o in result.observations] == expected
+        assert [str(o.path) for o in result.rows] == expected
         await storage.close()
 
     async def test_tiny_budget_topology_verbs_cross_chunk_boundaries(self, tmp_path, monkeypatch) -> None:
@@ -701,15 +701,15 @@ class TestMembershipChunking:
         copied = await storage.copy(operations=[ResolvedPair(src=Path("/src"), dest=Path("/dst"))])
         assert copied.success is True, copied.errors
         for i in (0, 17, 39):
-            assert (await storage.read(path=Path(f"/dst/f{i:02}.txt"))).observations[0].content == f"c{i}"
+            assert (await storage.read(path=Path(f"/dst/f{i:02}.txt"))).rows[0].content == f"c{i}"
         pairs = [ResolvedPair(src=Path(f"/dst/f{i:02}.txt"), dest=Path(f"/dst/m{i:02}.txt")) for i in range(20)]
         moved = await storage.move(operations=pairs)
         assert moved.success is True, moved.errors
-        assert all(o.status == "created" for o in moved.observations)
-        deleted = await storage.delete(observations=[Observation(path=p) for p in files])
+        assert all(o.status == "created" for o in moved.rows)
+        deleted = await storage.delete(paths=files)
         assert deleted.success is True, deleted.errors
-        assert len(deleted.observations) == 40
-        assert (await storage.ls(path=Path("/src"))).observations == []
+        assert len(deleted.rows) == 40
+        assert (await storage.ls(path=Path("/src"))).rows == ()
         purged = await purge(storage, "/dst")
         assert purged.success is True, purged.errors
         assert (await storage.stat(path=Path("/dst"))).success is False
@@ -725,13 +725,13 @@ class TestMembershipChunking:
         ]
         written = await storage.write(entries=entries, parents=True)
         assert written.success is True, written.errors[:3]
-        created = [o for o in written.observations if str(o.path).endswith(".json")]
+        created = [o for o in written.rows if str(o.path).endswith(".json")]
         assert len(created) == batch
         assert all(o.status == "created" for o in created)
         assert inserts() >= 2  # the batch paged the bulk insert; one page would prove nothing
-        stats = await storage.stat(observations=created)
+        stats = await storage.stat(paths=[o.path for o in created])
         assert stats.success is True, stats.errors[:3]
-        assert len(stats.observations) == batch
+        assert len(stats.rows) == batch
         await storage.close()
 
     @pytest.mark.parametrize("batch", BATCH_SIZES)
@@ -747,15 +747,15 @@ class TestMembershipChunking:
         ]
         created = await storage.mkedge(edges=edges)
         assert created.success is True, created.errors[:3]
-        assert len(created.observations) == batch
+        assert len(created.rows) == batch
         assert inserts() >= 2  # the batch paged the bulk insert
-        assert all(o.status == "created" for o in created.observations)
+        assert all(o.status == "created" for o in created.rows)
         touched = await storage.mkedge(edges=edges)
         assert touched.success is True, touched.errors[:3]
-        assert all(o.status == "updated" for o in touched.observations)
+        assert all(o.status == "updated" for o in touched.rows)
         removed = await storage.rmedge(edges=edges)
         assert removed.success is True, removed.errors[:3]
-        assert all(o.status == "deleted" for o in removed.observations)
+        assert all(o.status == "deleted" for o in removed.rows)
         await storage.close()
 
 

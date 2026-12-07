@@ -39,15 +39,13 @@ class ScopedGate(NamedTuple):
     """An anonymous scoped call's posture gate: what composition would have judged, and the verb's wall.
 
     ``patterns`` is the entry-wide channel, ``scope`` the admitted scope
-    (roots in entry coordinates, arms expanded), ``piped`` the paths of
-    rows piped into the call, judged after the patterns' paths; ``fold``
-    whether the call folds case, which cuts each pattern and arm at its
-    caseless prefix.
+    (roots in entry coordinates, arms expanded); ``fold`` whether the
+    call folds case, which cuts each pattern and arm at its caseless
+    prefix.
     """
 
     patterns: tuple[str, ...]
     scope: ScopeChannel
-    piped: tuple[str, ...]
     wall_seconds: float
     fold: bool = False
 
@@ -56,7 +54,6 @@ def scoped_gate(
     anonymous: bool,
     patterns: tuple[str, ...],
     scope: AdmittedScope | None,
-    piped: tuple[str, ...],
     wall_seconds: float,
     *,
     fold: bool = False,
@@ -69,7 +66,7 @@ def scoped_gate(
     """
     if scope is None or not anonymous:
         return None
-    return ScopedGate(patterns, scope.channel, piped, wall_seconds, fold)
+    return ScopedGate(patterns, scope.channel, wall_seconds, fold)
 
 
 async def scoped_refusals(
@@ -95,7 +92,7 @@ async def scoped_refusals(
         addressed = scope_judged(gate.patterns, gate.scope, deadline=deadline, fold=gate.fold)
         if addressed is None:
             return None
-        judged = list(dict.fromkeys(address_of(path).stored for path in (*addressed, *gate.piped)))
+        judged = list(dict.fromkeys(address_of(path).stored for path in addressed))
         chunks = posture_chain(judged, budget, deadline=deadline)
         return None if chunks is None else (judged, chunks)
 

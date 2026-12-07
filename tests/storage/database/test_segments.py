@@ -19,9 +19,9 @@ from sqlalchemy import delete, insert, select
 from ulid import ULID
 
 from tests.support.database_helpers import _url, begin_as_writer, purge
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -200,8 +200,8 @@ class TestTopologyMirror:
         # Two targets under distinct roots in one call: every accumulated
         # posting delta must flush, never just the batch's last one.
         await self._tree(storage)
-        targets = [Observation(path=Path("/a/x")), Observation(path=Path("/a/y"))]
-        assert (await storage.delete(observations=targets)).success is True
+        targets = [Path("/a/x"), Path("/a/y")]
+        assert (await storage.delete(paths=targets)).success is True
         await _assert_mirror(storage)
 
     async def test_a_batch_move_mirrors_every_pair(self, storage: DatabaseStorage) -> None:
@@ -217,9 +217,9 @@ class TestTopologyMirror:
 
     async def test_a_batch_restore_returns_every_targets_postings(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
-        targets = [Observation(path=Path("/a/x")), Observation(path=Path("/a/y"))]
-        assert (await storage.delete(observations=targets)).success is True
-        restored = await storage.restore(observations=targets)
+        targets = [Path("/a/x"), Path("/a/y")]
+        assert (await storage.delete(paths=targets)).success is True
+        restored = await storage.restore(paths=targets)
         assert restored.success is True
         await _assert_mirror(storage)
 
@@ -261,13 +261,13 @@ class TestRandomizedMirror:
             elif verb == "copy" and source != dest:
                 await storage.copy(operations=[ResolvedPair(src=Path(source), dest=Path(dest))])
             elif verb == "delete":
-                targets = [Observation(path=Path(source))]
+                targets = [Path(source)]
                 if rng.random() < 0.4 and dest != source:
-                    targets.append(Observation(path=Path(dest)))
-                await storage.delete(observations=targets)
+                    targets.append(Path(dest))
+                await storage.delete(paths=targets)
             elif verb == "restore":
                 if rng.random() < 0.4 and dest != source:
-                    await storage.restore(observations=[Observation(path=Path(source)), Observation(path=Path(dest))])
+                    await storage.restore(paths=[Path(source), Path(dest)])
                 else:
                     await storage.restore(path=Path(source))
             await _assert_mirror(storage)
@@ -405,9 +405,9 @@ class TestSegmentPhaseBoundaries:
 
     async def test_a_failed_collect_returns_its_classification(self, storage: DatabaseStorage, monkeypatch) -> None:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
-        failed = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="collect broke")])
+        failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="collect broke"))
 
-        async def broken(session, tables, state) -> Result:
+        async def broken(session, tables, state) -> Maintenance:
             return failed
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", broken)
@@ -423,14 +423,16 @@ class TestSegmentPhaseBoundaries:
         assert (await storage.write(entries=[Entry(path=Path("/a/f.txt"), content="x")], parents=True)).success
         lost = asyncio.Event()
 
-        async def poisoned(session, tables, state) -> Result:
+        async def poisoned(session, tables, state) -> Maintenance:
             state.orphans = {str(ULID()): ["ghost"]}
             lost.set()
-            return Result(ops=("rebuild",))
+            return Maintenance(ops=("rebuild",))
 
         monkeypatch.setattr(maintenance_module, "collect_segment_drift", poisoned)
         tables = storage._host.tables
-        claimed = await storage._execute_maintenance("rebuild", lambda s: claim_index_lease(s, tables, "MINE"))
+        claimed = await storage._execute_maintenance(
+            "rebuild", lambda s: claim_index_lease(s, tables, "MINE"), Maintenance
+        )
         assert claimed.success is True
         result = await maintenance_module._rebuild_phases(storage._maintenance(), tables, lost, "MINE")
         assert result.success is False
@@ -445,9 +447,9 @@ class TestSegmentPhaseBoundaries:
             await begin_as_writer(session)
             await session.execute(insert(storage._host.tables.segments), [{"segment": "gone", "entry_id": str(ULID())}])
             await session.commit()
-        failed = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="repair broke")])
+        failed = refused("rebuild", ResultError(kind=ErrorKind.internal, message="repair broke"))
 
-        async def broken(session, tables, profile, membership_budget, state) -> Result:
+        async def broken(session, tables, profile, membership_budget, state) -> Maintenance:
             return failed
 
         monkeypatch.setattr(maintenance_module, "repair_segment_drift", broken)

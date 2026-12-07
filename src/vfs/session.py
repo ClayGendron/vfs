@@ -27,11 +27,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from vfs.base import AsyncVirtualFileSystem
-    from vfs.models import Edge, Entry, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import ExecResult, Result
-    from vfs.shell import LineResult
+    from vfs.results import Grants, Graph, Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -96,34 +95,32 @@ class AsyncSession:
     async def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
-    ) -> Result:
-        return await self._fs.read(path, observations, columns=columns, authority=self._authority, range=range)
+    ) -> Rows[EntryRow]:
+        return await self._fs.read(path, paths, columns=columns, authority=self._authority, range=range)
 
     async def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
-    ) -> Result:
-        return await self._fs.stat(path, observations, columns=columns, authority=self._authority)
+    ) -> Rows[EntryRow]:
+        return await self._fs.stat(path, paths, columns=columns, authority=self._authority)
 
     async def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
-        return await self._fs.ls(
-            path, observations, after=after, limit=limit, columns=columns, authority=self._authority
-        )
+    ) -> Rows[EntryRow]:
+        return await self._fs.ls(path, paths, after=after, limit=limit, columns=columns, authority=self._authority)
 
     async def tree(
         self,
@@ -133,7 +130,7 @@ class AsyncSession:
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return await self._fs.tree(
             path, max_depth, after=after, limit=limit, columns=columns, authority=self._authority
         )
@@ -154,7 +151,7 @@ class AsyncSession:
         parents: bool = False,
         executable: bool | None = None,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return await self._fs.write(
             entries,
             path=path,
@@ -174,42 +171,40 @@ class AsyncSession:
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return await self._fs.edit(
-            path, old, new, edits, observations, replace_all, request_key=request_key, authority=self._authority
+            path, old, new, edits, paths, replace_all, request_key=request_key, authority=self._authority
         )
 
     async def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         request_key: str | None = None,
-    ) -> Result:
-        return await self._fs.delete(
-            path, observations, cascade=cascade, request_key=request_key, authority=self._authority
-        )
+    ) -> Rows[Change]:
+        return await self._fs.delete(path, paths, cascade=cascade, request_key=request_key, authority=self._authority)
 
     async def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
-        return await self._fs.restore(path, observations, request_key=request_key, authority=self._authority)
+    ) -> Rows[Change]:
+        return await self._fs.restore(path, paths, request_key=request_key, authority=self._authority)
 
-    async def destroy(self, path: str = "/.vfs/trash") -> Result:
+    async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return await self._fs.destroy(path, authority=self._authority)
 
     async def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
-    ) -> Result:
+    ) -> Rows[Change]:
         return await self._fs.mkdir(
             path, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=self._authority
         )
@@ -223,7 +218,7 @@ class AsyncSession:
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return await self._fs.mkedge(
             edges,
             source=source,
@@ -242,7 +237,7 @@ class AsyncSession:
         target: str | None = None,
         edge_type: str | None = None,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return await self._fs.rmedge(
             edges,
             source=source,
@@ -259,7 +254,7 @@ class AsyncSession:
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return await self._fs.move(src, dest, moves, request_key=request_key, authority=self._authority)
 
     async def copy(
@@ -269,22 +264,22 @@ class AsyncSession:
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return await self._fs.copy(src, dest, copies, request_key=request_key, authority=self._authority)
 
     async def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
-    ) -> Result:
-        """Set or clear the executable bit of a file, or of each file in ``observations``, as the session's caller.
+    ) -> Rows[Change]:
+        """Set or clear the executable bit of a file, or of each file in ``paths``, as the session's caller.
 
         The same as the router's ``chmod``: the rung of an edit, or the file's owner; one more version when the
         bit changes, ``unchanged`` when it does not; ``unsupported`` where the storage keeps no bit.
         """
-        return await self._fs.chmod(path, observations, executable=executable, authority=self._authority)
+        return await self._fs.chmod(path, paths, executable=executable, authority=self._authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -294,8 +289,7 @@ class AsyncSession:
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -305,11 +299,10 @@ class AsyncSession:
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return await self._fs.glob(
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -326,8 +319,7 @@ class AsyncSession:
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -342,11 +334,10 @@ class AsyncSession:
         max_count: int | None = None,
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Rows[GrepHit]:
         return await self._fs.grep(
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -369,19 +360,17 @@ class AsyncSession:
         query: str,
         *,
         limit: int = 10,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Ranking:
         return await self._fs.search(
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -394,7 +383,7 @@ class AsyncSession:
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -402,11 +391,11 @@ class AsyncSession:
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
-    ) -> Result:
+    ) -> Graph:
         return await self._fs.traverse(
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,
@@ -418,7 +407,7 @@ class AsyncSession:
 
     async def cli(
         self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
-    ) -> LineResult:
+    ) -> Run:
         return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
 
     async def exec(
@@ -430,7 +419,7 @@ class AsyncSession:
         stdin: bytes | None = None,
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         return await self._fs.exec(path, args, authority=self._authority, **asked)
 
@@ -438,20 +427,20 @@ class AsyncSession:
     # grants
     # -------------------------------------------------------------------
 
-    async def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Result:
+    async def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Grants:
         return await self._fs.grant(path, principal, level, request_key=request_key, authority=self._authority)
 
-    async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Result:
+    async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Grants:
         return await self._fs.revoke(path, principal, request_key=request_key, authority=self._authority)
 
-    async def grants(self, path: str) -> Result:
+    async def grants(self, path: str) -> Grants:
         return await self._fs.grants(path, authority=self._authority)
 
-    async def set_posture(self, path: str, posture: Posture) -> Result:
+    async def set_posture(self, path: str, posture: Posture) -> Grants:
         return await self._fs.set_posture(path, posture, authority=self._authority)
 
-    async def add_member(self, group: str, member: str, *, path: str = "/") -> Result:
+    async def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
         return await self._fs.add_member(group, member, path=path, authority=self._authority)
 
-    async def remove_member(self, group: str, member: str, *, path: str = "/") -> Result:
+    async def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
         return await self._fs.remove_member(group, member, path=path, authority=self._authority)

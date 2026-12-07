@@ -275,4 +275,4 @@ A step can also run out of time, when its list is thousands of paths and the sto
 
 ## Where to Go Next
 
-[The Shell](../reference/shell.md) has the rules of a list in full, under "Steps", and the forms of `grep` that take one.
+[The Shell](../reference/shell.md) has the rules of a list in full, under "Steps", and the forms of `grep` that take one. [Hand One Search to the Next](hand-one-search-to-the-next.md) does the same chaining in Python, where each call takes the `paths` of the answer before it.

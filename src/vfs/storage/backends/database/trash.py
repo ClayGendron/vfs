@@ -60,10 +60,10 @@ from sqlalchemy import bindparam, case, delete, false, func, literal, select, tr
 from sqlalchemy.exc import IntegrityError
 
 from vfs.authority import EVERYONE_NAME
-from vfs.models import Observation
+from vfs.models import Change
 from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
-from vfs.results import ErrorKind, Result, ResultError, Severity, already_exists, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, already_exists, classified, refused
 from vfs.results.kinds import TRASH_ROOT_KEY
 from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, left_nothing_live, live_beneath
 from vfs.storage.backends.database.descent import (
@@ -147,7 +147,7 @@ async def delete_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Change]:
     """Adjudicate and apply a batch of deletes as a set.
 
     Misses, covered targets, and repeats are judged against the
@@ -178,8 +178,8 @@ async def delete_rows(
     entry = tables.entry
     required = if_vids or {}
     await serialize(session, tables.lock)
-    if gate is not None and (refused := await gate(session)):
-        return Result(ops=("delete",), errors=refused)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("delete", *refusals)
     snapshot = await fetch_snapshot(session, entry, profile, membership_budget, targets)
     await seam("delete:post-snapshot")
     live = snapshot
@@ -194,7 +194,7 @@ async def delete_rows(
     claims: list[RowMapping] = []
     held: dict[str, RowMapping] = {}
     emptied = Counter[str]()
-    rows: list[Observation] = []
+    rows: list[Change] = []
     errors: list[ResultError] = []
     for target in targets:
         if target == ROOT:
@@ -229,16 +229,16 @@ async def delete_rows(
         emptied[row["parent_id"]] += 1
         rows.append(_observe_deleted(target, row, mint, deleted_at=now))
     if errors:
-        return Result(ops=("delete",), errors=await hinted(session, entry, errors, profile, membership_budget))
+        return refused("delete", *await hinted(session, entry, errors, profile, membership_budget))
     # The claim window: snapshot read, tombstones not yet set — a rival
     # child committing here bumps its parent and must flip the guard.
     await seam("delete:post-collect")
-    refused = await _hold_covered(session, entry, profile, parameter_budget, membership_budget, list(held.values()))
-    if refused is not None:
-        return Result(ops=("delete",), errors=[refused])
-    refused = await _tombstone_roots(session, entry, profile, parameter_budget, membership_budget, claims, now)
-    if refused is not None:
-        return Result(ops=("delete",), errors=[refused])
+    refusal = await _hold_covered(session, entry, profile, parameter_budget, membership_budget, list(held.values()))
+    if refusal is not None:
+        return refused("delete", refusal)
+    refusal = await _tombstone_roots(session, entry, profile, parameter_budget, membership_budget, claims, now)
+    if refusal is not None:
+        return refused("delete", refusal)
     directories = [row for row in claims if row["kind"] == "directory"]
     await _tombstone_descendants(session, entry, profile, membership_budget, directories, now)
     if cascade:
@@ -248,7 +248,7 @@ async def delete_rows(
     # Judged again only where the gate judged it: without cascade a claimed directory had no live child.
     await admit_beneath(session, [Path._brand(row["path"]) for row in directories] if cascade else [])
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
-    return Result(ops=("delete",), observations=rows)
+    return Rows[Change](ops=("delete",), rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +333,7 @@ async def restore_rows(
     hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]],
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Change]:
     """Put back the newest deleted root at each target's path, at that path, judged in request order.
 
     A target is a row's own path or its trash path. The own path names
@@ -364,8 +364,8 @@ async def restore_rows(
     required = if_vids or {}
     owner = None if authority is None or authority.is_system else authority.owner_subject
     await serialize(session, tables.lock)
-    if gate is not None and (refused := await gate(session)):
-        return Result(ops=("restore",), errors=refused)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("restore", *refusals)
     columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
     stored = {target: Path._brand(address_of(str(target)).stored) for target in targets}
     paths = targets_with_ancestors(stored.values())
@@ -373,11 +373,11 @@ async def restore_rows(
     gone = await newest_deleted(session, entry, paths - {str(ROOT)}, columns, profile, membership_budget)
     reached = {path: row for path, row in gone.items() if reach is None or reach(row)}
     # The second step serves a row's own path alone: a trash path names the newest, and no other row.
-    refused = [str(target) for target in targets if stored[target] == target and str(target) in gone]
-    refused = [path for path in refused if path not in reached]
+    unreached = [str(target) for target in targets if stored[target] == target and str(target) in gone]
+    unreached = [path for path in unreached if path not in reached]
     reached_own: dict[str, RowMapping] = {}
-    if reach is not None and owner is not None and refused:
-        mine = await newest_deleted(session, entry, refused, columns, profile, membership_budget, owner=owner)
+    if reach is not None and owner is not None and unreached:
+        mine = await newest_deleted(session, entry, unreached, columns, profile, membership_budget, owner=owner)
         reached_own = {path: row for path, row in mine.items() if reach(row)}
     ladder = _RestoreLadder(live, gone, mint)
     pending: list[PendingRow] = []
@@ -390,8 +390,8 @@ async def restore_rows(
         verdict = ladder.verdict(target, at, row)
         if permit is not None:
             shown = ladder.occupant(str(at)) or row or gone.get(str(at))
-            if (refused := await permit(session, target, shown, verdict)) is not None:
-                errors.append(refused)
+            if (reworded := await permit(session, target, shown, verdict)) is not None:
+                errors.append(reworded)
                 continue
         if verdict is not None:
             ladder_answers.add(len(errors))
@@ -416,26 +416,26 @@ async def restore_rows(
         errors = [*errors]
         for n, answer in zip(sorted(ladder_answers), answers, strict=True):
             errors[n] = answer
-        return Result(ops=("restore",), errors=errors)
+        return refused("restore", *errors)
     # The claim window: ladder passed, rows not yet cleared — a rival
     # create at the name here makes the claim break the name key.
     await seam("restore:post-resolve")
     roots = [row for row, _ in claims]
     try:
         async with session.begin_nested():
-            refused = await _restore_roots(session, entry, profile, parameter_budget, membership_budget, roots)
-            if refused is None:
+            refusal = await _restore_roots(session, entry, profile, parameter_budget, membership_budget, roots)
+            if refusal is None:
                 await _restore_sets(session, entry, profile, membership_budget, [row["entry_id"] for row in roots])
     except IntegrityError as exc:
         raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
-    if refused is not None:
-        return Result(ops=("restore",), errors=[refused])
+    if refusal is not None:
+        return refused("restore", refusal)
     moved = [(row["entry_id"], parent) for row, parent in claims if row["parent_id"] != parent]
     await _repoint_roots(session, tables, profile, membership_budget, moved)
     await bump_many(session, entry, profile, membership_budget, [parent for _, parent in claims])
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
-    return Result(ops=("restore",), observations=rows)
+    return Rows[Change](ops=("restore",), rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +455,7 @@ async def destroy_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     shows: Admits | None = None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Change]:
     """Remove deleted rows for good: by age at the trash view's head, or the newest deleted root at a trash path.
 
     Any address outside the trash view is ``invalid``. The head is the
@@ -475,15 +475,15 @@ async def destroy_rows(
     """
     entry = tables.entry
     if not is_trash_path(str(path)):
-        return Result(ops=("destroy",), errors=[classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS)])
+        return refused("destroy", classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS))
     open_only = not authority.is_system
     await serialize(session, tables.lock)
-    if gate is not None and (refused := await gate(session)):
-        return Result(ops=("destroy",), errors=refused)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("destroy", *refusals)
     if path != TRASH_ROOT:
         return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
     if open_only and await _posture_below_open(session, tables):
-        return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
+        return refused("destroy", classified(ErrorKind.permission_denied, path))
     cutoff = datetime.now(UTC) - timedelta(days=trash_days)
     expired = (
         select(*snapshot_columns(entry))
@@ -497,10 +497,10 @@ async def destroy_rows(
     for chunk in chunked([root["entry_id"] for root in roots], membership_budget):
         scope = membership(entry.c.trash_root_id, chunk, profile)
         if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only=open_only):
-            return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
+            return refused("destroy", classified(ErrorKind.permission_denied, path))
     rows = [_observe_destroyed(root, mint) for root in roots]
     notes = await _reclaim_orphan_content(session, tables, profile, membership_budget)
-    return Result(ops=("destroy",), observations=rows, errors=notes)
+    return Rows[Change](ops=("destroy",), rows=rows, errors=notes)
 
 
 # ---------------------------------------------------------------------------
@@ -725,25 +725,25 @@ async def _destroy_newest(
     open_only: bool,
     shows: Admits | None,
     mint: VidMint,
-) -> Result:
+) -> Rows[Change]:
     """Destroy the newest deleted root at trash path *path* with its set, or the refusal that stops it."""
     entry = tables.entry
     stored = address_of(str(path)).stored
     columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
     row = (await newest_deleted(session, entry, [stored], columns, profile, membership_budget)).get(stored)
     if row is None or (shows is not None and not shows(row)):
-        return Result(ops=("destroy",), errors=[classified(ErrorKind.not_found, path)])
+        return refused("destroy", classified(ErrorKind.not_found, path))
     if row["trash_root_id"] != row["entry_id"]:
         hint = {**trashed_hint(row["deleted_at"]), TRASH_ROOT_KEY: row["trash_root_id"]}
         miss = classified(ErrorKind.not_found, path, detail="inside a deleted tree; destroy its root", data=hint)
-        return Result(ops=("destroy",), errors=[miss])
+        return refused("destroy", miss)
     scope = entry.c.trash_root_id == row["entry_id"]
     members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
     if open_only and any(member["everyone_level"] != _OPEN for member in members):
-        return Result(ops=("destroy",), errors=[classified(ErrorKind.permission_denied, path)])
+        return refused("destroy", classified(ErrorKind.permission_denied, path))
     proof = tombstone_side(entry, trashed=True)
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
-    return Result(ops=("destroy",), observations=[_observe_destroyed(member, mint) for member in members])
+    return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
 
 
 async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
@@ -758,9 +758,9 @@ async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
     return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 
-def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Observation:
+def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:
     """A row a destroy removed, at its trash path, with its version, its vid and the time it was deleted."""
-    return Observation(
+    return Change(
         path=Path._brand(trash_path_of(row["path"])),
         kind=row["kind"],
         size_bytes=row["size_bytes"],
@@ -887,9 +887,9 @@ async def _reclaim_orphan_content(
 
 def _observe_deleted(
     target: Path, row: Mapping[Any, Any], mint: VidMint, *, deleted_at: datetime | None = None
-) -> Observation:
+) -> Change:
     """The row a delete changed, as it was before: its version and its vid at that version."""
-    return Observation(
+    return Change(
         path=target,
         kind=row["kind"],
         size_bytes=row["size_bytes"],

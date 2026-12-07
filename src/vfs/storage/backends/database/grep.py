@@ -75,7 +75,7 @@ from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
-from vfs.models import Match, Observation
+from vfs.models import GrepHit, GrepLine
 from vfs.models.code_grams import GramOr, gram_query
 from vfs.models.postings import PostingCorruptionError
 from vfs.native import extension
@@ -87,7 +87,7 @@ from vfs.pattern_matching import (
     compile_gates,
     compile_verifier,
 )
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.indexing import (
@@ -223,7 +223,7 @@ async def grep_rows(
     wall_seconds: float = WALL_TIME_BUDGET,
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
-) -> Result:
+) -> Rows[GrepHit]:
     """One row per matching entry, index side unioned with the scan side.
 
     Scoping arrives in one shape: the ``globs`` channels are entry-wide,
@@ -247,20 +247,20 @@ async def grep_rows(
         admissions, trashed = trash_scope(globs, scope)
         exclusions = scope_exclusions(globs_not, trashed=trashed)
     except PatternError as exc:
-        return Result(ops=("grep",), errors=[classified(ErrorKind.invalid, detail=str(exc))])
+        return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
     side = side_scope(scope, trashed=trashed)
     try:
         verifier = compile_verifier(pattern, fixed_strings=fixed_strings, word_regexp=word_regexp, case_mode=case_mode)
     except PatternError as exc:
         error = classified(ErrorKind.invalid, detail=f"grep pattern {pattern!r}: {exc}")
-        return Result(ops=("grep",), errors=[error])
+        return refused("grep", error)
     plan = gram_query(verifier.gram_plan())
     if plan.is_any() and not invert_match and not allow_scan:
         detail = (
             f"grep pattern {pattern!r} yields no indexable literal; "
             f"request the scan tier (allow_scan), or {_REFINE_GUIDANCE}"
         )
-        return Result(ops=("grep",), errors=[classified(ErrorKind.unindexable_pattern, detail=detail)])
+        return refused("grep", classified(ErrorKind.unindexable_pattern, detail=detail))
     scan_all = invert_match or plan.is_any()
 
     errors: list[ResultError] = []
@@ -287,7 +287,7 @@ async def grep_rows(
             # Refused only on the snapshot the pointer was read on: a rebuild published since is a redrive.
             if await current_generation(session, tables) != generation:
                 raise StaleSnapshot("the index generation moved mid-grep")
-            return Result(ops=("grep",), errors=[index_options_refusal(GRAM_DRIFT)])
+            return refused("grep", index_options_refusal(GRAM_DRIFT))
         live = generations.epochs
         await seam("grep:after-pointer-read")
         # The allow-list joins nomination before the budget: the budget
@@ -309,7 +309,7 @@ async def grep_rows(
                 laddered = await _index_doc_ids(session, tables, profile, membership_budget, live, plan, allow)
             except PostingCorruptionError as exc:
                 error = classified(ErrorKind.internal, detail=f"grep posting blob is corrupt: {exc}")
-                return Result(ops=("grep",), errors=[error])
+                return refused("grep", error)
             if laddered is None:
                 # The ladder priced above verifying the whole scope: the
                 # allow-list itself is the candidate set, a lawful superset.
@@ -393,16 +393,16 @@ async def grep_rows(
         raise StaleSnapshot("the index generation moved mid-grep")
 
     ordered = [candidates[path] for path in sorted(candidates)]
-    rows: list[Observation] = []
+    rows: list[GrepHit] = []
     # The projection and populated mask are call-invariant: hoist them
     # out of the per-row assembly path.
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     carry_content = "content" in fetched and output_mode == "lines"
     row_mask = fetched if carry_content else fetched - {"content"}
     if output_mode == "lines":
-        row_mask = row_mask | {"matches"}
+        row_mask = row_mask | {"lines"}
     elif output_mode == "count":
-        row_mask = row_mask | {"score"}
+        row_mask = row_mask | {"count"}
     mask = frozenset(row_mask)
     # Verify leaves the loop: each batch call runs on the executor, the absolute
     # deadline crossing the hop. Batches stay sequential by law.
@@ -423,10 +423,10 @@ async def grep_rows(
             counts, completed = await verify.count_lines(texts, cap=cap, invert=invert_match, deadline=deadline)
             for (mapping, text), count in zip(paired, counts, strict=True):
                 if count:
-                    score = float(count) if output_mode == "count" else None
+                    counted = count if output_mode == "count" else None
                     rows.append(
                         _observe_hit(
-                            mapping, projected, mask, text, None, score, carry_content=carry_content, mint=mint
+                            mapping, projected, mask, text, None, counted, carry_content=carry_content, mint=mint
                         )
                     )
         else:
@@ -440,9 +440,9 @@ async def grep_rows(
             )
             for (mapping, text), row in zip(paired, spans, strict=True):
                 if row:
-                    matches = [Match(start=s, end=e, match=m, content=c) for s, e, m, c in row]
+                    lines = tuple(GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in row)
                     hit = _observe_hit(
-                        mapping, projected, mask, text, matches, None, carry_content=carry_content, mint=mint
+                        mapping, projected, mask, text, lines, None, carry_content=carry_content, mint=mint
                     )
                     rows.append(hit)
         if not completed:
@@ -459,7 +459,7 @@ async def grep_rows(
         else:
             detail = f"at the {reason}; {_REFINE_GUIDANCE}"
             errors.append(classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=took))
-    return Result(ops=("grep",), observations=reported_rows(rows, trashed=trashed), errors=errors)
+    return Rows[GrepHit](ops=("grep",), rows=reported_rows(rows, trashed=trashed), errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -693,12 +693,12 @@ def _observe_hit(
     projected: tuple[str, ...],
     mask: frozenset[str],
     text: Body,
-    matches: list[Match] | None,
-    score: float | None,
+    lines: tuple[GrepLine, ...] | None,
+    count: int | None,
     *,
     carry_content: bool,
     mint: VidMint,
-) -> Observation:
+) -> GrepHit:
     """One result row; only ``lines`` mode may carry the body.
 
     ``files`` and ``count`` verdicts retain no content — the body was
@@ -712,11 +712,11 @@ def _observe_hit(
     values["path"] = Path._brand(mapping["path"])
     if carry_content:
         values["content"] = text if isinstance(text, str) else text.decode("utf-8", "surrogatepass")
-    if matches is not None:
-        values["matches"] = matches
-    if score is not None:
-        values["score"] = score
+    if lines is not None:
+        values["lines"] = lines
+    if count is not None:
+        values["count"] = count
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask
-    return Observation.model_validate(values)
+    return GrepHit.model_validate(values)

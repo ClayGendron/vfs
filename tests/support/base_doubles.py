@@ -10,25 +10,98 @@ a storage, never a router.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Change, EdgeChange, EdgeRow, Entry, EntryRow, Node, Row, SearchHit
 from vfs.paths import ObjectKind, Path
-from vfs.results import ErrorKind, ExecResult, Result, ResultError
+from vfs.results import (
+    ANSWERS,
+    ErrorKind,
+    Grant,
+    Grants,
+    Graph,
+    Membership,
+    Outcome,
+    ResultError,
+    Rows,
+    Run,
+    refused,
+)
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
 
+# The rights verbs that answer memberships, which name no path; the other four answer grants.
+_MEMBER_OPS = frozenset({"add_member", "remove_member"})
 
-def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Result:
+
+def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Any:
     """A backend-composed failure — doubles have no router ``_error`` helper."""
-    return Result(ops=(op,), errors=[ResultError(kind=kind, message=message, path=path)])
+    return refused(op, ResultError(kind=kind, message=message, path=path))
+
+
+def answer_of(op: str, rows: Sequence[Row | Grant | Membership] = ()) -> Any:
+    """An answer of the type *op* answers with, holding *rows*.
+
+    A walk's answer holds the nodes and the edges among *rows* apart. A rights verb's holds the grants
+    and the memberships among them, and leaves a field ``None`` when *rows* has none for it. Either
+    refuses an item it has no place for. A program's answer and the bare ``Outcome`` hold nothing.
+    """
+    answer = ANSWERS[op]
+    if issubclass(answer, Rows):
+        return answer(ops=(op,), rows=rows)
+    if answer is Graph:
+        _refuse_strays(op, rows, (Node, EdgeRow))
+        nodes = tuple(item for item in rows if isinstance(item, Node))
+        return Graph(ops=(op,), nodes=nodes, edges=tuple(item for item in rows if isinstance(item, EdgeRow)))
+    if answer is Grants:
+        _refuse_strays(op, rows, (Grant, Membership))
+        grants = tuple(item for item in rows if isinstance(item, Grant))
+        members = tuple(item for item in rows if isinstance(item, Membership))
+        return Grants(ops=(op,), grants=grants or None, members=members or None)
+    return answer(ops=(op,))
+
+
+def row_of(op: str, path: Path, **facts: Any) -> Any:
+    """One item of the type *op* answers with, at *path*; an edge change runs from *path* to itself.
+
+    A walk's item is a start, a node at depth ``0``. A rights verb's is a grant to ``echo`` whose prefix
+    is *path*, or for the two member verbs a membership of ``echo``, which names no path.
+    A program's answer holds no row, so for ``cli`` and ``exec`` this is the bare row :func:`answer_of` drops.
+    A search hit's score is required, so one the caller does not give is ``0.0``.
+    """
+    answer = ANSWERS[op]
+    if answer is Graph:
+        node: dict[str, Any] = {"depth": 0, **facts}
+        return Node(path=path, **node)
+    if answer is Grants:
+        if op in _MEMBER_OPS:
+            member: dict[str, Any] = {"principal_id": "echo", "group_id": "group:echo", **facts}
+            return Membership(**member)
+        grant: dict[str, Any] = {"principal_id": "echo", "path_prefix": str(path), **facts}
+        return Grant(**grant)
+    if not issubclass(answer, Rows):
+        return Row(path=path)
+    row = cast("type[Rows[Any]]", answer)._row_type()
+    if row is EdgeChange:
+        return EdgeChange(source=path, type="echo", target=path, status="created")
+    if row is SearchHit:
+        return SearchHit(path=path, **{"score": 0.0, **facts})
+    return row(path=path, **facts)
+
+
+def _refuse_strays(op: str, rows: Sequence[object], held: tuple[type, ...]) -> None:
+    """Raise when *rows* holds an item the answer of *op* has no field for, which it would drop in silence."""
+    strays = [type(item).__name__ for item in rows if not isinstance(item, held)]
+    if strays:
+        msg = f"the answer of {op} holds no {', '.join(sorted(set(strays)))}"
+        raise TypeError(msg)
 
 
 class RecorderStorage:
@@ -70,90 +143,90 @@ class RecorderStorage:
         declared = {"vid": "entry_version"} if self._vid else {}
         return {**declared, "replay": "keyed"} if self._replay else declared
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
-        return Result(ops=(op,), observations=[])
+        return answer_of(op)
 
-    async def read(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def read(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("read", kwargs, authority)
 
-    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("stat", kwargs, authority)
 
-    async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("ls", kwargs, authority)
 
-    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("tree", kwargs, authority)
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("glob", kwargs, authority)
 
-    async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("grep", kwargs, authority)
 
-    async def search(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def search(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("search", kwargs, authority)
 
-    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("write", kwargs, authority)
 
-    async def edit(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def edit(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("edit", kwargs, authority)
 
-    async def delete(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def delete(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("delete", kwargs, authority)
 
-    async def restore(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def restore(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("restore", kwargs, authority)
 
-    async def destroy(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def destroy(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("destroy", kwargs, authority)
 
-    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("mkdir", kwargs, authority)
 
-    async def move(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def move(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("move", kwargs, authority)
 
-    async def copy(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def copy(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("copy", kwargs, authority)
 
-    async def chmod(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def chmod(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("chmod", kwargs, authority)
 
-    async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Graph:
         return self._answer("traverse", kwargs, authority)
 
-    async def mkedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def mkedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("mkedge", kwargs, authority)
 
-    async def rmedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def rmedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("rmedge", kwargs, authority)
 
-    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("exec", kwargs, authority)
 
-    async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("grant", kwargs, authority)
 
-    async def revoke(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def revoke(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("revoke", kwargs, authority)
 
-    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def grants(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("grants", kwargs, authority)
 
-    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def set_posture(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("set_posture", kwargs, authority)
 
-    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
 
-    async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("add_member", kwargs, authority)
 
-    async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("remove_member", kwargs, authority)
 
 
@@ -166,17 +239,17 @@ class ReadFamilyStorage:
     def capabilities(self) -> frozenset[Op]:
         return storage_ops(self)
 
-    async def read(self, **kwargs: Any) -> Result:
-        return Result(ops=("read",), observations=[])
+    async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("read",), rows=[])
 
-    async def stat(self, **kwargs: Any) -> Result:
-        return Result(ops=("stat",), observations=[])
+    async def stat(self, **kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("stat",), rows=[])
 
-    async def ls(self, **kwargs: Any) -> Result:
-        return Result(ops=("ls",), observations=[])
+    async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("ls",), rows=[])
 
-    async def tree(self, **kwargs: Any) -> Result:
-        return Result(ops=("tree",), observations=[])
+    async def tree(self, **kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("tree",), rows=[])
 
 
 class BindableStorage(RecorderStorage):
@@ -187,14 +260,14 @@ class BindableStorage(RecorderStorage):
     without arranging stored rows first.
     """
 
-    async def stat(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def stat(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         self.calls.append(("stat", {"path": path, **kwargs}))
         target = path if path is not None else Path("/")
-        return Result(ops=("stat",), observations=[Observation(path=target, kind="directory")])
+        return Rows[EntryRow](ops=("stat",), rows=[EntryRow(path=target, kind="directory")])
 
-    async def ls(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def ls(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         self.calls.append(("ls", {"path": path, **kwargs}))
-        return Result(ops=("ls",), observations=[])
+        return Rows[EntryRow](ops=("ls",), rows=[])
 
 
 class StrictWriteStorage(BindableStorage):
@@ -209,7 +282,7 @@ class StrictWriteStorage(BindableStorage):
         append: bool = False,
         parents: bool = False,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Any]:
         kwargs = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
         return self._answer("write", kwargs, authority)
 
@@ -239,11 +312,11 @@ class SuspendingProbeStorage(BindableStorage):
     ``update_mount`` has no such gap.
     """
 
-    async def stat(self, **kwargs: Any) -> Result:
+    async def stat(self, **kwargs: Any) -> Rows[Any]:
         await asyncio.sleep(0)
         return await super().stat(**kwargs)
 
-    async def ls(self, **kwargs: Any) -> Result:
+    async def ls(self, **kwargs: Any) -> Rows[Any]:
         await asyncio.sleep(0)
         return await super().ls(**kwargs)
 
@@ -261,11 +334,11 @@ class DictStorage(RecorderStorage):
         super().__init__(name="dict", description="Dict storage double")
         self._entries = entries
 
-    async def mkdir(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def mkdir(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         assert path is not None
         self.calls.append(("mkdir", {"path": path, **kwargs}))
         if self._entries.get(str(path)) == "directory" and kwargs.get("exist_ok"):
-            return Result(ops=("mkdir",), observations=[Observation(path=path, kind="directory")])
+            return Rows[Change](ops=("mkdir",), rows=[Change(path=path, kind="directory")])
         occupied = path in self._entries
         node = path.parent_dir
         while not occupied and node != "/":
@@ -274,7 +347,7 @@ class DictStorage(RecorderStorage):
         if occupied:
             return _failed("mkdir", ErrorKind.exists, "storage contents conflict with that path", path=path)
         self._entries[str(path)] = "directory"
-        return Result(ops=("mkdir",), observations=[Observation(path=path, kind="directory", status="created")])
+        return Rows[Change](ops=("mkdir",), rows=[Change(path=path, kind="directory", status="created")])
 
     async def ls(
         self,
@@ -282,30 +355,30 @@ class DictStorage(RecorderStorage):
         path: Path | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
+    ) -> Rows[Any]:
         self.calls.append(("ls", {"path": path, **kwargs}))
         base = str(path) if path is not None else "/"
         prefix = base.rstrip("/") + "/"
         rows = [
-            Observation(path=Path(p), kind=kind)
+            EntryRow(path=Path(p), kind=kind)
             for p, kind in self._entries.items()
             if p.startswith(prefix) and "/" not in p[len(prefix) :]
         ]
-        return Result(ops=("ls",), observations=rows)
+        return Rows[EntryRow](ops=("ls",), rows=rows)
 
     async def stat(
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
         **_: Any,
-    ) -> Result:
-        wanted = [path] if path is not None else [o.path for o in observations or []]
-        rows = [Observation(path=Path(p), kind=self._entries[p]) for p in wanted if p in self._entries]
+    ) -> Rows[Any]:
+        wanted = [path] if path is not None else list(paths or ())
+        rows = [EntryRow(path=Path(p), kind=self._entries[p]) for p in wanted if p in self._entries]
         if path is not None and not rows:
             return _failed("stat", ErrorKind.not_found, f"Not found: {path}", path=Path(path))
-        return Result(ops=("stat",), observations=rows)
+        return Rows[EntryRow](ops=("stat",), rows=rows)
 
 
 class DictStorageFS(AsyncVirtualFileSystem):
@@ -363,7 +436,7 @@ class MeetsAtCloseStorage(SpyCloseStorage):
 class TransportFailStorage(RecorderStorage):
     """Wire-backend double whose every op raises ``TransportError`` — a dead peer."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
         msg = "peer is gone"
@@ -382,7 +455,7 @@ class SuspendingStorage(RecorderStorage):
         super().__init__(name="suspending", description="Suspending storage double")
         self._gate = gate
 
-    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def mkdir(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         if self._gate is not None:
             await self._gate.wait()
         else:
@@ -403,18 +476,18 @@ class RunnerStorage(RecorderStorage):
     The generic-MCP-mount shape — declared capabilities pin the honest set
     (reads + exec) unless *caps* narrows it further. ``exec`` records the six
     keywords it is handed beside the authority, and answers *answer* when one
-    is given, as it is, else an :class:`ExecResult` holding one row at the path.
+    is given, as it is, else an empty :class:`Run` of status 0.
     """
 
-    def __init__(self, *, caps: frozenset[Op] | None = None, answer: Result | None = None, **kwargs: Any) -> None:
+    def __init__(self, *, caps: frozenset[Op] | None = None, answer: Outcome | None = None, **kwargs: Any) -> None:
         wanted: frozenset[Op] = caps if caps is not None else frozenset({"read", "stat", "ls", "tree", "exec"})
         super().__init__(name=kwargs.pop("name", "runner"), caps=wanted, **kwargs)
         self._exec_answer = answer
 
-    async def read(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def read(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         self.calls.append(("read", {"path": path, **kwargs}))
         target = path if path is not None else Path("/")
-        return Result(ops=("read",), observations=[Observation(path=target, kind="directory")])
+        return Rows[EntryRow](ops=("read",), rows=[EntryRow(path=target, kind="directory")])
 
     async def exec(
         self,
@@ -427,26 +500,26 @@ class RunnerStorage(RecorderStorage):
         env: dict[str, str] | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
+    ) -> Outcome:
         assert path is not None
         handed = {"path": path, "args": args, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         self.calls.append(("exec", handed))
         if self._exec_answer is not None:
             return self._exec_answer
-        return ExecResult(observations=[Observation(path=path, kind="directory")])
+        return Run(ops=("exec",))
 
 
 class EchoStorage(RecorderStorage):
-    """Recorder whose ops answer with one observation at a fixed local path."""
+    """Recorder whose ops answer with one row, node or grant at a fixed local path; a program's answer holds none."""
 
     def __init__(self, echo_path: str = "/hit.md", **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._echo_path = echo_path
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
-        return Result(ops=(op,), observations=[Observation(path=Path(self._echo_path))])
+        return answer_of(op, [row_of(op, Path(self._echo_path))])
 
 
 class BindableEchoStorage(EchoStorage, BindableStorage):
@@ -467,7 +540,7 @@ class ScopeSpyStorage(EchoStorage):
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
+    ) -> Rows[Any]:
         roots = () if scope is None else tuple(str(root) for root in scope.roots)
         self.scopes.append((*globs, *roots))
         return self._answer("grep", {"globs": globs, "scope": scope, **kwargs})
@@ -486,7 +559,7 @@ class RecorderFS(AsyncVirtualFileSystem):
 
 
 class EchoFS(RecorderFS):
-    """Recorder node whose backend echoes one observation per dispatch."""
+    """Recorder node whose backend echoes one row per dispatch."""
 
     def __init__(self, echo_path: str = "/hit.md", storage: RecorderStorage | None = None, **kwargs: Any) -> None:
         super().__init__(storage=storage if storage is not None else EchoStorage(echo_path), **kwargs)
@@ -543,11 +616,10 @@ class DeepRowStorage(RecorderStorage):
 
     DEEP = "/" + "/".join(["a" * 250] * 4)  # 1004 chars — valid locally
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
-        rows = [Observation(path=Path(self.DEEP)), Observation(path=Path("/ok.py"))]
-        return Result(ops=(op,), observations=rows)
+        return answer_of(op, [row_of(op, Path(self.DEEP)), row_of(op, Path("/ok.py"))])
 
 
 class SlowWriteStorage(RecorderStorage):
@@ -559,13 +631,13 @@ class SlowWriteStorage(RecorderStorage):
 
     async def write(
         self, *, entries: list[Entry] | None = None, authority: Authority | None = None, **_: Any
-    ) -> Result:
+    ) -> Rows[Change]:
         await asyncio.sleep(0.02)
         rows = []
         for entry in entries or []:
             self.write_log.append(entry.path)
-            rows.append(Observation(path=entry.path, kind="file", status="created"))
-        return Result(ops=("write",), observations=rows)
+            rows.append(Change(path=entry.path, kind="file", status="created"))
+        return Rows[Change](ops=("write",), rows=rows)
 
 
 class SlowWriteFS(AsyncVirtualFileSystem):
@@ -578,9 +650,9 @@ class SlowWriteFS(AsyncVirtualFileSystem):
 
 
 class FailingWriteStorage(RecorderStorage):
-    """Backend whose write fails fast with a classified Result."""
+    """Backend whose write fails fast with a classified answer."""
 
-    async def write(self, **_: Any) -> Result:
+    async def write(self, **_: Any) -> Rows[Any]:
         return _failed("write", ErrorKind.unavailable, "boom")
 
 
@@ -594,7 +666,7 @@ class FailingWriteFS(AsyncVirtualFileSystem):
 class BuggyWriteStorage(RecorderStorage):
     """Backend whose write raises a raw exception — a backend bug."""
 
-    async def write(self, **_: Any) -> Result:
+    async def write(self, **_: Any) -> Rows[Any]:
         msg = "impl bug"
         raise RuntimeError(msg)
 
@@ -607,22 +679,22 @@ class BuggyWriteFS(AsyncVirtualFileSystem):
 
 
 class CannedStorage(RecorderStorage):
-    """Backend answering each op from a canned Result, recording calls."""
+    """Backend answering each op from a canned answer, recording calls."""
 
-    def __init__(self, answers: dict[str, Result] | None = None, **kwargs: Any) -> None:
+    def __init__(self, answers: dict[str, Rows[Any]] | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.answers = answers or {}
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
-        return self.answers.get(op, Result(ops=(op,), observations=[]))
+        return self.answers[op] if op in self.answers else answer_of(op)
 
 
 class CannedFS(RecorderFS):
     """Node over a :class:`CannedStorage` root entry."""
 
-    def __init__(self, answers: dict[str, Result] | None = None, **kwargs: Any) -> None:
+    def __init__(self, answers: dict[str, Rows[Any]] | None = None, **kwargs: Any) -> None:
         super().__init__(storage=CannedStorage(answers), **kwargs)
 
 
@@ -632,9 +704,9 @@ class InstallingStorage(BindableStorage):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.installs = 0
-        self.answer = Result(ops=("install_extensions",))
+        self.answer: Outcome = answer_of("install_extensions")
 
-    async def install_extensions(self) -> Result:
+    async def install_extensions(self) -> Outcome:
         self.installs += 1
         self.calls.append(("install_extensions", {}))
         return self.answer

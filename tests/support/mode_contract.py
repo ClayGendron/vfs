@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from tests.support.commit_worlds import row_at
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -34,7 +34,8 @@ from vfs.storage import (
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
-    from vfs.results import Result
+    from vfs.models import Change
+    from vfs.results import Outcome, Rows
     from vfs.storage.grants import GrantLevel
 
 needs = pytest.mark.needs
@@ -84,14 +85,14 @@ async def _held(storage: ModeBackend, path: str, principal: str, level: GrantLev
     assert granted.success is True, granted.errors
 
 
-def _kind(result: Result) -> ErrorKind | str | None:
+def _kind(result: Outcome) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _rows(result: Result) -> list[tuple[str, str | None, bool | None, int | None]]:
+def _rows(result: Rows[Change]) -> list[tuple[str, str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
-    return [(str(o.path), o.status, o.executable, o.version) for o in result.observations]
+    return [(str(o.path), o.status, o.executable, o.version) for o in result.rows]
 
 
 class ModeContract:
@@ -126,8 +127,8 @@ class ModeContract:
         assert (after.executable, after.version) == (False, 3)
         assert after.updated_at is not None and before.updated_at is not None
         assert after.updated_at >= before.updated_at
-        rows = [Observation(path=Path("/s.sh"))]
-        assert _rows(await storage.chmod(observations=rows, executable=True)) == [("/s.sh", "updated", True, 4)]
+        batch = [Path("/s.sh")]
+        assert _rows(await storage.chmod(paths=batch, executable=True)) == [("/s.sh", "updated", True, 4)]
 
     @needs("chmod", "write", "stat")
     async def test_chmod_to_the_bit_a_file_holds_is_unchanged_and_issues_no_update(self, storage: Any) -> None:
@@ -144,8 +145,7 @@ class ModeContract:
         self, storage: ModeBackend
     ) -> None:
         await _file(storage, "/d/s.sh")
-        rows = [Observation(path=Path("/d/s.sh")), Observation(path=Path("/d"))]
-        result = await storage.chmod(observations=rows, executable=True)
+        result = await storage.chmod(paths=[Path("/d/s.sh"), Path("/d")], executable=True)
         assert [(e.kind, e.path, e.data) for e in result.errors] == [
             (ErrorKind.wrong_kind, "/d", {"kind": "directory"})
         ]
@@ -201,12 +201,12 @@ class ModeContract:
         assert await _bit(storage, "/a.sh") is False
         versions = await _versions(storage)
         same = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n", executable=True)])
-        assert [(o.status, o.version) for o in same.observations] == [("updated", 3)]
+        assert [(o.status, o.version) for o in same.rows] == [("updated", 3)]
         assert await _bit(storage, "/a.sh") is True
         assert await _versions(storage) == versions
         quiet = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n")])
         stated = await storage.write(entries=[Entry(path=Path("/a.sh"), content="echo two\n", executable=True)])
-        assert [o.status for o in (*quiet.observations, *stated.observations)] == ["unchanged", "unchanged"]
+        assert [o.status for o in (*quiet.rows, *stated.rows)] == ["unchanged", "unchanged"]
 
     @needs("chmod", "write", "stat")
     async def test_a_batch_that_names_one_path_twice_leaves_the_bit_two_writes_in_turn_leave(
@@ -403,10 +403,9 @@ class ModeContract:
         made = await storage.write(entries=[Entry(path=p, content="x") for p in paths], parents=True)
         assert made.success is True, made.errors
         statements = recorded(storage)
-        rows = [Observation(path=p) for p in paths]
-        result = await storage.chmod(observations=rows, executable=True)
+        result = await storage.chmod(paths=paths, executable=True)
         assert result.success is True, result.errors
-        assert sum(o.status == "updated" for o in result.observations) == TEN_THOUSAND
+        assert sum(o.status == "updated" for o in result.rows) == TEN_THOUSAND
         updates = [sql for sql in statements if sql.startswith("UPDATE") and "vfs_entries" in sql]
         locks = [sql for sql in statements if _is_lock(sql)]
         assert (len(updates), len(locks)) == (1, 1)

@@ -27,7 +27,7 @@ from vfs.base import AsyncVirtualFileSystem, Location
 from vfs.exceptions import MountError
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, refused
 
 if TYPE_CHECKING:
     from vfs.ops import Op
@@ -415,7 +415,7 @@ async def test_masks_never_alter_fanout() -> None:
     plain = await plain_fs.glob("*.py")
     assert masked.success == plain.success
     assert [(e.kind, str(e.path or "")) for e in masked.errors] == [(e.kind, str(e.path or "")) for e in plain.errors]
-    assert len(masked.observations) == len(plain.observations)
+    assert len(masked.rows) == len(plain.rows)
 
 
 def test_the_grant_listing_is_a_read_and_cannot_be_masked() -> None:
@@ -625,10 +625,11 @@ async def test_locate_with_exists_asks_the_owning_storage_directly() -> None:
 class _DeadStorage(RecorderStorage):
     """A storage whose every answer is a transport failure."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
-        return Result(ops=(op,), errors=[ResultError(kind=ErrorKind.backend_unavailable, message="connection refused")])
+        dead = ResultError(kind=ErrorKind.backend_unavailable, message="connection refused")
+        return refused(op, dead)
 
 
 async def test_locate_with_exists_reports_a_storage_that_cannot_answer() -> None:

@@ -50,13 +50,13 @@ assert not any(t.name == "vfs-sync-loop" for t in threading.enumerate())
 
 ## Verbs
 
-Every verb of `AsyncVirtualFileSystem`, with the same parameters: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `sweep`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`. Each returns a `Result`.
+Every verb of `AsyncVirtualFileSystem`, with the same parameters: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `sweep`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`. Each returns what the kernel's returns: `exec` a `Run`, every other verb a `Rows`.
 
 Every management method, with the same parameters: `add_mount`, `remove_mount`, `update_mount`, `locate`, `locate_edge`. Each returns what the kernel's returns and raises what the kernel's raises. `mounts()` and `capabilities()` answer without a hop. `session(authority, id)` returns a `Session` without a hop.
 
 ## Refusals
 
-A verb on a closed facade dispatches nothing and returns a `Result` with `ops=(<verb>,)` and one error:
+A verb on a closed facade dispatches nothing and returns the verb's answer, empty, with `ops=(<verb>,)` and one error:
 
 | Field | Value |
 |---|---|
@@ -65,7 +65,7 @@ A verb on a closed facade dispatches nothing and returns a `Result` with `ops=(<
 
 A management method on a closed facade raises `RuntimeError("the filesystem is closed; the loop thread has stopped")`.
 
-A verb called from the facade's own loop thread, for example inside a reranker or an embedder the kernel runs, dispatches nothing and returns a `Result` with `ops=(<verb>,)` and one error:
+A verb called from the facade's own loop thread, for example inside a reranker or an embedder the kernel runs, dispatches nothing and returns the verb's answer, empty, with `ops=(<verb>,)` and one error:
 
 | Field | Value |
 |---|---|

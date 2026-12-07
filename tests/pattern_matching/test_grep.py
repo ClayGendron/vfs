@@ -39,10 +39,10 @@ class TestVerifyAndMatchTexts:
         verifier = compile_verifier("needle", fixed_strings=False, word_regexp=False, case_mode="sensitive")
         verified = verify("one\nneedle\nthree", verifier, invert=False, before=5, after=5, mode="lines", cap=None)
         assert verified is not None
-        matches, score = verified
-        assert score is None and matches is not None
+        matches, count = verified
+        assert count is None and matches is not None
         [match] = matches
-        assert (match.start, match.match, match.end) == (1, 2, 3)
+        assert (match.start, match.number, match.end) == (1, 2, 3)
 
     def test_match_texts_stays_aligned_with_its_input(self) -> None:
         # Alignment is the contract: duplicate paths with differing
@@ -79,13 +79,13 @@ class TestVerifyAndMatchTexts:
         )
         assert finished is False and seen[-1] == 0.25 and all(hit is not None for hit in counted)
 
-    def test_count_mode_reports_the_capped_hit_count_on_score(self) -> None:
+    def test_count_mode_reports_the_capped_hit_count_on_count(self) -> None:
         verifier = compile_verifier("x", fixed_strings=False, word_regexp=False, case_mode="sensitive")
         [hit], _completed = match_texts(
             [(Path("/a"), "x\nx\nx")], verifier, invert=False, before=0, after=0, mode="count", cap=2
         )
         assert hit is not None
-        assert (hit.matches, hit.score) == (None, 2.0)
+        assert (hit.lines, hit.count, type(hit.count)) == (None, 2, int)
 
     def test_count_mode_drops_the_zero_count_row(self) -> None:
         verifier = compile_verifier("x", fixed_strings=False, word_regexp=False, case_mode="sensitive")
@@ -118,14 +118,14 @@ class TestControlCharacterLineSemantics:
         text = "first\x85still first\nneedle\n"
         verified = verify(text, verifier, invert=False, before=0, after=0, mode="lines", cap=None)
         assert verified is not None
-        matches, _score = verified
-        assert matches is not None and [m.match for m in matches] == [2]
+        matches, _count = verified
+        assert matches is not None and [m.number for m in matches] == [2]
 
     def test_count_mode_counts_newline_lines_only(self) -> None:
         verifier = compile_verifier("x", fixed_strings=False, word_regexp=False, case_mode="sensitive")
         verified = verify("x\u2028x\nx\n", verifier, invert=False, before=0, after=0, mode="count", cap=None)
         assert verified is not None
-        assert verified[1] == 2.0
+        assert (verified[1], type(verified[1])) == (2, int)
 
     def test_crlf_content_keeps_grep_semantics(self) -> None:
         # The \r stays in-line, so an end anchor rejects it — exactly
@@ -135,5 +135,5 @@ class TestControlCharacterLineSemantics:
         plain = compile_verifier("foo", fixed_strings=False, word_regexp=False, case_mode="sensitive")
         verified = verify("foo\r\nbar\n", plain, invert=False, before=0, after=0, mode="lines", cap=None)
         assert verified is not None
-        matches, _score = verified
-        assert matches is not None and [m.match for m in matches] == [1]
+        matches, _count = verified
+        assert matches is not None and [m.number for m in matches] == [1]

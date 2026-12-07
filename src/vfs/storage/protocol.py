@@ -14,7 +14,7 @@ method surface.
         description = "Read-only rows from a frozen snapshot"
 
         def capabilities(self): return frozenset({"read", "stat", "ls", "tree"})
-        async def read(self, *, path=None, observations=None, columns=None, authority=None): ...
+        async def read(self, *, path=None, paths=None, columns=None, authority=None): ...
         async def stat(self, ...): ...
         async def ls(self, ...): ...
         async def tree(self, ...): ...
@@ -27,9 +27,13 @@ gates, and rebases first. A bare ``str`` at this seam is out of contract:
 backends assume the branded type and may fail on anything else arbitrarily
 (string-holding callers go through the router, which resolves them). Every
 path a backend *returns* is likewise terminal-relative and normalized — the
-funnel validates and rebases on the way out.  Every op method returns a ``Result``
-— the single classified failure channel.  A raw exception from an
-in-process backend is a bug and propagates as one; a *wire* backend
+funnel validates and rebases on the way out.  Every op method returns an answer
+— the single classified failure channel.  The answer is of the type its verb
+answers with, as ``vfs.results.ANSWERS`` names it; the router holds it to that
+type and raises ``TypeError`` for another, as for any bug in an in-process
+backend; ``exec`` alone may answer with a type of its own, which the router
+lifts to a ``Run``.  A raw exception from an in-process backend is a bug and
+propagates as one; a *wire* backend
 raises :class:`TransportError` for a dead or unreachable peer, which the
 funnel normalizes to a ``backend_unavailable`` classification.
 Transactions are backend-internal: a backend opens and commits its own
@@ -75,16 +79,16 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get
 from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from sqlalchemy.engine import URL
 
     from vfs.authority import Authority
-    from vfs.models import Edge, Entry, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import ExecResult, Result
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -220,31 +224,31 @@ class SupportsRead(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def stat(
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def ls(
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         after: Path | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def tree(
         self,
@@ -255,7 +259,7 @@ class SupportsRead(Protocol):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
 
 @runtime_checkable
@@ -278,43 +282,43 @@ class SupportsMutation(Protocol):
         append: bool = False,
         parents: bool = False,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def edit(
         self,
         *,
         edits: list[EditOperation],
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def delete(
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         cascade: bool = True,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def restore(
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def destroy(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def mkdir(
         self,
@@ -323,7 +327,7 @@ class SupportsMutation(Protocol):
         parents: bool = False,
         exist_ok: bool = False,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def move(
         self,
@@ -331,14 +335,14 @@ class SupportsMutation(Protocol):
         operations: list[ResolvedPair],
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def copy(
         self,
         *,
         operations: list[ResolvedPair],
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def mkedge(
         self,
@@ -346,14 +350,14 @@ class SupportsMutation(Protocol):
         edges: list[Edge],
         provenance: str = "system",
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EdgeChange]: ...
 
     async def rmedge(
         self,
         *,
         edges: list[Edge],
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EdgeChange]: ...
 
 
 @runtime_checkable
@@ -375,9 +379,9 @@ class SupportsModes(Protocol):
         *,
         executable: bool,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
 
 @runtime_checkable
@@ -419,7 +423,7 @@ class SupportsPatternSearch(Protocol):
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def grep(
         self,
@@ -441,7 +445,7 @@ class SupportsPatternSearch(Protocol):
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Rows[GrepHit]: ...
 
 
 @runtime_checkable
@@ -454,8 +458,11 @@ class SupportsRankedSearch(Protocol):
     channels entry-wide, every root strictly beneath the entry beside
     the arms (*scope*), the law read from the scope and the prefilter
     the backend's own — in the same one call and snapshot, with the
-    ``ext`` channels verbatim; piped rows arrive as ``observations`` in
-    entry coordinates.
+    ``ext`` channels verbatim.
+
+    The answer is a :class:`~vfs.results.Ranking`: the router's merge of
+    several mounts reads its ``legs`` and ``lexical_stats``, and an
+    answer of another class raises there.
     """
 
     async def search(
@@ -467,23 +474,27 @@ class SupportsRankedSearch(Protocol):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Ranking: ...
 
 
 @runtime_checkable
 class SupportsTraversal(Protocol):
-    """The traversal family: read-side traversals over the backend's own subgraph."""
+    """The traversal family: read-side traversals over the backend's own subgraph.
+
+    A walk answers a :class:`~vfs.results.Graph`: the nodes it reached,
+    each with its depth from the nearest start, and the edges among
+    them, apart. A walk that reached nothing answers an empty graph.
+    """
 
     async def traverse(
         self,
         *,
         method: str,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
         edge_types_not: tuple[str, ...] = (),
@@ -491,7 +502,7 @@ class SupportsTraversal(Protocol):
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Graph: ...
 
 
 @runtime_checkable
@@ -529,7 +540,7 @@ class SupportsExec(Protocol):
         cwd: Path,
         env: dict[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult: ...
+    ) -> Run: ...
 
 
 @runtime_checkable
@@ -541,9 +552,12 @@ class SupportsGrants(Protocol):
     contribute < read_write``; ``set_posture`` writes the everyone row that
     sets what a caller with no grant holds, named by the same rungs
     (``none`` included). Membership is mount-wide, so the
-    membership verbs take no path. Answers ride as ``grants=`` and
-    ``members=`` extras, never as observations: a grant is not a row of
-    the namespace.
+    membership verbs take no path. Each verb answers a
+    :class:`~vfs.results.Grants`, which holds no rows, since a grant is
+    not a row of the namespace: ``grant``, ``revoke``, ``grants`` and
+    ``set_posture`` fill its ``grants``, ``add_member`` and
+    ``remove_member`` its ``members``, and ``set_posture`` its
+    ``relabel`` once the labels beneath the path are rewritten.
     """
 
     async def grant(
@@ -553,7 +567,7 @@ class SupportsGrants(Protocol):
         principal: str,
         level: GrantLevel,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
     async def revoke(
         self,
@@ -561,14 +575,14 @@ class SupportsGrants(Protocol):
         path: Path,
         principal: str,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
     async def grants(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
     async def set_posture(
         self,
@@ -576,7 +590,7 @@ class SupportsGrants(Protocol):
         path: Path,
         posture: Posture,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
     async def add_member(
         self,
@@ -584,7 +598,7 @@ class SupportsGrants(Protocol):
         group: str,
         member: str,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
     async def remove_member(
         self,
@@ -592,21 +606,22 @@ class SupportsGrants(Protocol):
         group: str,
         member: str,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Grants: ...
 
 
 HOLDS: Final = "holds"
-"""The name the rights question carries on its result. It is not a routed verb."""
+"""The name the rights question carries on its answer. It is not a routed verb."""
 
 
 @runtime_checkable
 class SupportsHolds(Protocol):
     """The rights question, which a storage that keeps grants answers for one caller, level and path.
 
-    ``holds`` reads the rights and writes nothing. A successful result means
-    the caller holds ``level`` at ``path``. A failed result says why it does
-    not, in the same words a verb would use. The path need not hold a row,
-    because a grant or a posture above it decides.
+    ``holds`` reads the rights and writes nothing. It answers the bare
+    :class:`~vfs.results.Outcome`, which says only whether it failed. A
+    successful answer means the caller holds ``level`` at ``path``. A failed
+    answer says why it does not, in the same words a verb would use. The path
+    need not hold a row, because a grant or a posture above it decides.
 
     This is not a routed verb. The :term:`kernel` asks it before it changes
     a :term:`mount`, so that a mount change needs ``read_write`` at the
@@ -619,7 +634,7 @@ class SupportsHolds(Protocol):
         path: Path,
         level: Rung,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> Outcome: ...
 
 
 @runtime_checkable
@@ -740,14 +755,19 @@ class SupportsRebuild(Protocol):
     unembedded (a refused text, a provider outage, slices committed before
     a lost lease, files written while the stored model identity is stale)
     is ranked by the lexical leg alone until the next rebuild, and no
-    Result marks such a hit.
+    answer marks such a hit.
     Start refreshes at least four thirds of the search wall apart, or a
     search on an engine without a snapshot pin can exhaust its retries.
+
+    Each pass answers a :class:`~vfs.results.Maintenance`, which holds no
+    rows: ``rendering`` is what the pass rendered and ``embedding`` what it
+    embedded, each ``None`` when the pass did not touch that step, and its
+    warnings and its failure are the answer's errors.
     """
 
-    async def rebuild(self) -> Result: ...
+    async def rebuild(self) -> Maintenance: ...
 
-    async def refresh(self) -> Result: ...
+    async def refresh(self) -> Maintenance: ...
 
 
 @runtime_checkable
@@ -770,11 +790,11 @@ class SupportsInstallExtensions(Protocol):
 
     The router's ``install_extensions(path)`` reaches it through this. It is a developer's act, not an
     operation: no capability declares it and no mask hides it. The contract: the call is idempotent,
-    first touch never makes it, and every outcome, a role that may not install among them, is a
-    ``Result`` and never a raise.
+    first touch never makes it, and every outcome, a role that may not install among them, is the bare
+    :class:`~vfs.results.Outcome`, which says only whether it failed, and never a raise.
     """
 
-    async def install_extensions(self) -> Result: ...
+    async def install_extensions(self) -> Outcome: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,15 +851,15 @@ class SupportsRecordPlace(Protocol):
 
 def targets_of(
     path: Path | None,
-    observations: list[Observation] | None,
+    paths: Sequence[Path] | None,
     *,
     default: Path | None = None,
 ) -> list[Path]:
-    """The paths an op addresses: the single path, the rows', or *default*."""
+    """The paths an op addresses: the single path, the batch's paths, or *default*."""
     if path is not None:
         return [path]
-    if observations is not None:
-        return [o.path for o in observations]
+    if paths is not None:
+        return list(paths)
     return [default] if default is not None else []
 
 

@@ -41,10 +41,10 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import bindparam, cast, column, delete, insert, select, update, values
 from sqlalchemy.exc import IntegrityError
 
-from vfs.models import Observation
+from vfs.models import EdgeChange
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.ops import VERB_RUNGS
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, Maintenance, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import classify_misses, tombstone_side
@@ -147,7 +147,7 @@ async def mkedge_rows(
     edges: list[Edge],
     provenance: str,
     authority: Authority | None,
-) -> Result:
+) -> Rows[EdgeChange]:
     """Adjudicate and apply a batch of edge touches as a set.
 
     Endpoints resolve by path under row locks — the resolve is the
@@ -171,7 +171,7 @@ async def mkedge_rows(
     ids = _endpoint_ids(rows)
     if missing := _missing_endpoints(edges, ids):
         errors = await classify_misses(session, tables.entry, missing, profile, membership_budget)
-        return Result(ops=("mkedge",), errors=errors)
+        return refused("mkedge", *errors)
     existing = await _existing_triples(session, table, profile, membership_budget, _wanted_triples(edges, ids))
     creates: list[dict[str, object]] = []
     touches: list[tuple[int, dict[str, object]]] = []
@@ -205,10 +205,10 @@ async def mkedge_rows(
     if touches:
         await _touch_rows(session, table, profile, parameter_budget, membership_budget, touches)
     rows = [
-        _observe_edge(edge, status=status[(ids[str(edge.source)], ids[str(edge.target)], edge.edge_type)])
+        _edge_change(edge, status=status[(ids[str(edge.source)], ids[str(edge.target)], edge.edge_type)])
         for edge in edges
     ]
-    return Result(ops=("mkedge",), observations=rows)
+    return Rows[EdgeChange](ops=("mkedge",), rows=rows)
 
 
 async def rmedge_rows(
@@ -220,7 +220,7 @@ async def rmedge_rows(
     edges: list[Edge],
     authority: Authority | None,
     unnamed: frozenset[str] | set[str] = frozenset(),
-) -> Result:
+) -> Rows[EdgeChange]:
     """Remove edges by exact triple; what is absent is a per-row warning.
 
     A missing endpoint or identity is a warning-severity ``not_found``
@@ -240,7 +240,7 @@ async def rmedge_rows(
     await _admit_endpoints(session, "rmedge", rows, edges)
     ids = _endpoint_ids(rows)
     existing = await _existing_triples(session, table, profile, membership_budget, _wanted_triples(edges, ids))
-    rows: list[Observation] = []
+    rows: list[EdgeChange] = []
     warnings: list[ResultError] = []
     doomed: set[int] = set()
     for edge in edges:
@@ -259,10 +259,10 @@ async def rmedge_rows(
             )
             continue
         doomed.add(row_id)
-        rows.append(_observe_edge(edge, status="deleted"))
+        rows.append(_edge_change(edge, status="deleted"))
     for chunk in chunked(sorted(doomed), membership_budget):
         await session.execute(delete(table).where(membership(table.c.id, chunk, profile)))
-    return Result(ops=("rmedge",), observations=rows, errors=warnings)
+    return Rows[EdgeChange](ops=("rmedge",), rows=rows, errors=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +292,7 @@ class EdgeRebuildState:
         return not self.deltas and not self.dangling
 
 
-async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Result:
+async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: EdgeRebuildState) -> Maintenance:
     """Diff the fs rows against ``parent_id`` and find dangling endpoints.
 
     A plain read — no writer is blocked. Each drifted entry's delta is
@@ -325,12 +325,12 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
         missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
         if wrong or missing:
             state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
-    return Result(ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def repair_edge_drift(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, state: EdgeRebuildState
-) -> Result:
+) -> Maintenance:
     """Apply the collected deltas, each guarded by the parent it was computed from.
 
     The guard re-read locks the entry rows (:func:`~vfs.storage.backends.database.membership.locked_lookup`), so a rival
@@ -358,7 +358,7 @@ async def repair_edge_drift(
     warnings = [_drift_warning(delta) for delta in confirmed]
     if state.dangling:
         warnings.append(_dangling_warning(len(state.dangling)))
-    return Result(ops=("rebuild",), errors=warnings)
+    return Maintenance(ops=("rebuild",), errors=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -571,13 +571,13 @@ def _touch_values_stmt(table: Table, rows: Sequence[tuple[object, ...]]) -> Upda
     return update(table).where(table.c.id == incoming.c.v_id).values(**assignments)
 
 
-def _observe_edge(edge: Edge, *, status: Literal["created", "updated", "deleted"]) -> Observation:
-    return Observation(
-        path=edge.source,
-        edge_target=edge.target,
-        edge_type=edge.edge_type,
-        edge_weight=edge.weight,
-        edge_distance=edge.distance,
+def _edge_change(edge: Edge, *, status: Literal["created", "updated", "deleted"]) -> EdgeChange:
+    return EdgeChange(
+        source=edge.source,
+        type=edge.edge_type,
+        target=edge.target,
+        weight=edge.weight,
+        distance=edge.distance,
         status=status,
     )
 

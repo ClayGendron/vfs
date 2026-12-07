@@ -94,7 +94,7 @@ class TestInMemoryConcurrency:
         assert all(result.success for result in results)
         listing = await storage.ls(path=Path("/"))
         assert listing.success
-        assert len(listing.observations) == 30
+        assert len(listing.rows) == 30
         await storage.close()
 
     async def test_reads_overlap_writes_cleanly(self) -> None:
@@ -105,5 +105,5 @@ class TestInMemoryConcurrency:
             storage.write(entries=[Entry(path=Path("/w.txt"), content="x")]),
         )
         assert read.success and write.success
-        assert read.observations[0].content == "body"
+        assert read.rows[0].content == "body"
         await storage.close()

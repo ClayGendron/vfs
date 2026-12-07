@@ -32,10 +32,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Observation
+    from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Result, ResultError
+    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -94,31 +94,31 @@ class Router(Protocol):
         columns: frozenset[str],
         authority: Authority | None,
         range: tuple[int, int] | None = ...,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def stat(
-        self, path: str | None = ..., observations: list[Observation] | None = ..., *, authority: Authority | None
-    ) -> Result: ...
+        self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
+    ) -> Rows[EntryRow]: ...
 
-    async def ls(self, path: str, /, *, authority: Authority | None) -> Result: ...
+    async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[EntryRow]: ...
 
     async def glob(
         self,
         pattern: str,
         /,
         *,
-        paths: tuple[str, ...],
+        paths: Sequence[str] | None,
         kind: ObjectKind | None,
         max_count: int | None,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Rows[EntryRow]: ...
 
     async def grep(
         self,
         pattern: str,
         /,
         *,
-        paths: tuple[str, ...],
+        paths: Sequence[str] | None,
         globs: tuple[str, ...],
         globs_not: tuple[str, ...],
         case_mode: CaseMode,
@@ -126,17 +126,17 @@ class Router(Protocol):
         output_mode: GrepOutputMode,
         allow_scan: bool,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Rows[GrepHit]: ...
 
     async def search(
-        self, query: str, /, *, limit: int, paths: tuple[str, ...], authority: Authority | None
-    ) -> Result: ...
+        self, query: str, /, *, limit: int, paths: Sequence[str] | None, authority: Authority | None
+    ) -> Ranking: ...
 
     async def traverse(
         self,
         method: str,
         path: str | None = ...,
-        observations: list[Observation] | None = ...,
+        paths: Sequence[str] | None = ...,
         *,
         depth: int | None,
         edge_types: tuple[str, ...],
@@ -144,7 +144,7 @@ class Router(Protocol):
         minimal: bool,
         limit: int | None,
         authority: Authority | None,
-    ) -> Result: ...
+    ) -> Graph: ...
 
     async def write(
         self,
@@ -155,31 +155,37 @@ class Router(Protocol):
         data: bytes | None = ...,
         if_absent: bool = ...,
         append: bool = ...,
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
     async def edit(
         self, path: str, old: str, new: str, /, *, replace_all: bool, authority: Authority | None
-    ) -> Result: ...
+    ) -> Rows[Change]: ...
 
-    async def mkdir(self, path: str, /, *, parents: bool, exist_ok: bool, authority: Authority | None) -> Result: ...
+    async def mkdir(
+        self, path: str, /, *, parents: bool, exist_ok: bool, authority: Authority | None
+    ) -> Rows[Change]: ...
 
-    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Result: ...
+    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Rows[Change]: ...
 
-    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Result: ...
+    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
 
-    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Result: ...
+    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
 
-    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Result: ...
+    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Change]: ...
 
-    async def mkedge(self, *, source: str, target: str, edge_type: str, authority: Authority | None) -> Result: ...
+    async def mkedge(
+        self, *, source: str, target: str, edge_type: str, authority: Authority | None
+    ) -> Rows[EdgeChange]: ...
 
-    async def rmedge(self, *, source: str, target: str, edge_type: str, authority: Authority | None) -> Result: ...
+    async def rmedge(
+        self, *, source: str, target: str, edge_type: str, authority: Authority | None
+    ) -> Rows[EdgeChange]: ...
 
-    async def grant(self, path: str, principal: str, level: Rung, /, *, authority: Authority | None) -> Result: ...
+    async def grant(self, path: str, principal: str, level: Rung, /, *, authority: Authority | None) -> Grants: ...
 
-    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Result: ...
+    async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Grants: ...
 
-    async def grants(self, path: str, /, *, authority: Authority | None) -> Result: ...
+    async def grants(self, path: str, /, *, authority: Authority | None) -> Grants: ...
 
 
 class Caller(Protocol):
@@ -252,10 +258,11 @@ class Out:
 
 
 def report(
-    caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str], *, cuts: Cuts = "trouble"
+    caller: Caller, out: Out, name: str, result: Outcome, typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
     """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
 
+    ``result`` is any verb's answer, read by the envelope alone: its rows are the program's to print.
     An error is trouble. A warning that the answer was cut short is printed too, since the rows
     are then not all there are and a program that dropped it would print a part as the whole.
     ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. A line printed
@@ -404,7 +411,7 @@ async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -
             caller.keep(fact)
         if failures:
             return Ran(((2, f"{name}: {source}: {reason(failures[0])}\n".encode()),), 2)
-        content = result.observations[0].content if result.observations else None
+        content = result.rows[0].content if result.rows else None
         if content is None:
             return Ran(((2, f"{name}: {source}: not a text file\n".encode()),), 2)
         data = content.encode()

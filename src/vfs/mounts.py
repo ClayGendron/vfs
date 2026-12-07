@@ -22,10 +22,11 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
 
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
+from vfs.models import Change, EntryRow
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
+from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.permissions import check_writable_composed
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
 from vfs.storage.request_keys import keeps_answers
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
+    from vfs.results import A, Outcome
     from vfs.storage.grants import Posture
 
 # The check of a mount point runs as the system actor, not as any caller.
@@ -366,16 +368,17 @@ def require_gate_allows(
     owner = mount_point_owner(mounts, mount_path)
     above = [layer for layer in layers if layer.mount_prefix != mount_path]
     for op in ops:
-        refusal = check_writable_composed(above, op)
+        denied = check_writable_composed(above, op)
         if op not in owner.caps:
             detail = f"operation {op!r} is not declared by the storage that holds the mount point"
-            refusal = Result(ops=(op,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
-        if refusal is not None:
+            denied = classified(ErrorKind.unsupported, owner.path, detail=detail)
+        if denied is not None:
+            refusal = refused(op, denied, answer=Rows[Change])
             msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
             raise MountError(msg, result=refusal)
 
 
-async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Result | None:
+async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Outcome | None:
     """Return why ``who`` may not change the :term:`mount` at ``mount_path``, or ``None`` when they may.
 
     ``owner`` is the mount that stores the mount-point directory. Its storage says, through ``holds``,
@@ -390,11 +393,11 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Resu
             answer = await storage.holds(path=rel, level="read_write", authority=who)
         except TransportError as exc:
             fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
-            answer = Result(ops=(HOLDS,), errors=[fact])
+            answer = refused(HOLDS, fact)
         return None if answer.success else answer.with_mount(owner.path)
     if owner.declared_caps & GRANT_OPS:
         detail = "the storage that holds the mount point keeps grants and cannot say what the caller holds"
-        return Result(ops=(HOLDS,), errors=[classified(ErrorKind.unsupported, owner.path, detail=detail)])
+        return refused(HOLDS, classified(ErrorKind.unsupported, owner.path, detail=detail))
     return None
 
 
@@ -420,7 +423,7 @@ async def require_mount_rights(
     return judged
 
 
-def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Result | None:
+def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> Grants | None:
     """Return why no posture can be set on ``storage`` mounted at ``mount_path``, or ``None`` when one can.
 
     A storage keeps a posture when ``declared_caps`` holds ``set_posture`` and it has the grant methods.
@@ -430,7 +433,7 @@ def posture_refusal(storage: StorageBackend, declared_caps: frozenset[str], moun
     if "set_posture" in declared_caps and isinstance(storage, SupportsGrants):
         return None
     detail = "the storage keeps no posture, so add_mount cannot set one"
-    return Result(ops=("set_posture",), errors=[classified(ErrorKind.unsupported, mount_path, detail=detail)])
+    return refused("set_posture", classified(ErrorKind.unsupported, mount_path, detail=detail))
 
 
 def require_posture_kept(storage: StorageBackend, declared_caps: frozenset[str], mount_path: Path) -> None:
@@ -445,9 +448,13 @@ class AskStorage(Protocol):
     """The kernel's call on the storage of one :term:`mount`, whose result carries the storage's own paths."""
 
     def __call__(
-        self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Coroutine[Any, Any, Result]:
-        """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it."""
+        self, mount: Mount, op: Op, answer: type[A], *, authority: Authority | None = None, **kwargs: Any
+    ) -> Coroutine[Any, Any, A]:
+        """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it.
+
+        ``answer`` is the type ``op`` answers with. The verb is held as a value here, which names
+        no type, so the caller states the type and the call returns it.
+        """
         ...
 
 
@@ -465,21 +472,21 @@ async def mount_site_refusal(ask: AskStorage, owner: Mount | None, mount_path: P
         return "filesystem is closed"
     rel = mount_path.without_mount(owner.path)
     advice = f"no directory stored at the mount point (mkdir it, or add_mount(..., parents=True)): {mount_path}"
-    stat = await ask(owner, "stat", path=rel, authority=_SYSTEM_AUTHORITY)
+    stat = await ask(owner, "stat", Rows[EntryRow], path=rel, authority=_SYSTEM_AUTHORITY)
     if not stat.success:
         blocker = next((f for f in stat.failures if kind_family(f.kind) is not ErrorKind.not_found), None)
         if blocker is None:
             return advice
         return blocker.message or f"could not stat the mount point: {mount_path}"
-    row = next((o for o in stat.observations if o.path == rel), None)
+    row = next((o for o in stat.rows if o.path == rel), None)
     if row is None:
         return advice
     if row.kind != "directory":
         return f"the mount point is stored as {row.kind!r}, not a directory: {mount_path}"
-    listed = await ask(owner, "ls", path=rel, authority=_SYSTEM_AUTHORITY)
+    listed = await ask(owner, "ls", Rows[EntryRow], path=rel, authority=_SYSTEM_AUTHORITY)
     if not listed.success:
         return listed.error_message or f"could not list the mount point: {mount_path}"
-    if any(o.path != rel for o in listed.observations):
+    if any(o.path != rel for o in listed.rows):
         return f"the mount-point directory is not empty: {mount_path}"
     return None
 
@@ -521,16 +528,16 @@ def mount_table_refusal(
     return None
 
 
-def everyone_holds(answer: Result, posture: Posture) -> bool:
+def everyone_holds(answer: Outcome, posture: Posture) -> bool:
     """Return whether ``answer``, a read of the grants at a storage's root, gives everyone ``posture`` there.
 
-    That needs a row for ``*`` at ``/`` whose level is ``posture``. A failed read never does.
+    That needs a grant for ``*`` at ``/`` whose level is ``posture``. A failed read never does, and
+    neither does an answer that is no :class:`~vfs.results.Grants`.
     """
-    rows = (answer.model_extra or {}).get("grants") if answer.success else None
-    return isinstance(rows, list) and any(
-        row.get("principal_id") == EVERYONE_NAME and row.get("path_prefix") == ROOT and row.get("level") == posture
-        for row in rows
-        if isinstance(row, dict)
+    held = answer.grants if isinstance(answer, Grants) and answer.success else None
+    return any(
+        grant.principal_id == EVERYONE_NAME and grant.path_prefix == ROOT and grant.level == posture
+        for grant in held or ()
     )
 
 
@@ -554,11 +561,11 @@ async def set_mount_posture(
     as it is.
     """
     if "grants" in mount.declared_caps:
-        held = await ask(mount, "grants", path=ROOT, authority=authority)
+        held = await ask(mount, "grants", Grants, path=ROOT, authority=authority)
         if everyone_holds(held, posture):
             return
     check()
-    answer = await ask(mount, "set_posture", path=ROOT, posture=posture, authority=authority)
+    answer = await ask(mount, "set_posture", Grants, path=ROOT, posture=posture, authority=authority)
     if answer.success:
         return
     refusal = answer.with_mount(mount.path)
@@ -620,25 +627,3 @@ def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
             detail = "the storage mounted here keeps no answers, so a call there cannot carry a request_key"
             return classified(ErrorKind.unsupported, mount.path, detail=detail)
     return None
-
-
-# ---------------------------------------------------------------------------
-# Grant rows on a result
-# ---------------------------------------------------------------------------
-
-
-def rebase_grant_rows(result: Result, mount: Path) -> Result:
-    """Return ``result`` with the mount's path put in front of the prefix of each ``grants=`` row.
-
-    Grant rows travel as an extra field, which the usual step that restores paths does not reach. A
-    prefix that is not a valid path is left as the storage sent it.
-    """
-    rows = (result.model_extra or {}).get("grants")
-    if mount == ROOT or not isinstance(rows, list):
-        return result
-    rebased: list[object] = []
-    for row in rows:
-        prefix = row.get("path_prefix") if isinstance(row, dict) else None
-        local = resolve_path(prefix).path if isinstance(prefix, str) else None
-        rebased.append(row if local is None else {**row, "path_prefix": str(local.with_mount(mount))})
-    return result.model_copy(update={"grants": rebased})

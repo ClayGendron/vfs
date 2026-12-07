@@ -216,7 +216,7 @@ def test_projection_derives_grant_functions_from_the_shared_set() -> None:
 
 
 def test_search_and_exec_have_default_projections() -> None:
-    assert projection.default_projection("search") == ("path", "rank", "matches")
+    assert projection.default_projection("search") == ("path", "rank", "regions")
     assert projection.default_projection("traverse") == ("path", "kind", "depth")
     assert projection.default_projection("exec") == ("path",)
     assert "search" in projection.KNOWN_FUNCTIONS

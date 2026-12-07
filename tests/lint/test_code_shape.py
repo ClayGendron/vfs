@@ -37,8 +37,13 @@ EPHEMERAL_PORT_FLOOR = 32768
 TEST_PORT_BASE = 15400
 
 DOCUMENT_CITATION = re.compile(r"\b(spec|ADR|story) [0-9]{3}\b")
+# The answer type and the row every verb once shared, with the names that went with them.
+REMOVED_ANSWER_NAMES = r"(?<!\w)Result\(|\bObservation\b|\.observations\b|\bto_observation\b|\bOBSERVATION_"
 # vfs's own SHA-256 over the installed skill folder: sorted relative paths and bytes.
 SECURITY_SKILL_SHA256 = "ac796659de231c3ab76f6ee012836072bdc82928fb019199925c9062800e16c1"
+
+# An answer typed for any row, or cast to an answer's type: the checker then passes one verb's answer as another's.
+LOOSE_ANSWER = r'\bRows\[Any\]|\bcast\(\s*"(?:type\[)?(?:Rows|Outcome|Ranking|Graph|Grants|Run|Maintenance)\b'
 
 
 # The database adapter, and the only modules outside it that may import from it: the public export, the
@@ -360,6 +365,59 @@ def test_src_names_no_context_document() -> None:
         if DOCUMENT_CITATION.search(line)
     ]
     assert not hits, "\n".join(hits)
+
+
+def test_src_names_no_removed_answer_type() -> None:
+    """No module builds a ``Result``, names ``Observation`` or reads ``.observations``, in code or in a docstring.
+
+    Guards the one answer type, or the one row every verb shared, brought back beside the verbs' own types.
+    """
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert not hits, "\n".join(hits)
+
+
+def test_the_removed_names_are_read_whole_and_no_other_name_is() -> None:
+    """Guards a pattern that passes over a removed name, or reads one inside a name that stays."""
+    removed = {
+        "found.py": "answer = Result(rows=rows)\nrow: Observation | None\nfor row in found.observations:\n",
+        "entry.py": "row = entry.to_observation()\nfields = OBSERVATION_QUERY_FIELDS\n",
+    }
+    hits = _line_hits(removed, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert [hit.partition(": ")[0] for hit in hits] == [f"src/vfs/found.py:{n}" for n in (1, 2, 3)] + [
+        f"src/vfs/entry.py:{n}" for n in (1, 2)
+    ]
+    kept = "cursor = CursorResult(raw)\nerror = ResultError(kind=kind)\nobservations = result.rows\nan observation\n"
+    assert _line_hits({"kept.py": kept}, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type") == []
+
+
+def test_src_types_every_answer_by_its_own_rows() -> None:
+    """No module names ``Rows[Any]`` or casts to an answer's type, but the one that builds an answer from a row type.
+
+    Guards a helper typed for rows of any type, under which the checker passes an answer of one verb as another's.
+    The envelope builds a plain answer from a row type it holds as a value, which no annotation can state.
+    """
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, LOOSE_ANSWER, "src/vfs", "types an answer for any row")
+    assert [hit.partition(":")[0] for hit in hits] == ["src/vfs/results/envelope.py"], "\n".join(hits)
+
+
+def test_the_loose_answer_pattern_reads_each_form_and_no_typed_answer() -> None:
+    """Guards a pattern that passes over a loose answer, or reads a typed one or a cast of another thing as loose."""
+    loose = {
+        "router.py": 'def cut(result: Rows[Any]) -> None: ...\nanswer = cast("Ranking", merged)\n',
+        "envelope.py": 'made = cast("type[Rows[R]]", row)\n',
+    }
+    hits = _line_hits(loose, LOOSE_ANSWER, "src/vfs", "types an answer for any row")
+    assert [hit.partition(": ")[0] for hit in hits] == [
+        "src/vfs/router.py:1",
+        "src/vfs/router.py:2",
+        "src/vfs/envelope.py:1",
+    ]
+    typed = (
+        'def cut(result: Rows[EntryRow]) -> Rows[R]: ...\nvalues = cast("RowMapping", row)\nran = cast("Runner", x)\n'
+    )
+    assert _line_hits({"typed.py": typed}, LOOSE_ANSWER, "src/vfs", "types an answer for any row") == []
 
 
 def test_the_security_skill_is_installed_unchanged() -> None:

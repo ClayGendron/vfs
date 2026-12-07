@@ -30,11 +30,11 @@ from vfs.exceptions import (
     exception_for_kind,
     raise_if_failed,
 )
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Change, Edge, Entry, EntryRow
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified, refused
 from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
@@ -63,8 +63,7 @@ def test_exception_for_kind_new_kinds_fall_back_to_base(kind: ErrorKind) -> None
 
 
 def test_error_returns_failed_result_by_default() -> None:
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.not_found, op="read", path=Path("/x"))
+    r = refused("read", classified(ErrorKind.not_found, Path("/x")))
     assert r.success is False
     assert r.errors[0].kind is ErrorKind.not_found
     assert r.errors[0].path == "/x"
@@ -72,37 +71,34 @@ def test_error_returns_failed_result_by_default() -> None:
 
 
 def test_error_attaches_structured_data() -> None:
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.conflict, op="edit", detail="stale", data={"expected": 1})
+    r = refused("edit", classified(ErrorKind.conflict, detail="stale", data={"expected": 1}))
     assert r.errors[0].data == {"expected": 1}
     assert r.errors[0].message == "Conflict: stale"
 
 
 def test_error_never_raises_and_carries_the_op() -> None:
-    # The router has one failure channel: a returned Result. The op rides
+    # The router has one failure channel: a returned answer. The op rides
     # the envelope so a wire consumer can tell which verb failed.
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.not_found, op="read")
+    r = refused("read", classified(ErrorKind.not_found))
     assert r.success is False
     assert r.op == "read"
 
 
 def test_error_severity_defaults_to_error_and_accepts_tiers() -> None:
-    fs = AsyncVirtualFileSystem()
-    fatal = fs._error(ErrorKind.not_found, op="read")
-    advisory = fs._error(ErrorKind.unsupported, op="grep", severity=Severity.info)
+    fatal = refused("read", classified(ErrorKind.not_found))
+    advisory = refused("grep", classified(ErrorKind.unsupported, severity=Severity.info))
     assert fatal.errors[0].severity is Severity.error
     assert advisory.success is True
     assert advisory.errors[0].severity is Severity.info
 
 
 def test_raise_if_failed_passes_success_through() -> None:
-    ok = Result(ops=("read",), observations=[])
+    ok = Rows[EntryRow](ops=("read",), rows=[])
     assert raise_if_failed(ok) is ok
 
 
 def test_raise_if_failed_maps_single_error_to_kind_exception() -> None:
-    failed = AsyncVirtualFileSystem()._error(ErrorKind.not_found, op="read")
+    failed = refused("read", classified(ErrorKind.not_found))
     with pytest.raises(NotFoundError) as exc:
         raise_if_failed(failed)
     # the raised exception still carries the full failed result
@@ -112,7 +108,7 @@ def test_raise_if_failed_maps_single_error_to_kind_exception() -> None:
 
 def test_raise_if_failed_groups_multiple_errors() -> None:
     # A fan-out failure reports every downed terminal, not just the first.
-    failed = Result(
+    failed = Rows[EntryRow](
         errors=[
             ResultError(kind=ErrorKind.not_found, message="gone"),
             ResultError(kind=ErrorKind.read_only, message="frozen"),
@@ -127,7 +123,7 @@ def test_raise_if_failed_groups_multiple_errors() -> None:
 def test_raise_if_failed_passes_warnings_and_info_through() -> None:
     # Warnings and info are loss on record, not failure — the boundary
     # adapter never turns them into exceptions.
-    result = Result(
+    result = Rows[EntryRow](
         ops=("glob",),
         errors=[
             ResultError(kind=ErrorKind.unaddressable, message="deep row", severity=Severity.warning),
@@ -188,13 +184,15 @@ async def test_exec_on_default_root_is_unsupported() -> None:
 
 async def test_exec_routes_to_child_and_rebases() -> None:
     root = AsyncVirtualFileSystem()
-    catalog = RunnerStorage()
+    slow = ResultError(kind=ErrorKind.unavailable, message="slow", path=Path("/clone-repo"), severity=Severity.warning)
+    catalog = RunnerStorage(answer=Run(ops=("exec",), stdout="cloned\n", errors=[slow]))
     await root.add_mount(catalog, "/nonvfs")
     r = await root.exec("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
     handed = {"args": (), "arguments": {"repo": "org/proj"}, "stdin": None, "cwd": "/", "env": None}
     assert catalog.calls == [("exec", {"path": "/clone-repo", **handed})]
-    assert r.success is True
-    assert r.paths == ("/nonvfs/clone-repo",)
+    assert (r.success, r.stdout) == (True, "cloned\n")
+    # A Run holds no rows, so the rebase is seen on the path of its fact.
+    assert [error.path for error in r.errors] == ["/nonvfs/clone-repo"]
 
 
 async def test_capabilities_gate_blocks_unsupported_op() -> None:
@@ -361,7 +359,7 @@ async def test_a_dot_dot_point_call_into_a_sibling_without_a_grant_is_refused(
     result = await call(fs)
     assert [(e.kind, e.path) for e in result.errors] == [(kind, path)]
     system = Authority.system()
-    assert (await fs.read("/course/secret.md", authority=system)).observations[0].content == "secret"
+    assert (await fs.read("/course/secret.md", authority=system)).rows[0].content == "secret"
     assert (await fs.stat("/course/x.md", authority=system)).success is False
 
 
@@ -450,7 +448,7 @@ async def test_every_batch_form_is_refused_beneath_the_meta_root(target: str) ->
     plain = "/m/a.txt" if target.startswith("/m/") else "/a.txt"
     pairs = [TwoPathOperation(plain, plain + ".bak"), TwoPathOperation(target, plain + ".2")]
     forms = {
-        "observations": lambda: fs.delete(observations=[Observation(path=Path(plain)), Observation(path=Path(target))]),
+        "paths": lambda: fs.delete(paths=[plain, target]),
         "entries": lambda: fs.write(
             entries=[Entry(path=Path(plain), content="a"), Entry(path=Path(target), content="b")]
         ),
@@ -543,7 +541,7 @@ GATE_FAILURES = [
     ("single/read-only", lambda r: r.write(path="/ro/x.txt", content="c"), ErrorKind.read_only, "/ro/x.txt"),
     (
         "grouped/read-only",
-        lambda r: r.delete(observations=[Observation(path=Path("/ro/f.txt"))]),
+        lambda r: r.delete(paths=["/ro/f.txt"]),
         ErrorKind.read_only,
         "/ro/f.txt",
     ),
@@ -558,7 +556,7 @@ GATE_FAILURES = [
     ("single/incapable", lambda r: r.write(path="/dim/x.txt", content="c"), ErrorKind.unsupported, "/dim"),
     (
         "grouped/incapable",
-        lambda r: r.stat(observations=[Observation(path=Path("/dim/f.txt"))]),
+        lambda r: r.stat(paths=["/dim/f.txt"]),
         ErrorKind.unsupported,
         "/dim",
     ),
@@ -714,14 +712,14 @@ async def test_a_child_mounts_read_rule_gates_a_subtree_op() -> None:
     assert refused.errors[0].path == Path("/m/d")
 
 
-async def test_an_observation_delete_honours_a_read_rule_beneath() -> None:
+async def test_a_batch_delete_honours_a_read_rule_beneath() -> None:
     fs, plain = await _ruled_faces("/proj/locked")
-    refused = await fs.delete(observations=[Observation(path=Path("/proj"))], authority=BOB)
+    refused = await fs.delete(paths=["/proj"], authority=BOB)
     assert refused.errors[0].kind == ErrorKind.read_only
     assert refused.errors[0].data == {"rule_prefix": "/proj/locked"}
     assert refused.errors[0].path == Path("/proj")
     assert await _content(plain, LOCKED) == "ORIGINAL"
-    strict = await fs.delete(observations=[Observation(path=Path("/proj/open.txt"))], cascade=False, authority=BOB)
+    strict = await fs.delete(paths=["/proj/open.txt"], cascade=False, authority=BOB)
     assert strict.success is True
 
 
@@ -740,11 +738,11 @@ class _CountedRestores(InMemoryStorage):
 
     restores = 0
 
-    async def restore(self, *args: Any, **kwargs: Any) -> Result:
+    async def restore(self, *args: Any, **kwargs: Any) -> Rows[Change]:
         type(self).restores += 1
         return await super().restore(*args, **kwargs)
 
-    async def destroy(self, *args: Any, **kwargs: Any) -> Result:
+    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Change]:
         type(self).restores += 1
         return await super().destroy(*args, **kwargs)
 
@@ -803,11 +801,9 @@ _MISSING_TRAIT_SHAPES: list[tuple[str, tuple[int, int], Any]] = [
         ),
     ),
     (
-        "delete-observations",
+        "delete-paths",
         (1, 1),
-        lambda fs, **kw: fs.delete(
-            observations=[Observation(path=Path("/f.txt")), Observation(path=Path("/b/f.txt"))], **kw
-        ),
+        lambda fs, **kw: fs.delete(paths=["/f.txt", "/b/f.txt"], **kw),
     ),
     ("move-batch", (1, 1), lambda fs, **kw: fs.move(moves=[("/a", "/c"), ("/b/a", "/b/c")], **kw)),
     (

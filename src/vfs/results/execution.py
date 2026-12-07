@@ -1,7 +1,7 @@
-"""What a program returns: :class:`ExecResult`, the exit status of a refusal, and the lift onto it.
+"""What a program returns: :class:`Run`, the exit status of a refusal, and the lift onto it.
 
-``exec`` runs the thing at a path and answers with what it printed and how
-it exited. Every answer of the verb is an ``ExecResult``, refusals
+``cli`` runs a line of the shell and ``exec`` runs the thing at a path. Each
+answers with what was printed and how it exited, as a ``Run``, refusals
 included, so a caller reads ``exit_code`` without asking what came back:
 
     answer = fs.exec("/tools/geocode", ["--q", "Paris"])
@@ -10,17 +10,23 @@ included, so a caller reads ``exit_code`` without asking what came back:
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final, NoReturn
 
 from pydantic import Field
 
 from vfs.result_errors import ErrorKind, kind_family
-from vfs.results.envelope import Result
+from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
 NOT_RUN: Final = 126
 """The status of a thing found and not run: refused for rights, unsupported, closed or unavailable."""
+
+# What ``Run.merge`` raises with: the envelope's merge would answer a run with empty streams.
+_NO_MERGE: Final = "a Run is not merged: one program ran, and its output is not joined"
 
 # The status of a refusal by its kind; a kind's children take its status unless named here.
 _EXIT_STATUS: Final[dict[str, int]] = {
@@ -32,41 +38,67 @@ _EXIT_STATUS: Final[dict[str, int]] = {
     ErrorKind.budget_exhausted: 137,
 }
 
-# The fields an ExecResult holds of its own, which a plain result's extras may not stand in for.
-_OWN_FIELDS: Final = frozenset({"stdout", "stderr", "exit_code"})
+# The fields a Run holds of its own, which another answer's extras may not stand in for.
+_OWN_FIELDS: Final = frozenset({"stdout", "stderr", "exit_code", "statuses", "fuel_used"})
 
 # ---------------------------------------------------------------------------
 # What a program returns
 # ---------------------------------------------------------------------------
 
 
-class ExecResult(Result):
-    """What ``exec`` returns: a :class:`Result` with what the thing printed and its exit status.
+class Run(Outcome):
+    """What ``cli`` and ``exec`` return: what was printed, and how it exited.
 
     ``success`` keeps the envelope's meaning, no fatal error, which here
-    says the thing was run; ``exit_code`` says how it fared. A program that
-    ran and exited 1 is ``success=True`` with ``exit_code=1``, as
-    ``subprocess.run`` keeps a program's exit apart from the call's own
-    failure. A refusal made before anything ran carries the status its
-    error's kind names, as :func:`exit_status` says, and empty streams.
-    The streams are text, decoded as UTF-8 with invalid bytes replaced.
-    The exit status is an integer from 0 to 255, as a shell's ``$?`` is;
-    a storage that builds one outside that range raises ``ValidationError``.
+    says the line or the thing was run as written; ``exit_code`` says how
+    it fared. A program that ran and exited 1 is ``success=True`` with
+    ``exit_code=1``, as ``subprocess.run`` keeps a program's exit apart
+    from the call's own failure. For a line, a command that exits non-zero
+    or a verb vfs refused inside it leaves ``success`` true:
+    ``cat f 2>/dev/null || touch f`` is a line working as written. The
+    call fails when the line did not parse, holds a refused construct, or
+    a budget, the deadline or a cancel ended it, and when the thing at a
+    path was not run. The errors are the classified facts: why it did not
+    run to its end, and, as warnings, each distinct thing vfs refused
+    inside a line.
+
+    A ``Run`` holds no rows and has no length: what a program found is in
+    what it printed. The streams are text, decoded as UTF-8 with invalid
+    bytes replaced. The exit status is an integer from 0 to 255, as a
+    shell's ``$?`` is; one outside that range raises ``ValidationError``.
     """
 
-    ops: tuple[str, ...] = ("exec",)
-    """Always ``("exec",)`` for an answer of the verb."""
     stdout: str = ""
-    """What the thing wrote to standard output."""
+    """What was written to standard output."""
     stderr: str = ""
-    """What the thing wrote to standard error."""
+    """What was written to standard error."""
     exit_code: int = Field(0, ge=0, le=255)
-    """The exit status: 0 when the thing succeeded, and the status of the refusal when it did not run."""
+    """``$?``: the last command's status, or the status of the refusal when nothing ran. For a line, 2 when it
+    could not run as written, 124 when its deadline passed, 130 when it was cancelled and 137 when a budget ended it."""
+    statuses: tuple[tuple[int, ...], ...] = ()
+    """``PIPESTATUS`` after each pipeline of a line's top level that set it, in order: ``((1, 0),)`` for
+    ``cat /nope | wc -l``. A pipeline inside a loop, a function or a compound command adds no entry
+    of its own, so the tuple is bounded by the line's text. A pipeline that did not run, a function
+    definition and a compound command that ran no pipeline set none and add no entry. Empty for ``exec``."""
+    fuel_used: int = 0
+    """The instructions a line executed inside the machine's module, a function of the line and its replies.
+    0 for ``exec``."""
+
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Run`` has no merge, and so no fan-out merge either.
+
+        One program ran, on one mount, and what it printed and how it exited
+        are its answer; the streams and statuses of two runs do not join into
+        one. :meth:`Outcome.merge` still joins the envelopes of runs.
+        """
+        raise TypeError(_NO_MERGE)
 
     def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
         """The standard output, then the standard error, then the facts after a blank line.
 
-        A bad *projection* raises, as on any result.
+        It prints what bash prints: no word for an empty answer and no
+        mark on a directory. A bad *projection* raises, as on any answer.
         """
         validate_projection(projection)
         facts = render_errors(self.errors)
@@ -99,39 +131,32 @@ def exit_status(kind: ErrorKind | str) -> int:
         value = value.rsplit(".", 1)[0]
 
 
-def exec_result(result: Result) -> ExecResult:
-    """The answer of ``exec`` for *result*: the one lift every face and the router share.
+def run_of(answer: Outcome) -> Run:
+    """The answer of ``exec`` for *answer*: the one lift every face and the router share.
 
-    An ``ExecResult`` is returned unchanged, unless it failed with status 0:
-    a failed call never reports 0, so its status is then read from its first
-    fatal error. Any other result becomes an ``ExecResult`` with the same
-    ``ops``, rows, errors, listing key and extras. A result whose own type
-    declares fields named ``stdout``, ``stderr`` or ``exit_code``, as a
-    :class:`~vfs.shell.LineResult` does, keeps them, so a storage's streams
-    and status reach the caller; its other own fields are not carried, and
-    a status outside 0 to 255 raises ``ValidationError``, a fault in the
-    storage. A plain result has empty streams. Either way the status is 0
-    when the call succeeded with none carried, and the first fatal error's
-    status when it failed with none or 0. Extras named like the three
-    fields are dropped: an extra is no field of the answer's own type.
+    A ``Run`` is returned unchanged, unless it failed with status 0: a
+    failed call never reports 0, so its status is then read from its first
+    fatal error. Any other answer becomes a ``Run`` with the same ``ops``,
+    errors and extras; its rows, if it held any, are not carried, since a
+    ``Run`` holds none. An answer whose own type declares a field named as
+    one of a ``Run``'s keeps it, so a storage's streams and status reach
+    the caller, and a status outside 0 to 255 raises ``ValidationError``,
+    a fault in the storage. A plain answer has empty streams. Either way
+    the status is 0 when the call succeeded with none carried, and the
+    first fatal error's status when it failed with none or 0. Extras named
+    like those fields are dropped: an extra is no field of the answer's
+    own type.
     """
-    if isinstance(result, ExecResult):
-        if result.success or result.exit_code != 0:
-            return result
-        return result.model_copy(update={"exit_code": _failed_status(result)})
-    declared = type(result).model_fields
-    own = {name: getattr(result, name) for name in _OWN_FIELDS if name in declared}
-    if not result.success and not own.get("exit_code"):
-        own["exit_code"] = _failed_status(result)
-    extras = {name: value for name, value in (result.model_extra or {}).items() if name not in _OWN_FIELDS}
-    return ExecResult(
-        ops=result.ops,
-        observations=result.observations,
-        errors=result.errors,
-        next_after=result.next_after,
-        **own,
-        **extras,
-    )
+    if isinstance(answer, Run):
+        if answer.success or answer.exit_code != 0:
+            return answer
+        return answer.model_copy(update={"exit_code": _failed_status(answer)})
+    declared = type(answer).model_fields
+    own = {name: getattr(answer, name) for name in _OWN_FIELDS if name in declared}
+    if not answer.success and not own.get("exit_code"):
+        own["exit_code"] = _failed_status(answer)
+    extras = {name: value for name, value in (answer.model_extra or {}).items() if name not in _OWN_FIELDS}
+    return Run(ops=answer.ops, errors=answer.errors, **own, **extras)
 
 
 # ---------------------------------------------------------------------------
@@ -139,7 +164,7 @@ def exec_result(result: Result) -> ExecResult:
 # ---------------------------------------------------------------------------
 
 
-def _failed_status(result: Result) -> int:
-    """The status of the first fatal error of a failed *result*."""
-    fatal = next(error for error in result.errors if error.is_fatal)
+def _failed_status(answer: Outcome) -> int:
+    """The status of the first fatal error of a failed *answer*."""
+    fatal = next(error for error in answer.errors if error.is_fatal)
     return exit_status(fatal.kind)

@@ -19,7 +19,7 @@ from typing import Final
 
 from vfs.exceptions import ValidationError
 from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Outcome, classified
 
 SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH
 """The longest session id, in UTF-8 bytes, which is the longest segment of a path."""
@@ -50,7 +50,7 @@ def check_session_id(id: object) -> str:
 
     The call raises ``TypeError`` when ``id`` is not a ``str``, since coercing ``123`` would make it
     the same session as ``"123"``. It raises :class:`~vfs.exceptions.ValidationError` for any other
-    unlawful id. The error carries a ``Result`` whose one error is of the kind ``vfs.invalid`` and
+    unlawful id. The error carries an answer whose one error is of the kind ``vfs.invalid`` and
     names the rule the id breaks. The length is checked first, so no later rule reads more than
     :data:`SESSION_ID_MAX_BYTES` bytes, and a refusal that repeats an id is bounded by that length.
     """
@@ -85,4 +85,4 @@ def new_session_id() -> str:
 def session_refusal(detail: str) -> ValidationError:
     """Return the error a session refuses with, a ``ValidationError`` that carries one ``vfs.invalid`` error."""
     error = classified(ErrorKind.invalid, detail=detail)
-    return ValidationError(error.message, result=Result(ops=("session",), errors=[error]))
+    return ValidationError(error.message, result=Outcome(ops=("session",), errors=[error]))

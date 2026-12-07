@@ -1,10 +1,12 @@
-"""Text rendering for Result — the human/agent-facing string surface.
+"""Text rendering for answers — the human/agent-facing string surface.
 
-One entry point, :func:`render_result`, dispatches on the result's ``op``
-into a per-arrangement renderer: ripgrep-style lines for grep, an ASCII
-tree, the walk's hierarchy with its edge types for traverse, verbatim content
-for read, Markdown tables for everything tabular, one-liners for actions,
-and a dedicated write formatter. A bytes body is never printed: one
+For an answer of rows, :func:`render_result` dispatches on the result's
+``op`` into a per-arrangement renderer: ripgrep-style lines for grep, an
+ASCII tree, verbatim content for read, Markdown tables for everything
+tabular, one-liners for actions, and a dedicated write formatter.
+:func:`render_graph` draws a walk's hierarchy with its edge types, and
+:func:`render_grants` the table of a rights verb's grants or members.
+A bytes body is never printed: one
 placeholder line, ``[binary <path> <mime> <size>B v<version>]``, names it
 wherever its body or its ``data`` would print. Errors render one
 agent-facing line for each distinct fact — severity, locus, cause, contract
@@ -18,25 +20,33 @@ top-level MCP tool). Inter-mount hops travel as structured payloads only.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 
-from vfs.models import Match
+from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
     ACTION_FUNCTIONS,
-    GRANT_FUNCTIONS,
-    OBSERVATION_FIELDS,
     RENDER_ONLY_FIELDS,
+    ROW_FIELDS,
     resolve_projection,
     validate_projection,
 )
 
 if TYPE_CHECKING:
-    from vfs.models import Observation
-    from vfs.results import Result, ResultError
+    from collections.abc import Sequence
 
+    from vfs.models import EdgeRow
+    from vfs.results import ResultError, Rows
+    from vfs.results.grants import Grants
+    from vfs.results.graph import Graph
+
+
+R = TypeVar("R", bound=Row)
+"""The row of the answer being rendered, which is any row: the verb's name alone says which arrangement reads it."""
+S = TypeVar("S", bound=Row)
+"""The row an arrangement reads, which :func:`_holds` finds an answer's rows to be."""
 
 _EMPTY_WORDS: dict[str, str] = {
     "ls": "(no entries)",
@@ -48,8 +58,8 @@ _EMPTY_WORDS: dict[str, str] = {
 """The body of a successful listing or matching result that holds no rows."""
 _NO_ROWS = "(no rows)"
 """The body of any other successful result with no rows, so no text is ever silent."""
-_SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS | GRANT_FUNCTIONS
-"""The verbs whose arrangement already words an empty answer: ``No changes``, ``No grants``."""
+_SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS
+"""The verbs whose arrangement already words an empty answer: ``No changes``."""
 
 
 # ---------------------------------------------------------------------------
@@ -57,19 +67,19 @@ _SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS | GRANT_FUNCTIONS
 # ---------------------------------------------------------------------------
 
 
-def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
-    """Render *result* to text. *projection* selects Observation columns to show.
+def render_result(result: Rows[R], *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+    """Render *result* to text. *projection* selects the columns of a row to show.
 
     - ``None`` → the op's default projection.
     - Tuple/list of field names, possibly with ``default`` / ``all`` sentinels.
     - ``write`` results use a dedicated ``write errors:`` / ``write success:``
       formatter regardless of projection.
-    - For other ops, a failed result with no observations short-circuits
+    - For other ops, a failed result with no rows short-circuits
       to the error block alone.
-    - A successful result with no observations is never the empty string:
+    - A successful result with no rows is never the empty string:
       ``ls`` and ``tree`` read ``(no entries)``, ``glob``, ``grep`` and
-      ``search`` read ``(no matches)``, the action and grant verbs keep their
-      own words, and every other op reads ``(no rows)``.
+      ``search`` read ``(no matches)``, the action verbs keep their own
+      words, and every other op reads ``(no rows)``.
     - A listing page with a key appends ``more: after=<key>`` after the
       body, so a reader sees the listing goes on and what to pass next.
     - Any remaining errors (warnings, info, partial failures) append as an
@@ -78,17 +88,21 @@ def render_result(result: Result, *, projection: tuple[str, ...] | list[str] | N
     A bad projection raises on every path — including write and error
     results that ignore it for the body — so a typo fails the same way
     regardless of what result it lands on.
+
+    A verb's own arrangement reads the verb's own rows. An answer that
+    names a verb and holds rows of another type, as one read back without
+    its row type does, prints by the general arrangement.
     """
     proj = validate_projection(projection)
 
-    if result.op == "write":
+    if result.op == "write" and _holds(result, Change):
         return _render_write(result)
 
-    if not result.success and not result.observations:
+    if not result.success and not result.rows:
         return _render_errors(result.errors)
 
-    resolved = resolve_projection(proj, result.op, result.observations)
-    if result.observations or result.op in _SELF_WORDED_FUNCTIONS:
+    resolved = resolve_projection(proj, result.op, result.rows)
+    if result.rows or result.op in _SELF_WORDED_FUNCTIONS:
         body = _render_body(result, resolved)
     else:
         body = _EMPTY_WORDS.get(result.op or "", _NO_ROWS)
@@ -109,22 +123,39 @@ def render_errors(errors: list[ResultError]) -> str:
     return _render_errors(errors)
 
 
+def render_graph(graph: Graph) -> str:
+    """A walk's answer as text: its hierarchy, then its errors. A failed walk that reached nothing is its errors."""
+    held = bool(graph.nodes or graph.edges)
+    if not graph.success and not held:
+        return _render_errors(graph.errors)
+    body = _render_walk(graph) if held else _NO_ROWS
+    return "\n\n".join(block for block in (body, _render_errors(graph.errors)) if block)
+
+
+def render_grants(grants: Grants) -> str:
+    """A rights verb's answer as text: the table of its grants or members, then its errors. A refusal is its errors."""
+    if not grants.success:
+        return _render_errors(grants.errors)
+    return "\n\n".join(block for block in (_render_grants_table(grants), _render_errors(grants.errors)) if block)
+
+
 # ---------------------------------------------------------------------------
 # The binary placeholder
 # ---------------------------------------------------------------------------
 
 
-def is_bytes_sourced(observation: Observation) -> bool:
+def is_bytes_sourced(observation: Row) -> bool:
     """Whether *observation*'s body is bytes: its source says so, or it carries bytes.
 
     ``data`` counts by its value, never by the mask: a text row read with
     ``data`` projected holds ``None`` there and is not bytes-sourced, while an
     empty bytes body ``b""`` is. Only the row is read; nothing is fetched.
+    A row that is no entry row, an edge change, has no body.
     """
-    return observation.source == "bytes" or observation.data is not None
+    return isinstance(observation, EntryRow) and (observation.source == "bytes" or observation.data is not None)
 
 
-def render_placeholder(observation: Observation) -> str:
+def render_placeholder(observation: EntryRow) -> str:
     """The one line that names a bytes body: ``[binary <path> <mime> <size>B v<version>]``.
 
     A part the row does not carry prints as ``?``: the media type is never
@@ -220,20 +251,20 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
 
 # Functions whose body ignores per-field projection columns — a
 # "not populated" note about columns is meaningless under them.
-_PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree", "traverse"}) | ACTION_FUNCTIONS | GRANT_FUNCTIONS
+_PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree"}) | ACTION_FUNCTIONS
 
 
-def _render_unpopulated_projection_note(result: Result, projection: tuple[str, ...] | None) -> str:
+def _render_unpopulated_projection_note(result: Rows[R], projection: tuple[str, ...] | None) -> str:
     """Return a note for explicitly projected fields that render nothing.
 
     Only fields the caller named outright are considered (``default`` / ``all``
     expand elsewhere). A field counts as populated when the body renderer shows
     data for it on at least one row; for ``grep`` the per-line fields draw from
-    the match regions, so a field carried by ``matches`` counts even when the
-    Observation column is null. Functions whose body ignores projection columns
+    the matched lines, so a field carried by ``lines`` counts even when the
+    row's own column is null. Functions whose body ignores projection columns
     (``tree``, the action one-liners) never emit the note.
     """
-    observations = result.observations
+    observations = result.rows
     if projection is None or not observations:
         return ""
     if result.op in _PROJECTION_FREE_FUNCTIONS:
@@ -242,7 +273,7 @@ def _render_unpopulated_projection_note(result: Result, projection: tuple[str, .
     missing: list[str] = []
     seen: set[str] = set()
     for name in projection:
-        if name not in OBSERVATION_FIELDS | RENDER_ONLY_FIELDS or name in seen:
+        if name not in ROW_FIELDS | RENDER_ONLY_FIELDS or name in seen:
             continue
         seen.add(name)
         if _field_unpopulated(result.op, name, observations):
@@ -254,71 +285,75 @@ def _render_unpopulated_projection_note(result: Result, projection: tuple[str, .
     return f"NOTE: {fields} not populated for any observations."
 
 
-def _field_unpopulated(function: str | None, field: str, observations: list[Observation]) -> bool:
+def _field_unpopulated(function: str | None, field: str, observations: Sequence[Row]) -> bool:
     """Whether *field* has no rendered data on any row, accounting for its source.
 
-    ``grep`` renders ``path`` / ``matches`` / ``content`` from the per-line
-    match regions, so those fields read from ``matches`` (with the Observation
-    column as a fallback for ``content``) rather than the column alone.
+    ``grep`` renders ``path`` / ``lines`` / ``content`` from the matched
+    lines, so those fields read from ``lines`` (with the row's own column
+    as a fallback for ``content``) rather than the column alone. Rows that
+    are no hits hold no lines, and are read by their own columns.
     """
-    if function == "grep" and field in _GREP_LINE_LEVEL_FIELDS:
+    hits = [o for o in observations if isinstance(o, GrepHit)]
+    if function == "grep" and field in _GREP_LINE_LEVEL_FIELDS and len(hits) == len(observations):
         if field == "path":
             return False
-        if field == "matches":
-            return all(not o.matches for o in observations)
-        return all(o.content is None and not any(m.content for m in (o.matches or [])) for o in observations)
+        if field == "lines":
+            return all(not o.lines for o in hits)
+        return all(o.content is None and not any(line.content for line in (o.lines or ())) for o in hits)
     if field == "data":
         return not any(is_bytes_sourced(o) for o in observations)
     if field == "rank":
         return function != "search"
-    return all(getattr(o, field) is None for o in observations)
+    return all(getattr(o, field, None) is None for o in observations)
 
 
-def _render_body(result: Result, projection: tuple[str, ...]) -> str:
+def _render_body(result: Rows[R], projection: tuple[str, ...]) -> str:
     """Dispatch to the op-specific arrangement helper.
 
     Unknown ops — and ``None``, a cross-op merge — fall through to the
     path-list/table renderer: the forward-compatible fallback for an op
-    name this client predates.
+    name this client predates. So does an answer of ``grep``, ``search``
+    or ``tree`` whose rows are not the rows that verb answers with.
     """
     fn = result.op
-    if fn == "grep":
+    if fn == "grep" and _holds(result, GrepHit):
         return _render_grep(result, projection)
-    if fn == "search":
+    if fn == "search" and _holds(result, SearchHit):
         return _render_search(result, projection)
-    if fn == "tree":
+    if fn == "tree" and _holds(result, EntryRow):
         return _render_tree(result)
-    if fn == "traverse":
-        return _render_traverse(result)
     if fn == "read":
         return _render_read(result, projection)
     if fn == "stat":
         return _render_block(result, projection)
     if fn in ACTION_FUNCTIONS:
         return _render_action(result)
-    if fn in GRANT_FUNCTIONS:
-        return _render_grant_rows(result)
     return _render_path_list(result, projection)
 
 
+def _holds(result: Rows[R], row: type[S]) -> TypeGuard[Rows[S]]:
+    """Whether every row of *result* is a *row*, so the arrangement that reads that row can read them all."""
+    return all(isinstance(held, row) for held in result.rows)
+
+
 def _format_field(name: str, value: Any) -> str:
-    """Canonical text rendering for a single Observation field value."""
+    """Canonical text rendering for a single field value of a row."""
     if value is None:
         return ""
     if isinstance(value, float):
         return f"{value:.4f}"
-    if isinstance(value, list):
-        return ",".join(f"{v.start}-{v.end}" if isinstance(v, Match) else str(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        return ",".join(f"{v.start}-{v.end}" if isinstance(v, (GrepLine, SearchRegion)) else str(v) for v in value)
     return str(value)
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "rank", "in_degree", "out_degree", "depth", "version"},
+    {"size_bytes", "score", "count", "rank", "depth", "version"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
-def _row_field(observation: Observation, name: str, *, mark_directories: bool = False, rank: int | None = None) -> str:
+def _row_field(observation: Row, name: str, *, mark_directories: bool = False, rank: int | None = None) -> str:
     """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise.
 
     ``rank`` is ``#N`` for a row of a ranked result and empty on any other.
@@ -326,7 +361,8 @@ def _row_field(observation: Observation, name: str, *, mark_directories: bool = 
     if name == "rank":
         return "" if rank is None else f"#{rank}"
     if name == "data":
-        return render_placeholder(observation) if is_bytes_sourced(observation) else ""
+        bytes_body = isinstance(observation, EntryRow) and is_bytes_sourced(observation)
+        return render_placeholder(observation) if bytes_body else ""
     if name == "path" and mark_directories:
         return _marked_path(observation)
     return _format_field(name, getattr(observation, name, None))
@@ -336,13 +372,14 @@ _MARKED_FUNCTIONS: frozenset[str] = frozenset({"ls", "glob", "tree"})
 """The listings whose text ends a directory row's path in ``/``."""
 
 
-def _marked_path(observation: Observation) -> str:
+def _marked_path(observation: Row) -> str:
     """The row's path, with a trailing ``/`` when its own ``kind`` is ``directory`` and it is not the root."""
     path = str(observation.path)
-    return f"{path}/" if observation.kind == "directory" and path != "/" else path
+    directory = isinstance(observation, EntryRow) and observation.kind == "directory"
+    return f"{path}/" if directory and path != "/" else path
 
 
-def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
+def _render_path_list(result: Rows[R], projection: tuple[str, ...]) -> str:
     """One path per line for a path-only projection; a Markdown table otherwise.
 
     Markdown is the one textual format agents and chat UIs both parse
@@ -351,11 +388,11 @@ def _render_path_list(result: Result, projection: tuple[str, ...]) -> str:
     Column widths expand to fit the longest cell so pipes line up.
     """
     mark = result.op in _MARKED_FUNCTIONS
-    return _render_rows(sorted(result.observations, key=lambda x: x.path), projection, mark_directories=mark)
+    return _render_rows(sorted(result.rows, key=lambda x: x.path), projection, mark_directories=mark)
 
 
 def _render_rows(
-    observations: list[Observation],
+    observations: Sequence[Row],
     projection: tuple[str, ...],
     *,
     mark_directories: bool = False,
@@ -415,7 +452,7 @@ def _escape_table_cell(value: str) -> str:
     return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
-def _render_block(result: Result, projection: tuple[str, ...]) -> str:
+def _render_block(result: Rows[R], projection: tuple[str, ...]) -> str:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
@@ -425,7 +462,7 @@ def _render_block(result: Result, projection: tuple[str, ...]) -> str:
         return ""
     head, *rest = projection
     blocks = []
-    for o in sorted(result.observations, key=lambda x: x.path):
+    for o in sorted(result.rows, key=lambda x: x.path):
         lines = [_row_field(o, head)]
         for field in rest:
             shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
@@ -444,18 +481,18 @@ def _format_block_field(field: str, rendered: str) -> str:
     return "\n".join([head, *(f"    {line}" for line in rest)])
 
 
-def _render_read(result: Result, projection: tuple[str, ...]) -> str:
+def _render_read(result: Rows[R], projection: tuple[str, ...]) -> str:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers."""
-    if projection != ("content",):
-        # If the caller asks for more than content, fall back to block format.
+    if projection != ("content",) or not _holds(result, EntryRow):
+        # More than content was asked for, or the rows hold no content to dump: the block format.
         return _render_block(result, projection)
-    if len(result.observations) == 1:
+    if len(result.rows) == 1:
         return _read_body(result.one())
-    blocks = [f"==> {o.path} <==\n{_read_body(o)}" for o in sorted(result.observations, key=lambda x: x.path)]
+    blocks = [f"==> {o.path} <==\n{_read_body(o)}" for o in sorted(result.rows, key=lambda x: x.path)]
     return "\n\n".join(blocks)
 
 
-def _read_body(observation: Observation) -> str:
+def _read_body(observation: EntryRow) -> str:
     """A row's body in the verbatim read: its text, or the placeholder then any rendering."""
     if not is_bytes_sourced(observation):
         return observation.content or ""
@@ -464,125 +501,96 @@ def _read_body(observation: Observation) -> str:
     return render_placeholder(observation)
 
 
-_GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "matches", "content"})
+_GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "lines", "content"})
 """Fields that make sense on a per-source-line basis in grep output."""
 
 
-def _render_grep(result: Result, projection: tuple[str, ...]) -> str:
+def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
     """Ripgrep-style line output — or a Markdown table for row-level fields.
 
-    When the projection contains only ``path`` / ``matches`` / ``content``
-    (grep's native vocabulary), each source line in a match's region becomes
-    its own prefixed row:
+    When the projection contains only ``path`` / ``lines`` / ``content``
+    (grep's native vocabulary), each source line of a matched line's span
+    becomes its own prefixed row:
 
     - match lines use ``:`` separators (``path:N:text``).
     - context lines use ``-`` separators (``path-N-text``).
 
-    Region text comes from ``Match.content`` (each region carries its own
-    text), falling back to slicing ``Observation.content`` when the region
-    text was not fetched. A ``Match`` with ``match=None`` is a whole-region
-    hit (an indexed-chunk match) — every line in it renders as a match.
+    The text comes from ``GrepLine.content`` (each line carries its own
+    text with its context), falling back to slicing the row's ``content``
+    when a line's text is empty.
 
     As soon as the projection asks for row-level fields (``size_bytes``,
-    ``updated_at``, degrees, …) we switch to the standard Markdown-table
+    ``updated_at``, ``count``, …) we switch to the standard Markdown-table
     render — those fields are per-file, not per-line, and jamming them onto
     an rg-style line produces ambiguous mixed-separator output.
 
     A path-only projection renders one line per file regardless of how many
-    regions it matched — the files-with-matches view. ``--files-with-matches``
-    / ``--count`` output modes produce observations with no ``Match`` regions
-    and render the same way.
+    lines it matched — the files-with-matches view. The ``files`` and
+    ``count`` output modes produce rows with no ``lines`` and render the
+    same way.
     """
     if not set(projection).issubset(_GREP_LINE_LEVEL_FIELDS):
         return _render_path_list(result, projection)
 
     include_path = "path" in projection
-    include_numbers = "matches" in projection
+    include_numbers = "lines" in projection
     if not include_numbers and "content" not in projection:
         # Path-only projection — the files-with-matches view, one line per row.
-        return "\n".join(sorted(o.path for o in result.observations))
+        return "\n".join(sorted(o.path for o in result.rows))
 
     lines_out: list[str] = []
-    for o in result.observations:
-        regions = o.matches or []
-        if not regions:
+    for o in result.rows:
+        if not o.lines:
             if include_path:
                 lines_out.append(o.path)
             continue
 
-        # Multiple matches can share one merged region span. Emit each span
-        # once; collect every hit line inside it. A None hit marks the whole
-        # span as matched; the first non-empty region text wins.
-        grouped: dict[tuple[int, int], tuple[set[int], bool, str | None]] = {}
-        for region in regions:
-            key = (region.start, region.end)
-            hits, whole, text = grouped.get(key, (set(), False, None))
-            if region.match is None:
-                whole = True
-            else:
-                hits.add(region.match)
-            if not text:
-                text = region.content
-            grouped[key] = (hits, whole, text)
+        # Several matched lines can share one span. Emit each span once with
+        # every matching line inside it; the first non-empty text wins.
+        grouped: dict[tuple[int, int], tuple[set[int], str]] = {}
+        for line in o.lines:
+            key = (line.start, line.end)
+            hits, text = grouped.get(key, (set(), ""))
+            hits.add(line.number)
+            grouped[key] = (hits, text or line.content)
 
-        for (start, end), (hits, whole, region_text) in grouped.items():
-            text_lines = _region_lines(start, end, region_text, o.content)
-            if text_lines is None:
-                linenos = range(start, end + 1) if whole else sorted(hits)
-                for lineno in linenos:
-                    pieces = []
-                    if include_path:
-                        pieces.append(str(o.path))
-                    if include_numbers:
-                        pieces.append(str(lineno))
-                    if pieces:
-                        lines_out.append(":".join(pieces))
-                continue
-            for lineno, text in text_lines:
-                is_match = whole or lineno in hits
-                sep = ":" if is_match else "-"
+        for (start, end), (hits, span_text) in grouped.items():
+            for lineno, text in _span_lines(start, end, span_text, o.content):
                 pieces = []
                 if include_path:
                     pieces.append(str(o.path))
                 if include_numbers:
                     pieces.append(str(lineno))
                 pieces.append(text)
-                lines_out.append(sep.join(pieces))
+                lines_out.append((":" if lineno in hits else "-").join(pieces))
     return "\n".join(lines_out)
 
 
-def _region_lines(
-    start: int,
-    end: int,
-    region_text: str | None,
-    full_content: str | None,
-) -> list[tuple[int, str]] | None:
-    """Return ``(lineno, text)`` pairs for a match region, or None without text.
+def _span_lines(start: int, end: int, span_text: str, full_content: str | None) -> list[tuple[int, str]]:
+    """Return ``(lineno, text)`` pairs for the span of a matched line.
 
-    Prefers the region's own text; an empty-string region falls back to
-    slicing the full content, then to bare empty lines for the span — empty
-    is treated as "text not carried", never as "render nothing". Line
-    numbers are 1-indexed file positions.
+    Prefers the span's own text; an empty one falls back to slicing the
+    full content, then to bare empty lines for the span — empty is treated
+    as "text not carried", never as "render nothing". Line numbers are
+    1-indexed file positions.
     """
-    if region_text:
-        return list(enumerate(split_lines(region_text), start=start))
+    if span_text:
+        return list(enumerate(split_lines(span_text), start=start))
     if full_content:
         text_lines = split_lines(full_content)
         return [(n, text_lines[n - 1]) for n in range(start, end + 1) if 0 < n <= len(text_lines)]
-    if region_text is not None:
-        return [(n, "") for n in range(start, end + 1)]
-    return None
+    return [(n, "") for n in range(start, end + 1)]
 
 
-_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", "matches"})
+_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", "regions"})
 """Fields search prints as ranked lines; anything else switches to the table."""
 
 
-def _render_search(result: Result, projection: tuple[str, ...]) -> str:
+def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> str:
     """Rank-ordered output — a ranked list never renders path-sorted.
 
     With the native vocabulary (``path`` / ``rank`` / ``score`` /
-    ``matches``) each entry prints in rank order: a header line, the path
+    ``regions``) each entry prints in rank order: a header line, the path
     then ``#N`` when ``rank`` is projected then ``score=0.8731`` when the
     scaled score is projected, as ``path  #1  score=0.8731``,
     then per region a ``path:start-end`` locator and the preview as
@@ -591,29 +599,29 @@ def _render_search(result: Result, projection: tuple[str, ...]) -> str:
     that text; one with neither shows the locator alone.
 
     Row-level fields (``size_bytes``, ``updated_at``, …) switch to the
-    Markdown table, still in rank order, with ``matches`` as ``start-end``
+    Markdown table, still in rank order, with ``regions`` as ``start-end``
     spans.
     """
     if not set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS):
-        return _render_rows(result.observations, projection, ranked=True)
+        return _render_rows(result.rows, projection, ranked=True)
     include_rank = "rank" in projection
     include_score = "score" in projection
-    include_matches = "matches" in projection
+    include_regions = "regions" in projection
     lines_out: list[str] = []
-    for index, o in enumerate(result.observations, start=1):
+    for index, o in enumerate(result.rows, start=1):
         header = f"{o.path}  #{index}" if include_rank else str(o.path)
-        if include_score and o.score is not None:
+        if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
         lines_out.append(header)
-        if not include_matches:
+        if not include_regions:
             continue
-        for region in o.matches or []:
+        for region in o.regions:
             lines_out.append(f"{o.path}:{region.start}-{region.end}")
             lines_out.extend(f"> {line}" if line else ">" for line in _preview_lines(region))
     return "\n".join(lines_out)
 
 
-def _preview_lines(region: Match) -> list[str]:
+def _preview_lines(region: SearchRegion) -> list[str]:
     """The region's preview lines — the carried preview, else the head of its text."""
     if region.preview is not None:
         return split_lines(region.preview)
@@ -622,14 +630,14 @@ def _preview_lines(region: Match) -> list[str]:
     return []
 
 
-def _render_tree(result: Result) -> str:
+def _render_tree(result: Rows[EntryRow]) -> str:
     """ASCII tree of observation paths; a node whose row is a directory ends in ``/``.
 
     The mark is read from the row's own ``kind``: an ancestor no row stands
     for prints bare.
     """
-    paths = sorted(o.path.strip("/").split("/") for o in result.observations if o.path != "/")
-    directories = {tuple(o.path.strip("/").split("/")) for o in result.observations if o.kind == "directory"}
+    paths = sorted(o.path.strip("/").split("/") for o in result.rows if o.path != "/")
+    directories = {tuple(o.path.strip("/").split("/")) for o in result.rows if o.kind == "directory"}
     tree: dict[str, dict] = {}
     for parts in paths:
         cursor = tree
@@ -651,116 +659,112 @@ def _render_tree(result: Result) -> str:
     return "\n".join(lines)
 
 
-def _render_traverse(result: Result) -> str:
-    """The walk as a hierarchy: seeds as roots, every node under the node one level up that reached it.
+def _render_walk(graph: Graph) -> str:
+    """The walk as a hierarchy: starts as roots, every node under the node one level up that reached it.
 
-    A node row's parent is the returned node one level shallower that an
-    edge row joins it to, the least by ``(edge_type, path)`` when several
-    qualify; a seed, and any node with no such neighbour, is a root. The
-    line names the edge type and the arrow's direction (``→`` when the
-    parent is the source, ``←`` when the child points at the parent) and
-    the depth in brackets. Every further edge prints where its source
-    sits, marked ``↑ cycle`` when its target is an ancestor in the rendered
-    tree and ``↑ shown`` otherwise. Measures append only when populated.
+    A node's parent is the node one level shallower that an edge joins
+    it to, the least by ``(type, path)`` when several qualify; a start,
+    and any node with no such neighbour, is a root. The line names the
+    edge's type and the arrow's direction (``→`` when the parent is the
+    source, ``←`` when the child points at the parent) and the depth in
+    brackets. Every further edge prints where its source sits, marked
+    ``↑ cycle`` when its target is an ancestor in the rendered tree and
+    ``↑ shown`` otherwise. Measures append only when the edge has them.
     """
-    nodes = [o for o in result.observations if o.edge_target is None]
-    edges = [o for o in result.observations if o.edge_target is not None]
-    depth: dict[str, int] = {str(o.path): o.depth if o.depth is not None else 0 for o in nodes}
-    touching: dict[str, list[tuple[str, Observation]]] = {}
-    for edge in edges:
-        source, target = str(edge.path), str(edge.edge_target)
+    depth: dict[str, int] = {str(node.path): node.depth for node in graph.nodes}
+    touching: dict[str, list[tuple[str, EdgeRow]]] = {}
+    for edge in graph.edges:
+        source, target = str(edge.source), str(edge.target)
         touching.setdefault(source, []).append((target, edge))
         touching.setdefault(target, []).append((source, edge))
-    parent: dict[str, tuple[str, Observation]] = {}
+    parent: dict[str, tuple[str, EdgeRow]] = {}
     for path, level in depth.items():
-        candidates = [
-            (str(edge.edge_type), other, edge)
-            for other, edge in touching.get(path, ())
-            if depth.get(other) == level - 1
-        ]
+        above = [(other, edge) for other, edge in touching.get(path, ()) if depth.get(other) == level - 1]
+        candidates = [(edge.type, other, edge) for other, edge in above]
         if candidates:
             _type, other, edge = min(candidates, key=lambda c: (c[0], c[1]))
             parent[path] = (other, edge)
-    children: dict[str, list[tuple[str, Observation]]] = {}
+    children: dict[str, list[tuple[str, EdgeRow]]] = {}
     for path, (above, edge) in parent.items():
         children.setdefault(above, []).append((path, edge))
     tree_edges = {id(edge) for _above, edge in parent.values()}
-    extras: dict[str, list[Observation]] = {}
-    for edge in edges:
+    extras: dict[str, list[EdgeRow]] = {}
+    for edge in graph.edges:
         if id(edge) not in tree_edges:
-            extras.setdefault(str(edge.path), []).append(edge)
+            extras.setdefault(str(edge.source), []).append(edge)
 
     lines: list[str] = []
 
     def walk(path: str, prefix: str, ancestors: frozenset[str]) -> None:
-        below = sorted(children.get(path, ()), key=lambda item: (str(item[1].edge_type), item[0]))
-        further = sorted(extras.get(path, ()), key=lambda e: (str(e.edge_type), str(e.edge_target)))
-        items: list[tuple[str, Observation]] = [*below, *((str(e.edge_target), e) for e in further)]
+        below = sorted(children.get(path, ()), key=lambda item: (item[1].type, item[0]))
+        further = sorted(extras.get(path, ()), key=lambda e: (e.type, str(e.target)))
+        items: list[tuple[str, EdgeRow]] = [*below, *((str(e.target), e) for e in further)]
         for index, (target, edge) in enumerate(items):
             last = index == len(items) - 1
             connector = "└── " if last else "├── "
             if index < len(below):
-                arrow = "→" if str(edge.path) == path else "←"
-                line = f"{edge.edge_type} {arrow} {target}  [{depth[target]}]{_measures(edge)}"
+                arrow = "→" if str(edge.source) == path else "←"
+                line = f"{edge.type} {arrow} {target}  [{depth[target]}]{_edge_measures(edge)}"
                 lines.append(f"{prefix}{connector}{line}")
                 walk(target, prefix + ("    " if last else "│   "), ancestors | {path})
             else:
                 mark = "↑ cycle" if target in ancestors or target == path else "↑ shown"
-                lines.append(f"{prefix}{connector}{edge.edge_type} → {target}  {mark}{_measures(edge)}")
+                lines.append(f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}")
 
     for root in sorted(path for path in depth if path not in parent):
         lines.append(f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]")
         walk(root, "", frozenset())
-    lines.append(f"edges: {len(edges)} among {_pluralize('node', len(nodes))}")
+    lines.append(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}")
     return "\n".join(lines)
 
 
-def _measures(edge: Observation) -> str:
-    """The populated measures of an edge row as a parenthesised suffix, or nothing."""
+def _edge_measures(edge: EdgeRow) -> str:
+    """The measures an edge has as a parenthesised suffix, or nothing."""
     parts = [
         f"{name} {_format_field(name, value)}"
-        for name, value in (("weight", edge.edge_weight), ("distance", edge.edge_distance))
+        for name, value in (("weight", edge.weight), ("distance", edge.distance))
         if value is not None
     ]
     return f"  ({', '.join(parts)})" if parts else ""
 
 
-def _render_action(result: Result) -> str:
+# The columns a rights verb's grants and members print, in order.
+_GRANTS_COLUMNS: dict[str, tuple[str, ...]] = {
+    "grants": ("path_prefix", "principal_id", "level", "granted_by", "granted_at"),
+    "members": ("group_id", "principal_id"),
+}
+
+
+def _render_grants_table(grants: Grants) -> str:
+    """The grants or the members as a Markdown table; a revoke shows level ``none``.
+
+    A column no row has a value for is dropped, apart from ``level``, so
+    a revoke prints its two names and ``none``, and a listing adds who
+    granted each row and when.
+    """
+    for key, columns in _GRANTS_COLUMNS.items():
+        listed = getattr(grants, key)
+        if listed is None:
+            continue
+        if not listed:
+            return f"No {key}"
+        shown = [c for c in columns if c == "level" or any(getattr(row, c) is not None for row in listed)]
+        cells = [
+            [_format_field(c, getattr(row, c) or ("none" if c == "level" else None)) for c in shown] for row in listed
+        ]
+        return _markdown_table(shown, cells)
+    return "No changes"
+
+
+def _render_action(result: Rows[R]) -> str:
     """Action one-liner — ``{Verb} {path}`` or ``{Verb} {N} paths``."""
-    count = len(result.observations)
+    count = len(result.rows)
     verb = _verb_for(result.op)
     if count == 0:
         return "No changes"
     if count == 1:
         return f"{verb} {result.one().path}"
     return f"{verb} {count} paths"
-
-
-# The extras a grant verb answers with, and the columns each renders.
-_GRANT_ROW_COLUMNS: dict[str, tuple[str, ...]] = {
-    "grants": ("path_prefix", "principal_id", "level", "granted_by", "granted_at"),
-    "members": ("group_id", "principal_id"),
-}
-
-
-def _render_grant_rows(result: Result) -> str:
-    """The ``grants=`` or ``members=`` rows as a Markdown table; a revoke shows level ``none``.
-
-    A column no row carries is dropped, so a written grant renders its
-    three facts and a listing adds who granted it and when.
-    """
-    extras = result.model_extra or {}
-    for key, columns in _GRANT_ROW_COLUMNS.items():
-        listed = extras.get(key)
-        if not isinstance(listed, list):
-            continue
-        rows = [row for row in listed if isinstance(row, dict)]
-        if not rows:
-            return f"No {key}"
-        shown = [column for column in columns if any(column in row for row in rows)]
-        cells = [[_format_field(c, row.get(c) or ("none" if c == "level" else None)) for c in shown] for row in rows]
-        return _markdown_table(shown, cells)
-    return "No changes"
 
 
 # Kinds counted in the write-success summary.
@@ -770,7 +774,7 @@ _WRITE_SUMMARY_KINDS: tuple[str, ...] = ("file", "directory")
 _FILE_STATUSES: tuple[str, ...] = ("created", "updated", "unchanged")
 
 
-def _render_write(result: Result) -> str:
+def _render_write(result: Rows[Change]) -> str:
     """Render a ``write`` result.
 
     Up to two blocks, errors first when present. Empty results render
@@ -779,7 +783,7 @@ def _render_write(result: Result) -> str:
     summary.
     """
     error_block = _render_write_errors(result.errors)
-    success_block = _render_write_success(result.observations)
+    success_block = _render_write_success(result.rows)
 
     if not error_block and not success_block:
         return "write: nothing to do"
@@ -795,7 +799,7 @@ def _render_write_errors(errors: list[ResultError]) -> str:
     return "\n".join(lines)
 
 
-def _render_write_success(observations: list[Observation]) -> str:
+def _render_write_success(observations: Sequence[Change]) -> str:
     """Summarize a write: a reconciling file breakdown plus a directory count.
 
     File rows are reported by status — created / updated / unchanged — and the
@@ -825,7 +829,7 @@ def _render_write_success(observations: list[Observation]) -> str:
     return summary
 
 
-def _file_summary(files: list[Observation]) -> str:
+def _file_summary(files: list[Change]) -> str:
     """``N files (a created, b updated, c unchanged)``; status omitted for one file.
 
     Every file lands in exactly one bucket (a missing status reads as created),

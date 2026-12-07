@@ -63,7 +63,7 @@ ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=p
 async def _body(fs: AsyncVirtualFileSystem, path: str) -> str:
     result = await fs.read(path, authority=SYSTEM)
     assert result.success, result.error_message
-    return result.observations[0].content or ""
+    return result.rows[0].content or ""
 
 
 @pytest.mark.parametrize("engine", ENGINES)

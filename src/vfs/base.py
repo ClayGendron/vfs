@@ -33,7 +33,7 @@ The gate does not know who is calling. The storage decides who may see or change
 the kernel hands it. A call that names no authority runs as the kernel's default authority, or else as the
 anonymous caller.
 
-A verb returns a :class:`~vfs.results.Result` and never raises for a refusal. The refusal is carried on
+A verb returns a :class:`~vfs.results.Rows` and never raises for a refusal. The refusal is carried on
 the result. ``add_mount``, ``remove_mount``, ``update_mount`` and ``close`` manage the table, and they
 raise. They are not part of the storage protocol, so no verb that a storage runs can change a mount table.
 A mount change still passes the gate, as the write it is at its mount point.
@@ -50,23 +50,18 @@ from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, assert_never
 
 from pydantic import ValidationError
 
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
-from vfs.chain import admit_rows_in_hand, glob_rows_in_hand, grep_rows_in_hand
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
-from vfs.models import (
-    Edge,
-    Entry,
-    Observation,
-)
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
     EdgeLocation,
     Kernel,
@@ -76,7 +71,6 @@ from vfs.mounts import (
     Removals,
     mount_table_refusal,
     normalize_mount_path,
-    rebase_grant_rows,
     replay_refusal,
     require_gate_allows,
     require_judgement_stands,
@@ -121,8 +115,23 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ErrorKind, ExecResult, Result, ResultError, classified, validation_message
-from vfs.results.execution import exec_result
+from vfs.results import (
+    ANSWERS,
+    A,
+    ErrorKind,
+    Grants,
+    Graph,
+    Outcome,
+    Ranking,
+    ResultError,
+    Rows,
+    Run,
+    as_answer,
+    classified,
+    refused,
+    validation_message,
+)
+from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
@@ -151,7 +160,6 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
-    from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -172,6 +180,10 @@ _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
+
+# The verbs of a pair of paths and the verbs of rights. Each group answers with one type, which its name states.
+_PairOp = Literal["move", "copy"]
+_GrantOp = Literal["grant", "revoke", "grants", "set_posture", "add_member", "remove_member"]
 
 
 class ResolvedTerminal(NamedTuple):
@@ -194,11 +206,11 @@ class _HopGrant(NamedTuple):
     """Whether one more hop is allowed. Exactly one of ``token`` and ``refusal`` is set.
 
     ``token`` gives the caller its budget back on exit, through ``_exit_hop``. ``refusal`` is the
-    ``budget_exhausted`` result.
+    ``budget_exhausted`` error, which the caller answers with as its own verb's type.
     """
 
     token: Token[int | None] | None
-    refusal: Result | None
+    refusal: ResultError | None
 
 
 class _Ranked(NamedTuple):
@@ -216,26 +228,26 @@ class _FanoutPlan(NamedTuple):
     ``unscoped`` holds the mounts that are asked whole. ``skips`` records each mount that cannot answer
     the verb. They are added after the merge, so a skipped mount never lowers another mount's answer.
     ``refusal`` is the only way a failure travels. When it is set, the collections are empty and the
-    caller returns it. The plan holds results only, and the inputs stay arguments.
+    caller answers with it. The plan holds results only, and the inputs stay arguments.
     """
 
     scoped: dict[Path, tuple[Mount, list[Path]]]
     unscoped: dict[Path, Mount]
     skips: list[ResultError]
-    refusal: Result | None = None
+    refusal: ResultError | None = None
 
 
-class _Dispatches(NamedTuple):
-    """The calls built for one ``glob`` or ``grep`` over several mounts.
+class _Dispatches(NamedTuple, Generic[A]):
+    """The calls built for one ``glob``, ``grep`` or ``search`` over several mounts, each answering the verb's type.
 
     It holds the probes of the roots, one call for each mount, and the records of the mounts that were skipped.
     ``settle`` takes the answers of the probes and of the mounts, and returns the answers of the probes to merge.
     """
 
-    probes: list[Coroutine[Any, Any, Result]]
-    branches: list[tuple[Path, Coroutine[Any, Any, Result]]]
+    probes: Sequence[Coroutine[Any, Any, A]]
+    branches: Sequence[tuple[Path, Coroutine[Any, Any, A]]]
     skips: list[ResultError]
-    settle: Callable[[list[Result], list[tuple[Path, Result]]], Coroutine[Any, Any, list[Result]]] | None = None
+    settle: Callable[[list[A], list[tuple[Path, A]]], Coroutine[Any, Any, list[A]]] | None = None
 
 
 class AsyncVirtualFileSystem(Kernel):
@@ -260,9 +272,9 @@ class AsyncVirtualFileSystem(Kernel):
     ``ValueError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
-    ``default_authority``, or else the anonymous caller. Every verb returns a :class:`Result` and never
-    raises for a refusal. The refusal is carried on the result, with the path it concerns. Any verb can
-    be refused in these ways.
+    ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
+    own type and never raises for a refusal. The refusal is carried on the answer, with the path it
+    concerns. Any verb can be refused in these ways.
 
     - ``invalid`` means an argument or a path is wrong, and the caller can fix it.
     - ``unsupported`` means the storage of the mount does not declare the verb, or its mounter masked it.
@@ -544,7 +556,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             self._rebuild_sorted_mounts()
 
-    async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+    async def install_extensions(self, path: str, *, authority: Authority | None = None) -> Outcome:
         """Run the extension install of the storage of the :term:`mount` at ``path``, and return its outcome.
 
         On Postgres the storage installs pgvector, where its role may create extensions, and proves the distance
@@ -563,7 +575,7 @@ class AsyncVirtualFileSystem(Kernel):
         storage = require_mount(self._mounts, mount_path).storage
         require_judgement_stands(judged, "install the extensions of", mount_path, self._mounts)
         if not isinstance(storage, SupportsInstallExtensions):
-            return Result(ops=("install_extensions",))
+            return ANSWERS["install_extensions"](ops=("install_extensions",))
         return (await storage.install_extensions()).with_mount(str(mount_path))
 
     async def close(self) -> None:
@@ -860,17 +872,17 @@ class AsyncVirtualFileSystem(Kernel):
     async def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
-    ) -> Result:
-        """Read the content of one file, or of each file in ``observations``.
+    ) -> Rows[EntryRow]:
+        """Read the content of one file, or of each file in ``paths``.
 
-        Pass ``path``, or pass ``observations`` from an earlier result, and never both. Each row of
-        ``observations`` goes to the :term:`mount` that holds its path, and the mounts are asked at the
-        same time. ``columns`` names the fields of an observation to return. With none, the verb's
+        Pass ``path``, or pass ``paths``, such as the ``paths`` of an earlier answer, and never both.
+        Each path of ``paths`` goes to the :term:`mount` that holds it, and the mounts are asked at the
+        same time. ``columns`` names the fields of a row to return. With none, the verb's
         usual fields are returned.
 
         ``range=(offset, length)`` reads only the bytes ``[offset, offset + length)`` of each body, counted
@@ -882,73 +894,76 @@ class AsyncVirtualFileSystem(Kernel):
         ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
         moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
 
-        The call returns a :class:`Result` with an observation for each file that was read. A path that holds
+        The call returns a :class:`Rows` with a row for each file that was read. A path that holds
         nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
-        if (refusal := self._gate_params("read", path=path, observations=observations, **asked)) is not None:
-            return refusal
+        if (wrong := self._gate_params("read", path=path, paths=paths, **asked)) is not None:
+            return refused("read", wrong)
         asked["range"] = None if range is None else ByteRange(*range)
-        return await self._route_single("read", path, observations, **asked)
+        return await self._route_single("read", Rows[EntryRow], path, paths, **asked)
 
     async def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Return what is stored about one :term:`entry`, or about each row in ``observations``.
+    ) -> Rows[EntryRow]:
+        """Return what is stored about one :term:`entry`, or about each entry in ``paths``.
 
-        The arguments are those of :meth:`read`. The call returns a :class:`Result` with one
-        observation for each entry. A path that holds nothing, or nothing the caller may see, is
+        The arguments are those of :meth:`read`. The call returns a :class:`Rows` with one
+        row for each entry. A path that holds nothing, or nothing the caller may see, is
         refused with ``not_found``. A directory that lies above a :term:`mount` is never refused so.
         A caller who holds nothing on it gets a bare row, with only ``path`` and ``kind``. The call is
         refused with ``budget_exhausted`` when it has passed through more kernels than ``hop_budget``
         allows, as :meth:`ls` and :meth:`tree` are.
         """
-        refusal = self._gate_params("stat", path=path, observations=observations, columns=columns, authority=authority)
-        if refusal is not None:
-            return refusal
-        return await self._route_single("stat", path, observations, columns=columns, authority=authority)
+        wrong = self._gate_params("stat", path=path, paths=paths, columns=columns, authority=authority)
+        if wrong is not None:
+            return refused("stat", wrong)
+        return await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
 
     async def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """List what is directly inside one directory, or inside each directory in ``observations``.
+    ) -> Rows[EntryRow]:
+        """List what is directly inside one directory, or inside each directory in ``paths``.
 
-        The arguments are those of :meth:`read`. The call returns a :class:`Result` with one
-        observation for each :term:`entry` in the directory that the caller may see. A path that holds
+        The arguments are those of :meth:`read`. The call returns a :class:`Rows` with one
+        row for each :term:`entry` in the directory that the caller may see. A path that holds
         nothing, or nothing the caller may see, is refused with ``not_found``.
 
         A :term:`mount` in the directory shows as the root of its storage, which is the row ``stat``
         of its path returns. Its name is never hidden. A caller who holds nothing in the mount sees a
         bare row, with only ``path`` and ``kind``. A mount whose storage fails also shows bare, and a
         warning names it. A directory that leads to a mount always shows, at least as a bare row. A
-        directory named in ``observations`` that holds or leads to a mount is listed after the others
+        directory named in ``paths`` that holds or leads to a mount is listed after the others
         that the same mount holds, once for each time it is named.
 
         ``limit`` lists one :term:`page` of at most that many rows, in path order, and ``after`` starts
         it strictly after a path, the ``next_after`` of the page before. That key must name a child of
         the directory. A page sets ``next_after`` while rows may follow, and a page can be short and
         still have one. Each page is a read of its own, checked against the caller's rights afresh.
-        A batch in ``observations`` takes no page.
+        A batch in ``paths`` takes no page.
         """
-        refusal = self._gate_params(
-            "ls", path=path, observations=observations, after=after, limit=limit, columns=columns, authority=authority
+        wrong = self._gate_params(
+            "ls", path=path, paths=paths, after=after, limit=limit, columns=columns, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("ls", wrong)
         cursor = Cursor.opened("ls", after, limit)
-        return await self._route_single("ls", path, observations, cursor=cursor, columns=columns, authority=authority)
+        listed = await self._route_single(
+            "ls", Rows[EntryRow], path, paths, cursor=cursor, columns=columns, authority=authority
+        )
+        return listed if cursor is None else cursor.page(listed)
 
     async def tree(
         self,
@@ -959,16 +974,16 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """List every :term:`entry` beneath ``path``, down to ``max_depth`` levels.
 
         If ``max_depth`` is ``None``, the whole subtree is listed. A :term:`mount` beneath ``path`` is
         listed too, by its own storage, within the depth that is left when the listing reaches it. A
         mount within ``max_depth`` shows as the root of its storage, as in :meth:`ls`, and every
         directory between it and ``path`` shows too. A mount exactly at ``max_depth`` shows its row and
-        is not listed. ``columns`` names the fields of an observation to return.
+        is not listed. ``columns`` names the fields of a row to return.
 
-        The call returns a :class:`Result` with one observation for each entry. If ``path`` itself
+        The call returns a :class:`Rows` with one row for each entry. If ``path`` itself
         cannot be listed, the call fails. A mount beneath it that cannot answer ``tree`` is skipped and
         noted on the result. A mount beneath it that fails while others answer is reported as a
         warning. Both still show their row. The call is refused with ``budget_exhausted`` when it has
@@ -977,15 +992,16 @@ class AsyncVirtualFileSystem(Kernel):
         ``after`` and ``limit`` :term:`page` the listing as they page :meth:`ls`, over every mount it reaches,
         and the key must lie strictly beneath ``path``.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "tree", path=path, max_depth=max_depth, after=after, limit=limit, columns=columns, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("tree", wrong)
         cursor = Cursor.opened("tree", after, limit)
-        return await self._route_single(
-            "tree", path, None, cursor=cursor, max_depth=max_depth, columns=columns, authority=authority
+        listed = await self._route_single(
+            "tree", Rows[EntryRow], path, None, cursor=cursor, max_depth=max_depth, columns=columns, authority=authority
         )
+        return listed if cursor is None else cursor.page(listed)
 
     # -------------------------------------------------------------------
     # public methods — mutations
@@ -1006,7 +1022,7 @@ class AsyncVirtualFileSystem(Kernel):
         executable: bool | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Write one file, or a batch of entries.
 
         Pass ``entries``, or pass ``path`` with ``content`` or ``data``. ``content`` is a text body and
@@ -1063,7 +1079,7 @@ class AsyncVirtualFileSystem(Kernel):
         whose storage keeps no bit, or that masks ``chmod``, is refused with ``unsupported`` before any
         storage is called.
 
-        The call returns a :class:`Result`. Every entry passes the gate before any storage is called,
+        The call returns a :class:`Rows`. Every entry passes the gate before any storage is called,
         so a path that is not valid, or a mount that is read-only there, refuses the whole call. So does
         an ``owner_id`` that names no one: ``*``, ``anon``, ``system``, a ``group:`` name or a blank. Each
         mount then writes its own entries, so one mount can succeed where another fails. An exception
@@ -1072,7 +1088,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "write",
             entries=entries,
             path=path,
@@ -1087,8 +1103,8 @@ class AsyncVirtualFileSystem(Kernel):
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("write", wrong)
         if entries is not None:
             return await self._route_entry_batch(
                 entries,
@@ -1099,16 +1115,15 @@ class AsyncVirtualFileSystem(Kernel):
                 authority=authority,
             )
         if path is None or (content is None and data is None):
-            return self._error(
-                ErrorKind.invalid, op="write", detail="write requires path and content or data, or entries"
-            )
+            detail = "write requires path and content or data, or entries"
+            return refused("write", classified(ErrorKind.invalid, detail=detail))
         resolved = resolve_path(path, mutation=True)
         if resolved.path is None:
-            return self._invalid_path(resolved, path, "write")
+            return refused("write", _invalid_path(resolved, path))
         try:
             entry = await measured_entry(resolved.path, content, data, executable=executable)
         except ValidationError as exc:
-            return self._error(ErrorKind.invalid, op="write", detail=validation_message(exc))
+            return refused("write", classified(ErrorKind.invalid, detail=validation_message(exc)))
         required = single_or_batch(path, if_vid, None)
         return await self._route_entry_batch(
             [entry],
@@ -1126,17 +1141,17 @@ class AsyncVirtualFileSystem(Kernel):
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Replace text in one file, or in each file in ``observations``.
+    ) -> Rows[Change]:
+        """Replace text in one file, or in each file in ``paths``.
 
-        Pass ``path`` or ``observations`` for the files, as :meth:`read` takes them. Pass ``edits``, or
+        Pass ``path`` or ``paths`` for the files, as :meth:`read` takes them. Pass ``edits``, or
         pass ``old`` and ``new``, and never both. ``edits`` is a list of :class:`EditOperation`. The
         edits are applied in order, and each one sees the text that the one before it left. They are
         all or nothing. If one edit finds no match, none is applied. Every storage must keep both
@@ -1144,60 +1159,66 @@ class AsyncVirtualFileSystem(Kernel):
         replaces every match of ``old``.
 
         ``if_vid`` is the :class:`~vfs.vid.Vid` of the file as the caller read it; ``if_vids`` maps each
-        path of ``observations`` that needs one to its vid. A file whose vid is not the one required is
+        path of ``paths`` that needs one to its vid. A file whose vid is not the one required is
         refused with ``conflict`` before any of its text is matched, and nothing is edited on the mount that holds it;
         the error carries the ``version`` and the ``vid`` of what is there now. An edit that landed and
         is sent again with the same vid meets the vid it moved, and is ``conflict`` too: read the file
         again first. ``ABSENT`` in place of a vid refuses a file that is there with ``conflict``. Each key of
-        ``if_vids`` must be the path of a row in ``observations``, and no two keys may name one row. A mount
+        ``if_vids`` must be a path in ``paths``, and no two keys may name one path. A mount
         whose storage issues no vid refuses a call that requires one there with ``unsupported``.
 
-        The call returns a :class:`Result`; each edited file's row carries the ``content_hash`` recorded
+        The call returns a :class:`Rows`; each edited file's row carries the ``content_hash`` recorded
         for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "edit",
             path=path,
             old=old,
             new=new,
             edits=edits,
-            observations=observations,
+            paths=paths,
             replace_all=replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("edit", wrong)
         if edits is not None:
             ops = self._as_list(edits)
             if ops is None or not all(isinstance(e, EditOperation) for e in ops):
-                return self._error(
-                    ErrorKind.invalid, op="edit", detail="edit edits must be an iterable of EditOperation"
-                )
+                detail = "edit edits must be an iterable of EditOperation"
+                return refused("edit", classified(ErrorKind.invalid, detail=detail))
             edits = ops
         else:
             assert old is not None and new is not None
             edits = [EditOperation(old=old, new=new, replace_all=replace_all)]
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single(
-            "edit", path, observations, edits=edits, required=required, request_key=request_key, authority=authority
+            "edit",
+            Rows[Change],
+            path,
+            paths,
+            edits=edits,
+            required=required,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Delete the :term:`entry` at ``path``, or each row in ``observations``. A delete can be undone.
+    ) -> Rows[Change]:
+        """Delete the :term:`entry` at ``path``, or at each path in ``paths``. A delete can be undone.
 
         A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
         name. It reads as absent everywhere, a refusal at its path carries the ``vfs.trashed`` hint, and the
@@ -1207,39 +1228,40 @@ class AsyncVirtualFileSystem(Kernel):
         destroyed. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
         when the directory is restored. Only :meth:`destroy` removes for good, and it is a developer's verb.
 
-        The call returns a :class:`Result` whose observations each report ``deleted_at``. A path that is a mount
+        The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
         ``cascade`` is false, a directory that is not empty is refused with ``not_empty``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the :class:`~vfs.vid.Vid` of what the caller
+        ``if_vid``, or ``if_vids`` for the paths of ``paths``, is the :class:`~vfs.vid.Vid` of what the caller
         was shown. A row whose vid is not the one required is refused with ``conflict``, and nothing is deleted on
         the mount that holds it; the error carries the ``version`` and the ``vid`` of what is there now. A
         directory's vid changes when a child is made in it, removed from it or renamed in it, and not when something
         deeper changes. A caller that emptied a directory itself moved its vid by doing so, and deletes it without
         one. ``ABSENT`` in place of a vid refuses a row that is there with ``conflict``. Each key of ``if_vids``
-        must be the path of a row in ``observations``, and no two keys may name one path. A mount whose storage
-        issues no vid refuses a call that requires one there with ``unsupported``. The vids of the rows passed as
-        ``observations`` are not read: only ``if_vid`` and ``if_vids`` require anything.
+        must be a path in ``paths``, and no two keys may name one path. A mount whose storage
+        issues no vid refuses a call that requires one there with ``unsupported``. A path carries no vid:
+        only ``if_vid`` and ``if_vids`` require anything.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "delete",
             path=path,
-            observations=observations,
+            paths=paths,
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("delete", wrong)
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single(
             "delete",
+            Rows[Change],
             path,
-            observations,
+            paths,
             cascade=cascade,
             required=required,
             request_key=request_key,
@@ -1249,48 +1271,48 @@ class AsyncVirtualFileSystem(Kernel):
     async def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Bring back the newest deleted :term:`entry` at a path, at that path.
 
         ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
         gated as the path beneath it. Only a row that a delete named can be restored, and everything deleted with it
         comes back too; an older deleted row there comes back next. Where another caller's deleted row is the newest
         at a path, a caller still restores its own by the row's own path: the trash path names the newer row, and a
-        restore of it is refused. A row handed back from the trash view names the newest deleted row at its trash
-        path when the call runs, and ``if_vids`` holds the restore to the row that was listed.
+        restore of it is refused. A trash path handed back from the trash view names the newest deleted row there
+        when the call runs, and ``if_vids`` holds the restore to the row that was listed.
 
         A row inside a deleted directory is refused with ``not_found``, naming the directory to restore. A path that
         holds a live row is refused with ``exists``: move or delete it, and restore again. A storage that keeps no
         trash refuses with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
 
-        ``if_vid``, or ``if_vids`` for the rows of ``observations``, is the vid the trash view reports for the
+        ``if_vid``, or ``if_vids`` for the paths of ``paths``, is the vid the trash view reports for the
         deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
-        mount. The vid a ``delete`` reports is from before the delete. Each key of ``if_vids`` is a row's path in
-        the spelling the row was named by, and no two keys may name one path. A storage that issues no vid refuses a
-        required one with ``unsupported``. The vids of the rows passed as ``observations`` are not read.
+        mount. The vid a ``delete`` reports is from before the delete. Each key of ``if_vids`` is a path in
+        the spelling ``paths`` names it by, and no two keys may name one path. A storage that issues no vid refuses
+        a required one with ``unsupported``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "restore",
             path=path,
-            observations=observations,
+            paths=paths,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("restore", wrong)
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single(
-            "restore", path, observations, required=required, request_key=request_key, authority=authority
+            "restore", Rows[Change], path, paths, required=required, request_key=request_key, authority=authority
         )
 
     async def destroy(
@@ -1298,7 +1320,7 @@ class AsyncVirtualFileSystem(Kernel):
         path: str = "/.vfs/trash",
         *,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
         ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
@@ -1318,14 +1340,13 @@ class AsyncVirtualFileSystem(Kernel):
         sessions past ``session_lifetime`` where one is set, once the retention has succeeded, in chunks of their
         own. A root that masks ``destroy``, a trash path beneath the head and a refused caller remove none of them.
 
-        The call returns a :class:`Result` whose rows have status ``destroyed`` at their trash paths. A path that is
+        The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
         a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
         result carries one error of severity ``warning`` and the trash's own outcome is kept.
         """
-        refusal = self._gate_params("destroy", path=path, authority=authority)
-        if refusal is not None:
-            return refusal
-        result = await self._route_single("destroy", path, None, authority=authority)
+        if (wrong := self._gate_params("destroy", path=path, authority=authority)) is not None:
+            return refused("destroy", wrong)
+        result = await self._route_single("destroy", Rows[Change], path, None, authority=authority)
         if result.success and self._is_the_roots_trash(path):
             try:
                 await self._kernel_store.destroy_expired()
@@ -1344,26 +1365,33 @@ class AsyncVirtualFileSystem(Kernel):
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Make a directory at ``path``.
 
         If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is true, the
         missing ones are made. If ``exist_ok`` is true, a directory that is already there is accepted.
 
-        The call returns a :class:`Result`. A path that already holds something is refused with ``exists``.
+        The call returns a :class:`Rows`. A path that already holds something is refused with ``exists``.
         ``exist_ok`` forgives only a directory, so a file there is still refused. A path that holds only deleted
         rows holds nothing, and the directory is made there. Beneath such a path the call is ``not_found`` there,
         with the ``vfs.trashed`` hint, unless ``parents`` makes the missing directory.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "mkdir", path=path, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("mkdir", wrong)
         return await self._route_single(
-            "mkdir", path, None, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=authority
+            "mkdir",
+            Rows[Change],
+            path,
+            None,
+            parents=parents,
+            exist_ok=exist_ok,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def mkedge(
@@ -1376,7 +1404,7 @@ class AsyncVirtualFileSystem(Kernel):
         provenance: Literal["user", "agent", "system"] = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         """Make typed edges between entries, or refresh the ones that exist.
 
         Pass ``edges``, or pass ``source``, ``target`` and ``edge_type``, and never both. ``edges`` is a
@@ -1384,14 +1412,14 @@ class AsyncVirtualFileSystem(Kernel):
         names are short for one edge. ``provenance`` says what kind of author made the edges, and it
         is stamped on every edge in the call. The value ``extracted`` is kept for ``rebuild``.
 
-        The call returns a :class:`Result`. An edge that already exists is refreshed and reported as
+        The call returns a :class:`Rows`. An edge that already exists is refreshed and reported as
         ``updated``. The two ends of an edge must lie in one :term:`mount`, or the edge is refused with
         ``cross_mount``. The same edge given twice in one call is refused with ``invalid``. The gate
         must allow a write at the path of each end.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "mkedge",
             edges=edges,
             source=source,
@@ -1401,8 +1429,8 @@ class AsyncVirtualFileSystem(Kernel):
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("mkedge", wrong)
         return await self._route_edge_batch(
             "mkedge",
             edges,
@@ -1423,20 +1451,20 @@ class AsyncVirtualFileSystem(Kernel):
         edge_type: str | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         """Remove typed edges, each named exactly as it was made.
 
         The arguments are those of :meth:`mkedge`, without ``provenance``. The reserved edge type
         ``fs`` cannot be named here, so the edges that mirror the directory tree cannot be removed.
 
-        The call returns a :class:`Result`. An edge that is not there is a ``not_found`` warning on its
+        The call returns a :class:`Rows`. An edge that is not there is a ``not_found`` warning on its
         own row and never fails the call, because the end state is the same. The two ends must lie in
         one :term:`mount`, or the edge is refused with ``cross_mount``. The gate must allow a write at
         the path of each end.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "rmedge",
             edges=edges,
             source=source,
@@ -1445,8 +1473,8 @@ class AsyncVirtualFileSystem(Kernel):
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("rmedge", wrong)
         return await self._route_edge_batch(
             "rmedge",
             edges,
@@ -1467,13 +1495,13 @@ class AsyncVirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Move one :term:`entry`, or each pair in ``moves``, to a new path.
 
         Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
         :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything beneath it.
 
-        The call returns a :class:`Result`. Both paths of a pair must lie in one :term:`mount`, or the pair is
+        The call returns a :class:`Rows`. Both paths of a pair must lie in one :term:`mount`, or the pair is
         refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
         or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
         pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
@@ -1489,7 +1517,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "move",
             src=src,
             dest=dest,
@@ -1499,8 +1527,8 @@ class AsyncVirtualFileSystem(Kernel):
             request_key=request_key,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("move", wrong)
         required = single_or_batch(src, if_vid, if_vids)
         return await self._route_pairs(
             "move", src, dest, moves, required=required, request_key=request_key, authority=authority
@@ -1514,34 +1542,34 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
 
         The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
         only read, so the gate must allow a write at ``dest`` alone.
 
-        The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
+        The call returns a :class:`Rows`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
         point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash and its
         executable bit.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "copy", src=src, dest=dest, copies=copies, request_key=request_key, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("copy", wrong)
         return await self._route_pairs("copy", src, dest, copies, request_key=request_key, authority=authority)
 
     async def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
         authority: Authority | None = None,
-    ) -> Result:
-        """Set or clear the executable bit of the file at ``path``, or of each file in ``observations``.
+    ) -> Rows[Change]:
+        """Set or clear the executable bit of the file at ``path``, or of each file in ``paths``.
 
         The bit is the one mode bit a file stores: set, the file is marked as meant to be run by naming
         it; cleared, it is not. It is not a right. Who may read or write a file is decided by grants, and a
@@ -1556,7 +1584,7 @@ class AsyncVirtualFileSystem(Kernel):
         they were. A ``chmod`` to the bit the file holds writes nothing: its row comes back ``unchanged`` at
         the version it had, so the call may be sent again and changes nothing the second time.
 
-        The call returns a :class:`Result` whose rows carry ``path``, ``kind``, ``executable``, ``version``
+        The call returns a :class:`Rows` whose rows carry ``path``, ``kind``, ``executable``, ``version``
         and ``vid``, with ``status`` ``updated`` or ``unchanged``. A path that holds no live file the caller
         may see is ``not_found``, with the ``vfs.trashed`` hint where a deleted row stands; a caller below
         the rung is ``permission_denied``; a directory is ``wrong_kind``, since whoever may list a directory
@@ -1564,12 +1592,10 @@ class AsyncVirtualFileSystem(Kernel):
         ``read_only``; and a mount whose storage keeps no bit, or masks ``chmod``, is ``unsupported``. One
         call on one mount changes every target or none: one refused target refuses the mount's batch.
         """
-        refusal = self._gate_params(
-            "chmod", path=path, observations=observations, executable=executable, authority=authority
-        )
-        if refusal is not None:
-            return refusal
-        return await self._route_single("chmod", path, observations, executable=executable, authority=authority)
+        wrong = self._gate_params("chmod", path=path, paths=paths, executable=executable, authority=authority)
+        if wrong is not None:
+            return refused("chmod", wrong)
+        return await self._route_single("chmod", Rows[Change], path, paths, executable=executable, authority=authority)
 
     # -------------------------------------------------------------------
     # public methods — find
@@ -1579,8 +1605,7 @@ class AsyncVirtualFileSystem(Kernel):
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -1591,8 +1616,8 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Find entries whose path matches ``pattern``. A call with no ``paths`` reaches every :term:`mount`.
+    ) -> Rows[EntryRow]:
+        """Find entries whose path matches ``pattern``. A call that leaves ``paths`` out reaches every :term:`mount`.
 
         In a pattern, ``*`` matches inside one segment of a path, ``**`` matches across segments, and
         ``{a,b}`` matches either choice. A pattern with choices is first expanded into its
@@ -1609,12 +1634,10 @@ class AsyncVirtualFileSystem(Kernel):
         drops it. A :term:`mount` point that matches is returned as the root of its storage, as in
         :meth:`ls`.
 
-        If ``observations`` is given, the call filters those rows and searches nothing. The rows that
-        pass come back exactly as they were given, in the order given, however old they are. A storage
-        is asked only when ``kind`` is wanted for a row that does not carry it. Those rows are looked
-        up in one batch, and a row that cannot be looked up is an error beside the rows that can. To
-        get fresh rows, pass the result to ``stat``. To search beneath the rows, pass their paths as
-        ``paths``.
+        To look again at what an earlier answer found, pass its ``paths`` as ``paths``. Each is a root:
+        a file is looked at alone, and a directory with everything beneath it. An empty ``paths`` is a
+        hand-off of nothing: the call looks nowhere and answers no row. Leave ``paths`` out, or pass
+        ``None``, to reach every mount.
 
         ``max_count`` must be at least 1. It limits the answer of each mount and the merged result, so
         the call returns at most ``max_count`` rows. The rows are in merge order. The roots and the
@@ -1624,21 +1647,20 @@ class AsyncVirtualFileSystem(Kernel):
         ``after`` and ``limit`` page the matches in path order across every mount, as they page :meth:`ls`, and take any
         path as the key. A result that holds live rows and trash entries is ordered by each row's own path, each trash
         entry right after the live row at its path, and its pages repeat and lose nothing. A :term:`page` takes no
-        ``max_count`` and no ``observations``. A page cut short by the time budget carries the ``truncated`` warning,
+        ``max_count``. A page cut short by the time budget carries the ``truncated`` warning,
         and its key resumes after the last row it judged; a page that judged no row ends the listing there, with the
         warning.
 
-        The call returns a :class:`Result`. The set of matches is the same wherever the mounts are placed. The order is
+        The call returns a :class:`Rows`. The set of matches is the same wherever the mounts are placed. The order is
         not, so the first ``max_count`` rows can differ from one layout to another. A root that is not there is an error
         for that root, beside the rows of the roots that are. Each stage that matches rows runs within a time budget. A
         stage that reaches it returns what it finished, with one ``truncated`` warning that says what would shrink the
         search. A pattern that cannot be parsed is refused with ``invalid``.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "glob",
             pattern=pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -1650,55 +1672,35 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("glob", wrong)
         fold = folds(case_mode, pattern)
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
-            return self._error(ErrorKind.invalid, op="glob", detail=problem)
+            return refused("glob", classified(ErrorKind.invalid, detail=problem))
         try:
             arms = expand_channel("pattern", (pattern,))
             globs_not = expand_channel("globs_not", globs_not)
         except PatternError as exc:
-            return self._error(ErrorKind.invalid, op="glob", detail=str(exc))
-        if observations is not None:
-            if not self._mounts:
-                return self._closed_error("glob")
-            deadline = Deadline.after(WALL_TIME_BUDGET)
-            rows, invalid = self._observation_rows("glob", observations)
-            if invalid is not None:
-                return invalid
-            filtered = await glob_rows_in_hand(
-                self,
-                rows,
-                arms=arms,
-                ext=ext,
-                ext_not=ext_not,
-                globs_not=globs_not,
-                kind=kind,
-                deadline=deadline,
-                authority=authority,
-                fold=fold,
-            )
-            return self._cap_rows(filtered, "glob", max_count)
-        return await self._route_fanout(
-            "glob",
-            paths=paths,
-            row_cap=max_count,
-            cursor=cursor,
+            return refused("glob", classified(ErrorKind.invalid, detail=str(exc)))
+        build = partial(
+            self._glob_dispatches,
             filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not, fold=fold),
+            ask=self._call_storage if cursor is None else cursor.asking(self._call_storage),
             kind=kind,
             max_count=max_count,
             columns=columns,
             authority=authority,
         )
+        found = await self._route_fanout("glob", Rows[EntryRow], build, paths=paths)
+        # The caller's limit is applied again after the merge, so it is not multiplied by the number of mounts.
+        return self._cap_rows(found, max_count) if cursor is None else cursor.page(found)
 
     async def grep(
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -1714,8 +1716,8 @@ class AsyncVirtualFileSystem(Kernel):
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Search the content of files for ``pattern``. A call with no ``paths`` reaches every :term:`mount`.
+    ) -> Rows[GrepHit]:
+        """Search the content of files for ``pattern``. A call that leaves ``paths`` out reaches every :term:`mount`.
 
         ``pattern`` is a regular expression, or plain text when ``fixed_strings`` is true. It is matched
         against content only and never against a path. ``case_mode`` says how letter case is treated.
@@ -1734,21 +1736,19 @@ class AsyncVirtualFileSystem(Kernel):
         true, it reads every file for that pattern. A storage that always reads every file ignores
         ``allow_scan``. An index an upgrade has made stale answers ``unavailable`` until ``rebuild`` has run.
 
-        If ``observations`` is given, the call filters those rows and uses no index, so ``allow_scan``
-        does nothing. The content of a row that lacks it is fetched from the mount that holds the row,
-        and a failure to fetch is an error on the result. A row whose kind holds no content never
-        matches.
+        To look inside what an earlier answer found, pass its ``paths`` as ``paths``. The call is an
+        ordinary one: a pattern the index cannot serve still needs ``allow_scan``. An empty ``paths``
+        is a hand-off of nothing, and the call answers no row; ``None`` reaches every mount.
 
-        The call returns a :class:`Result`. A root that is not there is an error for that root, beside
+        The call returns a :class:`Rows`. A root that is not there is an error for that root, beside
         the rows of the roots that are. Each stage runs within a time budget. A stage that reaches it
         returns the matches found so far, with one ``truncated`` warning. A pattern in ``globs`` or
         ``globs_not`` that cannot be parsed is refused with ``invalid``.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "grep",
             pattern=pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -1765,42 +1765,19 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("grep", wrong)
         try:
             globs = expand_channel("globs", globs)
             globs_not = expand_channel("globs_not", globs_not)
         except PatternError as exc:
-            return self._error(ErrorKind.invalid, op="grep", detail=str(exc))
-        if observations is not None:
-            if not self._mounts:
-                return self._closed_error("grep")
-            rows, invalid = self._observation_rows("grep", observations)
-            if invalid is not None:
-                return invalid
-            return await grep_rows_in_hand(
-                self,
-                rows,
-                pattern=pattern,
-                ext=ext,
-                ext_not=ext_not,
-                globs=globs,
-                globs_not=globs_not,
-                case_mode=case_mode,
-                fixed_strings=fixed_strings,
-                word_regexp=word_regexp,
-                invert_match=invert_match,
-                before_context=before_context,
-                after_context=after_context,
-                output_mode=output_mode,
-                max_count=max_count,
-                columns=columns,
-                authority=authority,
-            )
-        return await self._route_fanout(
-            "grep",
-            paths=paths,
+            return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
+        build = partial(
+            self._grep_dispatches,
             filters=PathFilters(admissions=globs, exclusions=globs_not, ext=ext, ext_not=ext_not),
+            op="grep",
+            answer=Rows[GrepHit],
+            authority=authority,
             pattern=pattern,
             case_mode=case_mode,
             fixed_strings=fixed_strings,
@@ -1812,23 +1789,22 @@ class AsyncVirtualFileSystem(Kernel):
             max_count=max_count,
             allow_scan=allow_scan,
             columns=columns,
-            authority=authority,
         )
+        return await self._route_fanout("grep", Rows[GrepHit], build, paths=paths)
 
     async def search(
         self,
         query: str,
         *,
         limit: int = 10,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Ranking:
         """Search for ``query`` and return one ranked list of entries.
 
         The caller does not pick how the search is done. Each storage ranks by the signals it keeps,
@@ -1843,26 +1819,19 @@ class AsyncVirtualFileSystem(Kernel):
         never changes the order a mount gave its own rows, so each mount contributes the first rows of
         its own answer. The merged scores are scaled to lie between 0 and 1.
 
-        If ``observations`` is given, the search is limited to those rows. The four file filters are applied first, to
-        the path that each row carries, as :meth:`grep` applies them to rows. Only the rows that pass are sent on, each
-        to the mount that holds it, and a mount that holds none of them is not asked. The call then answers as it would
-        if only those rows had been given. A row that a filter drops is never ranked, never checked and never reported.
-        A row that passes is ranked only if its storage can rank it. An ordinary directory or a path that is not there
-        is left out without an error, and so is the row of a mount point, of the root or of the trash view's head.
-        A row that passes in a mount that cannot search refuses the call with ``unsupported``.
+        To rank only what an earlier answer found, pass its ``paths`` as ``paths``. Each is a root, as
+        it is for :meth:`glob`. An empty ``paths`` is a hand-off of nothing, and the call answers no
+        row; ``None`` reaches every mount.
 
-        The call returns a :class:`Result`. After a merge, its ``legs`` extra says how the merge was
+        The call returns a :class:`Ranking`. After a merge, its ``legs`` field says how the merge was
         made. A root that is not there is an error for that root, beside the rows of the roots that are.
-        A pattern in ``globs`` or ``globs_not`` that cannot be parsed is refused with ``invalid``. The
-        filtering of ``observations`` runs within a time budget. If it reaches the budget, the rows it has
-        not judged are left out, with one ``truncated`` warning.
+        A pattern in ``globs`` or ``globs_not`` that cannot be parsed is refused with ``invalid``.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "search",
             query=query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -1870,46 +1839,32 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
             authority=authority,
         )
-        if refusal is not None:
-            return refusal
-        if observations is not None:
-            try:
-                globs = expand_channel("globs", globs)
-                globs_not = expand_channel("globs_not", globs_not)
-            except PatternError as exc:
-                return self._error(ErrorKind.invalid, op="search", detail=str(exc))
-            if not self._mounts:
-                return self._closed_error("search")
-            rows, invalid = self._observation_rows("search", observations)
-            if invalid is not None:
-                return invalid
-            kept, records = await admit_rows_in_hand(rows, globs=globs, globs_not=globs_not, ext=ext, ext_not=ext_not)
-            answer = await self._route_fanout(
-                "search",
-                observations=kept,
-                ranked=_Ranked(query, limit, fanout_depth(limit)),
-                query=query,
-                limit=limit,
-                columns=columns,
-                authority=authority,
-            )
-            return self._with_skips(answer, records)
-        return await self._route_fanout(
-            "search",
-            paths=paths,
-            ranked=_Ranked(query, limit, fanout_depth(limit)),
+        if wrong is not None:
+            return refused("search", wrong)
+        try:
+            globs = expand_channel("globs", globs, verb="search")
+            globs_not = expand_channel("globs_not", globs_not)
+        except PatternError as exc:
+            return refused("search", classified(ErrorKind.invalid, detail=str(exc)))
+        ranked = _Ranked(query, limit, fanout_depth(limit))
+        build = partial(
+            self._grep_dispatches,
             filters=PathFilters(globs, globs_not, ext, ext_not),
+            op="search",
+            answer=Ranking,
+            depth=ranked.depth,
+            authority=authority,
             query=query,
             limit=limit,
             columns=columns,
-            authority=authority,
         )
+        return await self._route_fanout("search", Ranking, build, partial(self._rank_fanout, ranked), paths=paths)
 
     async def traverse(
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -1918,21 +1873,22 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Graph:
         """Walk the edges from one or more starting entries.
 
         ``method`` is ``inbound``, ``outbound`` or ``neighborhood`` to walk, or ``meet`` to find what
-        connects the starts. Pass ``path`` for one start, or ``observations`` for several. Each
+        connects the starts. Pass ``path`` for one start, or ``paths`` for several. Each
         :term:`mount` walks its own edges, so a walk never follows an edge out of its storage.
 
         ``depth`` is the number of hops from the nearest start, and ``None`` walks until nothing new is
         reached. ``edge_types`` names the types to follow. If it is empty, every type that an author
         made is followed, and the ``fs`` type is followed only when it is named. ``edge_types_not``
-        names types to leave out. ``limit`` is the most node rows from each storage, nearest first. If
+        names types to leave out. ``limit`` is the most nodes from each storage, nearest first. If
         ``minimal`` is true, a ``meet`` keeps only the nodes that hold the starts together.
 
-        The call returns a :class:`Result` with the nodes, each with its ``depth``, and every chosen
-        edge among them. The result names one operation, ``traverse``, whatever the method. A walk
+        The call returns a :class:`Graph`. Its ``nodes`` are the entries reached, each with its
+        ``depth``, and its ``edges`` are the chosen edges among them, each named by its ``source``,
+        ``type`` and ``target``. It names one operation, ``traverse``, whatever the method. A walk
         that ``limit`` cut short carries a ``truncated`` warning. A ``method`` that is not one of the
         four is refused with ``invalid`` before any storage is called.
         """
@@ -1945,10 +1901,10 @@ class AsyncVirtualFileSystem(Kernel):
             "limit": limit,
             "columns": columns,
         }
-        refusal = self._gate_params("traverse", path=path, observations=observations, authority=authority, **kwargs)
-        if refusal is not None:
-            return refusal
-        return await self._route_single("traverse", path, observations, authority=authority, **kwargs)
+        wrong = self._gate_params("traverse", path=path, paths=paths, authority=authority, **kwargs)
+        if wrong is not None:
+            return refused("traverse", wrong)
+        return await self._route_single("traverse", Graph, path, paths, authority=authority, **kwargs)
 
     # -------------------------------------------------------------------
     # public methods — execution
@@ -1962,7 +1918,7 @@ class AsyncVirtualFileSystem(Kernel):
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
         authority: Authority | None = None,
-    ) -> LineResult:
+    ) -> Run:
         """Run a line of bash as the caller, every file it reads, lists or writes a call of a public verb.
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
@@ -1984,7 +1940,7 @@ class AsyncVirtualFileSystem(Kernel):
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         """Run the thing at ``path`` with words and input, and return what it printed and how it exited.
 
         ``path`` is a full path, made absolute from the root as every verb's path is, and it is never
@@ -2003,7 +1959,7 @@ class AsyncVirtualFileSystem(Kernel):
         where no storage serves the path, the answer is ``unsupported``, exit status 126. A call is
         sent to the storage once, and a call sent twice runs twice: the verb takes no request key.
 
-        Every answer is an :class:`ExecResult`, refusals included. ``success``
+        Every answer is a :class:`~vfs.results.Run`, refusals included. ``success``
         says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
         error's kind and the kind's dotted parents:
 
@@ -2021,14 +1977,14 @@ class AsyncVirtualFileSystem(Kernel):
         words = tuple(args) if isinstance(args, (tuple, list)) else args
         environment = dict(env) if isinstance(env, Mapping) else env
         asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
-        refusal = self._gate_params("exec", path=path, authority=authority, **asked)
-        if refusal is not None:
-            return exec_result(refusal)
+        if (wrong := self._gate_params("exec", path=path, authority=authority, **asked)) is not None:
+            return run_of(refused("exec", wrong))
         directory = resolve_path(cwd, verb="exec")
         if directory.path is None:
-            return exec_result(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
+            return run_of(refused("exec", classified(ErrorKind.invalid, detail=f"exec cwd: {directory.error}")))
         asked["cwd"] = directory.path
-        return exec_result(await self._route_single("exec", path, None, authority=authority, **asked))
+        # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
+        return run_of(await self._route_single("exec", Outcome, path, None, authority=authority, **asked))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -2042,7 +1998,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Grants:
         """Give ``principal`` the level ``level`` at ``path`` and everything below it.
 
         ``principal`` is the ``sub`` of a user, or a group id of the form ``group:<name>``. ``level`` is
@@ -2051,56 +2007,55 @@ class AsyncVirtualFileSystem(Kernel):
         ``read_write`` also deletes, moves, restores and grants. A grant only adds access, and no grant
         takes access away. A grant replaces the earlier grant of the same principal at the same path.
 
-        The call returns a :class:`Result` that carries the grant as ``grants=``. The caller must hold
+        The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
         grants more than it holds.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "grant", path=path, principal=principal, level=level, request_key=request_key, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("grant", wrong)
         return await self._route_grant(
             "grant", path, principal=principal, level=level, request_key=request_key, authority=authority
         )
 
     async def revoke(
         self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
-    ) -> Result:
+    ) -> Grants:
         """Remove the grant of ``principal`` at exactly ``path``.
 
         A grant on a path above is not touched, so revoke a grant at the path where it was given.
 
-        The call returns a :class:`Result`. The caller must hold ``read_write`` at ``path`` and
-        everywhere beneath it, as for :meth:`grant`, because the grant reaches that far. A grant that
-        is not there is a warning and not a failure.
+        The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
+        caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
+        because the grant reaches that far. A grant that is not there is a warning and not a failure.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params(
+        wrong = self._gate_params(
             "revoke", path=path, principal=principal, request_key=request_key, authority=authority
         )
-        if refusal is not None:
-            return refusal
+        if wrong is not None:
+            return refused("revoke", wrong)
         return await self._route_grant(
             "revoke", path, principal=principal, request_key=request_key, authority=authority
         )
 
-    async def grants(self, path: str, *, authority: Authority | None = None) -> Result:
+    async def grants(self, path: str, *, authority: Authority | None = None) -> Grants:
         """Return the grants that decide access at ``path``, which are the ones on it and on the paths above.
 
-        The call returns a :class:`Result` that carries the rows as ``grants=``. A caller that holds
+        The call returns a :class:`Grants` whose ``grants`` holds one row for each. A caller that holds
         ``read_write`` at ``path`` sees every row. Any other caller sees its own rows, the rows of its
         groups, and the rows for everyone. A path the caller cannot see is refused with ``not_found``.
         """
-        refusal = self._gate_params("grants", path=path, authority=authority)
-        if refusal is not None:
-            return refusal
+        if (wrong := self._gate_params("grants", path=path, authority=authority)) is not None:
+            return refused("grants", wrong)
         return await self._route_grant("grants", path, authority=authority)
 
-    async def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Result:
+    async def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Grants:
         """Set the level that everyone holds at ``path`` and below.
 
         ``posture`` is one rung of the ladder. ``none`` gives everyone nothing, ``list`` the names,
@@ -2110,11 +2065,12 @@ class AsyncVirtualFileSystem(Kernel):
         path decides what everyone holds there. Only a developer calls this verb, because it changes the
         policy of a whole mount.
 
-        The call returns a :class:`Result`. The caller must hold ``read_write`` at ``path``.
+        The call returns a :class:`Grants`. Its ``grants`` holds the grant written for everyone, and its ``relabel``
+        what the relabel of the entries beneath did, once that has run. The caller must hold ``read_write`` at ``path``.
         """
-        refusal = self._gate_params("set_posture", path=path, posture=posture, authority=authority)
-        if refusal is not None:
-            return refusal
+        wrong = self._gate_params("set_posture", path=path, posture=posture, authority=authority)
+        if wrong is not None:
+            return refused("set_posture", wrong)
         return await self._route_grant("set_posture", path, posture=posture, authority=authority)
 
     async def add_member(
@@ -2124,18 +2080,18 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Grants:
         """Make ``member`` a direct member of ``group``, on the :term:`mount` that holds ``path``.
 
         ``member`` may itself be a group id, so groups nest, down to a fixed depth. Membership belongs
         to a whole mount, so ``path`` only picks the mount.
 
-        The call returns a :class:`Result`. Only the system actor may call it. A membership that would
-        make a group a member of itself is refused.
+        The call returns a :class:`Grants` whose ``members`` holds the membership written. Only the system
+        actor may call it. A membership that would make a group a member of itself is refused.
         """
-        refusal = self._gate_params("add_member", group=group, member=member, path=path, authority=authority)
-        if refusal is not None:
-            return refusal
+        wrong = self._gate_params("add_member", group=group, member=member, path=path, authority=authority)
+        if wrong is not None:
+            return refused("add_member", wrong)
         return await self._route_grant("add_member", path, group=group, member=member, authority=authority)
 
     async def remove_member(
@@ -2145,15 +2101,15 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Grants:
         """Remove the direct membership of ``member`` in ``group``, on the :term:`mount` that holds ``path``.
 
-        The call returns a :class:`Result`. Only the system actor may call it. A membership that is
-        not there is a warning and not a failure.
+        The call returns a :class:`Grants` whose ``members`` names the membership removed. Only the system
+        actor may call it. A membership that is not there is a warning and not a failure.
         """
-        refusal = self._gate_params("remove_member", group=group, member=member, path=path, authority=authority)
-        if refusal is not None:
-            return refusal
+        wrong = self._gate_params("remove_member", group=group, member=member, path=path, authority=authority)
+        if wrong is not None:
+            return refused("remove_member", wrong)
         return await self._route_grant("remove_member", path, group=group, member=member, authority=authority)
 
     # -------------------------------------------------------------------
@@ -2176,135 +2132,125 @@ class AsyncVirtualFileSystem(Kernel):
     async def _route_single(
         self,
         op: Op,
+        answer: type[A],
         path: str | None,
-        observations: list[Observation] | None,
+        paths: Sequence[str] | None,
         *,
         cursor: Cursor | None = None,
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
-        """Send a verb that names one path, or a batch of observations, to the storage that holds it.
+    ) -> A:
+        """Send a verb that names one path, or a batch of paths, to the storage that holds it.
 
-        Exactly one of ``path`` and ``observations`` arrives, because the verb's check of its arguments
-        has already refused anything else. With ``observations``, the rows are grouped by
+        ``answer`` is the type the verb answers with, and every answer of this call, a refusal
+        included, is of that type. Exactly one of ``path`` and ``paths`` arrives, because the verb's
+        check of its arguments has already refused anything else. With ``paths``, the paths are grouped by
         :term:`mount` and the mounts are asked at the same time. With ``path``, one mount is found and
         the gate is asked. The storage is then called once, unless a listing reaches the mounts beneath
         the path, as :meth:`_dispatch_read` says. A delete, a restore or a destroy is refused with
-        ``busy`` first when the path is a mount point or holds one. A ``cursor`` pages the listing, and
-        a key that cannot resume it is refused with ``invalid`` before any storage is called. ``required``
+        ``busy`` first when the path is a mount point or holds one. A ``cursor`` asks each storage for its
+        page, which the verb then cuts to one page of the listing, and a key that cannot resume the
+        listing is refused with ``invalid`` before any storage is called. ``required``
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
         A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
         if not self._mounts:
-            return self._closed_error(op)
-        if observations is not None:
-            return await self._dispatch_grouped_observations(
-                op, observations, required=required, request_key=request_key, authority=authority, **kwargs
+            return refused(op, _closed(), answer=answer)
+        if paths is not None:
+            return await self._dispatch_grouped_paths(
+                op, answer, paths, required=required, request_key=request_key, authority=authority, **kwargs
             )
 
         assert path is not None
         resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
         if resolved.path is None:
-            return self._invalid_path(resolved, path, op)
+            return refused(op, _invalid_path(resolved, path), answer=answer)
         full = resolved.path
         terminal = self._resolve_terminal(full)
         gated = _gated(op, terminal.rel).with_mount(terminal.mount.path)
-        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(op, gated, subtree=True)) is not None:
-            return busy
+        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
+            return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
-        err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)
-        if err is not None:
-            return err
+        if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)) is not None:
+            return refused(op, err, answer=answer)
         if required:
             site = {full: Site(terminal.mount.path, terminal.rel)}
             keyed = routed_vids(required, site, {terminal.mount.path: terminal.mount}, noun="the path", verb=op)
             if isinstance(keyed, ResultError):
-                return Result(ops=(op,), errors=[keyed])
+                return refused(op, keyed, answer=answer)
             kwargs["if_vids"] = keyed[terminal.mount.path]
         if request_key is not None:
-            if (refused := replay_refusal((terminal.mount,))) is not None:
-                return Result(ops=(op,), errors=[refused])
+            if (unkept := replay_refusal((terminal.mount,))) is not None:
+                return refused(op, unkept, answer=answer)
             kwargs["request_key"] = request_key
-        if cursor is None:
-            return await self._dispatch_read(terminal.mount, op, path=terminal.rel, authority=authority, **kwargs)
-        if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
-            return self._error(ErrorKind.invalid, op=op, detail=problem)
-        answer = await self._dispatch_read(
-            terminal.mount,
-            op,
-            None,
-            cursor.asking(self._call_storage),
-            path=terminal.rel,
-            authority=authority,
-            **kwargs,
+        ask = None
+        if cursor is not None:
+            if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
+                return refused(op, classified(ErrorKind.invalid, detail=problem), answer=answer)
+            ask = cursor.asking(self._call_storage)
+        return await self._dispatch_read(
+            terminal.mount, op, answer, None, ask, path=terminal.rel, authority=authority, **kwargs
         )
-        return cursor.page(answer)
 
-    async def _dispatch_grouped_observations(
+    async def _dispatch_grouped_paths(
         self,
         op: Op,
-        observations: list[Observation],
+        answer: type[A],
+        paths: Sequence[str],
         *,
-        ranked: _Ranked | None = None,
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
-    ) -> Result:
-        """Send a batch of observations to the mounts that hold them, and merge the answers.
+    ) -> A:
+        """Send a batch of paths to the mounts that hold them, and merge the answers as the type ``answer``.
 
-        Each row is checked once. Its path finds the :term:`mount`, and the row is then rewritten as
-        that mount's storage sees it. Every row passes the path check, the ``busy`` check and the gate
-        before any storage is called, so a batch that the gate refuses is refused whole. A directory
-        row is treated for a mutation exactly as the same call with ``path`` would treat it. A read
-        answers row by row where the storage does so. With ``ranked``, each mount is asked for
-        ``ranked.depth`` rows when more than one mount answers, and the merged answer is ranked again.
-        Each key of ``required`` must be the path of a row of the batch, and goes to that row's mount.
+        Each path is checked once. It finds the :term:`mount`, and is then rewritten as that mount's
+        storage sees it. Every path passes the path check, the ``busy`` check and the gate before any
+        storage is called, so a batch that the gate refuses is refused whole. A directory is treated
+        for a mutation exactly as the same call with ``path`` would treat it. A read answers path by
+        path where the storage does so. Each key of ``required`` must be a path of the batch, and goes
+        to that path's mount. A batch of no path, with nothing required, is answered empty.
         """
-        rows, invalid = self._observation_rows(op, observations)
-        if invalid is not None:
-            return invalid
-        groups: dict[Path, tuple[Mount, list[Observation]]] = {}
+        groups: dict[Path, tuple[Mount, list[Path]]] = {}
         sites: dict[Path, Site] = {}
-        for obs in rows:
-            resolved = resolve_path(obs.path, mutation=op in MUTATING_OPS, verb=op)
+        for named in paths:
+            resolved = resolve_path(named, mutation=op in MUTATING_OPS, verb=op)
             if resolved.path is None:
-                return self._invalid_path(resolved, obs.path, op)
+                return refused(op, _invalid_path(resolved, named), answer=answer)
             mount = self._resolve_terminal(resolved.path).mount
+            local = resolved.path.without_mount(mount.path)
             if op in _BUSY_GUARDED_OPS:
-                gated = _gated(op, resolved.path.without_mount(mount.path)).with_mount(mount.path)
-                if (busy := self._busy_guard(op, gated, subtree=True)) is not None:
-                    return busy
-            _b, obs_list = groups.setdefault(mount.path, (mount, []))
-            obs_list.append(local := obs.without_mount(mount.path))
-            sites[resolved.path] = Site(mount.path, local.path)
+                gated = _gated(op, local).with_mount(mount.path)
+                if (busy := self._busy_guard(gated, subtree=True)) is not None:
+                    return refused(op, busy, answer=answer)
+            groups.setdefault(mount.path, (mount, []))[1].append(local)
+            sites[resolved.path] = Site(mount.path, local)
         if not groups and not required:
-            return Result(ops=(op,))
+            return answer(ops=(op,))
 
         # All gates run before any dispatch, so a batch touching a bad
         # entry is rejected whole per the facts visible in this table.
         for mount, group in groups.values():
-            subtree = any(reaches_beneath(op, o.path, kwargs) for o in group)
-            err = self._gate_entry(mount, op, write_rels=[o.path for o in group], subtree=subtree)
-            if err is not None:
-                return err
+            subtree = any(reaches_beneath(op, rel, kwargs) for rel in group)
+            if (err := self._gate_entry(mount, op, write_rels=group, subtree=subtree)) is not None:
+                return refused(op, err, answer=answer)
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations", verb=op)
+        keyed = routed_vids(required or {}, sites, mounts, noun="one of paths", verb=op)
         if isinstance(keyed, ResultError):
-            return Result(ops=(op,), errors=[keyed])
-        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
-            return Result(ops=(op,), errors=[refused])
-        if ranked is not None and len(groups) > 1:
-            kwargs = {**kwargs, "limit": ranked.depth}
+            return refused(op, keyed, answer=answer)
+        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
+            return refused(op, unkept, answer=answer)
         results = await gather_settled(
             self._dispatch_read(
                 mount,
                 op,
+                answer,
                 self._listing,
-                observations=group,
+                paths=group,
                 authority=authority,
                 **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
                 **({"request_key": request_key} if request_key is not None else {}),
@@ -2312,152 +2258,94 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        merged = Result.merge(results, op=op)
-        if ranked is None:
-            return merged
-        answers = list(zip((mount.path for mount, _group in groups.values()), results, strict=True))
-        return await self._rank_fanout(ranked, answers, merged)
-
-    def _observation_rows(self, op: Op, observations: object) -> tuple[list[Observation], Result | None]:
-        """Return ``observations`` as a list with no refusal, or no rows and an ``invalid`` refusal."""
-        rows = self._as_list(observations)
-        if rows is None:
-            detail = f"observations must be an iterable of Observation, got {type(observations).__name__}"
-            return [], self._error(ErrorKind.invalid, op=op, detail=detail)
-        for obs in rows:
-            if not isinstance(obs, Observation):
-                detail = f"observations must be Observation instances, got {type(obs).__name__}"
-                return [], self._error(ErrorKind.invalid, op=op, detail=detail)
-        return rows, None
+        return answer.merge(results, op=op)
 
     async def _route_grant(
-        self, op: Op, path: str, *, request_key: str | None = None, authority: Authority | None, **kwargs: Any
-    ) -> Result:
-        """Send a grant verb to the :term:`mount` that holds ``path``, and restore the paths in its answer.
+        self, op: _GrantOp, path: str, *, request_key: str | None = None, authority: Authority | None, **kwargs: Any
+    ) -> Grants:
+        """Send a grant verb to the :term:`mount` that holds ``path``, and answer with the kernel's own paths.
 
         A grant verb names a prefix and not a row, so the path rules for a mutation do not apply, and
         the root takes a posture like any other path. A grant verb that writes passes the mount's
-        permission maps. The membership verbs use ``path`` only to pick the mount.
+        permission maps. The membership verbs use ``path`` only to pick the mount. The dispatch puts
+        the mount's path in front of each grant's prefix, once, as it does for every answer.
         """
         if not self._mounts:
-            return self._closed_error(op)
+            return refused(op, _closed())
         resolved = resolve_path(path)
         if resolved.path is None:
-            return self._invalid_path(resolved, path, op)
+            return refused(op, _invalid_path(resolved, path))
         terminal = self._resolve_terminal(resolved.path)
-        err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))
-        if err is not None:
-            return err
+        if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
+            return refused(op, err)
         if request_key is not None:
-            if (refused := replay_refusal((terminal.mount,))) is not None:
-                return Result(ops=(op,), errors=[refused])
+            if (unkept := replay_refusal((terminal.mount,))) is not None:
+                return refused(op, unkept)
             kwargs["request_key"] = request_key
         if op not in _MEMBERSHIP_OPS:
             kwargs["path"] = terminal.rel
-        result = await self._dispatch_entry(terminal.mount, op, authority=authority, **kwargs)
-        return rebase_grant_rows(result, terminal.mount.path)
+        return await self._dispatch_entry(terminal.mount, op, Grants, authority=authority, **kwargs)
 
     async def _route_fanout(
         self,
         op: Op,
+        answer: type[A],
+        build: Callable[[_FanoutPlan, MountListing, tuple[str, ...]], Coroutine[Any, Any, _Dispatches[A] | None]],
+        rank: Callable[[list[tuple[Path, A]], A], Coroutine[Any, Any, A]] | None = None,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
-        row_cap: int | None = None,
-        ranked: _Ranked | None = None,
-        filters: PathFilters | None = None,
-        cursor: Cursor | None = None,
-        authority: Authority | None = None,
-        **kwargs: object,
-    ) -> Result:
-        """Send a search to every mount, to the mounts under some paths, or over a batch of rows.
+        paths: Sequence[str] | None = None,
+    ) -> A:
+        """Send a search to every mount, or to the mounts under some paths, and answer as the type ``answer``.
 
-        ``kwargs`` reach the storage unchanged, with one exception. For ``search``, which sets
-        ``ranked``, ``limit`` is replaced by the depth to ask of each mount when more than one mount
-        may answer, and the rows are merged by :meth:`_rank_fanout` in place of the row cap.
-        ``filters`` is the one typed argument of ``glob`` and ``grep``. The builders of their calls,
-        :meth:`_glob_dispatches` and :meth:`_grep_dispatches`, rewrite its two glob channels for each
-        root and pass its ``ext`` channels on as they are.
+        ``build`` makes the calls on the storages from the plan, and is :meth:`_glob_dispatches` or
+        :meth:`_grep_dispatches` with the verb's own arguments bound, so each call answers the verb's
+        type. ``rank`` is given by ``search`` alone: it orders the merged rows by :meth:`_rank_fanout`,
+        from the answers of the mounts asked whole.
 
-        With ``observations``, the batch is sent as :meth:`_dispatch_grouped_observations` sends it.
         With ``paths``, the roots are grouped by :term:`mount`. A mount that a root names and that
         cannot answer is refused with ``unsupported``, as a call with one path would be. A root with
         mounts beneath it names a region and not one mount. It becomes the mount that holds it,
-        searched beneath the root, and every mount beneath it, searched whole. With neither, every
-        mount is asked, in table order. A mount that is asked whole and cannot answer is skipped, and
-        a record of severity ``info`` says so. One mount that cannot search must not fail the search
-        of a region, and the gap still goes on record.
+        searched beneath the root, and every mount beneath it, searched whole. With ``paths`` left as
+        ``None``, every mount is asked, in table order. An empty ``paths`` is a hand-off of nothing, and
+        is answered empty before any mount is asked. A mount that is asked whole and cannot answer is
+        skipped, and a record of severity ``info`` says so. One mount that cannot search must not fail
+        the search of a region, and the gap still goes on record.
 
         The answers of mounts asked whole are merged by ``merge_branches``. A mount that fails among
         mounts that answer becomes a warning, and the call fails only if all of them fail. The answers
         of mounts that the caller named are merged plainly, so a named mount that fails always fails
         the call, whatever the others returned. That holds even when a region also covers a named
-        mount. The mount is then asked once, whole, and its answer is still merged plainly.
-        ``row_cap`` applies the caller's limit again after the merge, in merge order, so the limit is
-        not multiplied by the number of mounts. A ``cursor`` asks each mount for its page and cuts the
-        merged rows to one page of the whole listing.
+        mount. The mount is then asked once, whole, and its answer is still merged plainly. The verb
+        applies its own limit or its page to what comes back.
 
-        The verb's check of its arguments has already refused ``paths`` together with
-        ``observations``, and a ``row_cap`` that is neither ``None`` nor at least 1. The call takes
-        one copy of the mount table when it starts, and the plan, the probes, the calls on the
-        storages and the merge all read it, so a mount changed meanwhile changes only later calls.
+        The call takes one copy of the mount table when it starts, and the plan, the probes, the calls
+        on the storages and the merge all read it, so a mount changed meanwhile changes only later calls.
         """
         if not self._mounts:
-            return self._closed_error(op)
-        if observations is not None:
-            merged = await self._dispatch_grouped_observations(
-                op, observations, ranked=ranked, required=None, request_key=None, authority=authority, **kwargs
-            )
-            return merged if ranked is not None else self._cap_rows(merged, op, row_cap)
-
+            return refused(op, _closed(), answer=answer)
+        if paths is not None and not paths:
+            return answer(ops=(op,))
+        roots = () if paths is None else tuple(paths)
         grant = self._enter_hop(op=op)
         if grant.refusal is not None:
-            return grant.refusal
+            return refused(op, grant.refusal, answer=answer)
         try:
             listing = self._listing
-            plan = self._classify_fanout_scopes(op, paths, listing)
+            plan = self._classify_fanout_scopes(op, roots, listing)
             if plan.refusal is not None:
-                return plan.refusal
-            if ranked is not None and len({*plan.scoped, *plan.unscoped}) > 1:
-                kwargs = {**kwargs, "limit": ranked.depth}
-
-            if filters is not None:
-                if op == "glob":
-                    ask = self._call_storage if cursor is None else cursor.asking(self._call_storage)
-                    built = await self._glob_dispatches(
-                        plan, listing, paths, filters, ask=ask, authority=authority, **kwargs
-                    )
-                else:
-                    built = await self._grep_dispatches(
-                        plan, listing, paths, filters, op, authority=authority, **kwargs
-                    )
-                if built is None:
-                    return self._closed_error(op)
-                named_coros, branches, skips, settle = built
-            else:
-                settle, entry = None, partial(listing.called, self._call_storage)
-                # Unscoped subsumes a narrower scope into the same entry.
-                named_coros = [
-                    entry(mount, op, paths=tuple(dict.fromkeys(rels)), authority=authority, **kwargs)
-                    for key, (mount, rels) in plan.scoped.items()
-                    if key not in plan.unscoped
-                ]
-                branches = [
-                    (mount.path, entry(mount, op, paths=(), authority=authority, **kwargs))
-                    for mount in plan.unscoped.values()
-                ]
-                skips = plan.skips
+                return refused(op, plan.refusal, answer=answer)
+            built = await build(plan, listing, roots)
+            if built is None:
+                return refused(op, _closed(), answer=answer)
+            named_coros, branches, skips, settle = built
             if not named_coros and not branches:
-                return self._with_skips(Result(ops=(op,)), skips)
+                return self._with_skips(answer(ops=(op,)), skips)
             results = await gather_settled([*named_coros, *(coro for _, coro in branches)])
             named = results[: len(named_coros)]
             branch_results = list(zip((path for path, _ in branches), results[len(named_coros) :], strict=True))
             named = named if settle is None else await settle(named, branch_results)
-            merged = self._merge_fanout(named, branch_results, frozenset(plan.scoped), op)
-            if ranked is not None:
-                return self._with_skips(await self._rank_fanout(ranked, branch_results, merged), skips)
-            merged = self._cap_rows(merged, op, row_cap) if cursor is None else cursor.page(merged)
-            return self._with_skips(merged, skips)
+            merged = self._merge_fanout(named, branch_results, frozenset(plan.scoped), op, answer)
+            return self._with_skips(merged if rank is None else await rank(branch_results, merged), skips)
         finally:
             self._exit_hop(grant.token)
 
@@ -2479,7 +2367,7 @@ class AsyncVirtualFileSystem(Kernel):
             for raw in paths:
                 resolved = resolve_path(raw)
                 if resolved.path is None:
-                    return _FanoutPlan({}, {}, [], refusal=self._invalid_path(resolved, raw, op))
+                    return _FanoutPlan({}, {}, [], refusal=_invalid_path(resolved, raw))
                 full = resolved.path
                 terminal = self._resolve_terminal(full, listing)
                 beneath = listing.beneath(full)
@@ -2497,8 +2385,7 @@ class AsyncVirtualFileSystem(Kernel):
                         else:
                             skipped.setdefault(mount.path, skip_record(op, mount))
                     continue
-                err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))
-                if err is not None:
+                if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
                     return _FanoutPlan({}, {}, [], refusal=err)
                 _b, rels = scoped.setdefault(terminal.mount.path, (terminal.mount, []))
                 rels.append(terminal.rel)
@@ -2516,13 +2403,18 @@ class AsyncVirtualFileSystem(Kernel):
         plan: _FanoutPlan,
         listing: MountListing,
         paths: tuple[str, ...],
-        filters: PathFilters,
         *,
+        filters: PathFilters,
         ask: AskStorage,
+        kind: ObjectKind | None,
+        max_count: int | None,
+        columns: frozenset[str] | None,
         authority: Authority | None,
-        **kwargs: object,
-    ) -> _Dispatches | None:
+    ) -> _Dispatches[Rows[EntryRow]] | None:
         """Build the calls for one ``glob``. Return ``None`` if the kernel was closed while they were built.
+
+        ``ask`` is the call on a storage, which a cursor pages. ``kind``, ``max_count`` and ``columns``
+        are the caller's, and reach each storage as they are.
 
         The caller's pattern arrives as ``filters.admissions``, already expanded into its
         :term:`arms <arm>`, and ``globs_not`` arrives as ``filters.exclusions``. A row is kept when any
@@ -2569,18 +2461,14 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
-        kind = cast("str | None", kwargs.get("kind"))
-        columns = cast("frozenset[str] | None", kwargs.get("columns"))
-        cap = cast("int | None", kwargs.get("max_count"))
         probes, unverifiable = listing.root_probes(self._call_storage, roots, gates, kind, columns, authority)
         points = listing.matched(roots, filters, kind)
-        branches: list[tuple[Path, Coroutine[Any, Any, Result]]] = [
+        branches = [
             (
                 key,
-                listing.called(
+                listing.globbed(
                     ask,
                     capable[key],
-                    "glob",
                     patterns=tuple(sorted(live or ())),
                     globs_not=tuple(sorted(scope.exclusions[key])),
                     case_mode="insensitive" if fold else "sensitive",
@@ -2588,28 +2476,36 @@ class AsyncVirtualFileSystem(Kernel):
                     ext_not=ext_not,
                     authority=authority,
                     **scope_argument(scope, key),
-                    **kwargs,
+                    kind=kind,
+                    max_count=max_count,
+                    columns=columns,
                 ),
             )
             for key, live in scope.members.items()
             if live or key in scope.scopes
         ]
         skips = scope_skips(plan.skips, scope, unverifiable)
-        settle = partial(listing.shown, self._call_storage, roots, columns, cap, authority)
-        return _Dispatches([*probes, points], branches, skips, settle)
+        settle = partial(listing.shown, self._call_storage, roots, columns, max_count, authority)
+        return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle)
 
     async def _grep_dispatches(
         self,
         plan: _FanoutPlan,
         listing: MountListing,
         paths: tuple[str, ...],
+        *,
         filters: PathFilters,
         op: Op,
-        *,
+        answer: type[A],
+        depth: int | None = None,
         authority: Authority | None,
         **kwargs: object,
-    ) -> _Dispatches | None:
+    ) -> _Dispatches[A] | None:
         """Build the calls for one ``grep`` or ``search``. Return ``None`` if the kernel was closed meanwhile.
+
+        ``answer`` is the type the verb answers with, and each call answers it. ``kwargs`` reach the
+        storage unchanged, with one exception: ``search`` gives ``depth``, which replaces ``limit``
+        when more than one mount may answer, since the kernel then merges that many rows of each.
 
         The calls have the shape that :meth:`_glob_dispatches` gives them, with the filters of ``grep``.
         ``filters.admissions`` is the caller's ``globs``, ``filters.exclusions`` is its ``globs_not``,
@@ -2619,15 +2515,18 @@ class AsyncVirtualFileSystem(Kernel):
         another root.
 
         A root that is itself a file must be searched, and only a storage can test content. So a root
-        whose path passes the caller's globs is added to the ``globs`` of its mount as its own exact
-        path, and its row joins the search and not the probe. The roots are judged against the globs
-        once for the call, all in one hop to the process pool. With no globs, every root passes.
+        whose path passes the caller's globs and none of its exclusions is added to the ``globs`` of
+        its mount as its own exact path, and its row joins the search and not the probe. The roots are
+        judged once for the call, all in one hop to the process pool. With neither, every root passes.
 
         Everything else is as for ``glob``. That is the cutting of patterns to each mount, the skipping
         of a mount whose set comes out empty, the planning, the two kinds of root that are joined to
-        the globs, and the probe of the roots. Here the probe returns no rows and only reports errors.
-        The whole call reads ``listing``, as a ``glob`` does.
+        the globs, and the probe of the roots. Here the probe returns no rows and only reports errors,
+        which :meth:`_reported` carries on an answer of the verb's type. The whole call reads
+        ``listing``, as a ``glob`` does.
         """
+        if depth is not None and len({*plan.scoped, *plan.unscoped}) > 1:
+            kwargs = {**kwargs, "limit": depth}
         globs, exclusions, ext, ext_not, _fold = filters
         roots = tuple(dict.fromkeys(root for raw in paths if (root := resolve_path(raw).path) is not None))
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
@@ -2637,8 +2536,8 @@ class AsyncVirtualFileSystem(Kernel):
         operands = tuple(root for root in roots if root != ROOT)
         records: list[ResultError] = []
         admitted = operands
-        if globs and operands:
-            gates = compile_gates(globs)
+        if (globs or exclusions) and operands:
+            gates = compile_gates(globs or ("**",), exclusions)
             deadline = Deadline.after(WALL_TIME_BUDGET)
             judged = [(str(root), root.name) for root in operands]
             verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
@@ -2653,7 +2552,7 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not self._mounts:
             return None  # a close() landed during a hop: no table read, no dispatch
-        branches: list[tuple[Path, Coroutine[Any, Any, Result]]] = []
+        branches: list[tuple[Path, Coroutine[Any, Any, A]]] = []
         for key, mount in capable.items():
             if key not in scope.members:
                 continue
@@ -2667,6 +2566,7 @@ class AsyncVirtualFileSystem(Kernel):
                         self._call_storage,
                         mount,
                         op,
+                        answer,
                         globs=tuple(sorted(members)) if members else (),
                         globs_not=tuple(sorted(scope.exclusions[key])),
                         ext=ext,
@@ -2678,16 +2578,27 @@ class AsyncVirtualFileSystem(Kernel):
                 )
             )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, None, None, None, authority)
-        return _Dispatches(probes, branches, scope_skips(plan.skips, scope, [*records, *unverifiable]))
+        reports = [self._reported(probe, answer) for probe in probes]
+        return _Dispatches[A](reports, branches, scope_skips(plan.skips, scope, [*records, *unverifiable]))
+
+    @staticmethod
+    async def _reported(probe: Coroutine[Any, Any, Rows[EntryRow]], answer: type[A]) -> A:
+        """Await the probe of a search's roots, and return what it reported as an answer of the type ``answer``.
+
+        The probe of a ``grep`` or a ``search`` returns no row, so its ops and its errors are all it says.
+        """
+        found = await probe
+        return answer(ops=found.ops, errors=found.errors)
 
     @staticmethod
     def _merge_fanout(
-        named: list[Result],
-        branch_results: list[tuple[Path, Result]],
+        named: list[A],
+        branch_results: list[tuple[Path, A]],
         scoped_keys: frozenset[Path],
         op: Op,
-    ) -> Result:
-        """Merge the answers of a search over several mounts.
+        answer: type[A],
+    ) -> A:
+        """Merge the answers of a search over several mounts, as the type ``answer``.
 
         A mount that the caller named is merged plainly, even when it was asked whole because a region
         covered it. The caller asked about that mount, so its failure fails the call, whatever the
@@ -2696,19 +2607,19 @@ class AsyncVirtualFileSystem(Kernel):
         """
         pinned = [r for p, r in branch_results if p in scoped_keys]
         demotable = [r for p, r in branch_results if p not in scoped_keys]
-        branches = Result.merge_branches(demotable, op=op)
-        return Result.merge([*named, *pinned, branches], op=op)
+        branches = answer.merge_branches(demotable, op=op)
+        return answer.merge([*named, *pinned, branches], op=op)
 
     async def _route_two_path(
         self,
-        op: Op,
+        op: _PairOp,
         operations: list[TwoPathOperation],
         *,
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Send the pairs of a move or a copy to the mounts that hold them, after checking every pair.
 
         The pairs arrive as :class:`TwoPathOperation` and reach the storage as :class:`ResolvedPair`,
@@ -2723,39 +2634,36 @@ class AsyncVirtualFileSystem(Kernel):
         undo another.
         """
         if not self._mounts:
-            return self._closed_error(op)
+            return refused(op, _closed())
         if not operations and not required:
-            return Result(ops=(op,))
+            return Rows[Change](ops=(op,))
 
         groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
         sources: dict[Path, Site] = {}
         for pair in operations:
             src = resolve_path(pair.src, mutation=op == "move")
             if src.path is None:
-                return self._invalid_path(src, pair.src, op)
+                return refused(op, _invalid_path(src, pair.src))
             dest = resolve_path(pair.dest, mutation=True)
             if dest.path is None:
-                return self._invalid_path(dest, pair.dest, op)
+                return refused(op, _invalid_path(dest, pair.dest))
             src_full, dest_full = src.path, dest.path
 
-            if op == "move":
-                busy = self._busy_guard(op, src_full, subtree=True)
-                if busy is not None:
-                    return busy
-            busy = self._busy_guard(op, dest_full, subtree=True)
-            if busy is not None:
-                return busy
+            if op == "move" and (busy := self._busy_guard(src_full, subtree=True)) is not None:
+                return refused(op, busy)
+            if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
+                return refused(op, busy)
 
             src_terminal = self._resolve_terminal(src_full)
             dest_terminal = self._resolve_terminal(dest_full)
             if src_terminal.mount.path != dest_terminal.mount.path:
-                return self._error(ErrorKind.cross_mount, op=op, path=src_full, target=dest_full)
+                return refused(op, classified(ErrorKind.cross_mount, src_full, target=dest_full))
             write_rels = (src_terminal.rel, dest_terminal.rel) if op == "move" else (dest_terminal.rel,)
             read_rels = () if op == "move" else (src_terminal.rel,)
             subtree = reaches_beneath(op, dest_terminal.rel, {})
             err = self._gate_entry(src_terminal.mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
             if err is not None:
-                return err
+                return refused(op, err)
 
             _b, pairs = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
             pairs.append(ResolvedPair(src=src_terminal.rel, dest=dest_terminal.rel))
@@ -2764,13 +2672,14 @@ class AsyncVirtualFileSystem(Kernel):
         mounts = {mount.path: mount for mount, _ in groups.values()}
         keyed = routed_vids(required or {}, sources, mounts, noun="a source in moves")
         if isinstance(keyed, ResultError):
-            return Result(ops=(op,), errors=[keyed])
-        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
-            return Result(ops=(op,), errors=[refused])
+            return refused(op, keyed)
+        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
+            return refused(op, unkept)
         results = await gather_settled(
             self._dispatch_entry(
                 mount,
                 op,
+                Rows[Change],
                 operations=group,
                 authority=authority,
                 **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
@@ -2779,7 +2688,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        return Result.merge(results, op=op)
+        return Rows[Change].merge(results, op=op)
 
     @staticmethod
     def _coerce_two_path(item: object) -> TwoPathOperation | None:
@@ -2800,7 +2709,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _route_pairs(
         self,
-        op: Op,
+        op: _PairOp,
         src: str | None,
         dest: str | None,
         batch: Sequence[TwoPathOperation | tuple[str, str]] | None,
@@ -2808,7 +2717,7 @@ class AsyncVirtualFileSystem(Kernel):
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Turn the arguments of a move or a copy into a list of pairs, and send the pairs on.
 
         The verb's check of its arguments has already made sure that ``src`` and ``dest`` arrived, or
@@ -2819,7 +2728,7 @@ class AsyncVirtualFileSystem(Kernel):
             pairs = self._as_list(batch)
             if pairs is None:
                 detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
-                return self._error(ErrorKind.invalid, op=op, detail=detail)
+                return refused(op, classified(ErrorKind.invalid, detail=detail))
         else:
             assert src is not None and dest is not None
             pairs = [TwoPathOperation(src=src, dest=dest)]
@@ -2827,9 +2736,8 @@ class AsyncVirtualFileSystem(Kernel):
         for item in pairs:
             pair = self._coerce_two_path(item)
             if pair is None:
-                return self._error(
-                    ErrorKind.invalid, op=op, detail=f"{op} pair must be (src, dest) of two strings: {item!r}"
-                )
+                detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
+                return refused(op, classified(ErrorKind.invalid, detail=detail))
             operations.append(pair)
         return await self._route_two_path(
             op, operations, required=required, request_key=request_key, authority=authority
@@ -2845,7 +2753,7 @@ class AsyncVirtualFileSystem(Kernel):
         parents: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         """Send a batch of entries to the mounts that hold them, after checking every entry.
 
         Every :term:`entry` has its path checked and passes the gate before any storage is called. Each
@@ -2862,31 +2770,32 @@ class AsyncVirtualFileSystem(Kernel):
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
         """
         if not self._mounts:
-            return self._closed_error("write")
+            return refused("write", _closed())
         rows = self._as_list(entries)
         if rows is None:
             detail = f"write entries must be an iterable of Entry, got {type(entries).__name__}"
-            return self._error(ErrorKind.invalid, op="write", detail=detail)
+            return refused("write", classified(ErrorKind.invalid, detail=detail))
         if not rows and not if_vids:
-            return Result(ops=("write",))
+            return Rows[Change](ops=("write",))
 
         groups: dict[Path, tuple[Mount, list[Entry]]] = {}
         files: dict[Path, Site] = {}
         for entry in rows:
             if not isinstance(entry, Entry):
                 detail = f"write entries must be Entry instances, got {type(entry).__name__}"
-                return self._error(ErrorKind.invalid, op="write", detail=detail)
+                return refused("write", classified(ErrorKind.invalid, detail=detail))
             resolved = resolve_path(entry.path, mutation=True)
             if resolved.path is None:
-                return self._invalid_path(resolved, entry.path, "write")
-            if (refused := owner_refusal(entry.owner_id)) is not None:
-                return self._error(ErrorKind.invalid, op="write", path=resolved.path, detail=refused)
+                return refused("write", _invalid_path(resolved, entry.path))
+            if (unowned := owner_refusal(entry.owner_id)) is not None:
+                return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
             terminal = self._resolve_terminal(resolved.path)
-            err = self._gate_entry(terminal.mount, "write", write_rels=(terminal.rel,))
-            if err is not None:
-                return err
+            if (err := self._gate_entry(terminal.mount, "write", write_rels=(terminal.rel,))) is not None:
+                return refused("write", err)
             if entry.executable is not None and "chmod" not in terminal.mount.caps:
-                return self._error(ErrorKind.unsupported, op="write", path=terminal.mount.path, detail=_KEEPS_NO_BIT)
+                return refused(
+                    "write", classified(ErrorKind.unsupported, path=terminal.mount.path, detail=_KEEPS_NO_BIT)
+                )
             _b, entry_group = groups.setdefault(terminal.mount.path, (terminal.mount, []))
             local = entry.without_mount(terminal.mount.path)
             entry_group.append(local)
@@ -2896,14 +2805,15 @@ class AsyncVirtualFileSystem(Kernel):
         mounts = {mount.path: mount for mount, _ in groups.values()}
         required = routed_vids(if_vids or {}, files, mounts, noun="a file in entries")
         if isinstance(required, ResultError):
-            return Result(ops=("write",), errors=[required])
-        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
-            return Result(ops=("write",), errors=[refused])
+            return refused("write", required)
+        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
+            return refused("write", unkept)
 
         results = await gather_settled(
             self._dispatch_entry(
                 mount,
                 "write",
+                Rows[Change],
                 entries=sorted(group, key=lambda e: e.path.depth),
                 **({"if_vids": required[mount.path]} if mount.path in required else {}),
                 **({"request_key": request_key} if request_key is not None else {}),
@@ -2914,7 +2824,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        return Result.merge(results, op="write")
+        return Rows[Change].merge(results, op="write")
 
     async def _route_edge_batch(
         self,
@@ -2927,7 +2837,7 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
         provenance: str | None = None,
         request_key: str | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         """Send a batch of edges to the mounts that hold them, after checking every edge.
 
         Both ends of every edge are checked, and the gate must allow a write at both, before any
@@ -2937,16 +2847,16 @@ class AsyncVirtualFileSystem(Kernel):
         is refused with ``invalid``. Letting the later one win would hide a mistake in the caller.
         """
         if not self._mounts:
-            return self._closed_error(op)
+            return refused(op, _closed())
         if edges is None:
             assert source is not None and target is not None and edge_type is not None
             rows: list[tuple[str, str, str, float | None, float | None]] = [(source, target, edge_type, None, None)]
         else:
             listed = self._as_list(edges)
             if listed is None or not all(isinstance(edge, Edge) for edge in listed):
-                return self._error(ErrorKind.invalid, op=op, detail=f"{op} edges must be an iterable of Edge")
+                return refused(op, classified(ErrorKind.invalid, detail=f"{op} edges must be an iterable of Edge"))
             if not listed:
-                return Result(ops=(op,))
+                return Rows[EdgeChange](ops=(op,))
             rows = [(str(e.source), str(e.target), e.edge_type, e.weight, e.distance) for e in listed]
 
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
@@ -2954,19 +2864,14 @@ class AsyncVirtualFileSystem(Kernel):
         for raw_source, raw_target, raw_type, weight, distance in rows:
             src = resolve_path(raw_source)
             if src.path is None:
-                return self._invalid_path(src, raw_source, op)
+                return refused(op, _invalid_path(src, raw_source))
             tgt = resolve_path(raw_target)
             if tgt.path is None:
-                return self._invalid_path(tgt, raw_target, op)
+                return refused(op, _invalid_path(tgt, raw_target))
             identity = (src.path, tgt.path, raw_type)
             if identity in seen:
-                return self._error(
-                    ErrorKind.invalid,
-                    op=op,
-                    path=src.path,
-                    target=tgt.path,
-                    detail=f"duplicate {raw_type} edge in batch",
-                )
+                detail = f"duplicate {raw_type} edge in batch"
+                return refused(op, classified(ErrorKind.invalid, src.path, target=tgt.path, detail=detail))
             seen.add(identity)
             src_terminal = self._resolve_terminal(src.path)
             tgt_terminal = self._resolve_terminal(tgt.path)
@@ -2979,34 +2884,29 @@ class AsyncVirtualFileSystem(Kernel):
                     distance=distance,
                 )
             except ValidationError as exc:
-                return self._error(ErrorKind.invalid, op=op, detail=validation_message(exc))
+                return refused(op, classified(ErrorKind.invalid, detail=validation_message(exc)))
             if src_terminal.mount.path != tgt_terminal.mount.path:
-                return self._error(
-                    ErrorKind.cross_mount,
-                    op=op,
-                    path=src.path,
-                    target=tgt.path,
-                    detail="the edge's endpoints resolve to different mounts",
-                )
+                detail = "the edge's endpoints resolve to different mounts"
+                return refused(op, classified(ErrorKind.cross_mount, src.path, target=tgt.path, detail=detail))
             # An edge write mutates both endpoints' metadata sets, so
             # both endpoint paths must be writable.
             err = self._gate_entry(src_terminal.mount, op, write_rels=(src_terminal.rel, tgt_terminal.rel))
             if err is not None:
-                return err
+                return refused(op, err)
             _b, group = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
             group.append(edge)
 
         mounts = [mount for mount, _ in groups.values()]
-        if request_key is not None and (refused := replay_refusal(mounts)) is not None:
-            return Result(ops=(op,), errors=[refused])
+        if request_key is not None and (unkept := replay_refusal(mounts)) is not None:
+            return refused(op, unkept)
         extra = {"provenance": provenance} if provenance is not None else {}
         if request_key is not None:
             extra["request_key"] = request_key
         results = await gather_settled(
-            self._dispatch_entry(mount, op, edges=group, authority=authority, **extra)
+            self._dispatch_entry(mount, op, Rows[EdgeChange], edges=group, authority=authority, **extra)
             for mount, group in groups.values()
         )
-        return Result.merge(results, op=op)
+        return Rows[EdgeChange].merge(results, op=op)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected
@@ -3029,12 +2929,8 @@ class AsyncVirtualFileSystem(Kernel):
         if budget is None:
             budget = self._hop_budget_default
         if budget <= 0:
-            refusal = self._error(
-                ErrorKind.budget_exhausted,
-                op=op,
-                detail=f"the hop budget ran out routing {op!r}: a mount loop, or a composition deeper than the budget",
-            )
-            return _HopGrant(token=None, refusal=refusal)
+            detail = f"the hop budget ran out routing {op!r}: a mount loop, or a composition deeper than the budget"
+            return _HopGrant(token=None, refusal=classified(ErrorKind.budget_exhausted, detail=detail))
         return _HopGrant(token=_hop_budget.set(budget - 1), refusal=None)
 
     @staticmethod
@@ -3094,25 +2990,25 @@ class AsyncVirtualFileSystem(Kernel):
     # gates — capability snapshot, then composed permissions
     # -------------------------------------------------------------------
 
-    def _gate_params(self, op: Op, /, **params: object) -> Result | None:
-        """Check the arguments of a verb, and return the refusal for one that is wrong, or ``None``.
+    def _gate_params(self, op: Op, /, **params: object) -> ResultError | None:
+        """Check the arguments of a verb, and return the error for one that is wrong, or ``None``.
 
-        The rules for each verb are in the table in ``vfs.params``. A wrong argument is refused with
-        ``invalid``, and the refusal names the argument. This check runs first in every public verb,
+        The verb answers with the error as its own type, by ``refused``. The rules for each verb are
+        in the table in ``vfs.params``. A wrong argument is refused with ``invalid``, and the error
+        names the argument. This check runs first in every public verb,
         so a wrong argument is reported as ``invalid`` even on a closed kernel or a path that is
         ``busy``. A call that carries a ``request_key`` must name a caller other than the anonymous
         one, and is refused ``invalid`` here when it does not; no other check of the caller is made
         here. A call that names no authority runs as the default authority or as the anonymous
         caller, as ``caller_for`` says, and a mount whose posture wants a name is what refuses it.
         """
-        problem = param_violation(op, params)
-        if problem is not None:
-            return self._error(ErrorKind.invalid, op=op, detail=problem)
+        if (problem := param_violation(op, params)) is not None:
+            return classified(ErrorKind.invalid, detail=problem)
         authority = params.get("authority")
         assert authority is None or isinstance(authority, Authority)
         if params.get("request_key") is not None and runs_anonymous(authority, self._default_authority):
             detail = f"{op} request_key needs a named caller: the anonymous caller is shared by everyone"
-            return self._error(ErrorKind.invalid, op=op, detail=detail)
+            return classified(ErrorKind.invalid, detail=detail)
         return None
 
     def _gate_entry(
@@ -3123,8 +3019,8 @@ class AsyncVirtualFileSystem(Kernel):
         write_rels: Sequence[Path] = (),
         read_rels: Sequence[Path] = (),
         subtree: bool = False,
-    ) -> Result | None:
-        """Ask the gate whether ``op`` may run on ``mount``, and return the refusal, or ``None``.
+    ) -> ResultError | None:
+        """Ask the gate whether ``op`` may run on ``mount``, and return the error that refuses it, or ``None``.
 
         The capability check comes first. If the :term:`mount` does not have ``op`` among its
         capabilities, the refusal is ``unsupported`` and names the mount's path. The paths are then
@@ -3147,19 +3043,15 @@ class AsyncVirtualFileSystem(Kernel):
         is. Only the storage knows that, and it answers when it is called.
         """
         if op not in mount.caps:
-            return self._error(
-                ErrorKind.unsupported,
-                op=op,
-                path=mount.path,
-                detail=f"operation {op!r} is not declared by the storage mounted here",
-            )
+            detail = f"operation {op!r} is not declared by the storage mounted here"
+            return classified(ErrorKind.unsupported, mount.path, detail=detail)
         gated = [(rel, False) for rel in read_rels] + [(rel, True) for rel in write_rels]
         for rel, written in gated:
             full = rel.with_mount(mount.path)
             if op in MUTATING_OPS:
                 ok, reason = check_target_path(rel, verb=op)
                 if not ok:
-                    return self._error(ErrorKind.invalid, op=op, path=full, detail=reason)
+                    return classified(ErrorKind.invalid, full, detail=reason)
             if not written:
                 continue
             layers = self._permission_layers(_gated(op, rel).with_mount(mount.path))
@@ -3189,8 +3081,8 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="a mount change")
         return await require_mount_rights(self._mounts, mount_path, who, change)
 
-    def _busy_guard(self, op: Op, full: Path, *, subtree: bool) -> Result | None:
-        """Return a ``busy`` refusal when ``full`` is a mount point, or ``None``.
+    def _busy_guard(self, full: Path, *, subtree: bool) -> ResultError | None:
+        """Return the ``busy`` error when ``full`` is a mount point, or ``None``.
 
         A path that holds a :term:`mount` may not be deleted or moved out from under it. If
         ``subtree`` is true, neither may a path with a mount anywhere beneath it. A mount whose
@@ -3200,58 +3092,69 @@ class AsyncVirtualFileSystem(Kernel):
         beneath = self._mounts_beneath(full) if subtree else []
         if not at_mount and not beneath:
             return None
-        return self._error(ErrorKind.busy, op=op, path=full, detail="a mount point, or contains one; unmount first")
+        return classified(ErrorKind.busy, full, detail="a mount point, or contains one; unmount first")
 
     # -------------------------------------------------------------------
     # the funnel — one seam from op to storage, one seam back out
     # -------------------------------------------------------------------
 
     async def _dispatch_entry(
-        self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Result:
+        self, mount: Mount, op: Op, answer: type[A], *, authority: Authority | None = None, **kwargs: Any
+    ) -> A:
         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
 
-        The storage is called, the mount's path is put back in front of each path in the result, and
-        the rows that a deeper :term:`mount` hides are dropped. A verb calls a storage here or through
-        :meth:`_dispatch_read`, and only ``locate`` and the check of a mount point call it directly.
+        The result is of the type ``answer``. The mount's path is put back in front of each path in it,
+        and the rows that a deeper :term:`mount` hides are dropped. A verb calls a storage here or
+        through :meth:`_dispatch_read`, and only ``locate`` and the check of a mount point call it directly.
         """
-        return await self._listing.called(self._call_storage, mount, op, authority=authority, **kwargs)
+        return await self._listing.called(self._call_storage, mount, op, answer, authority=authority, **kwargs)
 
     async def _dispatch_read(
-        self, mount: Mount, op: Op, listing: MountListing | None = None, ask: AskStorage | None = None, /, **kwargs: Any
-    ) -> Result:
+        self,
+        mount: Mount,
+        op: Op,
+        answer: type[A],
+        listing: MountListing | None = None,
+        ask: AskStorage | None = None,
+        /,
+        **kwargs: Any,
+    ) -> A:
         """Send ``op`` to ``mount`` as :meth:`_dispatch_entry` does, and let the listing verbs read the mount table.
 
         ``ls``, ``stat`` and ``tree`` show the mounts beneath a directory, so each takes one hop of the
         call's budget and is refused with ``budget_exhausted`` when none is left. ``listing`` is the
         copy of the table to read, and the table as it is now when it is ``None``. ``ask`` is the call
-        on a storage, :meth:`_call_storage` unless a cursor pages it.
+        on a storage, :meth:`_call_storage` unless a cursor pages it. A listing is rows of entries,
+        which is the type each of the three verbs was handed, and ``as_answer`` holds it to that.
         """
         listing = self._listing if listing is None else listing
         ask = self._call_storage if ask is None else ask
         if op == "ls" or op == "stat" or op == "tree":
             grant = self._enter_hop(op=op)
             if grant.refusal is not None:
-                return grant.refusal
+                return refused(op, grant.refusal, answer=answer)
             try:
-                return await listing.listed(ask, mount, op, **kwargs)
+                return as_answer(await listing.listed(ask, mount, op, **kwargs), answer)
             finally:
                 self._exit_hop(grant.token)
-        return await listing.called(ask, mount, op, **kwargs)
+        return await listing.called(ask, mount, op, answer, **kwargs)
 
     async def _call_storage(
         self,
         mount: Mount,
         op: Op,
+        answer: type[A],
         *,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
-        """Call the method of the storage that carries out ``op``, and return its result.
+    ) -> A:
+        """Call the method of the storage that carries out ``op``, and return its result, of the type ``answer``.
 
         The code above carries ``op`` as a value, and this is where it meets a typed method. There is
         one branch for each operation and the last is ``assert_never``, so a verb added to ``ops.py``
-        fails the type check until it has a branch here. A storage always receives an authority, which
+        fails the type check until it has a branch here. No annotation ties ``op`` to ``answer``, so
+        the storage's answer is held to the type when the call runs: a storage that answered a verb
+        with another type is at fault, and ``TypeError`` is raised. A storage always receives an authority, which
         is the one ``caller_for`` gives. A storage opens and commits its own transaction inside
         each method, and the kernel never sees one.
 
@@ -3267,16 +3170,19 @@ class AsyncVirtualFileSystem(Kernel):
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
-            return self._closed_error(op)
-        answer = await self._storage_answer(
-            mount.storage, op, caller_for(authority, self._default_authority, op=op), kwargs
-        )
-        return answer if answer.success or self._mounts else self._closed_error(op)
+            return refused(op, _closed(), answer=answer)
+        who = caller_for(authority, self._default_authority, op=op)
+        found = await self._storage_answer(mount.storage, op, who, kwargs)
+        result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
+        return result if result.success or self._mounts else refused(op, _closed(), answer=answer)
 
     async def _storage_answer(
         self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]
-    ) -> Result:
-        """Await the method of ``storage`` that carries out ``op``, for :meth:`_call_storage`."""
+    ) -> Outcome | ResultError:
+        """Await the method of ``storage`` that carries out ``op``, and return its answer.
+
+        The error is returned alone where no method answered: the storage lacks it, or the transport failed.
+        """
         try:
             match op:
                 case "read":
@@ -3378,22 +3284,23 @@ class AsyncVirtualFileSystem(Kernel):
                 case _:
                     assert_never(op)
         except TransportError as exc:
-            return self._error(ErrorKind.backend_unavailable, op=op, path=ROOT, detail=f"the transport failed: {exc}")
+            return classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
 
-    def _backend_unsupported(self, op: Op) -> Result:
-        """Return the ``unsupported`` refusal for a storage that lacks the methods ``op`` needs.
+    @staticmethod
+    def _backend_unsupported(op: Op) -> ResultError:
+        """Return the ``unsupported`` error for a storage that lacks the methods ``op`` needs.
 
-        The refusal names the root of the mount as the storage sees it, as :meth:`_call_storage`
+        The error names the root of the mount as the storage sees it, as :meth:`_call_storage`
         says, and the mount's path is put in front of it on the way out.
         """
-        return self._error(ErrorKind.unsupported, op=op, path=ROOT, detail=f"the storage does not implement {op!r}")
+        return classified(ErrorKind.unsupported, ROOT, detail=f"the storage does not implement {op!r}")
 
     # -------------------------------------------------------------------
     # merging
     # -------------------------------------------------------------------
 
     @staticmethod
-    def _with_skips(result: Result, skips: list[ResultError]) -> Result:
+    def _with_skips(result: A, skips: list[ResultError]) -> A:
         """Return ``result`` with the records of skipped mounts added after the merge.
 
         They are added last, so a skipped mount is never counted as one that failed.
@@ -3402,80 +3309,53 @@ class AsyncVirtualFileSystem(Kernel):
             return result
         return result.model_copy(update={"errors": [*result.errors, *skips]})
 
-    async def _rank_fanout(self, ranked: _Ranked, answers: list[tuple[Path, Result]], merged: Result) -> Result:
+    async def _rank_fanout(self, ranked: _Ranked, answers: list[tuple[Path, Ranking]], merged: Ranking) -> Ranking:
         """Order the rows of a ``search``, and return the result that carries them.
 
         If one :term:`mount` answered, its order is kept. If several did, their rows are merged, and
         the order each mount gave its own rows is never changed. ``answers`` pairs the path of each
         mount with its result, in the order the mounts were called. ``merged`` is the result that
         holds them all. The merged rows replace its rows, the records of the merge are added to its
-        errors, and what the merge did is carried as the ``legs`` extra.
+        errors, and what the merge did is carried in the answer's ``legs`` field.
         """
         ranking = await merge_ranked(
             ranked.query, answers, limit=ranked.limit, depth=ranked.depth, rerankers=self._rerankers
         )
-        update: dict[str, Any] = {"observations": ranking.observations, "errors": [*merged.errors, *ranking.records]}
+        update: dict[str, Any] = {"rows": tuple(ranking.rows), "errors": [*merged.errors, *ranking.records]}
         if ranking.legs:
             update["legs"] = ranking.legs
         return merged.model_copy(update=update)
 
     @staticmethod
-    def _cap_rows(result: Result, op: Op, row_cap: int | None) -> Result:
-        """Return ``result`` cut to the caller's limit of ``row_cap`` rows, after a merge.
+    def _cap_rows(result: Rows[EntryRow], row_cap: int | None) -> Rows[EntryRow]:
+        """Return ``result``, the merged answer of a ``glob``, cut to the caller's limit of ``row_cap`` rows.
 
         The rows keep merge order, which is the mounts the caller named first and then table order.
-        Scores do not change it. ``search`` never comes here, because its merge cuts by its own
-        rule. Errors and warnings are never cut.
+        Errors and warnings are never cut.
         """
-        if row_cap is None or len(result.observations) <= row_cap:
+        if row_cap is None or len(result.rows) <= row_cap:
             return result
-        return result.model_copy(update={"observations": list(result.observations[:row_cap])})
-
-    # -------------------------------------------------------------------
-    # errors
-    # -------------------------------------------------------------------
-
-    def _error(
-        self,
-        kind: ErrorKind,
-        *,
-        op: str,
-        path: Path | None = None,
-        target: Path | None = None,
-        detail: str | None = None,
-        severity: Severity = Severity.error,
-        data: dict[str, Any] | None = None,
-    ) -> Result:
-        """Return a failed :class:`Result` that carries one error.
-
-        A verb never raises for a refusal. It returns a result, and the caller turns that into an
-        exception with ``raise_if_failed`` when it wants one. ``kind`` says what went wrong and ``op``
-        names the verb, which the :term:`kernel` always knows. ``path`` is where it went wrong,
-        ``target`` is the second path when there is one, and ``detail`` adds words that name no path.
-        The message is built from the table of error kinds. A caller that already holds a result
-        returns that result and does not come here.
-        """
-        fact = classified(kind, path, target=target, detail=detail, severity=severity, data=data)
-        return Result(ops=(op,), errors=[fact])
-
-    def _invalid_path(self, resolved: ResolvedPath, raw: str, op: Op) -> Result:
-        """Return the ``invalid`` refusal for a path that did not pass the path check.
-
-        Every such refusal is made here, with the path check's words. ``raw`` is the path as the caller
-        wrote it, and the refusal names it at ``path`` whenever it resolves at all, so a batch can tell which
-        entry was refused.
-        """
-        detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
-        return self._error(ErrorKind.invalid, op=op, path=resolve_path(raw).path, detail=detail, data=data)
-
-    def _closed_error(self, op: Op) -> Result:
-        """Return the ``backend_unavailable`` refusal for a verb called after ``close()``."""
-        return self._error(ErrorKind.backend_unavailable, op=op, detail="the filesystem is closed")
+        return result.model_copy(update={"rows": result.rows[:row_cap]})
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _closed() -> ResultError:
+    """The ``backend_unavailable`` error of a verb called after ``close()``."""
+    return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")
+
+
+def _invalid_path(resolved: ResolvedPath, raw: str) -> ResultError:
+    """The ``invalid`` error of a path that did not pass the path check, in the path check's words.
+
+    ``raw`` is the path as the caller wrote it. The error names it at ``path`` whenever it resolves
+    at all, so a batch can tell which entry was refused.
+    """
+    detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
+    return classified(ErrorKind.invalid, resolve_path(raw).path, detail=detail, data=data)
 
 
 def _gated(op: Op, rel: Path) -> Path:

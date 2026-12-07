@@ -20,7 +20,7 @@ from vfs.embedding import Embedded, HashEmbeddingProvider
 from vfs.models import Entry
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, refused
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import embed as embed_module
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -31,6 +31,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from vfs.results import EmbeddingReport
 
 CORPUS = {
     "/a.txt": "alpha bravo charlie\n",
@@ -111,8 +113,11 @@ class _SpacedProvider(ScriptedProvider):
         return super().vector(f"{self.model_id}\n{text}")
 
 
-def _extra(result: Any) -> dict[str, Any]:
-    return result.embedding
+def _embedding(result: Maintenance) -> EmbeddingReport:
+    """The embedding report of an index pass, which a pass with a provider always holds."""
+    report = result.embedding
+    assert report is not None
+    return report
 
 
 class TestStep:
@@ -124,7 +129,7 @@ class TestStep:
         vectors = await _vectors(storage)
         assert len(vectors) == len(CORPUS) and all(v is not None and len(v) == 4 for v in vectors.values())
         assert all(abs(sum(x * x for x in v) - 1.0) < 1e-6 for v in vectors.values() if v is not None)
-        assert _extra(result) == {
+        assert _embedding(result).model_dump() == {
             "model": "scripted/fake@4",
             "embedded": 5,
             "cached": 0,
@@ -137,13 +142,14 @@ class TestStep:
         assert await _identity(storage) == ("scripted/fake@4", 4)
         assert storage._host.embedding_identity == ("scripted/fake@4", 4)
         again = await storage.rebuild()
-        assert again.success is True and _extra(again)["embedded"] == 0 and _extra(again)["requests"] == 0
+        assert again.success is True and _embedding(again).embedded == 0 and _embedding(again).requests == 0
         await storage.close()
 
-    async def test_no_provider_means_no_step_and_no_extra(self, tmp_path: Any) -> None:
+    async def test_no_provider_means_no_step_and_no_report(self, tmp_path: Any) -> None:
         storage = await _fresh(tmp_path)
         result = await storage.rebuild()
-        assert result.success is True and result.model_extra == {}
+        assert result.success is True and result.embedding is None and result.rendering is None
+        assert not result.model_extra
         assert all(v is None for v in (await _vectors(storage)).values())
         assert await _identity(storage) == (None, None)
         assert storage.embedder is None
@@ -155,7 +161,7 @@ class TestStep:
         storage = await _fresh(tmp_path, files, embedder=provider)
         result = await storage.rebuild()
         assert provider.batches == [["license text\n"]]
-        assert (_extra(result)["embedded"], _extra(result)["cached"]) == (1, 2)
+        assert (_embedding(result).embedded, _embedding(result).cached) == (1, 2)
         vectors = await _vectors(storage)
         assert len({tuple(v) for v in vectors.values() if v is not None}) == 1
         await storage.close()
@@ -167,7 +173,7 @@ class TestStep:
         storage = await _fresh(tmp_path, files, embedder=provider)
         result = await storage.rebuild()
         assert sorted(chain.from_iterable(provider.batches)) == ["license text\n", "other\n"]
-        assert (_extra(result)["embedded"], _extra(result)["cached"]) == (2, 1)
+        assert (_embedding(result).embedded, _embedding(result).cached) == (2, 1)
         await storage.close()
 
     async def test_a_hash_embedded_in_an_earlier_run_is_lent_from_the_table(self, tmp_path: Any) -> None:
@@ -178,7 +184,7 @@ class TestStep:
             await storage.write(entries=[Entry(path=Path("/y/LICENSE"), content="license text\n")], parents=True)
         ).success
         result = await storage.rebuild()
-        assert (_extra(result)["embedded"], _extra(result)["cached"], _extra(result)["requests"]) == (0, 1, 0)
+        assert (_embedding(result).embedded, _embedding(result).cached, _embedding(result).requests) == (0, 1, 0)
         assert len({tuple(v) for v in (await _vectors(storage)).values() if v is not None}) == 1
         await storage.close()
 
@@ -189,9 +195,9 @@ class TestStep:
     async def test_a_failed_write_back_ends_the_step_with_its_failure(self, tmp_path: Any, monkeypatch) -> None:
         provider = ScriptedProvider()
         storage = await _fresh(tmp_path, embedder=provider)
-        failure = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="write broke")])
+        failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="write broke"))
 
-        async def failing(session: Any, **_kwargs: Any) -> Result:
+        async def failing(session: Any, **_kwargs: Any) -> Maintenance:
             return failure
 
         monkeypatch.setattr(maintenance_module, "write_vectors", failing)
@@ -204,9 +210,9 @@ class TestStep:
         assert (await storage.rebuild()).success is True
         await storage.close()
         other = DatabaseStorage(url=_url(tmp_path), embedder=ScriptedProvider(model="two"))
-        failure = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="clear broke")])
+        failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="clear broke"))
 
-        async def failing(session: Any, tables: Any) -> Result:
+        async def failing(session: Any, tables: Any) -> Maintenance:
             return failure
 
         monkeypatch.setattr(maintenance_module, "clear_embeddings", failing)
@@ -228,8 +234,8 @@ class TestStep:
         after = await _vectors(storage)
         assert len(after) == len(before) and all(v is not None for v in after.values())
         resent = sum(len(batch) for batch in provider.batches) - sent
-        assert resent == 1 and _extra(result)["embedded"] == 1  # only the changed tail chunk
-        assert _extra(result)["cached"] == 0  # carry-over is not a provider-side cache hit
+        assert resent == 1 and _embedding(result).embedded == 1  # only the changed tail chunk
+        assert _embedding(result).cached == 0  # carry-over is not a provider-side cache hit
         await storage.close()
 
     async def test_a_model_change_migrates_the_whole_space(self, tmp_path: Any) -> None:
@@ -244,7 +250,7 @@ class TestStep:
         assert storage._host.embedding_stale is True
         result = await storage.rebuild()
         assert result.success is True, result.errors
-        assert _extra(result)["embedded"] == len(CORPUS) and len(second.batches) >= 1
+        assert _embedding(result).embedded == len(CORPUS) and len(second.batches) >= 1
         assert await _identity(storage) == ("scripted/two@4", 4)
         assert storage._host.embedding_stale is False
         new = await _vectors(storage)
@@ -260,12 +266,12 @@ class TestStep:
         assert record.kind == ErrorKind.unavailable and record.severity == Severity.warning
         assert record.retryable is True and record.data == {"provider": "scripted/fake@4"}
         assert "RuntimeError: provider down" in record.message
-        assert (_extra(result)["embedded"], _extra(result)["unembedded"]) == (2, 3)
+        assert (_embedding(result).embedded, _embedding(result).unembedded) == (2, 3)
         assert await _identity(storage) == ("scripted/fake@4", 4)  # the first batch stamped
         provider.fail_after = None
         resumed = await storage.rebuild()
         assert resumed.success is True and resumed.errors == []
-        assert (_extra(resumed)["embedded"], _extra(resumed)["unembedded"]) == (3, 0)
+        assert (_embedding(resumed).embedded, _embedding(resumed).unembedded) == (3, 0)
         assert all(v is not None for v in (await _vectors(storage)).values())
         await storage.close()
 
@@ -273,7 +279,7 @@ class TestStep:
         provider = ScriptedProvider(fail_after=0)
         storage = await _fresh(tmp_path, embedder=provider)
         result = await storage.rebuild()
-        assert result.success is True and _extra(result)["unembedded"] == len(CORPUS)
+        assert result.success is True and _embedding(result).unembedded == len(CORPUS)
         assert await _identity(storage) == (None, None)
         assert storage._host.embedding_identity is None
         await storage.close()
@@ -285,7 +291,7 @@ class TestStep:
         assert result.success is True
         [record] = result.errors
         assert record.kind == ErrorKind.unavailable and "TimeoutError" in record.message
-        assert _extra(result)["unembedded"] == len(CORPUS)
+        assert _embedding(result).unembedded == len(CORPUS)
         await storage.close()
 
     async def test_retry_after_is_honoured_once(self, tmp_path: Any, monkeypatch) -> None:
@@ -304,7 +310,7 @@ class TestStep:
         result = await storage.rebuild()
         assert result.success is True and result.errors == []
         assert slept == [0.25]
-        assert _extra(result)["requests"] == 2 and _extra(result)["unembedded"] == 0
+        assert _embedding(result).requests == 2 and _embedding(result).unembedded == 0
         await storage.close()
 
     async def test_a_refusal_that_keeps_refusing_ends_the_step(self, tmp_path: Any, monkeypatch) -> None:
@@ -332,7 +338,9 @@ class TestStep:
         provider.fail_after = None
         lost = asyncio.Event()
         tables = storage._host.tables
-        claimed = await storage._execute_maintenance("rebuild", lambda s: claim_index_lease(s, tables, "MINE"))
+        claimed = await storage._execute_maintenance(
+            "rebuild", lambda s: claim_index_lease(s, tables, "MINE"), Maintenance
+        )
         assert claimed.success is True
 
         async def rival() -> None:
@@ -365,7 +373,7 @@ class TestStep:
 
         event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
         result = await storage.rebuild()
-        assert result.success is True and _extra(result)["unembedded"] == 0
+        assert result.success is True and _embedding(result).unembedded == 0
         assert beats >= 5  # the heartbeat ran while the provider waited: the loop stayed free
         await storage.close()
 
@@ -378,7 +386,7 @@ class TestStep:
             await conn.execute(update(chunks).values(embedding=None))
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         result = await storage.rebuild()
-        assert (_extra(result)["embedded"], _extra(result)["unembedded"]) == (len(CORPUS) - 1, 0)
+        assert (_embedding(result).embedded, _embedding(result).unembedded) == (len(CORPUS) - 1, 0)
         await storage.close()
 
     async def test_the_in_memory_default_is_the_hashing_provider(self) -> None:
@@ -386,7 +394,7 @@ class TestStep:
         assert isinstance(storage.embedder, HashEmbeddingProvider)
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha beta")])).success is True
         result = await storage.rebuild()
-        assert _extra(result)["model"] == "hash/blake2b-tokens-bigrams@64" and _extra(result)["unembedded"] == 0
+        assert _embedding(result).model == "hash/blake2b-tokens-bigrams@64" and _embedding(result).unembedded == 0
         await storage.close()
 
     async def test_the_phases_failure_short_circuits_the_step(self, tmp_path: Any, monkeypatch) -> None:
@@ -394,7 +402,7 @@ class TestStep:
         storage = await _fresh(tmp_path, embedder=provider)
 
         async def broken(session, tables, profile, parameter_budget, membership_budget, executor, **_kw):
-            return Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="chunk broke")])
+            return refused("rebuild", ResultError(kind=ErrorKind.internal, message="chunk broke"))
 
         monkeypatch.setattr(maintenance_module, "chunk_dirty", broken)
         result = await storage.rebuild()
@@ -502,7 +510,7 @@ class TestBatcher:
         provider = ScriptedProvider(max_input_tokens=2)
         storage = await _fresh(tmp_path, {"/a.txt": "a" * 40 + "\n", "/b.txt": "bb\n"}, embedder=provider)
         result = await storage.rebuild()
-        assert _extra(result)["truncated"] == 1
+        assert _embedding(result).truncated == 1
         sent = sorted(chain.from_iterable(provider.batches), key=len)
         assert [len(sent[0]), provider.estimate_tokens(sent[1])] == [3, 2] and 6 <= len(sent[1]) <= 8
         await storage.close()
@@ -562,7 +570,7 @@ def _sent(provider: ScriptedProvider) -> list[str]:
     return [text for call in provider.calls for text in call]
 
 
-def _refusal_warnings(result: Result) -> list[ResultError]:
+def _refusal_warnings(result: Maintenance) -> list[ResultError]:
     return [e for e in result.errors if e.kind is ErrorKind.invalid]
 
 
@@ -583,7 +591,7 @@ class TestRefusals:
         storage = await _fresh(tmp_path, files, embedder=provider)
         result = await storage.rebuild()
         assert result.errors == []
-        assert (_extra(result)["unembedded"], _extra(result)["refused"]) == (0, 0)
+        assert (_embedding(result).unembedded, _embedding(result).refused) == (0, 0)
         assert all(v is not None for v in (await _vectors(storage)).values())
         assert embed_module.EMBED_CANARY not in _sent(provider)
         await storage.close()
@@ -593,7 +601,7 @@ class TestRefusals:
         files = {"/w/long.md": CJK + "\n", **{f"/w/{i}.txt": f"plain file {i}\n" for i in range(9)}}
         storage = await _fresh(tmp_path, files, embedder=provider)
         result = await storage.rebuild()
-        assert _extra(result)["refused"] == 1 and _extra(result)["unembedded"] == 0
+        assert _embedding(result).refused == 1 and _embedding(result).unembedded == 0
         assert [e.kind for e in result.errors] == [ErrorKind.invalid]
         [warning] = _refusal_warnings(result)
         assert warning.severity is Severity.warning and warning.retryable is False
@@ -603,14 +611,14 @@ class TestRefusals:
         provider.calls.clear()
         again = await storage.rebuild()
         assert provider.calls == [] and _refusal_warnings(again) == []
-        assert _extra(again)["refused"] == 1
+        assert _embedding(again).refused == 1
         await storage.close()
 
     async def test_a_refusal_survives_the_resplit_and_covers_twins(self, tmp_path: Any) -> None:
         provider = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50)
         storage = await _fresh(tmp_path, {"/w/long.md": LONG_MD}, embedder=provider)
         first = await storage.rebuild()
-        assert _extra(first)["refused"] == 1
+        assert _embedding(first).refused == 1
         refused_text = next(text for text in _sent(provider) if CJK in text)
         provider.calls.clear()
         edited = LONG_MD.replace("charlie delta", "echo foxtrot")
@@ -621,7 +629,7 @@ class TestRefusals:
         assert second.success is True
         assert refused_text not in _sent(provider)
         assert provider.calls != []
-        assert _extra(second)["refused"] == 2 and _extra(second)["unembedded"] == 0
+        assert _embedding(second).refused == 2 and _embedding(second).unembedded == 0
         await storage.close()
 
     async def test_a_provider_refusing_the_canary_ends_the_step_and_records_nothing(self, tmp_path: Any) -> None:
@@ -633,7 +641,7 @@ class TestRefusals:
         [record] = result.errors
         assert record.kind is ErrorKind.unavailable and "InputRefusedError" in record.message
         assert await _refusal_rows(storage) == []
-        assert _extra(result)["unembedded"] == 4
+        assert _embedding(result).unembedded == 4
         await storage.close()
 
     async def test_a_provider_turning_mid_step_records_nothing(self, tmp_path: Any, monkeypatch) -> None:
@@ -660,21 +668,21 @@ class TestRefusals:
         provider = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50)
         files = {"/w/long.md": CJK + "\n", "/w/a.txt": "plain\n"}
         storage = await _fresh(tmp_path, files, embedder=provider)
-        assert _extra(await storage.rebuild())["refused"] == 1
+        assert _embedding(await storage.rebuild()).refused == 1
         provider.model_id, provider.real_input_tokens = "scripted/two@4", None
         provider.calls.clear()
         result = await storage.rebuild()
         assert any(CJK in text for text in _sent(provider))
-        assert (_extra(result)["refused"], _extra(result)["unembedded"]) == (0, 0)
+        assert (_embedding(result).refused, _embedding(result).unembedded) == (0, 0)
         assert await _refusal_rows(storage) == []
         await storage.close()
         lone = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50)
         (tmp_path / "solo").mkdir()
         solo = await _fresh(tmp_path / "solo", {"/w/long.md": CJK + "\n"}, embedder=lone)
-        assert _extra(await solo.rebuild())["refused"] == 1
+        assert _embedding(await solo.rebuild()).refused == 1
         assert await _identity(solo) == ("scripted/fake@4", 4)
         lone.model_id, lone.real_input_tokens = "scripted/two@4", None
-        assert _extra(await solo.rebuild())["refused"] == 0
+        assert _embedding(await solo.rebuild()).refused == 0
         assert all(v is not None for v in (await _vectors(solo)).values())
         await solo.close()
 
@@ -694,7 +702,7 @@ class TestRefusals:
 
     @staticmethod
     async def _raise_the_cap(storage: DatabaseStorage, provider: ScriptedProvider) -> None:
-        assert _extra(await storage.rebuild())["refused"] == 1
+        assert _embedding(await storage.rebuild()).refused == 1
         provider.max_input_tokens = 2_000
         provider.calls.clear()
         again = await storage.rebuild()
@@ -724,7 +732,7 @@ class TestRefusals:
         result = await storage.rebuild()
         vectors = await _vectors(storage)
         assert vectors[min(vectors)] is None  # the refused chunk is on the first page
-        assert _extra(result)["unembedded"] == 0
+        assert _embedding(result).unembedded == 0
         assert [e.kind for e in result.errors] == [ErrorKind.invalid]
         await storage.close()
 
@@ -734,7 +742,7 @@ class TestRefusals:
         storage = await _fresh(tmp_path, files, embedder=provider, embed_concurrency=1)
         # A split that held its slot would wait on itself forever, until the run's deadline ends the test.
         result = await storage.rebuild()
-        assert result.errors == [] and _extra(result)["unembedded"] == 0
+        assert result.errors == [] and _embedding(result).unembedded == 0
         await storage.close()
 
     @pytest.mark.parametrize("status", [400, 413, 422])
@@ -772,7 +780,7 @@ class TestRefusals:
     async def test_a_raised_batch_cap_gives_refused_texts_another_try(self, tmp_path: Any) -> None:
         provider = ScriptedProvider(token_of=_non_ascii, real_input_tokens=50, max_batch_tokens=8_000)
         storage = await _fresh(tmp_path, {"/w/long.md": CJK + "\n"}, embedder=provider)
-        assert _extra(await storage.rebuild())["refused"] == 1
+        assert _embedding(await storage.rebuild()).refused == 1
         provider.max_batch_tokens = 9_000
         provider.calls.clear()
         await storage.rebuild()

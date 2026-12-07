@@ -24,9 +24,9 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.kernel_store.store import KernelStore
-from vfs.models import Entry
+from vfs.models import Entry, EntryRow
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, StaleSnapshot, retryable_link
@@ -328,7 +328,7 @@ class TestClassifiedFailures:
             mounted = await fs.read("/a.txt")
             [error] = mounted.errors
             assert error.data == {ENGINE_ERROR_KEY: _SQLITE_ERROR}
-            assert Result.from_payload(mounted.to_payload()) == mounted
+            assert Rows[EntryRow].from_payload(mounted.to_payload()) == mounted
             rewrite["armed"] = False
             await fs.close()
 
@@ -352,7 +352,7 @@ class TestClassifiedFailures:
     ) -> None:
         busy = OperationalError("BEGIN IMMEDIATE", None, _busy(tmp_path))
 
-        async def exhausted(fn: object) -> Result:
+        async def exhausted(fn: object) -> Rows[EntryRow]:
             raise StaleSnapshot("a retryable engine conflict outlived 4 attempts") from busy
 
         touched = DatabaseStorage(url=_url(tmp_path))
@@ -376,7 +376,7 @@ class TestClassifiedFailures:
         result = await storage.write(entries=entries)
         [error] = result.errors
         assert error.data == {ENGINE_ERROR_KEY: _SQLITE_ERROR}
-        assert result.observations == []
+        assert result.rows == ()
         rewrite["armed"] = False
         assert (await storage.stat(path=Path("/d/0.txt"))).errors[0].kind == ErrorKind.not_found
         await storage.close()

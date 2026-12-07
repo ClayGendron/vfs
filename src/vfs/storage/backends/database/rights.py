@@ -84,7 +84,7 @@ from vfs.deadline import Deadline
 from vfs.models.rows import MAX_PRINCIPAL_ID_LENGTH
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import ROOT, Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     classify_miss,
@@ -1008,7 +1008,7 @@ async def grant_rows(
     level: GrantLevel,
     authority: Authority,
     revision: int,
-) -> Result:
+) -> Grants:
     """Write or replace *principal*'s row on *path*, stamped with *revision*; *principal* is stamped too.
 
     The granting authority must hold ``read_write`` on *path* and
@@ -1022,10 +1022,10 @@ async def grant_rows(
         session, tables, profile, membership_budget, "grant", gate, path, principal, level, subtree=True
     )
     if refusal is not None:
-        return Result(ops=("grant",), errors=[refusal])
+        return refused("grant", refusal)
     await stamp_principals(session, tables, [principal], revision)
     written = await _upsert_grant(session, tables, path, principal, level, authority, revision)
-    return Result(ops=("grant",), grants=[written])
+    return Grants(ops=("grant",), grants=(written,))
 
 
 async def revoke_rows(
@@ -1039,7 +1039,7 @@ async def revoke_rows(
     principal: str,
     authority: Authority,
     revision: int,
-) -> Result:
+) -> Grants:
     """Remove *principal*'s row on *path*, under the same gate as ``grant``; a missing row is a warning.
 
     A removed row stamps *principal* with *revision*, retiring every
@@ -1051,7 +1051,7 @@ async def revoke_rows(
         session, tables, profile, membership_budget, "revoke", gate, path, principal, "read", subtree=True
     )
     if refusal is not None:
-        return Result(ops=("revoke",), errors=[refusal])
+        return refused("revoke", refusal)
     grants = tables.grants
     removed = cast(
         "CursorResult[Any]",
@@ -1067,9 +1067,9 @@ async def revoke_rows(
             detail=f"no grant held by {principal}",
             data={"principal_id": principal},
         )
-        return Result(ops=("revoke",), errors=[fact])
+        return Grants(ops=("revoke",), errors=[fact])
     await stamp_principals(session, tables, [principal], revision)
-    return Result(ops=("revoke",), grants=[{"principal_id": principal, "path_prefix": str(path), "level": None}])
+    return Grants(ops=("revoke",), grants=(Grant(principal_id=principal, path_prefix=str(path), level=None),))
 
 
 async def list_grants(
@@ -1081,7 +1081,7 @@ async def list_grants(
     *,
     path: Path,
     authority: Authority,
-) -> Result:
+) -> Grants:
     """The rows on *path* and its ancestors this authority may see.
 
     Every row when it holds ``read_write`` on *path*; otherwise its own,
@@ -1099,16 +1099,15 @@ async def list_grants(
     rows = (await session.execute(stmt)).mappings().all()
     postures = postures_of(GrantRow(r["principal_id"], r["path_prefix"], r["level"]) for r in rows)
     label = label_of(postures, str(path))
-    refusal = unauthenticated_at(authority, postures, str(path), gate.needs.primary)
-    if refusal is not None:
-        return Result(ops=("grants",), errors=[refusal])
+    if (refusal := unauthenticated_at(authority, postures, str(path), gate.needs.primary)) is not None:
+        return refused("grants", refusal)
     if not gate.resolution.at(gate.needs.primary).reaches(str(path), label):
-        return Result(ops=("grants",), errors=[classified(ErrorKind.not_found, path)])
+        return refused("grants", classified(ErrorKind.not_found, path))
     if not gate.resolution.at("read_write").reaches(str(path), label):
         own = await _own_ids(session, tables, profile, membership_budget, authority)
         rows = [row for row in rows if row["principal_id"] in own]
-    listed = [dict(row) for row in sorted(rows, key=lambda r: (r["path_prefix"], r["principal_id"]))]
-    return Result(ops=("grants",), grants=listed)
+    ordered = sorted(rows, key=lambda r: (r["path_prefix"], r["principal_id"]))
+    return Grants(ops=("grants",), grants=tuple(Grant.model_validate(dict(row)) for row in ordered))
 
 
 async def set_posture(
@@ -1122,7 +1121,7 @@ async def set_posture(
     posture: Posture,
     authority: Authority,
     revision: int,
-) -> Result:
+) -> Grants:
     """Write the everyone row at *path*: the rung everyone holds from here down.
 
     The deepest everyone row covering a path decides what everyone holds
@@ -1138,10 +1137,10 @@ async def set_posture(
         session, tables, profile, membership_budget, "set_posture", gate, path, None, "read_write", subtree=False
     )
     if refusal is not None:
-        return Result(ops=("set_posture",), errors=[refusal])
+        return refused("set_posture", refusal)
     await open_relabel(session, tables, profile, str(path), revision)
     written = await _upsert_grant(session, tables, path, EVERYONE_NAME, posture, authority, revision)
-    return Result(ops=("set_posture",), grants=[written])
+    return Grants(ops=("set_posture",), grants=(written,))
 
 
 async def add_member_rows(
@@ -1153,7 +1152,7 @@ async def add_member_rows(
     group: str,
     member: str,
     authority: Authority,
-) -> Result:
+) -> Grants:
     """Make *member* a direct member of *group* — the system actor only.
 
     The revision row is bumped first, so rival membership writes
@@ -1163,18 +1162,17 @@ async def add_member_rows(
     closure is what changed, and every caller whose closure holds it
     reads its stamp, so nested members are retired through it too.
     """
-    refusal = _membership_refusal("add_member", group, member, authority)
-    if refusal is not None:
-        return Result(ops=("add_member",), errors=[refusal])
+    if (refusal := _membership_refusal("add_member", group, member, authority)) is not None:
+        return refused("add_member", refusal)
     revision = await bump_revision(session, tables)
     above = await _walk(session, tables, profile, membership_budget, group, upward=True)
     below = await _walk(session, tables, profile, membership_budget, member, upward=False)
     if member == group or member in above.reached:
         detail = f"adding {member} to {group} would make the group nesting cyclic"
-        return Result(ops=("add_member",), errors=[classified(ErrorKind.authority_budget, detail=detail)])
+        return refused("add_member", classified(ErrorKind.authority_budget, detail=detail))
     if below.depth + 1 + above.depth > MAX_GROUP_DEPTH:
         detail = f"adding {member} to {group} would nest groups deeper than {MAX_GROUP_DEPTH}"
-        return Result(ops=("add_member",), errors=[classified(ErrorKind.authority_budget, detail=detail)])
+        return refused("add_member", classified(ErrorKind.authority_budget, detail=detail))
     memberships = tables.memberships
     exists = await session.execute(
         select(memberships.c.group_id).where(memberships.c.principal_id == member, memberships.c.group_id == group)
@@ -1188,19 +1186,18 @@ async def add_member_rows(
     if exists.first() is None:
         await stamp_principals(session, tables, [member], revision)
         await session.execute(insert(memberships).values(**row))
-    return Result(ops=("add_member",), members=[row])
+    return Grants(ops=("add_member",), members=(Membership.model_validate(row),))
 
 
 async def remove_member_rows(
     session: AsyncSession, tables: VFSTables, *, group: str, member: str, authority: Authority
-) -> Result:
+) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
     A removed row stamps *member*, as ``add_member`` does.
     """
-    refusal = _membership_refusal("remove_member", group, member, authority)
-    if refusal is not None:
-        return Result(ops=("remove_member",), errors=[refusal])
+    if (refusal := _membership_refusal("remove_member", group, member, authority)) is not None:
+        return refused("remove_member", refusal)
     revision = await bump_revision(session, tables)
     memberships = tables.memberships
     removed = cast(
@@ -1216,9 +1213,9 @@ async def remove_member_rows(
             detail=f"{member} is not a direct member of {group}",
             data={"group_id": group, "principal_id": member},
         )
-        return Result(ops=("remove_member",), errors=[fact])
+        return Grants(ops=("remove_member",), errors=[fact])
     await stamp_principals(session, tables, [member], revision)
-    return Result(ops=("remove_member",), members=[{"principal_id": member, "group_id": group}])
+    return Grants(ops=("remove_member",), members=(Membership(principal_id=member, group_id=group),))
 
 
 def posture_row(posture: Posture, now: datetime) -> dict[str, object]:
@@ -1473,7 +1470,7 @@ async def _upsert_grant(
     level: GrantLevel,
     authority: Authority,
     revision: int,
-) -> dict[str, object]:
+) -> Grant:
     """Replace the one row for *(principal, path)*; the admin writes are serialized, so no race arbitrates."""
     grants = tables.grants
     row: dict[str, object] = {
@@ -1488,7 +1485,7 @@ async def _upsert_grant(
     updated = cast("CursorResult[Any]", await session.execute(update(grants).where(key).values(**row)))
     if updated.rowcount == 0:
         await session.execute(insert(grants).values(**row))
-    return row
+    return Grant.model_validate(row)
 
 
 async def _own_ids(

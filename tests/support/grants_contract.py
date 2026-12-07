@@ -22,17 +22,17 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, event, insert, select, update
 
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import EVERYONE_NAME, Authority, Principal
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Grants, Rows, Severity
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -56,7 +56,13 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
+    from vfs.models import Change
+    from vfs.results import Grant, Outcome, Ranking
+
 needs = pytest.mark.needs
+
+E = TypeVar("E", bound=EntryRow)
+"""The row of the answer a helper reads paths from: a read's, a change's or a search's."""
 
 SYSTEM = Authority.system()
 ANON = Authority.anonymous()
@@ -86,7 +92,7 @@ LADDER = (1, 2, 3, 4)
 
 
 # One call per gated verb, made as anonymous on the private world.
-ANONYMOUS_CALLS: dict[str, Callable[[GrantsBackend], Awaitable[Result]]] = {
+ANONYMOUS_CALLS: dict[str, Callable[[GrantsBackend], Awaitable[Outcome]]] = {
     "read": lambda s: s.read(path=Path("/pub/readme.md"), authority=ANON),
     "ls": lambda s: s.ls(path=Path("/"), authority=ANON),
     "glob": lambda s: s.glob(patterns=("/**",), authority=ANON),
@@ -139,16 +145,16 @@ async def _world(storage: GrantsBackend) -> None:
         assert step.success is True, step.errors
 
 
-def _paths(result: Result) -> set[str]:
-    return {str(o.path) for o in result.observations}
+def _paths(result: Rows[E]) -> set[str]:
+    return {str(o.path) for o in result.rows}
 
 
-def _kind(result: Result) -> ErrorKind | str | None:
+def _kind(result: Outcome) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _deleted(result: Result) -> Path:
+def _deleted(result: Rows[Change]) -> Path:
     """The path of the one row a delete reported, asserted deleted."""
     assert result.success is True, result.errors
     row = result.one()
@@ -178,9 +184,9 @@ class GrantsContract:
             assert (await storage.write(entries=[Entry(path=own, content=body)], authority=who)).success is True
             assert (await storage.delete(path=own, authority=who)).success is True
         listings = [await storage.ls(path=Path("/.vfs/trash"), authority=who) for who in (ANN, BOB)]
-        assert [[str(o.path) for o in listing.observations] for listing in listings] == [[str(trash)]] * 2
-        [listed] = listings[0].observations
-        handed = await storage.restore(observations=[listed], authority=ANN)
+        assert [[str(o.path) for o in listing.rows] for listing in listings] == [[str(trash)]] * 2
+        [listed] = listings[0].rows
+        handed = await storage.restore(paths=[listed.path], authority=ANN)
         assert _kind(handed) == ErrorKind.permission_denied
         assert listed.vid is not None
         guarded = await storage.restore(path=own, if_vids={own: listed.vid}, authority=ANN)
@@ -437,10 +443,10 @@ class GrantsContract:
         )
         assert hidden.success is True
         denied = await storage.glob(patterns=("note.md",), case_mode="insensitive", authority=BOB)
-        assert denied.success is True and not any("Private" in str(o.path) for o in denied.observations)
+        assert denied.success is True and not any("Private" in str(o.path) for o in denied.rows)
         assert (await storage.grant(path=Path("/Private"), principal="bob", level="read", authority=SYSTEM)).success
         granted = await storage.glob(patterns=("note.md",), case_mode="insensitive", authority=BOB)
-        assert [str(o.path) for o in granted.observations] == ["/Private/Note.md"]
+        assert [str(o.path) for o in granted.rows] == ["/Private/Note.md"]
 
     @needs("grant", "glob")
     async def test_anonymous_is_judged_at_the_caseless_directory_of_a_folded_pattern(
@@ -464,7 +470,7 @@ class GrantsContract:
         assert upper.success is True
         scope = ScopeChannel(roots=(Path("/pub"),), arms=("**",))
         folded = await storage.glob(patterns=(), scope=scope, case_mode="insensitive", authority=ANON)
-        paths = [str(o.path) for o in folded.observations]
+        paths = [str(o.path) for o in folded.rows]
         assert folded.success is True and paths
         assert all(path.startswith("/pub/") for path in paths), paths
 
@@ -975,7 +981,8 @@ class GrantsContract:
         # No row names dave; what he holds is what every row's everyone level says.
         await _world(storage)
         assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM)).success is True
-        assert await storage.write(entries=[Entry(path=Path("/d/n.md"), content="x")], parents=True, authority=DAVE)
+        made = await storage.write(entries=[Entry(path=Path("/d/n.md"), content="x")], parents=True, authority=DAVE)
+        assert made.success is True
         assert (await storage.read(path=Path("/d/n.md"), authority=DAVE)).success is True
         walked = _paths(await storage.tree(path=Path("/"), authority=DAVE))
         assert {"/eng/spec.md", "/hr/case.md", "/d/n.md"} <= walked
@@ -1001,7 +1008,9 @@ class GrantsContract:
         ]
         for step in steps:
             assert step.success is True, step.errors
-        assert (steps[2].model_extra or {})["relabel"]["rows"] >= 3
+        opened = steps[2]
+        assert isinstance(opened, Grants) and opened.relabel is not None
+        assert opened.relabel.rows >= 3
         labels = await _labels(storage)
         none, read, read_write = LEVEL_RANK["none"], LEVEL_RANK["read"], LEVEL_RANK["read_write"]
         assert labels["/"] == read and labels["/hr/readme.md"] == read and labels["/hr/other.md"] == read
@@ -1048,11 +1057,11 @@ class GrantsContract:
         await _world(storage)
         full = await storage.grants(path=Path("/eng/spec.md"), authority=ANN)
         assert full.success is True
-        rows = {(row["principal_id"], row["path_prefix"], row["level"]) for row in _granted(full)}
+        rows = {(row.principal_id, row.path_prefix, row.level) for row in _granted(full)}
         assert rows == {("*", "/", "none"), ("group:eng", "/eng", "read_write")}
-        assert {row["granted_by"] for row in _granted(full)} == {"system"}
+        assert {row.granted_by for row in _granted(full)} == {"system"}
         partial = await storage.grants(path=Path("/pub"), authority=BOB)
-        assert {row["principal_id"] for row in _granted(partial)} == {"*", "bob"}
+        assert {row.principal_id for row in _granted(partial)} == {"*", "bob"}
 
     @needs("grant", "revoke", "grants", "set_posture")
     async def test_every_grant_verb_is_gated_like_grant(self, storage: GrantsBackend) -> None:
@@ -1082,7 +1091,7 @@ class GrantsContract:
         assert _kind(unnamed) == ErrorKind.unauthenticated
         # Asking is a read: the grant rows are as the world left them.
         listed = await storage.grants(path=Path("/pub/deep"), authority=SYSTEM)
-        assert {row["principal_id"] for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
+        assert {row.principal_id for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
 
     @needs("grant", "revoke")
     async def test_revoking_a_missing_grant_is_a_warning(self, storage: GrantsBackend) -> None:
@@ -1105,7 +1114,7 @@ class GrantsContract:
         assert at_root.errors[0].path == Path("/")
         for path in ("/", "/open"):
             listed = await storage.grants(path=Path(path), authority=SYSTEM)
-            assert "dave" not in {row["principal_id"] for row in _granted(listed)}
+            assert "dave" not in {row.principal_id for row in _granted(listed)}
         assert _kind(await storage.read(path=Path("/open/closed/k.md"), authority=DAVE)) == ErrorKind.not_found
 
     @needs("grant", "revoke", "set_posture", "read", "grants")
@@ -1116,8 +1125,8 @@ class GrantsContract:
         revoked = await storage.revoke(path=Path("/open"), principal="bob", authority=DAVE)
         assert _kind(revoked) == ErrorKind.permission_denied
         listed = await storage.grants(path=Path("/open"), authority=SYSTEM)
-        bobs = [row for row in _granted(listed) if row["principal_id"] == "bob" and row["path_prefix"] == "/open"]
-        assert [row["granted_by"] for row in bobs] == ["system"]
+        bobs = [row for row in _granted(listed) if row.principal_id == "bob" and row.path_prefix == "/open"]
+        assert [row.granted_by for row in bobs] == ["system"]
         assert (await storage.read(path=Path("/open/closed/k.md"), authority=BOB)).success is True
 
     @needs("grant", "set_posture", "delete", "stat")
@@ -1324,9 +1333,9 @@ class GrantsContract:
         await _world(storage)
         assert (await storage.grant(path=Path("/eng"), principal="dave", level="list", authority=SYSTEM)).success
         bare = frozenset({"path", "kind"})
-        listed = {str(o.path): o.populated for o in (await storage.ls(path=Path("/eng"), authority=DAVE)).observations}
+        listed = {str(o.path): o.populated for o in (await storage.ls(path=Path("/eng"), authority=DAVE)).rows}
         assert listed == {"/eng/spec.md": bare, "/eng/secret": bare}
-        tree = {str(o.path): o.populated for o in (await storage.tree(path=Path("/"), authority=DAVE)).observations}
+        tree = {str(o.path): o.populated for o in (await storage.tree(path=Path("/"), authority=DAVE)).rows}
         assert set(tree) == {"/eng", "/eng/spec.md", "/eng/secret", "/eng/secret/plan.md"}
         assert set(tree.values()) == {bare}
         globbed = await storage.glob(patterns=("/eng/**",), kind="file", authority=DAVE)
@@ -1377,7 +1386,7 @@ class GrantsContract:
         assert _kind(await storage.restore(path=Path("/pub/readme.md"), authority=DAVE)) == ErrorKind.permission_denied
         # The name is free: a write there is a create, which contribute holds.
         made = await storage.write(entries=[Entry(path=Path("/pub/readme.md"), content="z")], authority=DAVE)
-        assert [row.status for row in made.observations] == ["created"]
+        assert [row.status for row in made.rows] == ["created"]
         assert (await storage.write(entries=[Entry(path=Path("/pub/dave.md"), content="x")], authority=DAVE)).success
         assert (await storage.delete(path=Path("/pub/dave.md"), authority=DAVE)).success is True
 
@@ -1399,10 +1408,10 @@ class GrantsContract:
         assert (await storage.mkedge(edges=[edge], authority=BOB)).success is True
         for_absent = await storage.rmedge(edges=[edge, absent], authority=BOB)
         for result in (for_hidden, for_absent):
-            assert result.success is True and [o.status for o in result.observations] == ["deleted"]
+            assert result.success is True and [o.status for o in result.rows] == ["deleted"]
             assert [e.kind for e in result.errors] == [ErrorKind.not_found]
             assert result.errors[0].severity is Severity.warning and str(result.errors[0].path) == "/pub/readme.md"
-        assert (await storage.rmedge(edges=[hidden], authority=SYSTEM)).observations[0].status == "deleted"
+        assert (await storage.rmedge(edges=[hidden], authority=SYSTEM)).rows[0].status == "deleted"
 
     @needs("grant", "write", "read", "ls", "glob")
     async def test_anonymous_is_judged_at_the_path_it_addresses(self, storage: GrantsBackend) -> None:
@@ -1435,11 +1444,12 @@ class GrantsContract:
         assert (await _rebuilder(storage).rebuild()).success is True
         result = await storage.search(query="quarantine lantern", authority=BOB)
         assert result.success is True
-        exported = (result.model_extra or {})["lexical_stats"]
+        exported = result.lexical_stats
+        assert exported is not None
         assert "quarantine" not in exported["terms"]
         assert exported["terms"]["lantern"]["df"] == 1
         whole = await storage.search(query="quarantine lantern", authority=SYSTEM)
-        assert "quarantine" in (whole.model_extra or {})["lexical_stats"]["terms"]
+        assert "quarantine" in (whole.lexical_stats or {})["terms"]
 
     @needs("grant", "search", "write")
     async def test_a_hidden_row_written_after_the_index_never_reaches_the_overlay(self, storage: GrantsBackend) -> None:
@@ -1453,7 +1463,7 @@ class GrantsContract:
         after = await storage.search(query="quarantine lantern", authority=BOB)
         assert after.success is True and "/hr/fresh.md" not in _paths(after)
         assert _paths(after) == _paths(before)
-        stats_before, stats_after = [(r.model_extra or {})["lexical_stats"] for r in (before, after)]
+        stats_before, stats_after = [r.lexical_stats or {} for r in (before, after)]
         assert stats_after["n_docs"] == stats_before["n_docs"]
         assert "quarantine" not in stats_after["terms"]
         assert stats_after["terms"]["lantern"]["df"] == stats_before["terms"]["lantern"]["df"]
@@ -1524,15 +1534,15 @@ class GrantsContract:
         assert (await storage.write(entries=hidden, authority=SYSTEM)).success is True
         searched = await storage.search(query="quarantine", authority=BOB)
         assert searched.success is True, searched.errors
-        found = [str(o.path) for o in searched.observations]
+        found = [str(o.path) for o in searched.rows]
         assert found[:2] == list(SCAN_TIER_FRESH), (found, searched.errors)
         assert all(path.startswith("/pub/") for path in found), found
-        hits = (searched.model_extra or {})["legs"]["lexical"]["hits"]
+        hits = (searched.legs or {})["lexical"]["hits"]
         assert hits == 2, hits
         assert not [e for e in searched.errors if e.kind == ErrorKind.truncated], searched.errors
         grepped = await storage.grep(pattern="quarantine", authority=BOB)
         assert grepped.success is True, grepped.errors
-        assert [str(o.path) for o in grepped.observations] == list(SCAN_TIER_FRESH), grepped.errors
+        assert [str(o.path) for o in grepped.rows] == list(SCAN_TIER_FRESH), grepped.errors
         assert not [e for e in grepped.errors if e.kind == ErrorKind.truncated], grepped.errors
 
     @needs("grant", "search", "write")
@@ -1612,10 +1622,10 @@ def _hole_reads(statements: list[str]) -> int:
     return sum(1 for text in statements if "order by" in text and "path_prefix >" in text)
 
 
-def _granted(result: Result) -> list[dict[str, object]]:
-    """The ``grants=`` rows a grant verb answered with."""
-    rows = (result.model_extra or {}).get("grants")
-    assert isinstance(rows, list), result
+def _granted(result: Grants) -> tuple[Grant, ...]:
+    """The grants a grant verb answered with."""
+    rows = result.grants
+    assert isinstance(rows, tuple), result
     return rows
 
 
@@ -1680,15 +1690,15 @@ def _ladder() -> list[Entry]:
     return plants
 
 
-def _scores(result: Result) -> list[tuple[str, float | None]]:
+def _scores(result: Ranking) -> list[tuple[str, float]]:
     assert result.success is True, result.errors
-    return [(str(o.path), o.score) for o in result.observations]
+    return [(str(o.path), o.score) for o in result.rows]
 
 
-def _n_docs(result: Result) -> int:
+def _n_docs(result: Ranking) -> int:
     """The visible document count a partial caller's search exported."""
     assert result.success is True, result.errors
-    n_docs = (result.model_extra or {})["lexical_stats"]["n_docs"]
+    n_docs = (result.lexical_stats or {})["n_docs"]
     assert isinstance(n_docs, int)
     return n_docs
 
@@ -1719,27 +1729,23 @@ async def _pending_answer(storage: GrantsBackend, authority: Authority) -> tuple
     assert result.success is True, result.errors
     pending = [e.data for e in result.errors if (e.data or {}).get("reason") == "pending_rendering"]
     return (
-        [(str(o.path), o.score) for o in result.observations],
+        [(str(o.path), o.score) for o in result.rows],
         [(e.kind, e.message, e.data, e.retryable) for e in result.errors],
         pending,
     )
 
 
 async def _scan_tier_answers(storage: GrantsBackend) -> list[tuple[Any, ...]]:
-    """bob's search and grep of the dirty bodies' word: paths, order and scores, and every error whole."""
-    answers = [
-        await storage.search(query="quarantine", authority=BOB),
-        await storage.grep(pattern="quarantine", authority=BOB),
+    """bob's search and grep of the dirty bodies' word: paths, order, scores and counts, and every error whole."""
+    searched = await storage.search(query="quarantine", authority=BOB)
+    grepped = await storage.grep(pattern="quarantine", authority=BOB)
+    answers: list[tuple[Outcome, list[tuple[str, float | None]]]] = [
+        (searched, [(str(o.path), o.score) for o in searched.rows]),
+        (grepped, [(str(o.path), o.count) for o in grepped.rows]),
     ]
-    for answer in answers:
+    for answer, _facts in answers:
         assert answer.success is True, answer.errors
-    return [
-        (
-            [(str(o.path), o.score) for o in answer.observations],
-            [(e.kind, e.severity, e.data, e.message) for e in answer.errors],
-        )
-        for answer in answers
-    ]
+    return [(facts, [(e.kind, e.severity, e.data, e.message) for e in answer.errors]) for answer, facts in answers]
 
 
 def _rebuilder(storage: GrantsBackend) -> SupportsRebuild:

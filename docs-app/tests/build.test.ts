@@ -198,7 +198,8 @@ describe("the real pages", () => {
       expect(term.slice(0, term.indexOf(">Documentation</dt>"))).not.toContain("data-term-where");
     }
     // A term with no class of its own says so in its Types row.
-    const arm = terms[0];
+    const headings = [...html.matchAll(/<h2 id="([^"]+)"/g)].map((heading) => heading[1]);
+    const arm = terms[headings.indexOf("arm")];
     expect(arm.slice(arm.indexOf(">Types</dt>"), arm.indexOf(">Code</dt>"))).toContain("None.");
   });
 

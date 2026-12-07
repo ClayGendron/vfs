@@ -58,7 +58,7 @@ class StaleSnapshot(Exception):  # noqa: N818 — a control-flow signal, not an 
     like a retryable driver outcome: discard the session (the whole
     transaction rolls back, staged inserts included) and redrive the
     method from a fresh snapshot. An exhausted redrive classifies as a
-    retryable ``conflict`` on the public ``Result``.
+    retryable ``conflict`` on the public answer.
     """
 
     def __init__(self, context: str) -> None:

@@ -3,7 +3,7 @@
 ``VirtualFileSystem`` owns one asyncio loop on one daemon thread and
 forwards every verb of :class:`~vfs.base.AsyncVirtualFileSystem` through it,
 so a notebook cell, a plain script or a pipeline worker calls a verb and
-gets its ``Result`` back with no ``asyncio.run`` and no running-loop
+gets its answer back with no ``asyncio.run`` and no running-loop
 error. ``Session`` does the same for :class:`~vfs.session.AsyncSession`.
 
     from vfs import VirtualFileSystem
@@ -29,14 +29,15 @@ import functools
 import sys
 import threading
 import warnings
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from vfs.base import AsyncVirtualFileSystem
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
-from vfs.results import ErrorKind, Result, classified
-from vfs.results.execution import exec_result
+from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, classified, refused
+from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
 
@@ -46,18 +47,20 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from vfs.authority import Authority
-    from vfs.models import Edge, Entry, Observation
+    from vfs.models import Edge, Entry
     from vfs.mounts import EdgeLocation, Location, Mount
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
-    from vfs.results import ExecResult
-    from vfs.shell import LineResult
+    from vfs.results import A, Run
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import Vid
+
+# What a coroutine run on the loop answers with, which the hop that waits for it returns.
+T = TypeVar("T")
 
 # The modules of the synchronous face, whose frames a warning steps past to reach its caller.
 _FACADE_MODULES: Final = frozenset({__name__, Session.__module__})
@@ -252,7 +255,7 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Result:
+    def install_extensions(self, path: str, *, authority: Authority | None = None) -> Outcome:
         """Run the extension install of the storage of the mount at ``path``, as the async method does."""
         return self._await("install_extensions", self._fs.install_extensions, path, authority=authority)
 
@@ -286,38 +289,46 @@ class VirtualFileSystem(Kernel):
     def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return self._result(
-            "read", self._fs.read, path, observations, columns=columns, authority=authority, range=range
+            "read", Rows[EntryRow], self._fs.read, path, paths, columns=columns, authority=authority, range=range
         )
 
     def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("stat", self._fs.stat, path, observations, columns=columns, authority=authority)
+    ) -> Rows[EntryRow]:
+        return self._result("stat", Rows[EntryRow], self._fs.stat, path, paths, columns=columns, authority=authority)
 
     def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return self._result(
-            "ls", self._fs.ls, path, observations, after=after, limit=limit, columns=columns, authority=authority
+            "ls",
+            Rows[EntryRow],
+            self._fs.ls,
+            path,
+            paths,
+            after=after,
+            limit=limit,
+            columns=columns,
+            authority=authority,
         )
 
     def tree(
@@ -329,9 +340,17 @@ class VirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return self._result(
-            "tree", self._fs.tree, path, max_depth, after=after, limit=limit, columns=columns, authority=authority
+            "tree",
+            Rows[EntryRow],
+            self._fs.tree,
+            path,
+            max_depth,
+            after=after,
+            limit=limit,
+            columns=columns,
+            authority=authority,
         )
 
     # -------------------------------------------------------------------
@@ -353,9 +372,10 @@ class VirtualFileSystem(Kernel):
         executable: bool | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "write",
+            Rows[Change],
             self._fs.write,
             entries,
             path=path,
@@ -377,22 +397,23 @@ class VirtualFileSystem(Kernel):
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "edit",
+            Rows[Change],
             self._fs.edit,
             path,
             old,
             new,
             edits,
-            observations,
+            paths,
             replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
@@ -403,19 +424,20 @@ class VirtualFileSystem(Kernel):
     def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "delete",
+            Rows[Change],
             self._fs.delete,
             path,
-            observations,
+            paths,
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
@@ -426,26 +448,27 @@ class VirtualFileSystem(Kernel):
     def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "restore",
+            Rows[Change],
             self._fs.restore,
             path,
-            observations,
+            paths,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
             authority=authority,
         )
 
-    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
-        return self._result("destroy", self._fs.destroy, path, authority=authority)
+    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Rows[Change]:
+        return self._result("destroy", Rows[Change], self._fs.destroy, path, authority=authority)
 
     def mkdir(
         self,
@@ -455,9 +478,10 @@ class VirtualFileSystem(Kernel):
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "mkdir",
+            Rows[Change],
             self._fs.mkdir,
             path,
             parents=parents,
@@ -476,9 +500,10 @@ class VirtualFileSystem(Kernel):
         provenance: Literal["user", "agent", "system"] = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return self._result(
             "mkedge",
+            Rows[EdgeChange],
             self._fs.mkedge,
             edges,
             source=source,
@@ -498,9 +523,10 @@ class VirtualFileSystem(Kernel):
         edge_type: str | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EdgeChange]:
         return self._result(
             "rmedge",
+            Rows[EdgeChange],
             self._fs.rmedge,
             edges,
             source=source,
@@ -520,9 +546,10 @@ class VirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[Change]:
         return self._result(
             "move",
+            Rows[Change],
             self._fs.move,
             src,
             dest,
@@ -541,24 +568,28 @@ class VirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("copy", self._fs.copy, src, dest, copies, request_key=request_key, authority=authority)
+    ) -> Rows[Change]:
+        return self._result(
+            "copy", Rows[Change], self._fs.copy, src, dest, copies, request_key=request_key, authority=authority
+        )
 
     def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
         authority: Authority | None = None,
-    ) -> Result:
-        """Set or clear the executable bit of a file, or of each file in ``observations``, blocking until it is done.
+    ) -> Rows[Change]:
+        """Set or clear the executable bit of a file, or of each file in ``paths``, blocking until it is done.
 
         The router's ``chmod``: ``True`` sets the bit and ``False`` clears it; the rung of an edit, or the file's
         owner; one more version when the bit changes and ``unchanged`` when it does not; ``unsupported`` where
         the storage keeps no bit.
         """
-        return self._result("chmod", self._fs.chmod, path, observations, executable=executable, authority=authority)
+        return self._result(
+            "chmod", Rows[Change], self._fs.chmod, path, paths, executable=executable, authority=authority
+        )
 
     # -------------------------------------------------------------------
     # find, execution
@@ -568,8 +599,7 @@ class VirtualFileSystem(Kernel):
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -580,13 +610,13 @@ class VirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         return self._result(
             "glob",
+            Rows[EntryRow],
             self._fs.glob,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -603,8 +633,7 @@ class VirtualFileSystem(Kernel):
         self,
         pattern: str,
         *,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -620,13 +649,13 @@ class VirtualFileSystem(Kernel):
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[GrepHit]:
         return self._result(
             "grep",
+            Rows[GrepHit],
             self._fs.grep,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -649,22 +678,21 @@ class VirtualFileSystem(Kernel):
         query: str,
         *,
         limit: int = 10,
-        paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Ranking:
         return self._result(
             "search",
+            Ranking,
             self._fs.search,
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -677,7 +705,7 @@ class VirtualFileSystem(Kernel):
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -686,13 +714,14 @@ class VirtualFileSystem(Kernel):
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Graph:
         return self._result(
             "traverse",
+            Graph,
             self._fs.traverse,
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,
@@ -712,10 +741,10 @@ class VirtualFileSystem(Kernel):
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
-        return exec_result(self._result("exec", self._fs.exec, path, args, **asked))
+        return self._run(self._fs.exec, path, args, **asked)
 
     def cli(
         self,
@@ -725,7 +754,7 @@ class VirtualFileSystem(Kernel):
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
         authority: Authority | None = None,
-    ) -> LineResult:
+    ) -> Run:
         return self._line(self._fs.cli, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
 
     # -------------------------------------------------------------------
@@ -740,21 +769,30 @@ class VirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Grants:
         return self._result(
-            "grant", self._fs.grant, path, principal, level, request_key=request_key, authority=authority
+            "grant",
+            Grants,
+            self._fs.grant,
+            path,
+            principal,
+            level,
+            request_key=request_key,
+            authority=authority,
         )
 
     def revoke(
         self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
-    ) -> Result:
-        return self._result("revoke", self._fs.revoke, path, principal, request_key=request_key, authority=authority)
+    ) -> Grants:
+        return self._result(
+            "revoke", Grants, self._fs.revoke, path, principal, request_key=request_key, authority=authority
+        )
 
-    def grants(self, path: str, *, authority: Authority | None = None) -> Result:
-        return self._result("grants", self._fs.grants, path, authority=authority)
+    def grants(self, path: str, *, authority: Authority | None = None) -> Grants:
+        return self._result("grants", Grants, self._fs.grants, path, authority=authority)
 
-    def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Result:
-        return self._result("set_posture", self._fs.set_posture, path, posture, authority=authority)
+    def set_posture(self, path: str, posture: Posture, *, authority: Authority | None = None) -> Grants:
+        return self._result("set_posture", Grants, self._fs.set_posture, path, posture, authority=authority)
 
     def add_member(
         self,
@@ -763,8 +801,8 @@ class VirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("add_member", self._fs.add_member, group, member, path=path, authority=authority)
+    ) -> Grants:
+        return self._result("add_member", Grants, self._fs.add_member, group, member, path=path, authority=authority)
 
     def remove_member(
         self,
@@ -773,8 +811,10 @@ class VirtualFileSystem(Kernel):
         *,
         path: str = "/",
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("remove_member", self._fs.remove_member, group, member, path=path, authority=authority)
+    ) -> Grants:
+        return self._result(
+            "remove_member", Grants, self._fs.remove_member, group, member, path=path, authority=authority
+        )
 
     # -------------------------------------------------------------------
     # Internal helpers
@@ -798,7 +838,7 @@ class VirtualFileSystem(Kernel):
         await asyncio.gather(*others, return_exceptions=True)
         await self._fs.close()
 
-    async def _tracked(self, start: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+    async def _tracked(self, start: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """On the loop: build the call's coroutine and hold its task in ``_calls`` while it runs, however it ends.
 
         The coroutine is built here, inside the task, so a task cancelled before its first step built none.
@@ -826,16 +866,18 @@ class VirtualFileSystem(Kernel):
             loop.run_until_complete(loop.shutdown_default_executor())
             loop.close()
 
-    def _result(self, op: Op, call: Callable[..., Coroutine[Any, Any, Result]], *args: Any, **kwargs: Any) -> Result:
-        """The verb hop: refuse as a classified row, else run the coroutine on the loop and wait."""
+    def _result(
+        self, op: Op, answer: type[A], call: Callable[..., Coroutine[Any, Any, A]], *args: Any, **kwargs: Any
+    ) -> A:
+        """The verb hop: refuse as an empty *answer*, the verb's own, else run the coroutine on the loop and wait."""
         if self._closed:
-            return Result(ops=(op,), errors=[classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL)])
+            return refused(op, classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL), answer=answer)
         if threading.get_ident() == self._thread.ident:
-            return Result(ops=(op,), errors=[classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL)])
+            return refused(op, classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL), answer=answer)
         self._warn_if_blocking_a_foreign_loop(op)
         return self._submit(functools.partial(call, *args, **kwargs))
 
-    def _line(self, call: Callable[..., Coroutine[Any, Any, LineResult]], *args: Any, **kwargs: Any) -> LineResult:
+    def _line(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
         """The shell's hop: refuse as a classified line, as a verb refuses, else run it on the loop and wait."""
         if self._closed:
             return refused_line(classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL))
@@ -844,7 +886,18 @@ class VirtualFileSystem(Kernel):
         self._warn_if_blocking_a_foreign_loop("cli")
         return self._submit(functools.partial(call, *args, **kwargs))
 
-    def _await(self, name: str, call: Callable[..., Coroutine[Any, Any, Any]], *args: Any, **kwargs: Any) -> Any:
+    def _run(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
+        """The hop of ``exec``: this face's refusal lifted to the status of its kind, else the call on the loop."""
+        if self._closed:
+            fact = classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL)
+        elif threading.get_ident() == self._thread.ident:
+            fact = classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL)
+        else:
+            self._warn_if_blocking_a_foreign_loop("exec")
+            return self._submit(functools.partial(call, *args, **kwargs))
+        return run_of(refused("exec", fact))
+
+    def _await(self, name: str, call: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
         """The management hop: refuse by raising, else run the coroutine on the loop and wait."""
         if self._closed:
             raise RuntimeError(CLOSED_MANAGEMENT_DETAIL)
@@ -867,7 +920,7 @@ class VirtualFileSystem(Kernel):
         self._warned = True
         warnings.warn(FOREIGN_LOOP_WARNING.format(op=op), RuntimeWarning, stacklevel=_caller_stacklevel())
 
-    def _submit(self, start: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+    def _submit(self, start: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Run the coroutine *start* builds on the loop and block; an escaping exception cancels what is in flight."""
         future = asyncio.run_coroutine_threadsafe(self._tracked(start), self._loop)
         try:
@@ -882,7 +935,7 @@ class VirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 
 
-def _wait(future: Future[Any]) -> Any:
+def _wait(future: Future[T]) -> T:
     """Block the calling thread on the loop's answer; the one seam an interrupt test replaces."""
     return future.result()
 

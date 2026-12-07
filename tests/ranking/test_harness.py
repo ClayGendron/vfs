@@ -289,8 +289,8 @@ class TestSignalArms:
         finally:
             await storage.close()
         assert extracted > 100
-        assert answered.model_extra is not None
-        assert answered.model_extra["legs"]["signals"]["centrality"]["applied"] is True
+        assert answered.legs is not None
+        assert answered.legs["signals"]["centrality"]["applied"] is True
         gate("vfs_native", "signals/centrality", numbers)
 
     async def test_the_path_shape_prior_is_recorded(self, tmp_path: pathlib.Path, golden: Corpus) -> None:
@@ -302,7 +302,7 @@ class TestSignalArms:
             answered = await loaded.storage.search(query=next(iter(golden.queries.values())))
         finally:
             await storage.close()
-        assert answered.model_extra is not None and answered.model_extra["legs"]["signals"]["shape"]["applied"] is True
+        assert answered.legs is not None and answered.legs["signals"]["shape"]["applied"] is True
         gate("vfs_native", "signals/path_shape", numbers)
 
 

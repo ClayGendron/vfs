@@ -15,7 +15,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, delete, event, func, select, update
@@ -27,13 +27,13 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
-from vfs.models import CONTENT_KINDS, Entry
+from vfs.models import CONTENT_KINDS, Entry, EntryRow, GrepHit
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_filter, compile_verifier
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import grep as grep_module
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.storage.backends.database.rights import Visibility
+
+E = TypeVar("E", bound=EntryRow)
 
 # One call per scan-tier mode: the overlay of an indexed pattern, the gramless opt-in, and the inversion.
 GREP_MODES: dict[str, dict[str, Any]] = {
@@ -102,19 +104,19 @@ async def _fresh(tmp_path, files: dict[str, str]) -> DatabaseStorage:
 _VARINT_MAX = bytes([0xFF] * 8 + [0x7F])
 
 
-def _paths(result: Result) -> list[str]:
-    return [str(o.path) for o in result.observations]
+def _paths(result: Rows[E]) -> list[str]:
+    return [str(o.path) for o in result.rows]
 
 
-def _spans(result: Result) -> tuple[Any, ...]:
-    """What a grep answers line by line: each row's path with its matches' spans and text, and every error."""
-    rows = [(str(o.path), [(m.start, m.end, m.match, m.content) for m in o.matches or ()]) for o in result.observations]
+def _spans(result: Rows[GrepHit]) -> tuple[Any, ...]:
+    """What a grep answers line by line: each row's path with its lines' spans and text, and every error."""
+    rows = [(str(o.path), [(m.start, m.end, m.number, m.content) for m in o.lines or ()]) for o in result.rows]
     return rows, [(e.kind, e.severity, e.data, e.message) for e in result.errors]
 
 
-def _seen(result: Result) -> tuple[Any, ...]:
-    """What a caller observes of a grep: paths, order and scores, and every error whole."""
-    observed = [(str(o.path), o.score) for o in result.observations]
+def _seen(result: Rows[GrepHit]) -> tuple[Any, ...]:
+    """What a caller observes of a grep: paths, order and counts, and every error whole."""
+    observed = [(str(o.path), o.count) for o in result.rows]
     return observed, [(e.kind, e.severity, e.data, e.message) for e in result.errors]
 
 
@@ -235,7 +237,7 @@ class TestRefusalGate:
         storage = await _fresh(tmp_path, {"/a.txt": "keep\nzz gone"})
         result = await storage.grep(pattern="zz", invert_match=True)
         assert result.success is True
-        matches = result.observations[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
         assert [m.content for m in matches] == ["keep"]
         await storage.close()
@@ -305,7 +307,7 @@ class TestOverlayPartition:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="fresh body")])).success is True
         gone = await storage.grep(pattern="needle")
         assert gone.success is True
-        assert gone.observations == []
+        assert gone.rows == ()
         fresh = await storage.grep(pattern="fresh")
         assert _paths(fresh) == ["/a.txt"]
         await storage.close()
@@ -322,7 +324,7 @@ class TestOverlayPartition:
         assert (await storage.rebuild()).success is True
         result = await storage.grep(pattern="zzzqqq")
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         await storage.close()
 
     async def test_disjoint_literal_runs_intersect_to_empty(self, tmp_path) -> None:
@@ -332,7 +334,7 @@ class TestOverlayPartition:
         assert (await storage.rebuild()).success is True
         result = await storage.grep(pattern="abc.*xyz")
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         await storage.close()
 
     async def test_readers_see_old_or_new_epoch_never_a_mix(self, tmp_path) -> None:
@@ -416,7 +418,7 @@ class TestStructuralGates:
         storage = await _fresh(tmp_path, {"/a.py": "needle"})
         result = await storage.grep(pattern="needle", globs=("*.py",), ext=("txt",))
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         await storage.close()
 
     async def test_meta_rows_need_a_meta_literal_gate(self, tmp_path) -> None:
@@ -429,7 +431,7 @@ class TestStructuralGates:
             lifted = await storage.grep(pattern="needle", globs=("/.vfs/**",))
             assert _paths(lifted) == ["/.vfs/state/s.txt"]
             wildcard = await storage.grep(pattern="needle", globs=("/.v*/**",))
-            assert wildcard.observations == []
+            assert wildcard.rows == ()
             assert (await storage.rebuild()).success is True
         await storage.close()
 
@@ -484,7 +486,7 @@ class TestScopeChannel:
             assert _paths(whole) == ["/.vfs/state/s.md", "/.vfs/state/s.txt"]
             leaf = await storage.grep(pattern="needle", scope=ScopeChannel(roots=(Path("/.vfs"),), arms=("*.txt",)))
             [error] = leaf.errors
-            assert (error.kind, leaf.observations) == (ErrorKind.invalid, [])
+            assert (error.kind, leaf.rows) == (ErrorKind.invalid, ())
             assert error.message.endswith(
                 "scope root '/.vfs' holds the trash view's head; send its patterns on the entry-wide channel"
             )
@@ -610,7 +612,7 @@ class TestScopedNomination:
         assert (await storage.rebuild()).success is True
         result = await storage.grep(pattern="needle", globs=("nosuchdir/**",))
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         await storage.close()
 
     async def test_name_and_ext_facts_keep_the_dotfile_rescue(self, tmp_path) -> None:
@@ -650,7 +652,7 @@ class TestScopedNomination:
         found = await storage.grep(pattern="needle", globs=("new/**",))
         assert _paths(found) == ["/new/a.txt"]
         gone = await storage.grep(pattern="needle", globs=("old/**",))
-        assert gone.observations == []
+        assert gone.rows == ()
         await storage.close()
 
     async def test_a_scoped_call_answers_the_same_with_the_allow_list_void(
@@ -672,7 +674,7 @@ class TestScopedNomination:
                 spy.void = True
                 void = await fs.grep(paths=roots, **call)
                 assert _spans(built) == _spans(void), (roots, call)
-                answered += len(built.observations)
+                answered += len(built.rows)
         assert answered >= 20
         await fs.close()
 
@@ -709,10 +711,10 @@ class TestOutputModes:
     async def test_context_windows_clamp_to_the_file(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "one\ntwo\nneedle\nfour\nfive"})
         result = await storage.grep(pattern="needle", before_context=2, after_context=1)
-        matches = result.observations[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
         [match] = matches
-        assert (match.start, match.match, match.end) == (1, 3, 4)
+        assert (match.start, match.number, match.end) == (1, 3, 4)
         assert match.content == "one\ntwo\nneedle\nfour"
         await storage.close()
 
@@ -725,44 +727,44 @@ class TestOutputModes:
     async def test_max_count_caps_lines_mode_matches(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nplain\nneedle\nneedle"})
         result = await storage.grep(pattern="needle", max_count=2)
-        matches = result.observations[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
-        assert [m.match for m in matches] == [1, 3]
+        assert [m.number for m in matches] == [1, 3]
         await storage.close()
 
-    async def test_files_mode_carries_neither_content_nor_matches(self, tmp_path) -> None:
+    async def test_files_mode_carries_neither_content_nor_lines(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle"})
         result = await storage.grep(pattern="needle", output_mode="files", columns=frozenset({"content"}))
-        row = result.observations[0]
+        row = result.rows[0]
         assert row.content is None
-        assert row.matches is None
+        assert row.lines is None
         await storage.close()
 
-    async def test_count_mode_reports_the_capped_hit_count_on_score(self, tmp_path) -> None:
+    async def test_count_mode_reports_the_capped_hit_count_on_count(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nneedle\nneedle"})
         full = await storage.grep(pattern="needle", output_mode="count")
-        assert full.observations[0].score == 3.0
+        assert (full.rows[0].count, type(full.rows[0].count)) == (3, int)
         capped = await storage.grep(pattern="needle", output_mode="count", max_count=2)
-        assert capped.observations[0].score == 2.0
+        assert (capped.rows[0].count, type(capped.rows[0].count)) == (2, int)
         await storage.close()
 
     async def test_requested_content_column_rides_lines_mode_rows(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
         plain = await storage.grep(pattern="needle")
-        assert plain.observations[0].content is None
+        assert plain.rows[0].content is None
         projected = await storage.grep(pattern="needle", columns=frozenset({"content"}))
-        assert projected.observations[0].content == "needle body"
+        assert projected.rows[0].content == "needle body"
         await storage.close()
 
     async def test_a_narrow_projection_masks_exactly_the_requested_columns(self, tmp_path) -> None:
         # Exact equality, not subset: the name/ext/size ride serves the
         # row gates and pricing and must never leak into the wire mask.
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
-        expected = {"path", "kind", "version", "vid", "content", "matches"}
+        expected = {"path", "kind", "version", "vid", "content", "lines"}
         scanned = await storage.grep(pattern="needle", columns=frozenset({"content"}))
         assert (await storage.rebuild()).success is True
         indexed = await storage.grep(pattern="needle", columns=frozenset({"content"}))
-        for row in (scanned.observations[0], indexed.observations[0]):
+        for row in (scanned.rows[0], indexed.rows[0]):
             assert row.populated == expected
             # The value too, not just the mask: a projection widened past
             # the mask leaks the ride as a valued field the mask denies.
@@ -776,7 +778,7 @@ class TestBudgets:
         storage = await _fresh(tmp_path, {"/a.txt": "needle", "/b.txt": "needle"})
         result = await storage.grep(pattern="needle", allow_scan=True, globs=("*.txt",))
         assert result.success is True
-        assert len(result.observations) == 1
+        assert len(result.rows) == 1
         [warning] = result.errors
         assert warning.kind == ErrorKind.truncated
         assert warning.severity is Severity.warning
@@ -789,7 +791,7 @@ class TestBudgets:
         assert (await storage.rebuild()).success is True
         result = await storage.grep(pattern="needle")
         assert result.success is True
-        assert len(result.observations) == 1
+        assert len(result.rows) == 1
         assert any(e.kind == ErrorKind.truncated for e in result.errors)
         await storage.close()
 
@@ -800,7 +802,7 @@ class TestBudgets:
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")], parents=True)).success
         result = await storage.grep(pattern="needle")
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         assert {e.kind for e in result.errors} == {ErrorKind.truncated}
         await storage.close()
 
@@ -842,7 +844,7 @@ class TestBudgets:
         assert (await storage.rebuild()).success is True
         result = await storage.grep(pattern="alpha_first|omega_second")
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         assert {e.kind for e in result.errors} == {ErrorKind.truncated}
         await storage.close()
 
@@ -928,7 +930,7 @@ class TestBudgets:
         files = {f"/f{i}.txt": f"needle padding padding {i:04d}" for i in range(3)}
         storage = await _fresh(tmp_path, files)
         result = await storage.grep(pattern="needle")
-        assert len(result.observations) == 3
+        assert len(result.rows) == 3
         assert len(batches) > 1
         assert all(len(batch) < 3 for batch in batches)
         await storage.close()
@@ -947,7 +949,7 @@ class TestBudgets:
         storage = DatabaseStorage(url=_url(tmp_path), grep_wall_seconds=1e-9)
         assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle")], parents=True)).success
         result = await storage.grep(pattern="needle")
-        assert result.observations == []
+        assert result.rows == ()
         assert fetches == []
         await storage.close()
 
@@ -956,8 +958,8 @@ class TestBudgets:
         # projection must not ship bodies the mode cannot report.
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nneedle"})
         result = await storage.grep(pattern="needle", output_mode="count", columns=frozenset({"content"}))
-        assert result.observations[0].score == 2.0
-        assert result.observations[0].content is None
+        assert result.rows[0].count == 2
+        assert result.rows[0].content is None
         await storage.close()
 
 
@@ -1082,7 +1084,7 @@ class TestEpochLadder:
         monkeypatch.setattr(grep_module, "current_generation", counting)
         result = await storage.grep(pattern="needle", invert_match=True)
         assert result.success is True
-        assert result.observations == []
+        assert result.rows == ()
         assert calls["n"] == 0
         await storage.close()
 
@@ -1106,7 +1108,7 @@ class TestSnapshotState:
         sensitive = await storage.grep(pattern="Hello", case_mode="smart")
         assert _paths(sensitive) == ["/a.txt"]
         miss = await storage.grep(pattern="HELLO", case_mode="smart")
-        assert miss.observations == []
+        assert miss.rows == ()
         await storage.close()
 
     async def test_folded_planning_survives_case_sensitive_verification(self, tmp_path) -> None:
@@ -1411,7 +1413,7 @@ class TestOverlayGate:
             await alone.close()
             await beside.close()
         assert answers[0].success is True, answers[0].errors
-        assert answers[0].observations
+        assert answers[0].rows
         assert _seen(answers[1]) == _seen(answers[0])
 
     async def test_allow_scan_with_an_indexable_pattern_is_still_gated(
@@ -1461,13 +1463,13 @@ class TestBytesContentPath:
                 assert (await storage.rebuild()).success is True
             lines = await storage.grep(pattern="needle", columns=frozenset({"content"}))
             assert _paths(lines) == ["/u.txt"]
-            assert lines.observations[0].content == body
-            assert [(m.start, m.match) for m in lines.observations[0].matches or []] == [(2, 2)]
+            assert lines.rows[0].content == body
+            assert [(m.start, m.number) for m in lines.rows[0].lines or []] == [(2, 2)]
             counts = await storage.grep(pattern="needle", output_mode="count")
-            assert [(str(o.path), o.score) for o in counts.observations] == [("/u.txt", 1.0)]
+            assert [(str(o.path), o.count) for o in counts.rows] == [("/u.txt", 1)]
             files = await storage.grep(pattern="wörld🚀", output_mode="files")
             assert _paths(files) == ["/u.txt"]
-            assert files.observations[0].content is None
+            assert files.rows[0].content is None
         await storage.close()
 
 
@@ -1817,7 +1819,7 @@ class TestPushdownBindAccounting:
         for shape in shapes:
             result = await storage.grep(pattern="lantern", ext=ext, authority=BOB, **shape)
             assert result.success is True, (shape, result.errors)
-            assert [str(o.path) for o in result.observations] == ["/f000/r.e0000"], shape
+            assert [str(o.path) for o in result.rows] == ["/f000/r.e0000"], shape
         assert statements
         widest = max(len(s.compile(compile_kwargs={"render_postcompile": True}).params) for s in statements)
         assert widest <= 2_099, widest
@@ -2044,20 +2046,20 @@ async def test_a_grep_refuses_an_index_built_under_other_gram_options(env_var: s
                 async with _issued(storage) as statements:
                     refused = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
                 [error] = refused.errors
-                assert (refused.observations, error.kind, error.retryable) == ([], ErrorKind.unavailable, False)
+                assert (refused.rows, error.kind, error.retryable) == ((), ErrorKind.unavailable, False)
                 assert error.message.endswith("(a format or gram-option change); run rebuild"), error.message
                 assert [s for s, _, _ in statements if "vfs_grams_posting_list" in s] == []
                 inverted = await storage.grep(pattern="kmalloc", invert_match=True, authority=caller)
                 gramless = await storage.grep(pattern="p", allow_scan=True, output_mode="files", authority=caller)
-                assert (inverted.errors, gramless.errors, len(gramless.observations)) == ([], [], 5)
+                assert (inverted.errors, gramless.errors, len(gramless.rows)) == ([], [], 5)
             assert (await storage.rebuild()).success is True
             for caller in CALLERS:
                 served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
-                assert (len(served.observations), served.errors) == (5, []), stale
+                assert (len(served.rows), served.errors) == (5, []), stale
         await _tamper(storage, options_hash=stored[:half] + _other(stored[half:]))
         for caller in CALLERS:
             served = await storage.grep(pattern="kmalloc", output_mode="files", authority=caller)
-            assert (len(served.observations), served.errors) == (5, [])
+            assert (len(served.rows), served.errors) == (5, [])
         [error] = (await storage.refresh()).errors
         assert error.message.endswith("(a format, gram-option or chunk-generation change); run rebuild")
 
@@ -2094,7 +2096,7 @@ async def test_a_publish_between_the_reads_is_not_refused(
         monkeypatch.setattr(grep_module, "live_generations", counted)
         monkeypatch.setattr(grep_module, "current_generation", racing)
         result = await storage.grep(pattern="kmalloc", output_mode="files")
-        assert (len(result.observations), result.errors, len(reads)) == (5, [], 2)
+        assert (len(result.rows), result.errors, len(reads)) == (5, [], 2)
 
 
 @pytest.mark.parametrize("env_var", BOTH_ENGINES)
@@ -2108,7 +2110,7 @@ async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tm
         assert (await fs.grep("kmalloc", paths=("/u",), output_mode="files")).errors == []  # the rights cache warms
         async with _issued(storage) as statements:
             result = await fs.grep("kmalloc", paths=("/u",), output_mode="files")
-        assert (len(result.observations), result.errors) == (5, [])
+        assert (len(result.rows), result.errors) == (5, [])
         generations = [(sql, params, ctx) for sql, params, ctx in statements if "vfs_gram_epochs" in sql]
         [(_sql, params, context)] = generations
         binds = params.values() if isinstance(params, dict) else params

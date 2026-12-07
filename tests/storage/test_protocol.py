@@ -13,14 +13,15 @@ import importlib
 import importlib.util
 import inspect
 from pathlib import Path as FilePath
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import pytest
 
 import vfs.storage
+from tests.support.base_doubles import answer_of
 from vfs.ops import ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
-from vfs.results import Result
+from vfs.results import Outcome
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -42,98 +43,98 @@ from vfs.storage import protocol as protocol_module
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
 
+if TYPE_CHECKING:
+    from vfs.models import Change, EdgeChange, EntryRow, GrepHit
+    from vfs.results import Grants, Graph, Ranking, Rows, Run
+
 SRC = FilePath(vfs.__file__).parent
 ATOMIC_UNIT_SENTENCE = "One mutation call on one mount commits whole or not at all"
-
-
-def _ok(op: str) -> Result:
-    return Result(ops=(op,), observations=[])
 
 
 class ReadOnly:
     """The read family, no identity members — the verb minimum without the protocol minimum."""
 
-    async def read(self, **kwargs: Any) -> Result:
-        return _ok("read")
+    async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+        return answer_of("read")
 
-    async def stat(self, **kwargs: Any) -> Result:
-        return _ok("stat")
+    async def stat(self, **kwargs: Any) -> Rows[EntryRow]:
+        return answer_of("stat")
 
-    async def ls(self, **kwargs: Any) -> Result:
-        return _ok("ls")
+    async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
+        return answer_of("ls")
 
-    async def tree(self, **kwargs: Any) -> Result:
-        return _ok("tree")
+    async def tree(self, **kwargs: Any) -> Rows[EntryRow]:
+        return answer_of("tree")
 
 
 class PatternSearcher(ReadOnly):
-    async def glob(self, **kwargs: Any) -> Result:
-        return _ok("glob")
+    async def glob(self, **kwargs: Any) -> Rows[EntryRow]:
+        return answer_of("glob")
 
-    async def grep(self, **kwargs: Any) -> Result:
-        return _ok("grep")
+    async def grep(self, **kwargs: Any) -> Rows[GrepHit]:
+        return answer_of("grep")
 
 
 class Everything(PatternSearcher):
-    async def search(self, **kwargs: Any) -> Result:
-        return _ok("search")
+    async def search(self, **kwargs: Any) -> Ranking:
+        return answer_of("search")
 
-    async def write(self, **kwargs: Any) -> Result:
-        return _ok("write")
+    async def write(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("write")
 
-    async def edit(self, **kwargs: Any) -> Result:
-        return _ok("edit")
+    async def edit(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("edit")
 
-    async def delete(self, **kwargs: Any) -> Result:
-        return _ok("delete")
+    async def delete(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("delete")
 
-    async def restore(self, **kwargs: Any) -> Result:
-        return _ok("restore")
+    async def restore(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("restore")
 
-    async def destroy(self, **kwargs: Any) -> Result:
-        return _ok("destroy")
+    async def destroy(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("destroy")
 
-    async def mkdir(self, **kwargs: Any) -> Result:
-        return _ok("mkdir")
+    async def mkdir(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("mkdir")
 
-    async def move(self, **kwargs: Any) -> Result:
-        return _ok("move")
+    async def move(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("move")
 
-    async def copy(self, **kwargs: Any) -> Result:
-        return _ok("copy")
+    async def copy(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("copy")
 
-    async def chmod(self, **kwargs: Any) -> Result:
-        return _ok("chmod")
+    async def chmod(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("chmod")
 
-    async def traverse(self, **kwargs: Any) -> Result:
-        return _ok("traverse")
+    async def traverse(self, **kwargs: Any) -> Graph:
+        return answer_of("traverse")
 
-    async def mkedge(self, **kwargs: Any) -> Result:
-        return _ok("mkedge")
+    async def mkedge(self, **kwargs: Any) -> Rows[EdgeChange]:
+        return answer_of("mkedge")
 
-    async def rmedge(self, **kwargs: Any) -> Result:
-        return _ok("rmedge")
+    async def rmedge(self, **kwargs: Any) -> Rows[EdgeChange]:
+        return answer_of("rmedge")
 
-    async def exec(self, **kwargs: Any) -> Result:
-        return _ok("exec")
+    async def exec(self, **kwargs: Any) -> Run:
+        return answer_of("exec")
 
-    async def grant(self, **kwargs: Any) -> Result:
-        return _ok("grant")
+    async def grant(self, **kwargs: Any) -> Grants:
+        return answer_of("grant")
 
-    async def revoke(self, **kwargs: Any) -> Result:
-        return _ok("revoke")
+    async def revoke(self, **kwargs: Any) -> Grants:
+        return answer_of("revoke")
 
-    async def grants(self, **kwargs: Any) -> Result:
-        return _ok("grants")
+    async def grants(self, **kwargs: Any) -> Grants:
+        return answer_of("grants")
 
-    async def set_posture(self, **kwargs: Any) -> Result:
-        return _ok("set_posture")
+    async def set_posture(self, **kwargs: Any) -> Grants:
+        return answer_of("set_posture")
 
-    async def add_member(self, **kwargs: Any) -> Result:
-        return _ok("add_member")
+    async def add_member(self, **kwargs: Any) -> Grants:
+        return answer_of("add_member")
 
-    async def remove_member(self, **kwargs: Any) -> Result:
-        return _ok("remove_member")
+    async def remove_member(self, **kwargs: Any) -> Grants:
+        return answer_of("remove_member")
 
 
 # ----------------------------------------------------------------------
@@ -161,8 +162,8 @@ def test_families_are_all_or_nothing() -> None:
     # One missing method means the family is not claimed — a partial family
     # cannot half-advertise.
     class AlmostMutating(ReadOnly):
-        async def write(self, **kwargs: Any) -> Result:
-            return _ok("write")
+        async def write(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("write")
 
     assert not isinstance(AlmostMutating(), SupportsMutation)
     assert storage_ops(AlmostMutating()) == storage_ops(ReadOnly())
@@ -172,35 +173,35 @@ def test_mutation_family_is_exactly_the_write_gated_ops() -> None:
     # The family boundary follows the write gate: mkedge writes the edge
     # projection, so it belongs to mutation, not traversal.
     class Mutating(ReadOnly):
-        async def write(self, **kwargs: Any) -> Result:
-            return _ok("write")
+        async def write(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("write")
 
-        async def edit(self, **kwargs: Any) -> Result:
-            return _ok("edit")
+        async def edit(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("edit")
 
-        async def delete(self, **kwargs: Any) -> Result:
-            return _ok("delete")
+        async def delete(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("delete")
 
-        async def restore(self, **kwargs: Any) -> Result:
-            return _ok("restore")
+        async def restore(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("restore")
 
-        async def destroy(self, **kwargs: Any) -> Result:
-            return _ok("destroy")
+        async def destroy(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("destroy")
 
-        async def mkdir(self, **kwargs: Any) -> Result:
-            return _ok("mkdir")
+        async def mkdir(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("mkdir")
 
-        async def move(self, **kwargs: Any) -> Result:
-            return _ok("move")
+        async def move(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("move")
 
-        async def copy(self, **kwargs: Any) -> Result:
-            return _ok("copy")
+        async def copy(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("copy")
 
-        async def mkedge(self, **kwargs: Any) -> Result:
-            return _ok("mkedge")
+        async def mkedge(self, **kwargs: Any) -> Rows[EdgeChange]:
+            return answer_of("mkedge")
 
-        async def rmedge(self, **kwargs: Any) -> Result:
-            return _ok("rmedge")
+        async def rmedge(self, **kwargs: Any) -> Rows[EdgeChange]:
+            return answer_of("rmedge")
 
     # A storage that writes files and keeps no executable bit is a whole mutating storage and declares no chmod.
     assert storage_ops(Mutating()) == storage_ops(ReadOnly()) | (MUTATING_OPS - MODE_OPS)
@@ -208,8 +209,8 @@ def test_mutation_family_is_exactly_the_write_gated_ops() -> None:
 
 def test_mode_family_is_chmod_alone() -> None:
     class Modes(ReadOnly):
-        async def chmod(self, **kwargs: Any) -> Result:
-            return _ok("chmod")
+        async def chmod(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("chmod")
 
     assert isinstance(Modes(), SupportsModes)
     assert storage_ops(Modes()) == storage_ops(ReadOnly()) | MODE_OPS == storage_ops(ReadOnly()) | {"chmod"}
@@ -227,8 +228,8 @@ def test_graph_family_is_traversal_only() -> None:
     # side stands alone, so dialect-specific traversal composes over a
     # portable mkedge in a base class.
     class TraversalOnly(ReadOnly):
-        async def traverse(self, **kwargs: Any) -> Result:
-            return _ok("traverse")
+        async def traverse(self, **kwargs: Any) -> Graph:
+            return answer_of("traverse")
 
     assert isinstance(TraversalOnly(), SupportsTraversal)
     assert storage_ops(TraversalOnly()) == storage_ops(ReadOnly()) | {"traverse"}
@@ -237,8 +238,8 @@ def test_graph_family_is_traversal_only() -> None:
 def test_search_families_are_independent() -> None:
     # glob/grep without search is the normal partial backend, and vice versa.
     class SearchOnly(ReadOnly):
-        async def search(self, **kwargs: Any) -> Result:
-            return _ok("search")
+        async def search(self, **kwargs: Any) -> Ranking:
+            return answer_of("search")
 
     assert isinstance(PatternSearcher(), SupportsPatternSearch)
     assert not isinstance(PatternSearcher(), SupportsRankedSearch)
@@ -339,8 +340,8 @@ def test_supports_close_is_optional_and_detected() -> None:
 
 def test_supports_install_extensions_is_optional_and_detected() -> None:
     class Installing(ReadOnly):
-        async def install_extensions(self) -> Result:
-            return Result()
+        async def install_extensions(self) -> Outcome:
+            return Outcome()
 
     assert isinstance(Installing(), SupportsInstallExtensions)
     assert not isinstance(ReadOnly(), SupportsInstallExtensions)

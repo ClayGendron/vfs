@@ -135,7 +135,7 @@ _IN_MEMORY_WARNING: Final = (
 
 
 class KernelStoreUnavailable(Exception):  # noqa: N818 — the store's state, named as the error kind it carries
-    """The store could not be read or written; ``error`` is the classified reason, a ``Result`` error."""
+    """The store could not be read or written; ``error`` is the classified reason, an answer's error."""
 
     def __init__(self, error: ResultError) -> None:
         super().__init__(error.message)
@@ -845,7 +845,7 @@ class KernelStore:
         return KernelStoreUnavailable(self._classify(exc))
 
     def _classify(self, exc: BaseException) -> ResultError:
-        """A store failure as a ``Result`` error; a refused privilege is the role's to fix, never a defect."""
+        """A store failure as an answer's error; a refused privilege is the role's to fix, never a defect."""
         if is_insufficient_privilege(exc):
             names = ", ".join(self.tables.names_to_drop())
             detail = (

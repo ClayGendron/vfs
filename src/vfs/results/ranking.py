@@ -1,0 +1,43 @@
+"""What ``search`` answers with: ranked hits, and how the ranking was made.
+
+A :class:`Ranking` is an answer of :class:`~vfs.models.entry.SearchHit`
+rows, best first, with two facts about the one search that made it:
+
+    ranked = fs.search("refund policy")
+    ranked.rows[0].score          # the best hit's relevance
+    ranked.legs["lexical"]        # how many rows the lexical leg found
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from vfs.models import SearchHit
+from vfs.results.envelope import Rows
+
+# ---------------------------------------------------------------------------
+# The answer of a search
+# ---------------------------------------------------------------------------
+
+
+class Ranking(Rows[SearchHit]):
+    """The answer of ``search``: its hits, best first, with how the ranking was made.
+
+    ``legs`` says what each leg of the ranking did: the lexical leg, the
+    vector leg, how the two were fused, and, after a merge of several
+    mounts, what the merge did under ``merge`` and each mount's own legs
+    under ``mounts``. ``lexical_stats`` is the corpus statistics the
+    lexical leg scored against (``n_docs``, ``avg_dl`` and each term's
+    ``df`` and ``idf``), which a merge of several mounts sums so that
+    every mount's rows are scored against one corpus. Both are ``None``
+    on an answer no search made, such as a refusal; a file system's
+    answer holds no ``legs`` when no mount found a row, and never holds
+    ``lexical_stats``.
+
+    The two describe one search, so nothing that joins answers carries
+    them: ``&``, ``|`` and ``-`` answer a plain ``Rows[SearchHit]``, and a
+    merge answers a ``Ranking`` that holds neither.
+    """
+
+    legs: dict[str, Any] | None = None
+    lexical_stats: dict[str, Any] | None = None

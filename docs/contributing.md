@@ -38,7 +38,7 @@ src/vfs/
 ├── exceptions.py         # Error hierarchy
 ├── pattern_matching/     # Glob and grep pattern authorities
 ├── models/               # Row and value models
-├── results/              # Result envelope, error kinds, rendering
+├── results/              # the answer envelope, error kinds, rendering
 └── storage/
     ├── protocol.py       # StorageBackend capability protocols
     └── backends/

@@ -49,9 +49,9 @@ ParamKind = Literal[
     "str_seq",  # tuple or list of str; str/bytes/iterables rejected
     "str_set",  # frozenset/set/tuple/list of str
     "str_map",  # mapping of str to str
-    "observations",  # model kinds: declared for drift/schema, validated
-    "entries",  # downstream where their classes live
-    "edits",
+    "path_seq",  # tuple or list of str naming a batch's entries; an empty one is an empty batch
+    "entries",  # model kinds: declared for drift/schema, validated
+    "edits",  # downstream where their classes live
     "pairs",
     "edges",
     "authority",  # the verified Authority value; never on the wire
@@ -59,7 +59,7 @@ ParamKind = Literal[
     "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
 ]
 
-_MODEL_KINDS: Final[frozenset[str]] = frozenset({"observations", "entries", "edits", "pairs", "edges"})
+_MODEL_KINDS: Final[frozenset[str]] = frozenset({"entries", "edits", "pairs", "edges"})
 
 CASE_MODES: Final[frozenset[str]] = frozenset(get_args(CaseMode))
 OUTPUT_MODES: Final[frozenset[str]] = frozenset(get_args(GrepOutputMode))
@@ -189,10 +189,10 @@ _EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge mode
 _EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")
 _EDGE_TARGET: Final = ParamSpec("target", "path", doc="sugar form: edge head endpoint")
 _EDGE_TYPE: Final = ParamSpec("edge_type", "str", doc="sugar form: edge label, one path segment")
-_COLUMNS: Final = ParamSpec("columns", "str_set", doc="observation fields to fetch and render")
-_OBSERVATIONS: Final = ParamSpec("observations", "observations", doc="row-addressed targets")
+_COLUMNS: Final = ParamSpec("columns", "str_set", doc="row fields to fetch and render")
+_PATHS: Final = ParamSpec("paths", "path_seq", doc="batch form: the entries addressed, each by its path")
 _SCOPE_PATHS: Final = ParamSpec(
-    "paths", "str_seq", nullable=False, default=(), doc="scope paths; empty means every entry"
+    "paths", "str_seq", doc="the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
 )
 _AFTER: Final = ParamSpec("after", "path", doc="resume after this row's path: the previous page's next_after")
 _LIMIT: Final = ParamSpec(
@@ -208,20 +208,20 @@ _MOUNT_PATH: Final = ParamSpec(
 PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     "read": (
         ParamSpec("path", "path", doc="the entry to read"),
-        _OBSERVATIONS,
+        _PATHS,
         _COLUMNS,
         ParamSpec("range", "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"),
         _AUTHORITY,
     ),
     "stat": (
         ParamSpec("path", "path", doc="the entry to stat"),
-        _OBSERVATIONS,
+        _PATHS,
         _COLUMNS,
         _AUTHORITY,
     ),
     "ls": (
         ParamSpec("path", "path", doc="the directory to list"),
-        _OBSERVATIONS,
+        _PATHS,
         _AFTER,
         _LIMIT,
         _COLUMNS,
@@ -251,7 +251,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     ),
     "chmod": (
         ParamSpec("path", "path", doc="the file whose executable bit is set or cleared"),
-        _OBSERVATIONS,
+        _PATHS,
         ParamSpec(
             "executable",
             "bool",
@@ -266,7 +266,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("old", "str", doc="sugar form: text to find"),
         ParamSpec("new", "str", doc="sugar form: replacement text"),
         ParamSpec("edits", "edits", doc="native form: sequential, atomic EditOperation list"),
-        _OBSERVATIONS,
+        _PATHS,
         ParamSpec("replace_all", "bool", nullable=False, default=False, doc="replace every match of old"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the file the edit changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
@@ -275,7 +275,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     ),
     "delete": (
         ParamSpec("path", "path", doc="the entry to delete"),
-        _OBSERVATIONS,
+        _PATHS,
         ParamSpec("cascade", "bool", nullable=False, default=True, doc="delete the subtree beneath a directory"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the entry the delete changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
@@ -284,7 +284,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     ),
     "restore": (
         ParamSpec("path", "path", doc="the original path — or the exact trash-side path — of the row to restore"),
-        _OBSERVATIONS,
+        _PATHS,
         ParamSpec("if_vid", "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
         _REQUEST_KEY,
@@ -352,7 +352,6 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             "pattern", "str", required=True, doc="glob: * within a segment, ** across; a / anchors at each scope root"
         ),
         _SCOPE_PATHS,
-        _OBSERVATIONS,
         ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
         ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
         ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
@@ -367,7 +366,6 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     "grep": (
         ParamSpec("pattern", "str", required=True, doc="regex (or literal with fixed_strings)"),
         _SCOPE_PATHS,
-        _OBSERVATIONS,
         ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
         ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
         ParamSpec("globs", "str_seq", nullable=False, default=(), doc="keep only paths matching these globs"),
@@ -412,7 +410,6 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             doc="bound per entry and on the merged result",
         ),
         _SCOPE_PATHS,
-        _OBSERVATIONS,
         ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
         ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
         ParamSpec("globs", "str_seq", nullable=False, default=(), doc="keep only paths matching these globs"),
@@ -429,7 +426,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             doc="inbound, outbound or neighborhood from the seeds; meet joins them",
         ),
         ParamSpec("path", "path", doc="the seed node"),
-        _OBSERVATIONS,
+        _PATHS,
         ParamSpec(
             "depth",
             "int",
@@ -459,7 +456,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             minimum=1,
             maximum=INT_CEILING,
             default=TRAVERSE_LIMIT_DEFAULT,
-            doc="node rows to return, nearest first; None returns every row",
+            doc="nodes to return, nearest first; None returns every node",
         ),
         _COLUMNS,
         _AUTHORITY,
@@ -516,22 +513,22 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
 }
 
 _ONE_TARGET: Final = ShapeRule(
-    (("path",), ("observations",)),
+    (("path",), ("paths",)),
     exactly_one=True,
-    msg_both="Exactly one of path or observations must be provided",
-    msg_missing="Exactly one of path or observations must be provided",
+    msg_both="Exactly one of path or paths must be provided",
+    msg_missing="Exactly one of path or paths must be provided",
 )
 # A cursor pages one listing in path order: one directory, one subtree, or one search.
 _ONE_LISTING: Final = ShapeRule(
-    (("after", "limit"), ("observations",)),
+    (("after", "limit"), ("paths",)),
     exactly_one=False,
-    msg_both="after and limit page one listing; they take no observations",
+    msg_both="after and limit page one listing; they take no paths",
 )
 # Each form of write has its own spelling of the required vid.
 _VID_FORMS: Final = "write takes if_vid with path, and if_vids with entries"
-_EDIT_VID_FORMS: Final = "edit takes if_vid with path, and if_vids with observations"
-_DELETE_VID_FORMS: Final = "delete takes if_vid with path, and if_vids with observations"
-_RESTORE_VID_FORMS: Final = "restore takes if_vid with path, and if_vids with observations"
+_EDIT_VID_FORMS: Final = "edit takes if_vid with path, and if_vids with paths"
+_DELETE_VID_FORMS: Final = "delete takes if_vid with path, and if_vids with paths"
+_RESTORE_VID_FORMS: Final = "restore takes if_vid with path, and if_vids with paths"
 _MOVE_VID_FORMS: Final = "move takes if_vid with src and dest, and if_vids with moves"
 
 RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
@@ -540,12 +537,12 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     "ls": (_ONE_TARGET, _ONE_LISTING),
     "delete": (
         _ONE_TARGET,
-        ShapeRule((("if_vid",), ("observations",)), exactly_one=False, msg_both=_DELETE_VID_FORMS),
+        ShapeRule((("if_vid",), ("paths",)), exactly_one=False, msg_both=_DELETE_VID_FORMS),
         ShapeRule((("if_vids",), ("path",)), exactly_one=False, msg_both=_DELETE_VID_FORMS),
     ),
     "restore": (
         _ONE_TARGET,
-        ShapeRule((("if_vid",), ("observations",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
+        ShapeRule((("if_vid",), ("paths",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
         ShapeRule((("if_vids",), ("path",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
     ),
     "traverse": (_ONE_TARGET,),
@@ -557,7 +554,7 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
             msg_both="edit takes old/new or an edits list, not both",
             msg_missing="edit requires old and new strings, or an edits list",
         ),
-        ShapeRule((("if_vid",), ("observations",)), exactly_one=False, msg_both=_EDIT_VID_FORMS),
+        ShapeRule((("if_vid",), ("paths",)), exactly_one=False, msg_both=_EDIT_VID_FORMS),
         ShapeRule((("if_vids",), ("path",)), exactly_one=False, msg_both=_EDIT_VID_FORMS),
     ),
     "write": (
@@ -600,29 +597,9 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     ),
     "glob": (
         ShapeRule(
-            (("paths",), ("observations",)),
-            exactly_one=False,
-            msg_both="glob takes paths or observations, not both",
-        ),
-        _ONE_LISTING,
-        ShapeRule(
             (("after", "limit"), ("max_count",)),
             exactly_one=False,
             msg_both=PAGE_BESIDE_MAX_COUNT,
-        ),
-    ),
-    "grep": (
-        ShapeRule(
-            (("paths",), ("observations",)),
-            exactly_one=False,
-            msg_both="grep takes paths or observations, not both",
-        ),
-    ),
-    "search": (
-        ShapeRule(
-            (("paths",), ("observations",)),
-            exactly_one=False,
-            msg_both="search takes paths or observations, not both",
         ),
     ),
     "mkedge": (
@@ -762,7 +739,7 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
         return None if _vid_or_mark(value) else f"{op} {spec.name} must be a vid, {_VID_SHAPE}, got {_shown(value)}"
     if kind == "vids":
         return _check_vids(op, spec, value)
-    if kind == "str_seq":
+    if kind in ("str_seq", "path_seq"):
         if not isinstance(value, (tuple, list)):
             return f"{op} {spec.name} must be a tuple of strings, got {type(value).__name__}"
         return _check_items(op, spec, value)
@@ -908,8 +885,8 @@ def _environment_violation(op: Op, param: str, env: object) -> str | None:
 def _present(spec: ParamSpec, params: Mapping[str, object]) -> bool:
     """Whether a parameter was meaningfully supplied.
 
-    ``None`` is absent everywhere; an empty scope sequence is absent too —
-    fan-out's ``paths=()`` default means "every entry," not a scope.
+    ``None`` is absent everywhere, and an empty sequence of text is absent
+    too: no filter, and no root. A finding verb handed no root finds nothing.
     """
     value = params.get(spec.name)
     if value is None:

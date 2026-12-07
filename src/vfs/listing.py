@@ -24,11 +24,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import ROOT, Path
 from vfs.pattern_matching import ScopeChannel, compile_gates
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import Severity, kind_family
 
 if TYPE_CHECKING:
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage, Location, Mount
     from vfs.ops import Op
     from vfs.pattern_matching import GlobGates
+    from vfs.results import A
 
 # The fields of a bare row, which says only that a directory is there.
 BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
@@ -76,15 +77,15 @@ class PathFilters(NamedTuple):
     fold: bool = False
 
 
-def bare_directory(path: Path) -> Observation:
+def bare_directory(path: Path) -> EntryRow:
     """Return a row that says a directory is at ``path`` and nothing more."""
-    return Observation.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
+    return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
 
 
-async def gather_settled(coros: Iterable[Coroutine[Any, Any, Result]]) -> list[Result]:
+async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
     """Run the calls on several storages at the same time, and return their results once all are done.
 
-    A verb reports failure only through a :class:`Result`, so an exception here is a fault in the
+    A verb reports failure only through its answer, so an exception here is a fault in the
     code, or a cancellation. A fault is raised only after every call has finished. A batch can then
     never go on changing things behind a caller who has already seen a failure, and anything that
     retries sees a world that has stopped moving. Several faults are raised together as a group.
@@ -101,7 +102,7 @@ async def gather_settled(coros: Iterable[Coroutine[Any, Any, Result]]) -> list[R
         if isinstance(item, Exception):
             bugs.append(item)
     raise_lone_or_group(bugs, "impl errors during dispatch")
-    return [item for item in settled if isinstance(item, Result)]
+    return [item for item in settled if isinstance(item, Outcome)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +134,8 @@ class MountListing:
     above: frozenset[Path] = field(init=False)
     held: Mapping[Path, Mapping[Path, Path]] = field(init=False)
     inside: Mapping[Path, tuple[Mount, ...]] = field(init=False)
-    roads: Mapping[Path, tuple[Observation, ...]] = field(init=False)
-    points: tuple[Observation, ...] = field(init=False)
+    roads: Mapping[Path, tuple[EntryRow, ...]] = field(init=False)
+    points: tuple[EntryRow, ...] = field(init=False)
     ordered: tuple[Path, ...] = field(init=False)
     rank: Mapping[Path, int] = field(init=False)
     deepest: int = field(init=False)
@@ -153,7 +154,7 @@ class MountListing:
         object.__setattr__(self, "above", frozenset(above))
         held: dict[Path, dict[Path, Path]] = {}
         inside: dict[Path, list[Mount]] = {}
-        roads: dict[Path, list[Observation]] = {}
+        roads: dict[Path, list[EntryRow]] = {}
         for full in sorted(above):
             owner = self._owner(full)
             held.setdefault(owner, {})[full.without_mount(owner)] = full
@@ -212,20 +213,39 @@ class MountListing:
         return [self.mounts[key] for key in sorted(keys, key=self.rank.__getitem__)]
 
     async def called(
-        self, ask: AskStorage, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Result:
+        self,
+        ask: AskStorage,
+        mount: Mount,
+        op: Op,
+        answer: type[A],
+        *,
+        authority: Authority | None = None,
+        **kwargs: Any,
+    ) -> A:
         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
 
-        The rows that lie beneath a deeper mount are dropped. They belong to that mount's storage
-        whatever the storage above holds there, and they can be left by a crash or written by another
-        client of a shared storage. For ``glob``, the row at a deeper mount's own path is dropped too,
-        because it is the stored directory beneath the mount. A deleted row at that path is kept, as
-        a trash view lists it.
+        ``answer`` is the type ``op`` answers with, and the result is of that type.
+
+        The mount's path is put in front of every path the answer holds, once: a row's, a node's,
+        both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount are dropped,
+        and so are a walk's nodes there and the edges that leave them. They belong to that mount's
+        storage whatever the storage above holds there, and they can be left by a crash or written
+        by another client of a shared storage.
         """
-        result = self._without_hidden(
-            (await ask(mount, op, authority=authority, **kwargs)).with_mount(mount.path), mount
+        return self._without_hidden(
+            (await ask(mount, op, answer, authority=authority, **kwargs)).with_mount(mount.path), mount
         )
-        return self._uncovered(result, mount) if op == "glob" else result
+
+    async def globbed(
+        self, ask: AskStorage, mount: Mount, *, authority: Authority | None = None, **kwargs: Any
+    ) -> Rows[EntryRow]:
+        """Call ``glob`` on the storage of ``mount`` as :meth:`called` does, without what a deeper mount covers.
+
+        The row at a deeper mount's own path is the stored directory beneath the mount, and the
+        mounted root answers for that path. A deleted row at that path is kept, as a trash view lists it.
+        """
+        found = await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs)
+        return self._uncovered(found, mount)
 
     async def listed(
         self,
@@ -234,11 +254,11 @@ class MountListing:
         op: Literal["ls", "stat", "tree"],
         *,
         path: Path | None = None,
-        observations: Sequence[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         max_depth: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
 
         :meth:`tree` answers ``tree``. For the other two, a target that is not a directory above a
@@ -254,28 +274,28 @@ class MountListing:
             assert path is not None
             return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
         held = self.held.get(mount.path, {})
-        targets = [path] if path is not None else [row.path for row in observations or ()]
+        targets = [path] if path is not None else list(paths or ())
         special = dict.fromkeys(target for target in targets if target in held)
-        target: dict[str, Any] = {"path": path} if path is not None else {"observations": observations}
+        target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
-            answer = await self.called(ask, mount, op, columns=columns, authority=authority, **target)
+            answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
             roads = [held[rel] for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
             return await self._directory(ask, mount, path, held[path], columns, authority)
-        plain = [row for row in observations or () if row.path not in special]
-        calls: list[Coroutine[Any, Any, Result]] = [
+        plain = [rel for rel in paths or () if rel not in special]
+        calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
             self._directory(ask, mount, rel, held[rel], columns, authority) for rel in special
         ]
         if plain:
-            calls.append(self.called(ask, mount, op, observations=plain, columns=columns, authority=authority))
+            calls.append(self.called(ask, mount, op, Rows[EntryRow], paths=plain, columns=columns, authority=authority))
         answers = await gather_settled(calls)
         answered = dict(zip(special, answers, strict=False))
         rest = answers[len(special) :]
-        rows = [row for answer in rest for row in answer.observations]
-        rows += [row for target in targets if target in answered for row in answered[target].observations]
+        rows = [row for answer in rest for row in answer.rows]
+        rows += [row for target in targets if target in answered for row in answered[target].rows]
         errors = [error for answer in (*rest, *answered.values()) for error in answer.errors]
-        return Result(ops=(op,), observations=rows, errors=errors)
+        return Rows[EntryRow](ops=(op,), rows=rows, errors=errors)
 
     async def tree(
         self,
@@ -286,7 +306,7 @@ class MountListing:
         max_depth: int | None,
         columns: frozenset[str] | None,
         authority: Authority | None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """List the subtree at ``rel`` of ``mount``, and of every mount beneath it that the depth reaches.
 
         Each mount that lies within ``max_depth`` shows its row, and so does every directory between
@@ -310,10 +330,28 @@ class MountListing:
         asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
         own, heads, *trees = await gather_settled(
             [
-                self.called(ask, mount, "tree", path=rel, max_depth=max_depth, columns=columns, authority=authority),
+                self.called(
+                    ask,
+                    mount,
+                    "tree",
+                    Rows[EntryRow],
+                    path=rel,
+                    max_depth=max_depth,
+                    columns=columns,
+                    authority=authority,
+                ),
                 self._heads(ask, [deeper for deeper, _left in reached], columns, authority),
                 *(
-                    self.called(ask, deeper, "tree", path=ROOT, max_depth=left, columns=columns, authority=authority)
+                    self.called(
+                        ask,
+                        deeper,
+                        "tree",
+                        Rows[EntryRow],
+                        path=ROOT,
+                        max_depth=left,
+                        columns=columns,
+                        authority=authority,
+                    )
                     for deeper, left in asked
                 ),
             ]
@@ -329,8 +367,8 @@ class MountListing:
             answers[deeper.path] = _at_mount(answer, deeper) if kept is None else kept
         failed = {path for path, answer in answers.items() if not answer.success}
         hidden = {deeper.path for deeper, _left in reached if self._owner(_parent(deeper.path)) in failed}
-        head = {row.path: [row] for row in heads.observations if row.path not in hidden}
-        roads: dict[Path, list[Observation]] = {}
+        head = {row.path: [row] for row in heads.rows if row.path not in hidden}
+        roads: dict[Path, list[EntryRow]] = {}
         between = {above for deeper, _left in reached for above in _between(deeper.path, full)} - self.mounts.keys()
         for node in sorted(between):
             if (owner := self._owner(node)) not in failed:
@@ -340,16 +378,16 @@ class MountListing:
             for record in heads.errors
             if record.source is None or self._owner(record.source) not in failed | hidden
         ]
-        branches = [Result(errors=records)]
+        branches = [Rows[EntryRow](errors=records)]
         for owner in (mount, *(deeper for deeper, _left in reached)):
-            answer = self._uncovered(answers.get(owner.path, Result(ops=("tree",))), owner)
-            rows = [*head.get(owner.path, ()), *_in_path_order(answer.observations, roads.get(owner.path, ()))]
-            branches.append(answer.model_copy(update={"observations": rows}))
-        merged = Result.merge_branches(branches, op="tree")
+            answer = self._uncovered(answers.get(owner.path, Rows[EntryRow](ops=("tree",))), owner)
+            rows = (*head.get(owner.path, ()), *_in_path_order(answer.rows, roads.get(owner.path, ())))
+            branches.append(answer.model_copy(update={"rows": rows}))
+        merged = Rows[EntryRow].merge_branches(branches, op="tree")
         skips = [skip_record("tree", deeper) for deeper, _left in entered if "tree" not in deeper.caps]
         return merged.model_copy(update={"errors": [*merged.errors, *skips]}) if skips else merged
 
-    async def matched(self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None) -> Result:
+    async def matched(self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None) -> Rows[EntryRow]:
         """Return the mount points, and the directories above them, that a ``glob`` matches.
 
         The storage above a mount point holds a directory that is never shown, and the mounted
@@ -364,18 +402,18 @@ class MountListing:
         returned the row too.
         """
         if not self.points or kind not in (None, "directory"):
-            return Result()
+            return Rows[EntryRow]()
         arms, exclusions, ext, ext_not, fold = filters
         whole, named = not roots or ROOT in roots, set(roots)
         points = list(self.points) if whole else [row for row in self.points if self._beneath(row.path, named)]
         if not points:
-            return Result()
+            return Rows[EntryRow]()
         beneath = tuple(root for root in roots if root != ROOT)
         scope = ScopeChannel(roots=beneath, arms=arms, arms_not=exclusions) if beneath else None
         admitted, excluded = (arms, exclusions) if whole else ((), ())
         gates = compile_gates(admitted, excluded, ext=ext, ext_not=ext_not, scope=scope, fold=fold)
         kept, completed = await judge_in_hand(gates, points, Deadline.after(WALL_TIME_BUDGET))
-        return Result(observations=kept, errors=[] if completed else [wall_truncation(_POINTS_REFINE_GUIDANCE)])
+        return Rows[EntryRow](rows=kept, errors=[] if completed else [wall_truncation(_POINTS_REFINE_GUIDANCE)])
 
     async def shown(
         self,
@@ -384,9 +422,9 @@ class MountListing:
         columns: frozenset[str] | None,
         max_count: int | None,
         authority: Authority | None,
-        named: list[Result],
-        branches: list[tuple[Path, Result]],
-    ) -> list[Result]:
+        named: list[Rows[EntryRow]],
+        branches: list[tuple[Path, Rows[EntryRow]]],
+    ) -> list[Rows[EntryRow]]:
         """Return ``named`` without the paths of :meth:`matched` whose own directory a storage refused to list.
 
         ``named`` holds the answers of the root probes of one ``glob``, in the order of
@@ -418,8 +456,8 @@ class MountListing:
             failed = {_target(failure) for failure in answer.failures}
             regions.setdefault(key, set()).update(failed)
             tops.setdefault(key, set()).update(failed)
-        kept = [row for row in found.observations if not self._barred(row.path, regions, tops)]
-        capped = found.model_copy(update={"observations": kept if max_count is None else kept[:max_count]})
+        kept = [row for row in found.rows if not self._barred(row.path, regions, tops)]
+        capped = found.model_copy(update={"rows": tuple(kept if max_count is None else kept[:max_count])})
         found = await self._headed(ask, capped, columns, authority)
         gone = {key for key, answer in branches if not answer.success}
         records = [record for record in found.errors if record.source is None or self._owner(record.source) not in gone]
@@ -434,24 +472,24 @@ class MountListing:
         reported in ``note``, for that directory as for any path, by the test ``stat`` applies.
         """
         full = rel.with_mount(mount.path)
-        stat = await self.called(ask, mount, "stat", path=rel, authority=authority)
+        stat = await self.called(ask, mount, "stat", Rows[EntryRow], path=rel, authority=authority)
         if full in self.above:
             stat = _with_roads(stat, [full], mount.path, True)
         refusal = _refusal(stat)
         if refusal is not None:
             return row._replace(note=refusal.message or f"could not stat {row.path}")
-        found = next((o for o in stat.observations if o.path == full), None)
+        found = next((o for o in stat.rows if o.path == full), None)
         return row._replace(exists=False) if found is None else row._replace(exists=True, kind=found.kind)
 
     async def _headed(
-        self, ask: AskStorage, found: Result, columns: frozenset[str] | None, authority: Authority | None
-    ) -> Result:
+        self, ask: AskStorage, found: Rows[EntryRow], columns: frozenset[str] | None, authority: Authority | None
+    ) -> Rows[EntryRow]:
         """Return ``found`` with the row at each mount point in it taken from the mounted root, by :meth:`_heads`."""
-        mounted = [self.mounts[row.path] for row in found.observations if row.path in self.mounts]
+        mounted = [self.mounts[row.path] for row in found.rows if row.path in self.mounts]
         heads = await self._heads(ask, mounted, columns, authority)
-        head = {row.path: row for row in heads.observations}
-        rows = [head.get(row.path, row) for row in found.observations]
-        return found.model_copy(update={"observations": rows, "errors": [*heads.errors, *found.errors]})
+        head = {row.path: row for row in heads.rows}
+        rows = tuple(head.get(row.path, row) for row in found.rows)
+        return found.model_copy(update={"rows": rows, "errors": [*heads.errors, *found.errors]})
 
     def probed(self, roots: tuple[Path, ...]) -> tuple[dict[Path, tuple[Mount, list[Path]]], list[ResultError]]:
         """Group the roots a caller named by the :term:`mount` that holds each, for the probe of a search.
@@ -486,7 +524,7 @@ class MountListing:
         kind: str | None,
         columns: frozenset[str] | None,
         authority: Authority | None,
-    ) -> tuple[list[Coroutine[Any, Any, Result]], list[ResultError]]:
+    ) -> tuple[list[Coroutine[Any, Any, Rows[EntryRow]]], list[ResultError]]:
         """Build one probe for each :term:`mount` that holds roots the caller named.
 
         The call returns the probes, and a warning for each root that cannot be checked, as
@@ -494,7 +532,7 @@ class MountListing:
         ``None``, no row is returned.
         """
         grouped, unverifiable = self.probed(roots)
-        coros: list[Coroutine[Any, Any, Result]] = [
+        coros: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
             self._root_probe(ask, mount, rels, gates, kind, columns, authority) for mount, rels in grouped.values()
         ]
         return coros, unverifiable
@@ -508,7 +546,7 @@ class MountListing:
         kind: str | None,
         columns: frozenset[str] | None,
         authority: Authority | None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """Check the roots that one :term:`mount` holds, with one ``stat`` of all of them.
 
         The ``stat`` takes no hop of the call's budget, because the search holds one already. A root
@@ -520,19 +558,19 @@ class MountListing:
         starts when the judging starts. If the hop does not finish, only the rows it judged are
         returned, with one warning.
         """
-        probe = [Observation(path=rel) for rel in dict.fromkeys(rels)]
-        result = await self.listed(ask, mount, "stat", observations=probe, columns=columns, authority=authority)
-        kept: list[Observation] = []
+        probe = list(dict.fromkeys(rels))
+        result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority)
+        kept: list[EntryRow] = []
         records: list[ResultError] = []
         if gates is not None:
             deadline = Deadline.after(WALL_TIME_BUDGET)
-            judged, completed = await judge_in_hand(gates, list(result.observations), deadline)
+            judged, completed = await judge_in_hand(gates, list(result.rows), deadline)
             kept = [row for row in judged if kind is None or row.kind == kind]
             if not completed:
                 records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
         # The probe answers for the caller's verb, not as a verb of its own:
         # an op-less envelope merges without leaking ``stat`` into the result.
-        return result.model_copy(update={"ops": (), "observations": kept, "errors": [*result.errors, *records]})
+        return result.model_copy(update={"ops": (), "rows": tuple(kept), "errors": [*result.errors, *records]})
 
     async def _heads(
         self,
@@ -540,7 +578,7 @@ class MountListing:
         mounts: Sequence[Mount],
         columns: frozenset[str] | None,
         authority: Authority | None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """Return the row a listing shows at the mount point of each of ``mounts``, with the records of its ``stat``.
 
         The row is what ``stat`` of the mounted root returns to the caller. A mount that cannot
@@ -555,14 +593,15 @@ class MountListing:
         """
         asked = [mount for mount in mounts if "stat" in mount.caps]
         stats = await gather_settled(
-            self.called(ask, mount, "stat", path=ROOT, columns=columns, authority=authority) for mount in asked
+            self.called(ask, mount, "stat", Rows[EntryRow], path=ROOT, columns=columns, authority=authority)
+            for mount in asked
         )
         answers = {mount.path: answer for mount, answer in zip(asked, stats, strict=True)}
-        rows: list[Observation] = []
+        rows: list[EntryRow] = []
         records: list[ResultError] = []
         for mount in mounts:
-            answer = answers.get(mount.path, Result())
-            row = next((found for found in answer.observations if found.path == mount.path), None)
+            answer = answers.get(mount.path, Rows[EntryRow]())
+            row = next((found for found in answer.rows if found.path == mount.path), None)
             trusted = row is not None and row.kind == "directory" and answer.success
             rows.append(row if row is not None and trusted else bare_directory(mount.path))
             records += answer.errors if answer.success else []
@@ -571,7 +610,7 @@ class MountListing:
                 for failure in answer.failures
                 if kind_family(failure.kind) not in _DENIALS
             ]
-        return Result(observations=rows, errors=records)
+        return Rows[EntryRow](rows=rows, errors=records)
 
     async def _directory(
         self,
@@ -581,7 +620,7 @@ class MountListing:
         full: Path,
         columns: frozenset[str] | None,
         authority: Authority | None,
-    ) -> Result:
+    ) -> Rows[EntryRow]:
         """Answer ``ls`` of one directory that lies above a mount point.
 
         The directory is there because a mount lies beneath it. So a ``not_found`` only says the
@@ -594,7 +633,7 @@ class MountListing:
         """
         own, heads = await gather_settled(
             [
-                self.called(ask, mount, "ls", path=rel, columns=columns, authority=authority),
+                self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
                 self._heads(ask, self.inside.get(full, ()), columns, authority),
             ]
         )
@@ -602,37 +641,46 @@ class MountListing:
         kept = _recovered(own)
         if kept is None:
             return own
-        rows = _in_path_order(kept.observations, [*heads.observations, *self.roads.get(full, ())])
-        return kept.model_copy(update={"observations": rows, "errors": [*kept.errors, *heads.errors]})
+        rows = _in_path_order(kept.rows, [*heads.rows, *self.roads.get(full, ())])
+        return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 
-    def _without_hidden(self, result: Result, mount: Mount) -> Result:
+    def _without_hidden(self, result: A, mount: Mount) -> A:
         """Return ``result``, which ``mount`` gave, without the rows that lie beneath a deeper mount.
 
-        Each row costs a walk up its own path, so the cost grows with the depth of the path and not
-        with the number of mounts.
+        A walk loses its nodes there and the edges whose source is there. An answer that holds no
+        row, node or edge is returned as it is. Each row costs a walk up its own path, so the cost
+        grows with the depth of the path and not with the number of mounts.
         """
-        if mount.path not in self.above or not result.observations:
+        if mount.path not in self.above:
             return result
-        kept = [
-            row
-            for row in result.observations
-            if row.path == mount.path or self._owner(_parent(row.path), mount.path) == mount.path
-        ]
-        return result if len(kept) == len(result.observations) else result.model_copy(update={"observations": kept})
+        if isinstance(result, Rows):
+            # The rows pass as the storage gave them, whatever their type: only their paths are read.
+            kept = tuple(row for row, path in zip(result.rows, result.paths, strict=True) if self._shown(path, mount))
+            return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": kept})
+        if isinstance(result, Graph):
+            nodes = tuple(node for node in result.nodes if self._shown(node.path, mount))
+            edges = tuple(edge for edge in result.edges if self._shown(edge.source, mount))
+            whole = len(nodes) == len(result.nodes) and len(edges) == len(result.edges)
+            return result if whole else result.model_copy(update={"nodes": nodes, "edges": edges})
+        return result
 
-    def _uncovered(self, result: Result, mount: Mount) -> Result:
+    def _shown(self, path: Path, mount: Mount) -> bool:
+        """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
+        return path == mount.path or self._owner(_parent(path), mount.path) == mount.path
+
+    def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
         """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.
 
         That directory is covered by the mount. A deleted row at the same path is kept.
         """
-        if mount.path not in self.above or not result.observations:
+        if mount.path not in self.above or not result.rows:
             return result
         kept = [
             row
-            for row in result.observations
+            for row in result.rows
             if row.path == mount.path or row.path not in self.mounts or row.deleted_at is not None
         ]
-        return result if len(kept) == len(result.observations) else result.model_copy(update={"observations": kept})
+        return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
 
     def _owner(self, path: str, stop: Path = ROOT) -> Path:
         """Return the deepest mount at or above ``path``, looking no higher than ``stop``.
@@ -709,12 +757,12 @@ def _refuses(error: ResultError) -> bool:
     return error.is_fatal and kind_family(error.kind) is not ErrorKind.not_found
 
 
-def _refusal(answer: Result) -> ResultError | None:
+def _refusal(answer: Rows[EntryRow]) -> ResultError | None:
     """Return the first error of ``answer`` that :func:`_refuses` finds, or ``None`` when there is none."""
     return next((error for error in answer.errors if _refuses(error)), None)
 
 
-def _recovered(answer: Result) -> Result | None:
+def _recovered(answer: Rows[EntryRow]) -> Rows[EntryRow] | None:
     """Return the answer for one directory above a mount point without its misses, or ``None`` when it was refused.
 
     It is refused when :func:`_refusal` finds a failure. Otherwise every failure is a ``not_found``,
@@ -725,7 +773,7 @@ def _recovered(answer: Result) -> Result | None:
     return answer.model_copy(update={"errors": [error for error in answer.errors if not error.is_fatal]})
 
 
-def _with_roads(answer: Result, roads: Sequence[Path], root: Path, alone: bool) -> Result:
+def _with_roads(answer: Rows[EntryRow], roads: Sequence[Path], root: Path, alone: bool) -> Rows[EntryRow]:
     """Return a ``stat`` answer with a bare row in place of each miss of one of ``roads``.
 
     Each of ``roads`` lies above a mount point, so it is there, and each target is judged on its own
@@ -749,16 +797,16 @@ def _with_roads(answer: Result, roads: Sequence[Path], root: Path, alone: bool) 
     named = set(roads) - withheld
     errors = [error for index, error in enumerate(answer.errors) if index not in raised or raised[index] not in named]
     short = Counter(road for road in roads if road in named)
-    short.subtract(row.path for row in answer.observations)
-    rows = list(answer.observations)
+    short.subtract(row.path for row in answer.rows)
+    rows = list(answer.rows)
     for road in roads:
         if short[road] > 0:
             short[road] -= 1
             rows.append(bare_directory(road))
-    return answer.model_copy(update={"observations": rows, "errors": errors})
+    return answer.model_copy(update={"rows": tuple(rows), "errors": errors})
 
 
-def _at_mount(answer: Result, mount: Mount) -> Result:
+def _at_mount(answer: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
     """Return ``answer``, which ``mount`` gave, with each failure that names no path set at the mount's path."""
     if all(failure.path is not None for failure in answer.failures):
         return answer
@@ -790,7 +838,7 @@ def _target(error: ResultError) -> Path | None:
     return error.path if target is None else Path(target)
 
 
-def _in_path_order(rows: Sequence[Observation], extras: Iterable[Observation]) -> list[Observation]:
+def _in_path_order(rows: Sequence[EntryRow], extras: Iterable[EntryRow]) -> list[EntryRow]:
     """Return ``rows`` with each of ``extras`` whose path is not among them put in at its place in path order.
 
     The rows keep the order their storage gave them, whatever that order is.

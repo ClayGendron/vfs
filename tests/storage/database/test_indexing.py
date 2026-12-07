@@ -31,7 +31,7 @@ from vfs.models.code_grams import pack_gram
 from vfs.models.postings import encode_postings
 from vfs.models.rows import ENCODING_DELTA_VARINT, build_vfs_tables
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import flags as flags_module
 from vfs.storage.backends.database import maintenance as maintenance_module
@@ -74,7 +74,7 @@ async def _claimed(storage: DatabaseStorage, token: str = "MINE") -> str:
     """Claim the lease for *token*, as the verb does before its phases; the token the fences then check."""
     tables = storage._host.tables
     claim = await storage._execute_maintenance(
-        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token)
+        "rebuild", lambda s: maintenance_module.claim_index_lease(s, tables, token), Maintenance
     )
     assert claim.success, claim.errors
     return token
@@ -178,7 +178,7 @@ def _spy_fenced(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch) -> li
     def spy(tables: VFSTables, token: str, fn: Any) -> Any:
         body = real(tables, token, fn)
 
-        async def observed(session: AsyncSession) -> Result:
+        async def observed(session: AsyncSession) -> Maintenance:
             statements: list[str] = []
             open_bodies.append(statements)
             try:
@@ -209,12 +209,13 @@ class TestRebuild:
         """
         storage = DatabaseStorage(url=_url(tmp_path), embedder=HashEmbeddingProvider())
         labels: set[str] = set()
-        for runner in ("_execute", "_execute_maintenance", "_execute_leased", "_rows"):
+        for runner in ("_execute_as", "_execute_maintenance", "_execute_leased", "_rows"):
             real = getattr(storage, runner)
 
-            async def labelled(op: str, fn: Any, real: Any = real) -> Any:
+            # A runner that answers an envelope is handed its type after the body; the rows runner is not.
+            async def labelled(op: str, fn: Any, *answer: Any, real: Any = real) -> Any:
                 labels.add(op)
-                return await real(op, fn)
+                return await real(op, fn, *answer)
 
             monkeypatch.setattr(storage, runner, labelled)
         await storage.write(entries=[Entry(path=Path("/a.py"), content="needle one\nneedle two")])
@@ -328,7 +329,7 @@ class TestRebuild:
             await conn.execute(update(entry).where(predated).values(encoded=False))
             await session.commit()
 
-        async def repairs(result: Result) -> list[ResultError]:
+        async def repairs(result: Maintenance) -> list[ResultError]:
             return [error for error in result.errors if (error.data or {}).get("directories") is not None]
 
         first = await storage.rebuild()
@@ -361,7 +362,7 @@ class TestRebuild:
             await session.commit()
         collect = flags_module.collect_flag_drift
 
-        async def rekinded(session, tables, state) -> Result:
+        async def rekinded(session, tables, state) -> Maintenance:
             result = await collect(session, tables, state)
             async with storage._host.session_factory() as rival:
                 conn = await begin_as_writer(rival)
@@ -392,7 +393,7 @@ class TestRebuild:
         lost = asyncio.Event()
         collect = flags_module.collect_flag_drift
 
-        async def poisoned(session, tables, state) -> Result:
+        async def poisoned(session, tables, state) -> Maintenance:
             lost.set()
             return await collect(session, tables, state)
 
@@ -479,7 +480,7 @@ class TestRebuild:
         }
         assert (await storage.write(entries=[Entry(path=Path(p), content=c) for p, c in bodies.items()])).success
 
-        def link_records(result: Result) -> list[dict[str, Any]]:
+        def link_records(result: Maintenance) -> list[dict[str, Any]]:
             return [error.data for error in result.errors if error.data and error.data.get("leg") == "links"]
 
         first = await storage.rebuild()
@@ -635,8 +636,8 @@ class TestRebuild:
         rewritten = "file 2 body, rewritten while it waited its turn\n"
         written: list[bool] = []
 
-        async def writes_between_slices(op: str, fn: Any) -> Result:
-            result = await real(op, fn)
+        async def writes_between_slices(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
+            result = await real(op, fn, answer)
             if not written:
                 written.append((await storage.write(entries=[Entry(path=Path("/f2.txt"), content=rewritten)])).success)
                 written.append((await storage.delete(path=Path("/f3.txt"))).success)
@@ -746,7 +747,7 @@ class TestEligibilityGates:
         assert (await storage.rebuild()).success is True  # ineligible ≠ pending
         assert await _epoch(storage) == epoch
         found = await storage.grep(pattern="ab", allow_scan=True)
-        assert [str(o.path) for o in found.observations] == ["/tiny.txt"]
+        assert [str(o.path) for o in found.rows] == ["/tiny.txt"]
         await storage.close()
 
     async def test_eligible_content_is_stamped_indexable(self, tmp_path) -> None:
@@ -883,11 +884,11 @@ class TestFlagAlgebra:
         assert (await storage.restore(path=Path("/a.txt"))).success is True
         assert await _flags(storage, "/a.txt") == (True, False)  # pending — the scan side serves
         found = await storage.grep(pattern="needle")
-        assert [str(o.path) for o in found.observations] == ["/a.txt"]
+        assert [str(o.path) for o in found.rows] == ["/a.txt"]
         assert (await storage.rebuild()).success is True  # and the next build re-covers
         assert await _flags(storage, "/a.txt") == (True, True)
         found = await storage.grep(pattern="needle")
-        assert [str(o.path) for o in found.observations] == ["/a.txt"]
+        assert [str(o.path) for o in found.rows] == ["/a.txt"]
         await storage.close()
 
     async def test_trash_scoped_grep_serves_the_trashed_root_scan_side(self, tmp_path) -> None:
@@ -896,9 +897,9 @@ class TestFlagAlgebra:
         assert (await storage.rebuild()).success is True
         assert (await storage.delete(path=Path("/a.txt"))).success is True
         assert (await storage.rebuild()).success is True
-        assert (await storage.grep(pattern="needle")).observations == []  # default scope hides the deleted
+        assert (await storage.grep(pattern="needle")).rows == ()  # default scope hides the deleted
         found = await storage.grep(pattern="needle", globs=("/.vfs/trash/a.txt",))
-        assert [str(o.path) for o in found.observations] == ["/.vfs/trash/a.txt"]
+        assert [str(o.path) for o in found.rows] == ["/.vfs/trash/a.txt"]
         await storage.close()
 
     async def test_copy_onto_an_occupant_leaves_its_coverage_intact(self, tmp_path) -> None:
@@ -913,9 +914,9 @@ class TestFlagAlgebra:
         assert [e.kind for e in refused.errors] == [ErrorKind.exists]
         assert await _flags(storage, "/dst.txt") == (True, True)
         found = await storage.grep(pattern="alpha")
-        assert sorted(str(o.path) for o in found.observations) == ["/src.txt"]
+        assert sorted(str(o.path) for o in found.rows) == ["/src.txt"]
         found = await storage.grep(pattern="bravo")
-        assert sorted(str(o.path) for o in found.observations) == ["/dst.txt"]
+        assert sorted(str(o.path) for o in found.rows) == ["/dst.txt"]
         await storage.close()
 
     async def test_a_write_racing_the_publish_window_stays_scan_side(self, tmp_path) -> None:
@@ -932,11 +933,11 @@ class TestFlagAlgebra:
             assert (await storage.rebuild()).success is True
         assert await _flags(storage, "/a.txt") == (False, False)
         found = await storage.grep(pattern="fresh")
-        assert [str(o.path) for o in found.observations] == ["/a.txt"]
+        assert [str(o.path) for o in found.rows] == ["/a.txt"]
         assert (await storage.rebuild()).success is True
         assert await _flags(storage, "/a.txt") == (True, True)
         found = await storage.grep(pattern="fresh")
-        assert [str(o.path) for o in found.observations] == ["/a.txt"]
+        assert [str(o.path) for o in found.rows] == ["/a.txt"]
         await storage.close()
 
     async def test_a_directory_delete_at_the_publish_seam_leaves_its_descendant_pending(self, tmp_path) -> None:
@@ -957,8 +958,8 @@ class TestFlagAlgebra:
         assert (await storage.write(entries=[Entry(path=Path("/g.txt"), content="golf body")])).success is True
         assert (await storage.rebuild()).success is True
         assert (await storage.restore(path=Path("/d"))).success is True
-        assert [str(o.path) for o in (await storage.search(query="xylophone")).observations] == ["/d/x.txt"]
-        assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).observations] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await storage.search(query="xylophone")).rows] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).rows] == ["/d/x.txt"]
         assert (await storage.rebuild()).success is True
         assert await _flags(storage, "/d/x.txt") == (True, True)
         await storage.close()
@@ -993,7 +994,7 @@ class TestBuildAgreement:
             await session.execute(update(entry).where(entry.c.path == "/b.txt").values(**restored))
             await real_lexical(session, *args, **kwargs)
 
-        async def capturing(session: AsyncSession, *args: Any) -> Result:
+        async def capturing(session: AsyncSession, *args: Any) -> Maintenance:
             state = args[-1]
             received.update(state.covered)
             return await real_publish(session, *args)
@@ -1008,8 +1009,8 @@ class TestBuildAgreement:
         assert await _encoded_content(storage) <= set(received) & lexical
         assert await _flags(storage, "/d/x.txt") == (True, False)
         assert (await storage.restore(path=Path("/d"))).success is True
-        assert [str(o.path) for o in (await storage.search(query="xylophone")).observations] == ["/d/x.txt"]
-        assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).observations] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await storage.search(query="xylophone")).rows] == ["/d/x.txt"]
+        assert [str(o.path) for o in (await storage.grep(pattern="xylophone")).rows] == ["/d/x.txt"]
         await storage.close()
 
 
@@ -1225,7 +1226,7 @@ class TestPostingBatches:
         assert feeds == 5
         result = await storage.grep(pattern="needle")
         assert result.success is True
-        assert sum(len(o.matches or ()) for o in result.observations) == 5
+        assert sum(len(o.lines or ()) for o in result.rows) == 5
         await storage.close()
 
     async def test_posting_drain_actually_slices_by_the_byte_cap(self, tmp_path, monkeypatch) -> None:
@@ -1459,7 +1460,7 @@ class TestChunkProvenance:
         assert all("needle_value" in body and "\ud800" not in body for body in bodies)
         assert any("�" in body for body in bodies)
         # The scrub is chunk-side only: the stored body reads back verbatim.
-        assert (await storage.read(path=Path("/escape.ipynb"))).observations[0].content == body
+        assert (await storage.read(path=Path("/escape.ipynb"))).rows[0].content == body
         await storage.close()
 
     async def test_generation_change_redirties_and_resplits(self, tmp_path) -> None:
@@ -1636,14 +1637,13 @@ class TestIndexLease:
         monkeypatch.setattr(maintenance_module, "INDEX_LEASE_HEARTBEAT_SECONDS", 0.01)
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle body")])
-        stalled = Result(
-            ops=("rebuild",),
-            errors=[ResultError(kind=ErrorKind.conflict, message="rebuild kept losing", retryable=True)],
+        stalled = refused(
+            "rebuild", ResultError(kind=ErrorKind.conflict, message="rebuild kept losing", retryable=True)
         )
         beats = 0
         fifth = asyncio.Event()
 
-        async def stalled_write(op: str, fn: Any) -> Result:
+        async def stalled_write(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
             nonlocal beats
             beats += 1
             if beats == 5:
@@ -1674,8 +1674,8 @@ class TestIndexLease:
         beat = storage._execute_maintenance
         landed = asyncio.Event()
 
-        async def landing(op: str, fn: Any) -> Result:
-            result = await beat(op, fn)
+        async def landing(op: str, fn: Any, answer: type[Maintenance]) -> Maintenance:
+            result = await beat(op, fn, answer)
             landed.set()
             return result
 
@@ -1698,9 +1698,9 @@ class TestIndexLease:
         # clears the lease for the next claimant.
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle body")])
-        failure = Result(ops=("rebuild",), errors=[ResultError(kind=ErrorKind.internal, message="chunk broke")])
+        failure = refused("rebuild", ResultError(kind=ErrorKind.internal, message="chunk broke"))
 
-        async def broken(session, tables, profile, parameter_budget, membership_budget, executor, **_kw) -> Result:
+        async def broken(session, tables, profile, parameter_budget, membership_budget, executor, **_kw) -> Maintenance:
             return failure
 
         monkeypatch.setattr(maintenance_module, "chunk_dirty", broken)
@@ -1783,7 +1783,7 @@ class TestIndexLease:
         never = indexing.RebuildState(token="NEVER-CLAIMED", previous_epoch=3, epoch=4)
         profile, budgets = lapsed._host.profile, (lapsed._host.parameter_budget, lapsed._host.membership_budget)
         missed = await lapsed._execute_maintenance(
-            "rebuild", lambda session: indexing.publish_epoch(session, tables, profile, *budgets, never)
+            "rebuild", lambda session: indexing.publish_epoch(session, tables, profile, *budgets, never), Maintenance
         )
         [error] = missed.errors
         assert (error.kind, error.retryable) == (ErrorKind.conflict, False)
@@ -1840,7 +1840,7 @@ class TestIndexLease:
         real_beat = maintenance_module.heartbeat_index_lease
         fences = 0
 
-        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Result:
+        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Maintenance:
             nonlocal fences
             fences += 1
             if fences in (2, 4):
@@ -1866,11 +1866,11 @@ class TestIndexLease:
         storage = DatabaseStorage(url=_url(tmp_path))
         note = classified(ErrorKind.not_found, severity=Severity.info, detail="an advisory the body returned")
 
-        async def body(session: AsyncSession) -> Result:
-            return Result(ops=("rebuild",), errors=[note])
+        async def body(session: AsyncSession) -> Maintenance:
+            return refused("rebuild", note)
 
         fenced = maintenance_module.lease_fenced(storage._host.tables, "NEVER-CLAIMED", body)
-        result = await storage._execute_leased("rebuild", fenced)
+        result = await storage._execute_leased("rebuild", fenced, Maintenance)
         assert maintenance_module.lease_lost(result) and result.errors[0] == note, result.errors
         await storage.close()
 
@@ -1880,7 +1880,7 @@ class TestIndexLease:
         passes = 0
         real_pass, real_insert = maintenance_module.chunk_dirty, indexing.bulk_insert
 
-        async def counted(*args: Any, **kwargs: Any) -> Result:
+        async def counted(*args: Any, **kwargs: Any) -> Maintenance:
             nonlocal passes
             passes += 1
             return await real_pass(*args, **kwargs)
@@ -1932,7 +1932,7 @@ class TestIndexLease:
         real_beat = maintenance_module.heartbeat_index_lease
         fences = 0
 
-        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Result:
+        async def taken_before_the_second_fence(session: AsyncSession, tables: VFSTables, token: str) -> Maintenance:
             # On SQLite no rival can commit inside a slice, so the claim's effect is staged in its own session.
             nonlocal fences
             fences += 1
@@ -2113,7 +2113,7 @@ class TestIndexedStamp:
 
         stop = RuntimeError("stopped after the slice")
 
-        async def stopped(*args: Any, **kwargs: Any) -> Result:
+        async def stopped(*args: Any, **kwargs: Any) -> Maintenance:
             raise stop
 
         with installed("rebuild:before-chunk-flip", at_the_flip):

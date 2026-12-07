@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, select, update
@@ -28,7 +28,7 @@ from vfs.models.version import line_count
 from vfs.paths import Path
 from vfs.rendering import Builder, RendererRegistry, Rendering, RenderLimits, RenderSource
 from vfs.rendering.pdf import PdfRenderer
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
@@ -44,6 +44,9 @@ from vfs.storage.backends.database.render import (
     unrendered_records,
 )
 from vfs.storage.backends.database.seams import installed
+
+if TYPE_CHECKING:
+    from vfs.results import Maintenance
 
 QUOKKA_PDF = pdf_bytes(["The quokka smiles", None, "Last page"])
 WOMBAT_DOCX = docx_bytes(["A wombat digs"], title="Burrows")
@@ -93,8 +96,11 @@ def _content_writes(statements: list[str]) -> list[str]:
     return [s for s in statements if s.startswith(("DELETE", "INSERT")) and "vfs_content" in s]
 
 
-def _report(result: Result) -> dict[str, int]:
-    return (result.model_extra or {})["rendering"]
+def _report(result: Maintenance) -> dict[str, int]:
+    """The rendering report of an index pass as its six counts; the pass must hold one."""
+    report = result.rendering
+    assert report is not None
+    return report.model_dump()
 
 
 def _counts(**named: int) -> dict[str, int]:
@@ -124,15 +130,15 @@ class TestRenderings:
             ("/docs/e.pptx", "spines", "<!-- slide 1 -->"),
         ):
             hits = await storage.grep(pattern=needle)
-            assert [str(row.path) for row in hits.observations] == [path]
-            [hit] = hits.observations
-            text = (await storage.read(path=Path(path))).observations[0].content
+            assert [str(row.path) for row in hits.rows] == [path]
+            [hit] = hits.rows
+            text = (await storage.read(path=Path(path))).rows[0].content
             assert text is not None and needle in text
-            assert hit.matches is not None and hit.matches[0].match is not None
-            above = text.splitlines()[: hit.matches[0].match - 1]
+            assert hit.lines is not None
+            above = text.splitlines()[: hit.lines[0].number - 1]
             if marker is not None:
                 assert above and marker in above
-            stat = (await storage.stat(path=Path(path))).observations[0]
+            stat = (await storage.stat(path=Path(path))).rows[0]
             assert stat.render_status == "ok"
             assert (await _row(storage, path)).lines == line_count(text)
         row = await _row(storage, "/docs/q.pdf")
@@ -140,7 +146,7 @@ class TestRenderings:
         assert row.render_generation == storage.renderers.generation(PDF)
         assert row.render_units is not None and '"kind":"page"' in row.render_units
         search = await storage.search(query="quokka")
-        assert [str(row.path) for row in search.observations] == ["/docs/q.pdf"]
+        assert [str(row.path) for row in search.rows] == ["/docs/q.pdf"]
         await storage.close()
 
     async def test_the_rendering_is_chunked_in_the_same_run(self, tmp_path) -> None:
@@ -160,21 +166,20 @@ class TestRenderings:
         assert await _chunk_count(storage, "/q.pdf") >= 1
         await storage.close()
 
-    async def test_a_text_only_mount_reports_no_rendering_extra(self, tmp_path) -> None:
+    async def test_a_text_only_mount_reports_no_rendering(self, tmp_path) -> None:
         storage = _mount(tmp_path)
         assert (await storage.write(entries=[Entry(path=Path("/a.md"), content="# a\n")])).success is True
         result = await storage.rebuild()
         assert result.success is True
-        assert "rendering" not in (result.model_extra or {})
+        assert result.rendering is None
         await storage.close()
 
-    async def test_the_extra_survives_the_embed_step(self, tmp_path) -> None:
+    async def test_the_rendering_report_survives_the_embed_step(self, tmp_path) -> None:
         storage = _mount(tmp_path, embedder=HashEmbeddingProvider())
         await _put(storage, "/q.pdf", QUOKKA_PDF)
         result = await storage.rebuild()
         assert result.success is True
-        extras = result.model_extra or {}
-        assert "rendering" in extras and "embedding" in extras
+        assert result.rendering is not None and result.embedding is not None
         await storage.close()
 
 
@@ -191,7 +196,7 @@ class TestSkipLaw:
         assert (await storage.rebuild()).success is True
         await _put(storage, "/q.pdf", QUOKKA_PDF)
         assert (await _row(storage, "/q.pdf")).render_status == "ok"
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_bytes_written_away_and_back_render_once_more_and_settle(self, tmp_path) -> None:
@@ -206,7 +211,7 @@ class TestSkipLaw:
         result = await storage.rebuild()
         assert _report(result) == _counts(rendered=1)
         assert (await _row(storage, "/q.pdf")).render_status == "ok"
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_a_settled_row_is_not_touched_again(self, tmp_path) -> None:
@@ -218,7 +223,7 @@ class TestSkipLaw:
         _record_into(storage, statements)
         result = await storage.rebuild()
         assert result.success is True
-        assert "rendering" not in (result.model_extra or {})
+        assert result.rendering is None
         assert _content_writes(statements) == []
         await storage.close()
 
@@ -229,9 +234,9 @@ class TestSkipLaw:
         await _put(storage, "/q.pdf", pdf_bytes(["A bilby instead"]))
         result = await storage.rebuild()
         assert _report(result)["rendered"] == 1
-        text = (await storage.read(path=Path("/q.pdf"))).observations[0].content
+        text = (await storage.read(path=Path("/q.pdf"))).rows[0].content
         assert text is not None and "bilby" in text and "quokka" not in text
-        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).observations] == []
+        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).rows] == []
         await storage.close()
 
     async def test_a_generation_change_re_renders_every_entry_of_the_type(self, tmp_path) -> None:
@@ -349,18 +354,18 @@ class TestStatuses:
         assert row.lines == 0
         assert path not in await _content_rows(storage)
         read = await storage.read(path=Path(path))
-        [shown] = read.observations
+        [shown] = read.rows
         if status == "empty":
             assert shown.content == "" and read.errors == []
         else:
             assert shown.content is None
             assert [e.kind for e in read.errors] == [ErrorKind.unsupported]
-        assert (await storage.grep(pattern=".")).observations == []
+        assert (await storage.grep(pattern=".")).rows == ()
         counted = "empty" if status == "empty" else "unsupported" if status == "unsupported" else "failed"
         assert _report(result) == _counts(**{counted: 1})
         # Settled: the next run leaves it alone.
         again = await storage.rebuild()
-        assert "rendering" not in (again.model_extra or {})
+        assert again.rendering is None
         await storage.close()
 
     async def test_a_missing_extra_is_unavailable_and_an_install_retries(self, tmp_path) -> None:
@@ -382,7 +387,7 @@ class TestStatuses:
         # The landing reset the chunk stamp the pending row had earned, so the text split in the same run.
         assert (row.chunked, row.indexable) == (True, True) and row.chunk_source_hash == row.content_hash
         assert await _chunk_count(storage, "/q.pdf") >= 1
-        assert [str(r.path) for r in (await storage.search(query="quokka")).observations] == ["/q.pdf"]
+        assert [str(r.path) for r in (await storage.search(query="quokka")).rows] == ["/q.pdf"]
         await storage.close()
 
     async def test_a_raising_renderer_is_failed(self, tmp_path) -> None:
@@ -401,11 +406,11 @@ class TestStatuses:
         row = await _row(storage, "/q.pdf")
         assert row.render_status == "truncated"
         read = await storage.read(path=Path("/q.pdf"))
-        assert read.observations[0].content is not None
-        assert read.observations[0].content.endswith("<!-- truncated: 2 of 3 units -->\n")
+        assert read.rows[0].content is not None
+        assert read.rows[0].content.endswith("<!-- truncated: 2 of 3 units -->\n")
         [note] = read.errors
         assert (note.kind, note.severity) == (ErrorKind.truncated, Severity.info)
-        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).observations] == ["/q.pdf"]
+        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).rows] == ["/q.pdf"]
         await storage.close()
 
     async def test_the_time_budget_keeps_the_text_so_far_as_partial(self, tmp_path, monkeypatch) -> None:
@@ -451,7 +456,7 @@ class TestLanding:
         assert "run rebuild again" in warning.message, warning.message
         result = await storage.rebuild()
         assert _report(result)["rendered"] == 1
-        text = (await storage.read(path=Path("/q.pdf"))).observations[0].content
+        text = (await storage.read(path=Path("/q.pdf"))).rows[0].content
         assert text is not None and "bilby" in text
         await storage.close()
 
@@ -492,7 +497,7 @@ class TestLanding:
         real = maintenance_module.land_renderings
         landings: list[int] = []
 
-        async def counted(session: Any, **kwargs: Any) -> Result:
+        async def counted(session: Any, **kwargs: Any) -> Maintenance:
             landings.append(len(landings))
             return await real(session, **kwargs)
 
@@ -523,12 +528,12 @@ class TestLanding:
         real = maintenance_module.land_renderings
         landings: list[int] = []
 
-        async def refused_then_taken(session: Any, **kwargs: Any) -> Result:
+        async def refused_then_taken(session: Any, **kwargs: Any) -> Maintenance:
             # On SQLite no rival commits inside a landing, so the claim's effect is staged in its own session.
             landings.append(len(landings))
             if len(landings) == 1:
                 refusal = backend_module.ResultError(kind=ErrorKind.unavailable, message="refused")
-                return Result(ops=("rebuild",), errors=[refusal])
+                return refused("rebuild", refusal)
             await session.execute(update(index_state).values(lease_holder="RIVAL"))
             return await real(session, **kwargs)
 
@@ -543,12 +548,10 @@ class TestLanding:
         storage = _mount(tmp_path)
         await _put(storage, "/q.pdf", QUOKKA_PDF)
 
-        async def refused(*args: Any, **kwargs: Any) -> Result:
-            return Result(
-                ops=("rebuild",), errors=[backend_module.ResultError(kind=ErrorKind.unavailable, message="disk")]
-            )
+        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
+            return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="disk"))
 
-        monkeypatch.setattr(maintenance_module, "land_renderings", refused)
+        monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
         result = await storage.rebuild()
         assert result.success is False
         assert result.errors[0].message == "disk"
@@ -602,7 +605,7 @@ class TestPaging:
         landings = 0
         real = maintenance_module.land_renderings
 
-        async def counting(*args: Any, **kwargs: Any) -> Result:
+        async def counting(*args: Any, **kwargs: Any) -> Maintenance:
             nonlocal landings
             landings += 1
             return await real(*args, **kwargs)
@@ -670,7 +673,7 @@ class TestPoison:
         assert _report(result) == _counts(rendered=2)
         assert (await _row(storage, "/bad.pdf")).render_status == "ok"
         assert (await _content_rows(storage))["/bad.pdf"] == "<!-- page 1 -->\n\ufffd\n"
-        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).observations] == ["/good.pdf"]
+        assert [str(r.path) for r in (await storage.grep(pattern="quokka")).rows] == ["/good.pdf"]
         assert (await _row(storage, "/notes.md")).chunked is True
         await storage.close()
 
@@ -683,11 +686,11 @@ class TestPoison:
         bad_id = (await _row(storage, "/bad.pdf")).entry_id
         real = maintenance_module.land_renderings
 
-        async def refusing(*args: Any, rendered: list[Any], report: Any, **kwargs: Any) -> Result:
+        async def refusing(*args: Any, rendered: list[Any], report: Any, **kwargs: Any) -> Maintenance:
             poisoned = [item for item in rendered if item.entry_id == bad_id and item.rendering.status == "ok"]
             if poisoned:
                 refusal = backend_module.ResultError(kind=ErrorKind.unavailable, message="engine refused the bind")
-                return Result(ops=("rebuild",), errors=[refusal])
+                return refused("rebuild", refusal)
             return await real(*args, rendered=rendered, report=report, **kwargs)
 
         monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
@@ -698,17 +701,15 @@ class TestPoison:
         assert (bad.render_status, bad.render_detail) == ("failed", "landing refused: engine refused the bind")
         assert (await _row(storage, "/good.pdf")).render_status == "ok"
         assert "/bad.pdf" not in await _content_rows(storage)
-        assert "rendering" not in ((await storage.rebuild()).model_extra or {})
+        assert (await storage.rebuild()).rendering is None
         await storage.close()
 
     async def test_a_row_refused_even_as_failed_ends_the_run_classified(self, tmp_path, monkeypatch) -> None:
         storage = _mount(tmp_path)
         await _put(storage, "/q.pdf", QUOKKA_PDF)
 
-        async def refusing(*args: Any, **kwargs: Any) -> Result:
-            return Result(
-                ops=("rebuild",), errors=[backend_module.ResultError(kind=ErrorKind.unavailable, message="down")]
-            )
+        async def refusing(*args: Any, **kwargs: Any) -> Maintenance:
+            return refused("rebuild", backend_module.ResultError(kind=ErrorKind.unavailable, message="down"))
 
         monkeypatch.setattr(maintenance_module, "land_renderings", refusing)
         result = await storage.rebuild()
@@ -746,7 +747,7 @@ class TestRetryByType:
         assert _report(result) == _counts(rendered=1)
         row = await _row(storage, "/old.bin")
         assert (row.render_status, row.render_generation) == ("ok", "bin/1")
-        assert [str(r.path) for r in (await storage.grep(pattern="zebrafish")).observations] == ["/old.bin"]
+        assert [str(r.path) for r in (await storage.grep(pattern="zebrafish")).rows] == ["/old.bin"]
         await storage.close()
 
     async def test_a_sibling_type_stamped_unsupported_is_retried_through_its_supertype(self, tmp_path) -> None:
@@ -782,7 +783,7 @@ class TestRetryByType:
         result = await storage.rebuild()
         assert _report(result) == _counts(rendered=1)
         assert [e for e in result.errors if e.kind == ErrorKind.unavailable] == []
-        [deleted] = (await storage.ls(path=Path("/.vfs/trash"))).observations
+        [deleted] = (await storage.ls(path=Path("/.vfs/trash"))).rows
         assert str(deleted.path) == "/.vfs/trash/gone.pdf" and deleted.render_status == "pending"
         await storage.close()
 
@@ -837,8 +838,8 @@ class TestBounds:
         assert len(blob_inserts) == 3  # one page per binary under a 1-byte page
         for index in range(3):
             back = await storage.read(path=Path(f"/dst/d{index}.pdf"), columns=frozenset({"data"}))
-            assert back.observations[0].data == pdf_bytes([f"Document number {index}"])
-        assert (await storage.read(path=Path("/dst/t.md"))).observations[0].content == "text\n"
+            assert back.rows[0].data == pdf_bytes([f"Document number {index}"])
+        assert (await storage.read(path=Path("/dst/t.md"))).rows[0].content == "text\n"
         await storage.close()
 
 

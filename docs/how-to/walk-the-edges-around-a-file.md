@@ -28,16 +28,16 @@ await fs.mkedge(source="/docs/setup.md", target="/src/config.py", edge_type="men
 
 ```python
 result = await fs.traverse("inbound", "/src/config.py")
-nodes = [o for o in result.observations if o.edge_target is None]
+nodes = result.nodes
 assert [str(o.path) for o in nodes] == ["/src/config.py", "/docs/setup.md", "/src/app.py", "/src/db.py"]
 assert [o.depth for o in nodes] == [0, 1, 1, 1]
 ```
 
-The seed is the first row at depth 0. Edge rows follow the node rows; each names its source as `path` and its target as `edge_target`.
+The answer is a `Graph`. The seed is the first of its `nodes`, at depth 0. Its `edges` are apart from the nodes; each names its `source`, its `type` and its `target`.
 
 ```python
-edges = [o for o in result.observations if o.edge_target is not None]
-assert {(str(o.path), o.edge_type) for o in edges} == {
+edges = result.edges
+assert {(str(o.source), o.type) for o in edges} == {
     ("/docs/setup.md", "mentions"),
     ("/src/app.py", "imports"),
     ("/src/db.py", "imports"),
@@ -50,7 +50,7 @@ assert {(str(o.path), o.edge_type) for o in edges} == {
 
 ```python
 result = await fs.traverse("outbound", "/src/app.py", depth=None)
-assert {str(o.path): o.depth for o in result.observations if o.edge_target is None} == {
+assert {str(o.path): o.depth for o in result.nodes} == {
     "/src/app.py": 0,
     "/src/db.py": 1,
     "/src/config.py": 1,
@@ -63,24 +63,21 @@ Name the types to follow, or the types to skip. The hierarchy's own `fs` edges a
 
 ```python
 only_mentions = await fs.traverse("inbound", "/src/config.py", edge_types=("mentions",))
-assert [str(o.path) for o in only_mentions.observations if o.edge_target is None] == ["/src/config.py", "/docs/setup.md"]
+assert [str(o.path) for o in only_mentions.nodes] == ["/src/config.py", "/docs/setup.md"]
 
 subtree = await fs.traverse("outbound", "/src", edge_types=("fs",), depth=None)
-assert {str(o.path) for o in subtree.observations if o.edge_target is None} == {
+assert {str(o.path) for o in subtree.nodes} == {
     "/src", "/src/app.py", "/src/config.py", "/src/db.py",
 }
 ```
 
 ## Join two files
 
-`meet` walks out from every seed until they share one component and returns the subgraph that joins them. Seeds come as observations.
+`meet` walks out from every seed until they share one component and returns the subgraph that joins them. Seeds come as paths.
 
 ```python
-from vfs.models import Observation
-
-seeds = [Observation(path="/docs/setup.md"), Observation(path="/src/app.py")]
-joined = await fs.traverse("meet", observations=seeds, depth=None)
-assert {str(o.path) for o in joined.observations if o.edge_target is None} == {
+joined = await fs.traverse("meet", paths=["/docs/setup.md", "/src/app.py"], depth=None)
+assert {str(o.path) for o in joined.nodes} == {
     "/docs/setup.md", "/src/app.py", "/src/config.py",
 }
 ```
@@ -95,7 +92,7 @@ When the seeds do not connect, the result carries an `info` record of kind `not_
 from vfs.results import ErrorKind
 
 cut = await fs.traverse("inbound", "/src/config.py", limit=2)
-assert len([o for o in cut.observations if o.edge_target is None]) == 2
+assert len(cut.nodes) == 2
 assert cut.errors[0].kind == ErrorKind.truncated
 assert cut.errors[0].data == {"limit": 2, "nodes_found": 4, "depth_reached": 1}
 ```

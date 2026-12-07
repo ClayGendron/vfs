@@ -11,7 +11,7 @@ from tests.support.base_doubles import BindableStorage, InstallingStorage
 from tests.support.server_schemas import server_storage
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ResultError, refused
 from vfs.storage.backends.sqlite import SQLiteStorage
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ async def test_a_storage_without_the_install_succeeds_with_nothing_done() -> Non
 async def test_the_storages_refusal_comes_back_in_the_result_with_its_mount() -> None:
     fs, _, data = await two_mounts()
     refusal = ResultError(kind=ErrorKind.permission_denied, message="this role may not install the extension")
-    data.answer = Result(ops=("install_extensions",), errors=[refusal])
+    data.answer = refused("install_extensions", refusal)
     result = await fs.install_extensions("/data")
     assert result.success is False
     [error] = result.errors

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from vfs.ops import VERB_RUNGS, Needs
-from vfs.results import Result, ResultError
+from vfs.results import Outcome, ResultError, refused
 from vfs.storage.backends.database.rights import grant_refusal, list_grants
 from vfs.storage.protocol import HOLDS
 
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.ops import Rung
     from vfs.paths import Path
+    from vfs.results import Grants
     from vfs.storage.backends.database.engine import EngineHost
     from vfs.storage.backends.database.rights import WriteGate
 
@@ -34,22 +35,22 @@ if TYPE_CHECKING:
 
 async def listed_grants(
     session: AsyncSession, host: EngineHost, gate_for: GateFor, who: Authority, path: Path
-) -> Result:
-    """Return the grant rows on ``path`` and its ancestors that ``who`` may see."""
+) -> Grants:
+    """Return the grants on ``path`` and its ancestors that ``who`` may see."""
     gate = await gate_for(session, who, VERB_RUNGS["grants"])
     if isinstance(gate, ResultError):
-        return Result(ops=("grants",), errors=[gate])
+        return refused("grants", gate)
     return await list_grants(session, host.tables, host.profile, host.membership_budget, gate, path=path, authority=who)
 
 
 async def held(
     session: AsyncSession, host: EngineHost, gate_for: GateFor, who: Authority, path: Path, level: Rung
-) -> Result:
-    """Say whether ``who`` holds ``level`` at ``path``. A failed result carries the reason, as a refusal would."""
+) -> Outcome:
+    """Say whether ``who`` holds ``level`` at ``path``. A failed answer carries the reason, as a refusal would."""
     gate = await gate_for(session, who, Needs(level))
     if isinstance(gate, ResultError):
-        return Result(ops=(HOLDS,), errors=[gate])
+        return refused(HOLDS, gate)
     refusal = await grant_refusal(
         session, host.tables, host.profile, host.membership_budget, HOLDS, gate, path, None, level, subtree=False
     )
-    return Result(ops=(HOLDS,), errors=[] if refusal is None else [refusal])
+    return Outcome(ops=(HOLDS,), errors=[] if refusal is None else [refusal])

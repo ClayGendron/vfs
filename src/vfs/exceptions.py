@@ -1,11 +1,11 @@
 """VFS exception hierarchy and the boundary raise adapter.
 
-``Result`` is the only failure channel inside the mount tree — no
+The answer is the only failure channel inside the mount tree — no
 filesystem node ever raises these.  A caller who wants exceptions (an
 ETL script populating the filesystem, where a silent failure reads as
 "okay, it worked") opts in **once, at the call boundary**, via
 :func:`raise_if_failed` or a raising client facade.  The original
-``Result`` is attached to the exception as ``.result`` so callers can
+answer is attached to the exception as ``.result`` so callers can
 inspect partial successes in batch operations.
 """
 
@@ -18,13 +18,13 @@ from vfs.results.kinds import ErrorKind, kind_family
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.results import Result, ResultError
+    from vfs.results import A, Outcome, ResultError
 
 
 class VFSError(Exception):
     """Base exception for all VFS errors."""
 
-    def __init__(self, message: str, result: Result | None = None) -> None:
+    def __init__(self, message: str, result: Outcome | None = None) -> None:
         super().__init__(message)
         self.result = result
 
@@ -118,8 +118,8 @@ def raise_lone_or_group(excs: Sequence[Exception], group_message: str) -> None:
             raise ExceptionGroup(group_message, many)
 
 
-def raise_if_failed(result: Result) -> Result:
-    """Boundary adapter: turn a failed ``Result`` into its kind-mapped exception.
+def raise_if_failed(result: A) -> A:
+    """Boundary adapter: turn a failed answer into its kind-mapped exception.
 
     The router never raises; callers who want loud failures wrap their calls
     (or use a raising client facade, which applies this to every verb).  A

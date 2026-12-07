@@ -1,16 +1,14 @@
 # Entry
 
-An `Entry` is the full record of one file or directory. An `Observation` is what a call returns about an entry, and a `Match` is one region of an entry that a search found. An `Edge` is a typed link from one entry to another.
+An `Entry` is the full record of one file or directory. An `Edge` is a typed link from one entry to another.
+
+What a call returns about an entry is a row, and the rows are on [Results](results.md). A `read` or a listing returns an [`EntryRow`](results.md#vfs.EntryRow), a `grep` a [`GrepHit`](results.md#vfs.GrepHit) and a `search` a [`SearchHit`](results.md#vfs.SearchHit). A `traverse` returns a [`Node`](results.md#vfs.Node) for each entry it reached and an [`EdgeRow`](results.md#vfs.EdgeRow) for each edge.
 
 ```python
-from vfs import Edge, Entry, Match, Observation
+from vfs import Edge, Entry
 ```
 
 ::: vfs.Entry
-
-::: vfs.Observation
-
-::: vfs.Match
 
 ::: vfs.Edge
 

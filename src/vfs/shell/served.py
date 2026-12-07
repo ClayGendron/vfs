@@ -31,11 +31,11 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from vfs.models import Observation
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered, named_paths, quoted, reason
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
 if TYPE_CHECKING:
+    from vfs.models import EntryRow, GrepHit
     from vfs.ops import GrepOutputMode
     from vfs.paths import ObjectKind
     from vfs.results import ResultError
@@ -148,8 +148,8 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     elif "count" in form.options:
         mode = "count"
     listed_beneath = mode == "count" or (without and not quiet)
-    found: dict[str, Observation] = {}
-    every: list[Observation] = []
+    found: dict[str, GrepHit] = {}
+    every: list[EntryRow] = []
     facts: list[ResultError] = []
     if roots:
         one = len(form.patterns) == 1 and form.dialect == "fixed"
@@ -167,14 +167,14 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         if not listing and (not result.success or result.errors):
             return None
         facts.extend(fact for fact in result.errors if fact.severity != "info")
-        found = {str(row.path): row for row in result.observations}
+        found = {str(row.path): row for row in result.rows}
         dirs = tuple(dict.fromkeys(root.path for root in roots if root.directory))
         if listed_beneath and dirs:
             beneath = await caller.fs.glob("*", paths=dirs, kind=None, max_count=None, authority=caller.authority)
             if not listing and (not beneath.success or beneath.errors):
                 return None
             facts.extend(fact for fact in beneath.errors if fact.severity != "info")
-            every = [row for row in beneath.observations if row.kind != "directory"]
+            every = [row for row in beneath.rows if row.kind != "directory"]
     selected = _grep_print(out, form, roots, mode, found, every if listed_beneath else None)
     if quiet and selected:
         return out.done(0)
@@ -195,11 +195,11 @@ async def _grep_roots(
 
     A path the path gate refuses is not there, as it was when each operand had a ``stat`` of its own.
     """
-    rows = [Observation(path=path) for path in dict.fromkeys(one.path for one in named if one.path is not None)]
+    paths = list(dict.fromkeys(one.path for one in named if one.path is not None))
     kinds: dict[str, str | None] = {}
-    if rows:
-        stat = await caller.fs.stat(None, rows, authority=caller.authority)
-        kinds = {str(row.path): row.kind for row in stat.observations}
+    if paths:
+        stat = await caller.fs.stat(None, paths, authority=caller.authority)
+        kinds = {str(row.path): row.kind for row in stat.rows}
     roots: list[_GrepRoot] = []
     trouble = False
     for one in named:
@@ -219,8 +219,8 @@ def _grep_print(
     form: _GrepForm,
     roots: list[_GrepRoot],
     mode: GrepOutputMode,
-    found: dict[str, Observation],
-    beneath: list[Observation] | None,
+    found: dict[str, GrepHit],
+    beneath: list[EntryRow] | None,
 ) -> bool:
     """Print what a served ``grep`` found, root by root in the order named; whether a line matched.
 
@@ -246,13 +246,13 @@ def _grep_print(
                 if (row is None) == without and not quiet:
                     out.out(f"{name}\n")
             elif mode == "count":
-                count = int(row.score or 0) if row is not None else 0
+                count = (row.count or 0) if row is not None else 0
                 out.out(f"{name}:{count}\n" if show_name else f"{count}\n")
             elif row is not None:
                 prefix = f"{name}:" if show_name else ""
-                for match in row.matches or []:
-                    number = f"{match.match}:" if "number" in form.options else ""
-                    out.out(f"{prefix}{number}{match.content}\n")
+                for line in row.lines or ():
+                    number = f"{line.number}:" if "number" in form.options else ""
+                    out.out(f"{prefix}{number}{line.content}\n")
     return selected
 
 
@@ -421,7 +421,7 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
             out.err(f"find: {quoted(start)}: No such file or directory\n")
             status = 1
             continue
-        directory = stat.observations[0].kind == "directory"
+        directory = stat.rows[0].kind == "directory"
         visits = [(start, directory, 0)]
         if directory and (maxdepth is None or maxdepth > 0):
             listing = await caller.fs.glob(
@@ -431,7 +431,7 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
                 return None
             beneath = sorted(
                 (tuple(_relative(path, str(row.path)).split("/")), row.kind == "directory")
-                for row in listing.observations
+                for row in listing.rows
                 if _under(path, str(row.path))
             )
             visits.extend(

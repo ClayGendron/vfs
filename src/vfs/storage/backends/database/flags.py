@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from sqlalchemy import select, update
 
-from vfs.results import Result
+from vfs.results import Maintenance
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 
@@ -35,7 +35,7 @@ class FlagRebuildState:
         return not self.ids
 
 
-async def collect_flag_drift(session: AsyncSession, tables: VFSTables, state: FlagRebuildState) -> Result:
+async def collect_flag_drift(session: AsyncSession, tables: VFSTables, state: FlagRebuildState) -> Maintenance:
     """Find the directory rows still flagged as awaiting the index.
 
     A plain read — no writer is blocked. On a store this rule wrote it
@@ -47,7 +47,7 @@ async def collect_flag_drift(session: AsyncSession, tables: VFSTables, state: Fl
     scan = select(entry.c.entry_id).where(entry.c.kind == "directory", ~entry.c.encoded)
     async for row in await session.stream(scan.execution_options(yield_per=_SCAN_YIELD_ROWS)):
         state.ids.append(row.entry_id)
-    return Result(ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))
 
 
 async def repair_flag_drift(
@@ -56,7 +56,7 @@ async def repair_flag_drift(
     profile: DialectProfile,
     membership_budget: int,
     state: FlagRebuildState,
-) -> Result:
+) -> Maintenance:
     """Flip the collected directories true, each guarded on still being an unencoded directory.
 
     Chunked by the membership budget, so no statement grows with the
@@ -72,4 +72,4 @@ async def repair_flag_drift(
             .values(encoded=True)
         )
         state.repaired += cast("CursorResult[Any]", await session.execute(stmt)).rowcount
-    return Result(ops=("rebuild",))
+    return Maintenance(ops=("rebuild",))

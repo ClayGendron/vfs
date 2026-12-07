@@ -36,6 +36,7 @@ from vfs.pattern_matching import (
     derive_ext,
     effective_pattern,
     escape_glob,
+    expand_channel,
     expand_pattern,
     folds,
     glob_defect,
@@ -595,6 +596,21 @@ class TestChannelLabels:
     def test_the_map_is_frozen(self) -> None:
         with pytest.raises(TypeError):
             GLOB_CHANNEL_LABELS["pattern"] = "drift"  # ty: ignore[invalid-assignment]
+
+    def test_the_globs_channel_names_the_verb_that_took_it(self) -> None:
+        """Guards: a search's refused glob named as grep's, or a verb's name leaking into the other channels."""
+        defect = "'{a': unclosed '{' — every brace group needs its '}'"
+        refusals: dict[tuple[str, str | None], str] = {}
+        for channel in ("pattern", "globs", "globs_not"):
+            for verb in (None, "grep", "search"):
+                named = {} if verb is None else {"verb": verb}
+                with pytest.raises(PatternError) as raised:
+                    expand_channel(channel, ("{a",), **named)
+                refusals[channel, verb] = str(raised.value)
+        assert refusals["globs", None] == refusals["globs", "grep"] == f"grep glob {defect}"
+        assert refusals["globs", "search"] == f"search glob {defect}"
+        assert {refusals["pattern", verb] for verb in (None, "grep", "search")} == {f"glob pattern {defect}"}
+        assert {refusals["globs_not", verb] for verb in (None, "grep", "search")} == {f"glob exclusion {defect}"}
 
 
 # =========================================================================

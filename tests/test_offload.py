@@ -22,14 +22,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.support.base_doubles import DictStorageFS
 from tests.support.database_helpers import _url
 from tests.support.loop_ticks import LoopTicker
-from vfs import chain as chain_module
 from vfs import deadline as deadline_module
 from vfs import offload as offload_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
-from vfs.models import MEASURE_OFFLOAD_BYTES, Entry, Observation
+from vfs.models import MEASURE_OFFLOAD_BYTES, Entry
 from vfs.offload import (
     OFFLOAD_WORKERS,
     VerifyOffload,
@@ -43,7 +43,7 @@ from vfs.offload import (
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_gates, compile_verifier
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, ResultError, Severity, classified
+from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
@@ -592,7 +592,7 @@ class TestAbandonment:
         await _until(gated.started.is_set)
         task.cancel()
         result = await storage.grep(pattern="needle", allow_scan=True, output_mode="count")
-        assert [str(row.path) for row in result.observations] == ["/a.txt"]
+        assert [str(row.path) for row in result.rows] == ["/a.txt"]
         assert not task.done()
         gated.gate.set()
         with pytest.raises(asyncio.CancelledError):
@@ -658,14 +658,71 @@ def _trace_verifiers(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[str]:
     return threads
 
 
-def _held(path: str, content: str) -> Observation:
-    return Observation(path=Path(path), kind="file", content=content)
+class _TracingSet:
+    """A native set that records the thread each judging ran on, then delegates."""
+
+    def __init__(self, inner: Any, threads: list[str]) -> None:
+        self._inner = inner
+        self._threads = threads
+
+    def judge(self, rows: Sequence[tuple[str, str]], *, budget: float | None) -> tuple[list[int | None], bool]:
+        self._threads.append(_thread_name())
+        return self._inner.judge(rows, budget=budget)
+
+
+def _trace_sets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The thread of every judging a native set built from here on makes."""
+    threads: list[str] = []
+    real = glob_module.glob_set
+    monkeypatch.setattr(glob_module, "glob_set", lambda *a, **k: _TracingSet(real(*a, **k), threads))
+    return threads
+
+
+class _HeldJob:
+    """Work that blocks on its worker until its gate opens, tracing its life; the test's teardown opens the gate."""
+
+    def __init__(self, gate: threading.Event) -> None:
+        self.gate = gate
+        self.started = threading.Event()
+        self.thread = ""
+        self.finished = False
+
+    def hold(self) -> None:
+        self.thread = _thread_name()
+        self.started.set()
+        self.gate.wait()
+        self.finished = True
+
+
+class _GatedSet:
+    """A native set whose judging holds its worker until the job's gate opens, then delegates."""
+
+    def __init__(self, inner: Any, job: _HeldJob) -> None:
+        self._inner = inner
+        self._job = job
+
+    def judge(self, rows: Sequence[tuple[str, str]], *, budget: float | None) -> tuple[list[int | None], bool]:
+        self._job.hold()
+        return self._inner.judge(rows, budget=budget)
+
+
+def _gate_sets(monkeypatch: pytest.MonkeyPatch, gate: threading.Event) -> _HeldJob:
+    """Hold the judging of every native set built from here on behind *gate*; the job traces the first."""
+    job = _HeldJob(gate)
+    real = glob_module.glob_set
+    monkeypatch.setattr(glob_module, "glob_set", lambda *a, **k: _GatedSet(real(*a, **k), job))
+    return job
 
 
 async def _needle_storage(tmp_path: Any) -> DatabaseStorage:
     storage = DatabaseStorage(url=_url(tmp_path))
     assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a needle body")])).success is True
     return storage
+
+
+async def _probed(fs: AsyncVirtualFileSystem) -> list[str]:
+    """The paths a ``glob`` rooted at the file ``/b.txt`` answers: the root probe judges that one row itself."""
+    return [str(path) for path in (await fs.glob("*.txt", paths=("/b.txt",))).paths]
 
 
 def test_the_process_pool_is_lazy_shared_and_reminted(fresh_process_pool: None) -> None:
@@ -687,9 +744,12 @@ def test_the_process_pool_is_lazy_shared_and_reminted(fresh_process_pool: None) 
 
 
 async def test_every_hop_rides_the_process_pool(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Guards: a hop left on a pool its owner makes, on the loop's default executor, or inline."""
+    """Guards: a hop left on a pool its owner makes, on the loop's default executor, or inline.
+
+    The router's stage is a ``glob`` whose root is a file: the root probe judges that row itself.
+    """
     storage_threads = _trace_verifiers(monkeypatch, grep_module)
-    router_threads = _trace_verifiers(monkeypatch, chain_module)
+    router_threads = _trace_sets(monkeypatch)
     measure_threads: list[str] = []
     real_measure = offload_module.measure_text
 
@@ -700,36 +760,97 @@ async def test_every_hop_rides_the_process_pool(tmp_path: Any, monkeypatch: pyte
     monkeypatch.setattr(offload_module, "measure_text", measured)
     storage = await _needle_storage(tmp_path)
     found = await storage.grep(pattern="needle", allow_scan=True)
-    assert [str(row.path) for row in found.observations] == ["/a.txt"]
+    assert [str(row.path) for row in found.rows] == ["/a.txt"]
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    chained = await fs.grep("needle", observations=[_held("/b.txt", "a needle")])
-    assert [str(row.path) for row in chained.observations] == ["/b.txt"]
+    assert (await fs.write(path="/b.txt", content="a needle")).success is True
+    assert await _probed(fs) == ["/b.txt"]
     assert (await fs.write(path="/big.txt", content="x" * MEASURE_OFFLOAD_BYTES)).success is True
     await fs.close()
     for stage, threads in (("storage", storage_threads), ("router", router_threads), ("measure", measure_threads)):
         assert len(threads) == 1 and threads[0].startswith("vfs-offload"), (stage, threads)
 
 
-async def test_close_leaves_the_process_pool_alone(tmp_path: Any, fresh_process_pool: None) -> None:
-    """Guards: a close that shuts the pool every other caller shares, or one that mints a pool to shut."""
+async def test_close_leaves_the_process_pool_alone(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, fresh_process_pool: None
+) -> None:
+    """Guards: a close that shuts the pool every other caller shares, or one that mints a pool to shut.
+
+    Each stage starts with no pool, so the pool its close must leave is one its own call made:
+    a storage's grep, then the router's judging of a file root a ``glob`` names.
+    """
     idle = DatabaseStorage(url=_url(tmp_path))
     await idle.close()
     await AsyncVirtualFileSystem(storage=InMemoryStorage()).close()
     assert offload_module._pool is None
 
     built = await _needle_storage(tmp_path)
-    assert len((await built.grep(pattern="needle", allow_scan=True)).observations) == 1
+    assert len((await built.grep(pattern="needle", allow_scan=True)).rows) == 1
     pool = offload_module._pool
     assert pool is not None
     await built.close()
     assert offload_pool() is pool
     assert pool.submit(_thread_name).result().startswith("vfs-offload")
 
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    assert len((await fs.grep("needle", observations=[_held("/b.txt", "a needle")])).observations) == 1
+    shutdown_offload_pool()
+    judged = _trace_sets(monkeypatch)
+    fs = DictStorageFS({"/b.txt": "file"})
+    assert await _probed(fs) == ["/b.txt"]
+    pool = offload_module._pool
+    assert pool is not None
+    assert len(judged) == 1 and judged[0].startswith("vfs-offload"), judged
     await fs.close()
     assert offload_pool() is pool
     assert pool.submit(_thread_name).result().startswith("vfs-offload")
+
+
+async def test_close_never_waits_for_a_running_hop(
+    monkeypatch: pytest.MonkeyPatch, fresh_process_pool: None, thread_gate: Callable[[], threading.Event]
+) -> None:
+    """Guards: a close that joins the pool's workers, so it waits out a hop another call still runs.
+
+    The teardown opens the gate, so a close that waits on the worker fails this test at its deadline.
+    The storage is a double that takes no hop, so the root probe's judging is all close could wait on.
+    """
+    judging = _gate_sets(monkeypatch, thread_gate())
+    fs = DictStorageFS({"/b.txt": "file"})
+    task = asyncio.ensure_future(_probed(fs))
+    await _until(judging.started.is_set)
+    assert judging.thread.startswith("vfs-offload"), judging.thread
+    await fs.close()
+    assert judging.finished is False
+    judging.gate.set()
+    assert await task == ["/b.txt"]
+    assert judging.finished is True
+
+
+async def test_a_hop_queued_at_close_still_finishes(
+    monkeypatch: pytest.MonkeyPatch, fresh_process_pool: None, thread_gate: Callable[[], threading.Event]
+) -> None:
+    """Guards: a close that cancels the pool's queue, so a call whose hop waits there dies with it.
+
+    One worker, taken once the root probe's ``stat`` answers: the judging that follows waits in the
+    queue when close lands, and the glob still answers its row once the worker is free.
+    """
+    monkeypatch.setattr(offload_module, "OFFLOAD_WORKERS", 1)
+    holder = _HeldJob(thread_gate())
+    fs = DictStorageFS({"/b.txt": "file"})
+    storage = fs.mounts()[0].storage
+    answer_stat = storage.stat
+
+    async def stat_then_take_the_worker(**kwargs: Any) -> Any:
+        answer = await answer_stat(**kwargs)
+        offload_pool().submit(holder.hold)
+        return answer
+
+    monkeypatch.setattr(storage, "stat", stat_then_take_the_worker)
+    task = asyncio.ensure_future(_probed(fs))
+    pool = offload_pool()
+    await _until(lambda: task.done() or (holder.started.is_set() and pool._work_queue.qsize() >= 1))
+    assert not task.done()
+    await fs.close()
+    assert holder.finished is False and pool._work_queue.qsize() == 1
+    holder.gate.set()
+    assert await task == ["/b.txt"]
 
 
 @pytest.mark.parametrize("verb", ["grep", "rebuild"])
@@ -763,9 +884,9 @@ async def test_a_hop_captured_before_shutdown_is_served_inline(
     assert raced.success is True, raced.errors
     assert threads == [threading.main_thread().name], threads
     # Every match, and after a rebuild every chunk: the index tier answers with no scan.
-    found = raced if verb == "grep" else await storage.grep(pattern="return")
+    found = await storage.grep(pattern="return") if isinstance(raced, Maintenance) else raced
     assert found.success is True, found.errors
-    assert sorted(str(row.path) for row in found.observations) == ["/f0.py", "/f1.py", "/f2.py"]
+    assert sorted(str(row.path) for row in found.rows) == ["/f0.py", "/f1.py", "/f2.py"]
 
 
 async def test_queued_work_at_shutdown_is_served_never_cancelled(
@@ -794,7 +915,7 @@ async def test_queued_work_at_shutdown_is_served_never_cancelled(
     gated.gate.set()
     result = await queued
     assert result.success is True, result.errors
-    assert [str(row.path) for row in result.observations] == ["/a.txt"]
+    assert [str(row.path) for row in result.rows] == ["/a.txt"]
     assert (await first).success is True
     await _until(lambda: gated.finished)
 

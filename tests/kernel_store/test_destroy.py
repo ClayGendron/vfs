@@ -462,7 +462,7 @@ async def test_a_destroy_beneath_the_head_runs_no_pass(tmp_path: pathlib.Path) -
     assert (await fs.delete("/f.txt")).success
     destroyed = await fs.destroy("/.vfs/trash/f.txt")
     await fs.close()
-    assert (destroyed.success, len(destroyed.observations), passes) == (True, 1, [])
+    assert (destroyed.success, len(destroyed.rows), passes) == (True, 1, [])
 
 
 async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tmp_path: pathlib.Path) -> None:

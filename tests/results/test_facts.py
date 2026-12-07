@@ -15,7 +15,7 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs import results as results_package
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import KIND_CONTRACTS, ErrorKind, Result, Severity, classified, wrong_kind
+from vfs.results import KIND_CONTRACTS, ErrorKind, Severity, classified, refused, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage.backends import InMemoryStorage
 
@@ -48,7 +48,7 @@ def test_a_message_never_carries_a_path_however_the_fact_is_rebased(kind: ErrorK
     for error in (fact, hop):
         assert not _PATH_TOKEN.search(error.message), error.message
         assert error.message.startswith(KIND_CONTRACTS[kind].phrase)
-    line = str(Result(ops=("read",), errors=[hop]))
+    line = str(refused("read", hop))
     assert line.startswith(f"ERROR /outer/mine/inner/a.md: {hop.message} (target /outer/mine/inner/b.md)")
 
 
@@ -127,7 +127,7 @@ def test_a_missing_file_renders_the_acceptance_line() -> None:
     expected = (
         "ERROR /mine/missing.md: Not found — Check the path with ls or glob, or create the entry first. (retry: never)"
     )
-    assert str(Result(ops=("read",), errors=[fact])) == expected
+    assert str(refused("read", fact)) == expected
 
 
 async def test_a_move_under_a_missing_parent_renders_the_locus_and_the_target() -> None:

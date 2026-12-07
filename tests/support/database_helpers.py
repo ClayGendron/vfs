@@ -38,7 +38,8 @@ if TYPE_CHECKING:
     from sqlalchemy.pool import QueuePool
 
     from vfs.authority import Authority
-    from vfs.results import Result
+    from vfs.models import Change
+    from vfs.results import Rows
     from vfs.storage.backends.database.staging import PersistenceState
 
 
@@ -71,7 +72,7 @@ def _fresh_url(tmp_path: pathlib.Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def purge(storage: DatabaseStorage, path: str, *, authority: Authority | None = None) -> Result:
+async def purge(storage: DatabaseStorage, path: str, *, authority: Authority | None = None) -> Rows[Change]:
     """Delete the live row at *path* and destroy its trash path: the two calls that remove a live tree for good."""
     deleted = await storage.delete(path=Path(path), authority=authority)
     assert deleted.success is True, deleted.errors

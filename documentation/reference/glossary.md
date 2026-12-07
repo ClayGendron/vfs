@@ -13,6 +13,35 @@ Terms are in alphabetical order. Each term has six parts.
 | Documentation | Every page outside this reference section that links to the term. |
 | Related terms | The terms this description links to, and the terms whose descriptions link to it. |
 
+## Answer
+
+An answer is what a verb returns. A verb is one operation of VFS, such as `read`, `grep` or `write`. Every verb returns an answer, whether the call worked or was refused.
+
+An answer has two parts. The first is the [envelope](#envelope), which is the same for every verb: the verbs that made the answer, and the errors of the call. The second is the verb's own data. Each verb answers with one type, and the type says what the answer holds.
+
+| Verbs | Answer | What it holds beside the envelope |
+|---|---|---|
+| `read`, `stat`, `ls`, `tree`, `glob` | `Rows[EntryRow]` | One [row](#row) for each [entry](#entry) |
+| `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | One row for each entry changed |
+| `mkedge`, `rmedge` | `Rows[EdgeChange]` | One row for each edge changed |
+| `grep` | `Rows[GrepHit]` | One [hit](#hit) for each entry matched |
+| `search` | `Ranking` | One hit for each entry ranked, best first |
+| `traverse` | `Graph` | The nodes a walk reached and the edges among them |
+| `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | The grants or the memberships the call wrote, removed or listed |
+| `cli`, `exec` | `Run` | What a program printed and how it exited |
+| `rebuild`, `refresh` | `Maintenance` | What an index pass rendered and embedded |
+| `install_extensions`, `holds` | `Outcome` | Nothing more |
+
+The first five lines are answers of rows. An answer of rows is a `Rows`, named with the row it holds, and a `Ranking` is a `Rows` of `SearchHit` rows. It has a length: `len(answer)` is the number of its rows. The other answers hold no rows and have no length. `rebuild`, `refresh` and `holds` are methods of a [storage](#storage) and not verbs of the file tree.
+
+**An answer has no truth of its own.** `bool()` of an answer raises `TypeError`, so `if answer:` cannot be written by mistake. Two questions take its place. `answer.success` says whether the call failed. `len(answer)` says whether an answer of rows found anything. For example, a `glob` that matches no file returns a success of length 0, and a `read` of a path that is not there returns a failure of length 0.
+
+A refusal is an answer too. A verb that is refused returns an empty answer of its own type, with the reason in the envelope. So a refused `ls` is still a `Rows[EntryRow]`, with no rows.
+
+An answer is never an argument. One call hands the next the paths of its answer, as `paths=answer.paths`, and never the answer itself. So no answer depends on what an earlier call fetched.
+
+In code every answer is an `Outcome` or a subclass of it.
+
 ## Arm
 
 An arm is one plain file pattern, a pattern with no `{a,b}` choices left in it. A pattern a caller writes can expand into several arms. For example, `*.{py,md}` is two arms, `*.py` and `*.md`. An arm is a plain string and has no class of its own.
@@ -50,11 +79,56 @@ An entry is one file or one directory in the file tree. A file is an entry with 
 
 The path a [mount](#mount) is attached at is an entry too. It is an empty directory, stored in the mount above it. The directory is the entry. The [storage](#storage) attached there is the mount.
 
+## Envelope
+
+The envelope is the part of an [answer](#answer) that every verb's answer has. It says which verbs made the answer and what went wrong, if anything did. What the verb found is not in the envelope. It is in the answer's own fields, such as `rows`.
+
+The envelope holds two fields, and a verdict that is worked out from them.
+
+| Part | What it is |
+|---|---|
+| `ops` | The verbs that made the answer, each once. The answer of one `read` holds `("read",)`. An answer joined from an `ls` and a `read` holds `("ls", "read")` |
+| `errors` | What went wrong, one `ResultError` for each fact. Each has a `kind` for code to test, a `message` for a reader, a `severity`, and the `path` it is about when it is about one |
+| `success` | The verdict. It is `True` when no error is fatal. It is worked out from `errors` each time it is read, and it is never stored |
+
+An error is fatal unless its `severity` is `warning` or `info`. A warning is a loss on record: the answer still stands, and `success` stays `True`. `answer.failures` holds the fatal errors, and `answer.warnings` holds the warnings.
+
+For example, a `read` of a path that is not there returns an envelope with `ops` of `("read",)`, one error of the kind `not_found`, and `success` of `False`.
+
+**Success and failure share the one envelope.** A caller asks every answer the same questions, whatever the verb. A verdict that disagrees with its errors cannot be built, since `success` is never stored. An answer that was saved or sent has its verdict worked out again from its errors when it is read back.
+
+`success` says that the call did not fail, and no more than that. It does not say that the call found anything: a `glob` that matches no file succeeds. For a program it does not say how the program exited: a `cli` line whose `grep` matches nothing has `success` of `True` and `exit_code` of 1.
+
+In code the envelope is `Outcome`. Every answer is an `Outcome` or a subclass of it, so every answer has these fields. An answer that holds the envelope and nothing more is a bare `Outcome`, as the answer of `install_extensions` is.
+
 ## Executable bit
 
 The executable bit is the one mode bit a file stores. Set, the file may be run by naming it. Who may read or write a file is decided by grants, not by bits.
 
 `chmod` sets and clears it, at the level an `edit` needs, and a file's owner may change its own. A new file starts without it unless its write states it. An overwrite, an edit, an append, a move, a delete and a restore keep it, and a copy carries it. A directory carries no bit. A [storage](#storage) that keeps no bit refuses `chmod` and a write that states the bit.
+
+## Hit
+
+A hit is a [row](#row) of `grep` or of `search`. It is one [entry](#entry) the verb found, with what the verb found in it. The two verbs find different things, so each has a hit of its own.
+
+| Hit | Verb | What it adds to the row of the entry |
+|---|---|---|
+| `GrepHit` | `grep` | `lines`, the lines the pattern matched, or `count`, how many lines matched |
+| `SearchHit` | `search` | `score`, how well the entry fits the query, and `regions`, the parts of the entry that earned the score |
+
+What a `GrepHit` holds follows the `output_mode` of the call. In the mode `lines`, the default, `lines` holds one `GrepLine` for each matching line, with the `number` of the line and its `content`. In the mode `count`, `count` holds how many lines matched. In the mode `files` the hit holds neither. That the hit is there says the file matched.
+
+For example, the file `/notes/a.md` has `refund in 30 days` as its second line. `fs.grep("refund")` returns one hit at `/notes/a.md`. Its `lines` holds one line, with the `number` 2 and the `content` `refund in 30 days`. With `output_mode="count"` the same hit has a `count` of 1 and no `lines`.
+
+A `SearchHit` has a `score`, and higher is better. Its `regions` are in order, best first. Each is a `SearchRegion`: the `start` and `end` lines of the part, its own `score`, and a `preview` of a few lines. `search` returns its hits best first, in a `Ranking`.
+
+**A hit is a row. A line and a region are not.** A hit has a path and stands for a whole entry. A line or a region is one part of one hit and has no path of its own.
+
+A count is not a score. A `GrepHit` has no `score`, and a `SearchHit` has no `lines`.
+
+Not every row of a verb that finds is a hit. `glob` finds entries by their names and finds nothing inside them, so its rows are plain rows of entries.
+
+The hits of the two verbs do not join. `&` and `|` between an [answer](#answer) of `grep` and an answer of `search` raise `TypeError`, since the joined row would be the hit of neither verb. To find lines in what a search ranked, hand `grep` the paths: `fs.grep("30 days", paths=ranked.paths)`.
 
 ## Interrupt
 
@@ -100,15 +174,15 @@ A mount is [storage](#storage) attached at a path in the file tree. **Every path
 
 A mount is attached at an [entry](#entry), an empty directory. `fs.add_mount()` makes that directory when it is absent. **The directory is stored. The mount is not.** The mount lasts only while the file system is open. `fs.remove_mount()` removes the mount and then its directory.
 
-While a mount is attached, its path shows the top of the mounted storage and never the directory beneath it. `fs.ls("/")` and `fs.stat("/projects")` return the same row for `/projects`. The name of a mount is never hidden from a caller who can list the directory it is in.
+While a mount is attached, its path shows the top of the mounted storage and never the directory beneath it. `fs.ls("/")` and `fs.stat("/projects")` return the same [row](#row) for `/projects`. The name of a mount is never hidden from a caller who can list the directory it is in.
 
 Adding or removing a mount is a write at its path. A read-only mount takes no new mount beneath it and loses none. The caller must also hold `read_write` at that path, as for a change to who can access it. `fs.add_mount(..., posture=...)` sets the level that everyone holds at the root of the mounted storage, before the mount can be reached. A posture set deeper in that storage stays.
 
 ## Page
 
-A page is one part of a listing, returned by one call. `ls`, `tree` and `glob` return a page when the call passes `limit`, `after`, or both. `limit` is the most rows the page may hold. `after` is a path, and the page starts strictly after it. The rows of a page are in path order: paths compared byte by byte, so `B.md` comes before `a.md`. The order is the same on every storage.
+A page is one part of a listing, returned by one call. `ls`, `tree` and `glob` return a page when the call passes `limit`, `after`, or both. `limit` is the most [rows](#row) the page may hold. `after` is a path, and the page starts strictly after it. The rows of a page are in path order: paths compared byte by byte, so `B.md` comes before `a.md`. The order is the same on every storage.
 
-A page carries the path to resume from, as `next_after` on its result. While more rows may follow, it is the path of the last row on the page. When the listing is done, it is `None`. To read the next page, pass it back as `after`. **Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one [mount](#mount) can return a short page that still has a `next_after`.
+A page carries the path to resume from, as `next_after` on its [answer](#answer). While more rows may follow, it is the path of the last row on the page. When the listing is done, it is `None`. To read the next page, pass it back as `after`. **Stop when `next_after` is `None`, not when a page is short.** A listing that reaches more than one [mount](#mount) can return a short page that still has a `next_after`.
 
 For example, `fs.ls("/notes", limit=2)` over the files `a.md`, `b.md` and `c.md` returns `/notes/a.md` and `/notes/b.md`, with `next_after` set to `/notes/b.md`. `fs.ls("/notes", after="/notes/b.md", limit=2)` then returns `/notes/c.md`, with `next_after` set to `None`.
 
@@ -126,7 +200,7 @@ A key that breaks this rule, or is not a path, is refused with `invalid`, and no
 
 Each page is a new read. VFS keeps no snapshot between pages. A file added or removed before the key does not change the pages after it. A file added after the key shows on a later page, and a file removed after the key does not. So a file moved from before the key to after it shows twice, under both names, and a file moved from after the key to before it is not listed at all. Each page is also checked against what the caller may see at that moment. A file the caller may not see is never on a page.
 
-Some calls take no page. `ls` of a batch of `observations` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `observations` or with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many results it returns, not a page.
+Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many [hits](#hit) it returns, not a page.
 
 ## Policy
 
@@ -147,6 +221,33 @@ A policy can take access away and can never give it. For a change, VFS first che
 A policy that breaks refuses the step. That covers a policy that raises an error, one that returns something other than the three answers, and one that takes longer than ten seconds. Policies are not called for work VFS does as the system.
 
 The policy is part of a design that is not yet built. [Policies and Steps](planned-api/policies-and-steps.md) has its details.
+
+## Row
+
+A row is one thing an [answer](#answer) names, at a path. An answer of rows holds its rows in order, as `rows`. For example, `fs.ls("/notes")` over the files `a.md` and `b.md` returns two rows, with the paths `/notes/a.md` and `/notes/b.md`.
+
+Each verb names the row its answer holds, and a row holds the facts of that verb and no other. Most rows are the row of an [entry](#entry). The others are the row of an edge, which is a typed link from one entry to another.
+
+| Row | Whose row it is | What it holds |
+|---|---|---|
+| `EntryRow` | `read`, `stat`, `ls`, `tree`, `glob` | What is stored about one entry, as far as the call fetched it: its kind, its size, its [vid](#vid), its content |
+| `Change` | `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | The row of an entry, and a `status` that says what the verb did: `created`, `updated`, `unchanged`, `deleted` or `destroyed` |
+| `GrepHit`, `SearchHit` | `grep`, `search` | The row of an entry, and what the verb found in the entry. Such a row is a [hit](#hit) |
+| `Node` | `traverse` | The row of an entry, and a `depth`: how many edges `traverse` crossed to reach the entry from the nearest path it started at |
+| `EdgeRow` | `traverse` | One edge: its `source`, its `type` and its `target`. Its path is its source |
+| `EdgeChange` | `mkedge`, `rmedge` | The row of an edge, and the `status` of the change |
+
+**A field that is `None` was not asked for, unless the mask names it.** The row of an entry carries a mask, `populated`: the names of the fields the call fetched. A field in the mask that is `None` is a fact, and the entry has no such value. A field outside the mask says nothing about the entry. For example, a row of `ls` has no `content` and no `content` in its mask, since a listing reads no content. A row of `read` has `deleted_at` of `None` with `deleted_at` in its mask, which says the file is live. So code reads the mask, and never tests a value for `None`. The row of an edge carries no mask.
+
+Two answers of one row type join by path. `a & b` holds the rows whose path is in both, and `a | b` holds the rows of either. Two rows of one path become one row: the left row keeps every field in its mask, and the right row fills the rest. Between two row types `&` and `|` raise `TypeError`, since the joined row would be the row of neither verb. `a - b` holds the rows of `a` whose path is not in `b`. It reads the paths of `b` alone, so `b` may hold any row. For example, `fs.glob("/notes/*.md") - fs.grep("refund")` holds the files `grep` did not match.
+
+A row belongs to one answer, and not to a [storage](#storage). What a storage keeps is an entry. A row is what one call says about it, so two calls can return two different rows of one entry. A [deleted row](#deleted-row) is a term of its own: it is an entry that was deleted and is kept, and a listing of the [trash](#trash) names it with a row like any other.
+
+A verb builds a row, and a caller reads it. A row cannot be changed, and a caller never makes one. A row is never an argument either: one call hands the next the paths of its rows, and never the rows.
+
+Not everything in an answer is a row. A line of a `grep` hit, a region of a `search` hit, a grant and a membership have no path of their own, so they are not rows. `traverse` returns rows, as `nodes` and as `edges`, and its answer is still not an answer of rows: the two are kept apart, and the answer has no `rows` and no length.
+
+In code every row is a `Row`, which holds the `path` alone.
 
 ## Session
 
@@ -237,4 +338,4 @@ A vid is only for comparing. A caller cannot read a version number out of it, an
 
 No change has to carry a vid. A change sent without one is made as it is sent.
 
-Every row a call returns with a version carries its vid, as `Observation.vid`. `write`, `edit`, `delete`, `move` and `restore` take one back as `if_vid`, and a batch as `if_vids`. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.
+Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move` and `restore` take one back as `if_vid`, and a batch as `if_vids`. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.

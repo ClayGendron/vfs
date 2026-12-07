@@ -63,7 +63,7 @@ Mounts can be bound at any depth, and every path an agent sees stays in its own 
 
 ## The verb surface
 
-Every node speaks the same small vocabulary. Verbs take paths in, return one composable `Result` out.
+Every node speaks the same small vocabulary. Verbs take paths in, return one answer out, on one envelope.
 
 | Family | Verbs | What they answer |
 |---|---|---|
@@ -72,11 +72,11 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one com
 | Mutate | `write` · `edit` · `delete` · `mkdir` · `move` · `copy` · `chmod` · `mkedge` | changes; `delete` is reversible through the trash and `restore` |
 | Execute | `exec` | run the thing at a path with words and input |
 
-Every family follows the same contract — paths in, one `Result` out.
+Every family follows the same contract — paths in, one answer out.
 
 ## Find anything from every angle: glob, grep, search, traverse
 
-A file carries information four ways — where it sits, what it says, what it means, and how it connects. VFS gives each signal its own verb, and all four return the same composable result type, so they combine instead of competing.
+A file carries information four ways — where it sits, what it says, what it means, and how it connects. VFS gives each signal its own verb. Each answer names the paths it found as `paths`, and each of the four takes `paths=`, so one verb's answer is the next verb's scope and they combine instead of competing.
 
 ```python
 await kernel.glob("**/*.md", paths=("/enterprise",))              # where it sits — match names and structure
@@ -88,13 +88,13 @@ await kernel.traverse("inbound", "/enterprise/policies/mfa.md")   # how it conne
 - **`glob`** answers by *location*: names and structure, the shape of the tree.
 - **`grep`** answers by *content*: literal or regex matching with the options agents already know — case modes, context lines, include/exclude globs.
 - **`search`** answers by *meaning*: text in, one ranked list out. The caller never picks a retrieval strategy — the backend fuses whatever signals it has (lexical, vector, graph) and owns the ranking. With no embedding provider configured, the lexical leg answers alone and the result says so.
-- **`traverse`** answers by *connection*: typed edges between files are first-class, and four methods walk them like any other query — `inbound` (what points at this), `outbound` (what this points to), `neighborhood` (both), and `meet` (the subgraph that joins a set of files). A walk is one chunked SQL statement per hop, bounded by the nodes it reaches on every engine; the caller's rights are judged on every hop, so nothing is ever reached through a file the caller may not name. The answer carries the nodes with their distance and every edge among them, drawn as a tree with the edge types on the lines.
+- **`traverse`** answers by *connection*: typed edges between files are first-class, and four methods walk them like any other query — `inbound` (what points at this), `outbound` (what this points to), `neighborhood` (both), and `meet` (the subgraph that joins a set of files). A walk is one chunked SQL statement per hop, bounded by the nodes it reaches on every engine; the caller's rights are judged on every hop, so nothing is ever reached through a file the caller may not name. The answer is a `Graph`: its `nodes` are the files the walk reached, each with its `depth` from the nearest start, and its `edges` are every edge among them. It prints as a tree with the edge types on the lines.
 
 Searches scope naturally: pass `paths=` to search a region, or nothing to search the whole namespace — the query fans out to every mount that can answer it, and mounts that can't are skipped rather than failing the sweep.
 
-## One result type, classified errors
+## One envelope, classified errors
 
-Every verb returns a `Result` carrying typed `Observation` rows. Results merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Results also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
+Every verb returns an answer on one envelope, `Outcome`: a verb that finds or changes entries returns `Rows` carrying the typed rows of that verb (an `EntryRow` from a read, a `GrepHit` from `grep`, a `SearchHit` from `search`, whose answer is a `Ranking`), `traverse` returns a `Graph` of nodes and edges, the rights verbs such as `grant` return `Grants`, and `cli` and `exec` return a `Run`, what a program printed and how it exited. Answers of rows merge with `|`, so multi-mount answers compose losslessly — and failures are values, not exceptions: errors come back classified (`not_found`, `wrong_kind`, `unsupported`, `permission`, `invalid`, `cross_mount`, …) so an agent can branch on the kind instead of parsing a traceback. A raw exception always means a bug, never a bad input. Answers also round-trip a wire payload (`to_payload(include_bytes=True)` / `from_payload`); the default `to_payload()` leaves every row's bytes behind, and is what will cross the MCP boundary as structured content.
 
 ## Everything is a file
 
@@ -126,7 +126,7 @@ Permissions compose the same way: each node carries a permission map (`"read"`, 
 
 ## Where this is heading: MCP-native
 
-The namespace is designed to be an agent's whole toolbox behind one MCP tool: verbs as the call surface, `Result` payloads as structured content, tools discovered at paths instead of preloaded into context. The same design runs the other direction — mounting external MCP servers into the tree as just another backend. The wire contract and MCP mount stories are drafted, not built.
+The namespace is designed to be an agent's whole toolbox behind one MCP tool: verbs as the call surface, answer payloads as structured content, tools discovered at paths instead of preloaded into context. The same design runs the other direction — mounting external MCP servers into the tree as just another backend. The wire contract and MCP mount stories are drafted, not built.
 
 ## Known limits
 

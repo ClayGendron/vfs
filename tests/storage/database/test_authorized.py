@@ -42,7 +42,7 @@ from tests.support.plan_store import PATH_KEYS
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, sqlite_steps
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_PATH_INDEX
 from vfs.ops import MUTATING_OPS
 from vfs.paths import Path
@@ -61,7 +61,8 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.results import Result
+    from vfs.models import Change
+    from vfs.results import Outcome, Rows
 
 DAN = Authority.of(Principal("dan"))
 
@@ -79,7 +80,7 @@ _EDGES_AFTER = {
 _EFFECT_AT = {"write": "/g/new.txt", "mkdir": "/g/m", "restore": "/g/old.txt"}
 
 
-def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaitable[Result]]]]:
+def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaitable[Outcome]]]]:
     """Each verb bob runs in the grant world, and the seam its rival waits at."""
     written = [Entry(path=Path("/g/new.txt"), content="n")]
     edit = [EditOperation(old="alpha", new="beta")]
@@ -337,17 +338,17 @@ async def _agreement_world(storage: DatabaseStorage) -> None:
     assert (await storage.mkedge(edges=[road], authority=SYSTEM)).success is True
 
 
-async def _eves(storage: DatabaseStorage, *calls: Callable[[], Awaitable[Result]]) -> None:
+async def _eves(storage: DatabaseStorage, *calls: Callable[[], Awaitable[Outcome]]) -> None:
     for call in calls:
         assert (await call()).success is True
 
 
-def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Callable[[], Awaitable[Result]]]:
+def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Callable[[], Awaitable[Outcome]]]:
     """For *case*: eve's setup calls, then the widest call her gate admits with nothing changing underneath."""
     s, f, sub = storage, Path("/drop/e/f.txt"), Path("/drop/e/sub")
     road = Edge(source=f, target=Path("/drop/h"), edge_type="in")
     new = Edge(source=Path("/drop/e/sub/g.txt"), target=Path("/drop/h"), edge_type="in")
-    cases: dict[str, tuple[list[Any], Callable[[], Awaitable[Result]]]] = {
+    cases: dict[str, tuple[list[Any], Callable[[], Awaitable[Outcome]]]] = {
         "write-overwrite": ([], lambda: s.write(entries=[Entry(path=f, content="e2")], authority=EVE)),
         "write-new-no-overwrite": (
             [],
@@ -563,7 +564,7 @@ class TestCost:
         statements = _statements(storage)
         counts = _while(monkeypatch, backend_module, "admit_destinations", statements)
 
-        async def calls(who: Authority) -> list[Result]:
+        async def calls(who: Authority) -> list[Rows[Change]]:
             pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
             copied = await storage.copy(operations=pair, authority=who)
             return [copied, await storage.move(operations=pair, authority=who)]
@@ -694,7 +695,7 @@ async def _tombstone_history(storage: DatabaseStorage) -> None:
     """``/a/b`` holds 2,000 deleted files and 10 live ones."""
     gone = [Entry(path=Path(f"/a/b/t{n}.md"), content="t") for n in range(2_000)]
     assert (await storage.write(entries=gone, parents=True)).success is True
-    assert (await storage.delete(observations=[Observation(path=entry.path) for entry in gone])).success is True
+    assert (await storage.delete(paths=[entry.path for entry in gone])).success is True
     live = [Entry(path=Path(f"/a/b/f{n}.md"), content="f") for n in range(10)]
     assert (await storage.write(entries=live)).success is True
 
@@ -807,9 +808,9 @@ class TestClosedWindows:
         world = {"landing": drop_world, "late-row": drop_world, "revoke": grant_world}[window]
         await world(storage)
         sessions = attempts(monkeypatch, storage)
-        tasks: list[asyncio.Future[Result]] = []
+        tasks: list[asyncio.Future[Outcome]] = []
         x, late, new = Path("/drop/x.txt"), Path("/drop/e/sub/late.txt"), Path("/g/new.txt")
-        windows: dict[str, tuple[str, Callable[[], Awaitable[Result]], Callable[[], Awaitable[Result]]]] = {
+        windows: dict[str, tuple[str, Callable[[], Awaitable[Outcome]], Callable[[], Awaitable[Outcome]]]] = {
             "landing": (
                 "write:before-snapshot",
                 lambda: second.write(entries=[Entry(path=x, content="alice")], authority=ALICE),

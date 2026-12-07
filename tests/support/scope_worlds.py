@@ -27,18 +27,16 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
 
 if TYPE_CHECKING:
     import pathlib
-
-    from vfs.results import Result
 
 # The plain directories of the mount at /m, each holding DIRECTORY_FILES.
 DIRECTORIES: tuple[str, ...] = tuple(f"/m/d{i:03}" for i in range(250))
@@ -96,8 +94,11 @@ class ShapeCall(NamedTuple):
     world: str = "main"
     options: tuple[tuple[str, object], ...] = ()
 
-    async def run(self, worlds: ShapeWorlds) -> Result:
-        """The call against its world, as the anonymous caller every world's posture judges."""
+    async def run(self, worlds: ShapeWorlds) -> Any:
+        """The call against its world, as the anonymous caller every world's posture judges.
+
+        The answer is of the verb's own type, which a verb held by name cannot state.
+        """
         fs = getattr(worlds, self.world)
         verb = getattr(fs, self.verb)
         return await verb(self.subject, paths=self.paths, **dict(self.options))
@@ -174,8 +175,7 @@ async def _fill_main_world(fs: AsyncVirtualFileSystem) -> None:
     rows += _files((META_LOOKALIKE,), ("k.txt",))
     rows += _files((NESTED_MOUNT,), NESTED_FILES)
     assert (await fs.write(entries=rows, parents=True, authority=_SYSTEM)).success is True
-    gone = [Observation(path=Path(path)) for path in TRASHED]
-    assert (await fs.delete(observations=gone, authority=_SYSTEM)).success is True
+    assert (await fs.delete(paths=list(TRASHED), authority=_SYSTEM)).success is True
 
 
 async def _fill_posture_world(fs: AsyncVirtualFileSystem, *, private_roots: bool) -> None:

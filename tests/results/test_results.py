@@ -1,27 +1,37 @@
-"""Tests for the Result envelope: row access, algebra, rebasing, the wire."""
+"""Tests for the Rows envelope: row access, algebra, rebasing, the wire."""
 
 from __future__ import annotations
 
 import base64
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 import vfs
 import vfs.result_errors
 import vfs.results.envelope
 import vfs.results.kinds
 from tests.support.vids import vid_in
-from vfs.models import Entry, Match, Observation
+from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, stale_vid, wrong_kind
+from vfs.results import ErrorKind, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
 
 
-def obs(path: str, **kwargs: Any) -> Observation:
-    return Observation(path=Path(path), **kwargs)
+def grep_hit(path: str, **kwargs: Any) -> GrepHit:
+    return GrepHit(path=Path(path), **kwargs)
+
+
+def search_hit(path: str, score: float, **kwargs: Any) -> SearchHit:
+    return SearchHit(path=Path(path), score=score, **kwargs)
+
+
+def entry(path: str, **kwargs: Any) -> EntryRow:
+    return EntryRow(path=Path(path), **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -95,48 +105,49 @@ class TestResultError:
 
 class TestRowAccess:
     def test_empty_result(self) -> None:
-        # Truthiness is success alone: a successful glob with zero matches
-        # is truthy — emptiness is len()'s fact, not __bool__'s.
-        result = Result()
-        assert result
+        # An answer has no truth: success says the call did not fail, len() what it found.
+        result = Rows[EntryRow]()
+        assert result.success is True
         assert len(result) == 0
         assert result.first() is None
         assert result.paths == ()
         assert list(result) == []
 
     def test_sequence_protocol(self) -> None:
-        result = Result(ops=("ls",), observations=[obs("/a.md"), obs("/b.md")])
-        assert bool(result)
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md"), entry("/b.md")])
+        assert result.success is True
         assert len(result) == 2
         first, last = result[0], result[-1]
         # An int index always yields a single row; narrow the getitem union.
-        assert isinstance(first, Observation)
-        assert isinstance(last, Observation)
+        assert isinstance(first, EntryRow)
+        assert isinstance(last, EntryRow)
         assert first.path == "/a.md"
         assert last.path == "/b.md"
-        assert result[0:2] == result.observations
+        assert result[0:2] == result.rows
         assert [o.path for o in result] == ["/a.md", "/b.md"]
         assert "/a.md" in result
         assert "/missing.md" not in result
 
     def test_first_and_one(self) -> None:
-        single = Result(observations=[obs("/a.md", content="hello")])
-        assert single.first() is single.observations[0]
+        single = Rows[EntryRow](rows=[entry("/a.md", content="hello")])
+        assert single.first() is single.rows[0]
         assert single.one().content == "hello"
 
     def test_one_raises_on_zero_and_many(self) -> None:
         with pytest.raises(ValueError, match="got 0"):
-            Result(ops=("read",)).one()
+            Rows[EntryRow](ops=("read",)).one()
         with pytest.raises(ValueError, match="got 2"):
-            Result(observations=[obs("/a.md"), obs("/b.md")]).one()
+            Rows[EntryRow](rows=[entry("/a.md"), entry("/b.md")]).one()
 
-    def test_failed_result_is_falsy_even_with_rows(self) -> None:
-        result = Result(
-            observations=[obs("/a.md")],
+    def test_a_failed_result_with_rows_has_failed_and_has_a_length(self) -> None:
+        result = Rows[EntryRow](
+            rows=[entry("/a.md")],
             errors=[ResultError(kind=ErrorKind.unavailable, message="partial")],
         )
-        assert not result
+        assert (result.success, len(result)) == (False, 1)
         assert result.error_message == "partial"
+        with pytest.raises(TypeError, match="ambiguous"):
+            bool(result)
 
 
 # ---------------------------------------------------------------------------
@@ -146,13 +157,14 @@ class TestRowAccess:
 
 class TestSetAlgebra:
     def test_intersection_keeps_common_paths(self) -> None:
-        a = Result(ops=("glob",), observations=[obs("/a.md"), obs("/b.md")])
-        b = Result(ops=("glob",), observations=[obs("/b.md"), obs("/c.md")])
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
+        b = Rows[EntryRow](ops=("glob",), rows=[entry("/b.md"), entry("/c.md")])
         assert (a & b).paths == ("/b.md",)
 
     def test_union_left_wins_and_fills_nulls(self) -> None:
-        a = Result(ops=("search",), observations=[obs("/a.md", score=0.9)])
-        b = Result(ops=("stat",), observations=[obs("/a.md", score=0.1, size_bytes=42)])
+        # Both sides are one verb's rows: a join of two row types is refused.
+        a = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.9)])
+        b = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.1, size_bytes=42)])
         merged = (a | b).one()
         assert merged.score == 0.9  # left wins
         assert merged.size_bytes == 42  # right fills the null
@@ -160,46 +172,47 @@ class TestSetAlgebra:
     def test_cross_op_union_keeps_both_ops(self) -> None:
         # Ordered union, no in-band sentinel: both producing ops survive,
         # and .op reads None so renderers fall back to the generic shape.
-        a = Result(ops=("glob",), observations=[obs("/a.md")])
-        b = Result(ops=("grep",), observations=[obs("/b.md")])
-        assert (a | b).ops == ("glob", "grep")
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md")])
+        b = Rows[EntryRow](ops=("ls",), rows=[entry("/b.md")])
+        assert (a | b).ops == ("glob", "ls")
         assert (a | b).op is None
         assert (a | a).op == "glob"
 
     def test_difference(self) -> None:
-        a = Result(ops=("glob",), observations=[obs("/a.md"), obs("/b.md")])
-        b = Result(ops=("grep",), observations=[obs("/b.md")])
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
+        b = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/b.md")])
         diff = a - b
         assert diff.paths == ("/a.md",)
         assert diff.op == "glob"
 
     def test_errors_and_success_propagate(self) -> None:
         err = ResultError(kind=ErrorKind.timeout, message="slow mount")
-        a = Result(observations=[obs("/a.md")])
-        b = Result(errors=[err])
+        a = Rows[EntryRow](rows=[entry("/a.md")])
+        b = Rows[EntryRow](errors=[err])
         combined = a | b
         assert not combined.success
         assert combined.errors == [err]
 
     def test_union_with_empty_preserves_duplicate_paths(self) -> None:
-        dup = Result(ops=("grep",), observations=[obs("/a.md", score=0.9), obs("/a.md", score=0.1)])
-        empty = Result(ops=("grep",))
-        assert (dup | empty).observations == dup.observations
-        assert (empty | dup).observations == dup.observations
+        dup = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md", count=9), grep_hit("/a.md", count=1)])
+        empty = Rows[GrepHit](ops=("grep",))
+        assert (dup | empty).rows == dup.rows
+        assert (empty | dup).rows == dup.rows
 
     def test_diamond_chains_do_not_duplicate_errors(self) -> None:
         err = ResultError(kind=ErrorKind.unavailable, message="mount down")
-        a = Result(observations=[obs("/a.md")])
-        b = Result(errors=[err], observations=[obs("/a.md")])
+        a = Rows[EntryRow](rows=[entry("/a.md")])
+        b = Rows[EntryRow](errors=[err], rows=[entry("/a.md")])
         assert ((a | b) & b).errors == [err]
 
-    def test_merge_does_not_alias_the_right_rows_matches_list(self) -> None:
-        right_row = obs("/a.md", matches=[Match(start=1, end=2)])
-        left = Result(observations=[obs("/a.md")])
-        right = Result(observations=[right_row])
+    def test_merge_fills_the_right_rows_lines_as_a_tuple(self) -> None:
+        right_row = grep_hit("/a.md", lines=[GrepLine(number=1, start=1, end=2, content="")])
+        left = Rows[GrepHit](rows=[grep_hit("/a.md")])
+        right = Rows[GrepHit](rows=[right_row])
         merged = (left | right).one()
-        assert merged.matches == right_row.matches
-        assert merged.matches is not right_row.matches
+        assert merged.lines == right_row.lines
+        # The lines are a tuple, so the two frozen rows share nothing that can be changed.
+        assert isinstance(merged.lines, tuple) and isinstance(right_row.lines, tuple)
 
 
 # ---------------------------------------------------------------------------
@@ -208,60 +221,21 @@ class TestSetAlgebra:
 
 
 class TestEnrichment:
-    def test_sort_default_is_score_descending_none_last(self) -> None:
-        result = Result(
-            observations=[obs("/low.md", score=0.1), obs("/none.md"), obs("/high.md", score=0.9)],
-        )
-        assert result.sort().paths == ("/high.md", "/low.md", "/none.md")
-
-    def test_top_sorts_then_slices(self) -> None:
-        result = Result(
-            ops=("search",),
-            observations=[obs("/low.md", score=0.1), obs("/high.md", score=0.9)],
-        )
-        top = result.top(1)
-        assert top.paths == ("/high.md",)
-        assert top.op == "search"
-
-    def test_top_rejects_non_positive_k(self) -> None:
-        with pytest.raises(ValueError, match="k must be >= 1"):
-            Result().top(0)
-
-    def test_sort_honors_custom_key(self) -> None:
-        result = Result(observations=[obs("/b.md"), obs("/a.md"), obs("/c.md")])
-        ordered = result.sort(key=lambda o: o.path, reverse=False)
-        assert ordered.paths == ("/a.md", "/b.md", "/c.md")
-
-    def test_sort_treats_nan_score_as_lowest(self) -> None:
-        # NaN compares false against everything; an unguarded key corrupts the
-        # sort and top() drops the real leaders. NaN must sink like None.
-        result = Result(
-            ops=("search",),
-            observations=[
-                obs("/a.md", score=1.0),
-                obs("/nan.md", score=float("nan")),
-                obs("/b.md", score=5.0),
-                obs("/c.md", score=4.0),
-            ],
-        )
-        assert result.sort().paths == ("/b.md", "/c.md", "/a.md", "/nan.md")
-        assert result.top(2).paths == ("/b.md", "/c.md")
-
-    def test_filter_and_kinds(self) -> None:
-        result = Result(
-            observations=[obs("/a.md", kind="file"), obs("/docs", kind="directory")],
+    def test_filter_keeps_the_rows_a_function_accepts(self) -> None:
+        result = Rows[EntryRow](
+            rows=[entry("/a.md", kind="file"), entry("/docs", kind="directory")],
         )
         assert result.filter(lambda o: o.kind == "file").paths == ("/a.md",)
-        assert result.kinds("directory").paths == ("/docs",)
+        assert result.filter(lambda o: o.kind == "directory").paths == ("/docs",)
 
     def test_chains_preserve_envelope(self) -> None:
         err = ResultError(kind=ErrorKind.unavailable, message="one mount down")
-        result = Result(
+        result = Ranking(
             ops=("search",),
-            observations=[obs("/a.md", score=0.5)],
+            rows=[search_hit("/a.md", 0.5)],
             errors=[err],
         )
-        chained = result.sort().filter(lambda o: True)
+        chained = result.filter(lambda o: True).filter(lambda o: True)
         assert chained.op == "search"
         assert chained.errors == [err]
 
@@ -273,9 +247,9 @@ class TestEnrichment:
 
 class TestMountRebasing:
     def test_with_mount_rebases_rows_and_error_paths(self) -> None:
-        result = Result(
+        result = Rows[EntryRow](
             ops=("ls",),
-            observations=[obs("/a.md"), obs("/")],
+            rows=[entry("/a.md"), entry("/")],
             errors=[ResultError(kind=ErrorKind.not_found, message="gone", path=Path("/b.md"))],
         )
         rebased = result.with_mount("/data")
@@ -283,13 +257,13 @@ class TestMountRebasing:
         assert rebased.errors[0].path == "/data/b.md"
 
     def test_without_mount_inverts_with_mount(self) -> None:
-        result = Result(ops=("ls",), observations=[obs("/a.md")])
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")])
         assert result.with_mount("/data").without_mount("/data") == result
 
     def test_empty_mount_is_identity_and_root_is_a_real_hop(self) -> None:
         # "" is the identity; "/" is a real hop for provenance even though
         # row paths are unchanged — an errorless result stays equal.
-        result = Result(observations=[obs("/a.md")])
+        result = Rows[EntryRow](rows=[entry("/a.md")])
         assert result.with_mount("") is result
         assert result.without_mount("/") is result
         rooted = result.with_mount("/")
@@ -297,7 +271,7 @@ class TestMountRebasing:
         assert rooted == result
 
     def test_rebase_is_pure(self) -> None:
-        result = Result(observations=[obs("/a.md")])
+        result = Rows[EntryRow](rows=[entry("/a.md")])
         result.with_mount("/data")
         assert result.paths == ("/a.md",)
 
@@ -313,7 +287,7 @@ LONG_MOUNT = "/" + "m" * 30
 
 class TestRebaseOverflow:
     def test_overflow_row_becomes_unaddressable_warning(self) -> None:
-        result = Result(ops=("glob",), observations=[obs(DEEP_LOCAL), obs("/ok.py")])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry(DEEP_LOCAL), entry("/ok.py")])
         rebased = result.with_mount(LONG_MOUNT)
         assert rebased.success is True  # loss on record, not failure
         assert rebased.paths == (f"{LONG_MOUNT}/ok.py",)  # sibling row survives
@@ -327,13 +301,13 @@ class TestRebaseOverflow:
 
     def test_row_at_exactly_the_limit_survives(self) -> None:
         mount = "/" + "m" * 19  # 20 + 1004 == 1024
-        rebased = Result(observations=[obs(DEEP_LOCAL)]).with_mount(mount)
+        rebased = Rows[EntryRow](rows=[entry(DEEP_LOCAL)]).with_mount(mount)
         assert rebased.success is True
         assert rebased.errors == []
         assert len(rebased.paths[0]) == MAX_PATH_LENGTH
 
     def test_overflow_rebase_is_pure(self) -> None:
-        result = Result(observations=[obs(DEEP_LOCAL)])
+        result = Rows[EntryRow](rows=[entry(DEEP_LOCAL)])
         result.with_mount(LONG_MOUNT)
         assert result.paths == (DEEP_LOCAL,)
         assert result.success is True
@@ -377,7 +351,7 @@ MULTIBYTE_LOCAL = Path("/" + "/".join(["é" * 125] * 4))
 
 class TestRebaseOverflowMeasuresBytes:
     def test_multibyte_row_overflow_warns_instead_of_raising(self) -> None:
-        result = Result(ops=("glob",), observations=[obs(MULTIBYTE_LOCAL)])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry(MULTIBYTE_LOCAL)])
         rebased = result.with_mount(LONG_MOUNT)
         assert rebased.success is True  # loss on record — the seam never raises
         [err] = rebased.errors
@@ -403,33 +377,38 @@ class TestRebaseOverflowMeasuresBytes:
 # ---------------------------------------------------------------------------
 
 
-def rich_result() -> Result:
-    return Result(
+def rich_result() -> Rows[GrepHit]:
+    return Rows[GrepHit](
         ops=("grep",),
-        observations=[
-            obs(
+        rows=[
+            grep_hit(
                 "/src/auth.py",
                 kind="file",
                 size_bytes=120,
                 updated_at=datetime(2026, 6, 1, 12, 30, tzinfo=UTC),
-                score=0.75,
-                matches=[Match(start=3, end=5, match=4, content="a\nb\nc", score=0.9)],
+                lines=[GrepLine(number=4, start=3, end=5, content="a\nb\nc")],
             ),
-            obs("/src/db.py", status="updated"),
+            grep_hit("/src/db.py"),
         ],
         errors=[ResultError(kind=ErrorKind.permission_denied, message="read-only mount", path=Path("/ro/x.md"))],
     )
+
+
+def ranked_result() -> Ranking:
+    """The scored half of what a grep row once carried: a hit's score and its region's."""
+    region = SearchRegion(start=3, end=5, score=0.9, content="a\nb\nc")
+    return Ranking(ops=("search",), rows=[search_hit("/src/auth.py", 0.75, kind="file", regions=[region])])
 
 
 PNG = b"\x89PNG\r\n\x1a\nxyz"
 PNG_VID = "d214a24130b57ef3d64b"
 
 
-def bytes_result(**extra: Any) -> Result:
+def bytes_result(**extra: Any) -> Rows[EntryRow]:
     """A read of a PNG carrying its bytes and a text row whose mask names an unfetched-null ``data``."""
-    png = obs("/a.png", source="bytes", mime_type="image/png", size_bytes=11, version=3, vid=PNG_VID, data=PNG)
-    text = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
-    return Result(ops=("read",), observations=[png, text], **extra)
+    png = entry("/a.png", source="bytes", mime_type="image/png", size_bytes=11, version=3, vid=PNG_VID, data=PNG)
+    text = EntryRow(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+    return Rows[EntryRow](ops=("read",), rows=[png, text], **extra)
 
 
 def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
@@ -439,96 +418,129 @@ def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
 class TestWireContract:
     def test_payload_round_trip_is_lossless(self) -> None:
         result = rich_result()
-        assert Result.from_payload(result.to_payload()) == result
+        assert Rows[GrepHit].from_payload(result.to_payload()) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(ranked.to_payload()) == ranked
+        changed = Rows[Change](ops=("write",), rows=[Change(path=Path("/src/db.py"), status="updated")])
+        assert Rows[Change].from_payload(changed.to_payload()) == changed
 
     def test_payload_round_trip_without_exclude_none(self) -> None:
         result = rich_result()
-        assert Result.from_payload(result.to_payload(exclude_none=False)) == result
+        assert Rows[GrepHit].from_payload(result.to_payload(exclude_none=False)) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(ranked.to_payload(exclude_none=False)) == ranked
 
     def test_payload_is_json_safe(self) -> None:
         payload = rich_result().to_payload()
-        row = payload["observations"][0]
+        row = payload["rows"][0]
         assert isinstance(row["path"], str)
         assert isinstance(row["updated_at"], str)
         assert payload["errors"][0]["kind"] == "vfs.permission_denied"
 
     def test_payload_paths_revalidate_through_the_gate(self) -> None:
         payload = rich_result().to_payload()
-        payload["observations"][0]["path"] = "/a/../b.md"
-        restored = Result.from_payload(payload)
-        assert restored.observations[0].path == "/b.md"
+        payload["rows"][0]["path"] = "/a/../b.md"
+        restored = Rows[GrepHit].from_payload(payload)
+        assert restored.rows[0].path == "/b.md"
 
     def test_exclude_none_drops_unpopulated_fields(self) -> None:
-        payload = Result(observations=[obs("/a.md")]).to_payload()
-        assert "score" not in payload["observations"][0]
+        payload = Rows[GrepHit](rows=[grep_hit("/a.md")]).to_payload()
+        assert "count" not in payload["rows"][0] and "lines" not in payload["rows"][0]
 
     def test_to_json_matches_payload(self) -> None:
         result = rich_result()
         assert json.loads(result.to_json()) == result.to_payload()
 
-    def test_non_finite_scores_are_json_safe_and_restore_as_none(self) -> None:
-        result = Result(
+    def test_non_finite_scores_are_json_safe_and_restore_as_not_a_number(self) -> None:
+        """Breaks if a hit whose score JSON cannot carry is dropped at the wire, or restores as a finite score."""
+        region = SearchRegion(start=1, end=2, score=float("-inf"))
+        result = Ranking(
             ops=("search",),
-            observations=[obs("/a.md", score=float("nan")), obs("/b.md", score=float("inf"))],
+            rows=[search_hit("/a.md", float("nan")), search_hit("/b.md", float("inf"), regions=(region,))],
         )
         payload = result.to_payload()
         json.dumps(payload, allow_nan=False)  # strict JSON must not raise
         assert json.loads(result.to_json()) == payload
-        restored = Result.from_payload(payload)
-        assert restored.observations[0].score is None
-        assert restored.observations[1].score is None
+        for restored in (Ranking.from_payload(payload), Ranking.from_payload(result.to_payload(exclude_none=False))):
+            assert restored.errors == []
+            assert restored.paths == result.paths
+            assert all(math.isnan(row.score) for row in restored.rows)
+            assert math.isnan(restored.rows[1].regions[0].score)
+            assert all("score" in row.populated for row in restored.rows)
 
     def test_payload_survives_an_actual_json_wire(self) -> None:
         result = rich_result()
         wire = json.loads(json.dumps(result.to_payload(), allow_nan=False))
-        assert Result.from_payload(wire) == result
+        assert Rows[GrepHit].from_payload(wire) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(json.loads(json.dumps(ranked.to_payload(), allow_nan=False))) == ranked
+
+    def test_a_payload_of_the_old_shape_is_refused_by_name(self) -> None:
+        old = {"ops": ["ls"], "observations": [{"path": "/a"}]}
+        answer = Rows[EntryRow].from_payload(old)
+        assert (answer.success, answer.rows) == (False, ())
+        [error] = answer.errors
+        assert (error.data or {})["vfs.quarantine"]["reason"] == vfs.results.envelope.OLD_SHAPE
+        with pytest.raises(ValidationError):
+            Rows[EntryRow].from_payload(old, strict=True)
+        with pytest.raises(ValidationError):
+            Rows[EntryRow](observations=[])
+
+    def test_an_unparametrized_rows_reads_a_row_back_as_its_path_alone(self) -> None:
+        # A payload is read by the verb's type: the bare type knows a row only as a path.
+        answer = Rows[EntryRow](ops=("ls",), rows=[EntryRow(path=Path("/a"), kind="file")])
+        payload = answer.to_payload()
+        assert Rows[EntryRow].from_payload(payload) == answer
+        [row] = Rows.from_payload(payload).rows
+        assert type(row) is Row
+        assert row.path == "/a"
 
     def test_str_delegates_to_render(self) -> None:
-        result = Result(ops=("glob",), observations=[obs("/b.md"), obs("/a.md")])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry("/b.md"), entry("/a.md")])
         assert str(result) == "/a.md\n/b.md"
 
     def test_the_default_payload_carries_no_bytes(self) -> None:
         result = bytes_result()
-        rows = result.to_payload()["observations"]
-        full = result.to_payload(include_bytes=True)["observations"]
+        rows = result.to_payload()["rows"]
+        full = result.to_payload(include_bytes=True)["rows"]
         assert all("data" not in row and "data" not in row["populated"] for row in rows)
         for row, whole in zip(rows, full, strict=True):
             assert without(row, "populated") == without(whole, "data", "populated")
             assert set(row["populated"]) == set(whole["populated"]) - {"data"}
         assert rows[0]["vid"] == PNG_VID
-        assert result.observations[0].data == PNG and "data" in result.observations[1].populated
+        assert result.rows[0].data == PNG and "data" in result.rows[1].populated
 
     def test_the_default_payload_restores_rows_whose_data_was_not_fetched(self) -> None:
         result = bytes_result()
         unfetched = [o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) for o in result]
-        assert Result.from_payload(result.to_payload()) == Result(ops=("read",), observations=unfetched)
-        assert [row["data"] for row in result.to_payload(exclude_none=False)["observations"]] == [None, None]
+        assert Rows[EntryRow].from_payload(result.to_payload()) == Rows[EntryRow](ops=("read",), rows=unfetched)
+        assert [row["data"] for row in result.to_payload(exclude_none=False)["rows"]] == [None, None]
 
     def test_the_bytes_are_stripped_before_the_serializer_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        receivers: list[Result] = []
-        serialize = Result.model_dump_json
+        receivers: list[Rows[EntryRow]] = []
+        serialize = Rows[EntryRow].model_dump_json
 
-        def spy(self: Result, **kwargs: Any) -> str:
+        def spy(self: Rows[EntryRow], **kwargs: Any) -> str:
             receivers.append(self)
             return serialize(self, **kwargs)
 
-        monkeypatch.setattr(Result, "model_dump_json", spy)
+        monkeypatch.setattr(Rows[EntryRow], "model_dump_json", spy)
         bytes_result().to_payload()
-        plain = Result(ops=("read",), observations=[obs("/b.md", content="bee")])
+        plain = Rows[EntryRow](ops=("read",), rows=[entry("/b.md", content="bee")])
         plain.to_payload()
-        assert [o.data for o in receivers[0].observations] == [None, None]
+        assert [o.data for o in receivers[0].rows] == [None, None]
         assert receivers[1] is plain
 
     @pytest.mark.parametrize("exclude_none", [True, False])
     def test_include_bytes_round_trips_with_equality(self, exclude_none: bool) -> None:
         result = bytes_result()
-        assert Result.from_payload(result.to_payload(include_bytes=True, exclude_none=exclude_none)) == result
+        assert Rows[EntryRow].from_payload(result.to_payload(include_bytes=True, exclude_none=exclude_none)) == result
 
     @pytest.mark.slow
     def test_include_bytes_carries_every_body_of_a_ten_thousand_row_result(self) -> None:
-        rows = [obs(f"/b/{i:05d}.bin", source="bytes", version=1, data=i.to_bytes(6, "big")) for i in range(10_000)]
-        payload = Result(ops=("read",), observations=rows).to_payload(include_bytes=True)
-        carried = payload["observations"]
+        rows = [entry(f"/b/{i:05d}.bin", source="bytes", version=1, data=i.to_bytes(6, "big")) for i in range(10_000)]
+        payload = Rows[EntryRow](ops=("read",), rows=rows).to_payload(include_bytes=True)
+        carried = payload["rows"]
         assert [row["data"] for row in carried] == [base64.urlsafe_b64encode(o.data or b"").decode() for o in rows]
         assert all("data" in row["populated"] for row in carried) and payload["errors"] == []
 
@@ -544,7 +556,7 @@ class TestWireContract:
         rolled = result.to_payload(max_errors=2)
         assert rolled["trace"] == "t-1" and len(rolled["errors"]) == 2
         assert "vfs.rollup" in rolled["errors"][1]["data"]
-        assert all("data" not in row for row in rolled["observations"])
+        assert all("data" not in row for row in rolled["rows"])
 
 
 class TestRetryableFlag:
@@ -558,18 +570,12 @@ class TestRetryableFlag:
         assert flagged.retry_class == entry.retry_class
 
     def test_round_trips_the_wire(self) -> None:
-        result = Result(
-            ops=("write",),
-            errors=[ResultError(kind=ErrorKind.conflict, message="rival writer", retryable=True)],
-        )
-        restored = Result.from_payload(json.loads(result.to_json()))
+        result = refused("write", ResultError(kind=ErrorKind.conflict, message="rival writer", retryable=True))
+        restored = Rows[Change].from_payload(json.loads(result.to_json()))
         assert restored.errors[0].retryable is True
 
     def test_never_renders(self) -> None:
-        result = Result(
-            ops=("read",),
-            errors=[ResultError(kind=ErrorKind.conflict, message="rival writer", retryable=True)],
-        )
+        result = refused("read", ResultError(kind=ErrorKind.conflict, message="rival writer", retryable=True))
         assert "retryable" not in str(result).lower()
 
 

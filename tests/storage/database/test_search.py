@@ -30,13 +30,13 @@ from vfs import deadline as deadline_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Entry, SearchRegion
 from vfs.models.lexical import OverlayPostings, encode_block, term_weight
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Result, Severity
+from vfs.results import ErrorKind, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
@@ -66,6 +66,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from vfs.authority import Authority
+    from vfs.models import GrepHit
+    from vfs.results import Ranking, Rows
 
 # The overlay's three SQL legs as SQLite spells them: the body fetch (the
 # preview fetch takes the same shape), the surrogate-id fetch and the
@@ -124,8 +126,8 @@ async def _indexed(tmp_path: Any, files: dict[str, str] | None = None, **kwargs:
     return storage
 
 
-def _paths(result: Result) -> list[str]:
-    return [str(o.path) for o in result.observations]
+def _paths(result: Rows[Any]) -> list[str]:
+    return [str(o.path) for o in result.rows]
 
 
 class _JudgedSet:
@@ -157,18 +159,16 @@ class _SetSpy:
         return None if built is None else _JudgedSet(built, self)
 
 
-def _walls(result: Result) -> list[Any]:
+def _walls(result: Ranking) -> list[Any]:
     return [error for error in result.errors if WALL_TIME_CAUSE in error.message]
 
 
-def _scores(result: Result) -> list[float]:
-    scores = [o.score for o in result.observations]
-    assert all(score is not None for score in scores)
-    return [score for score in scores if score is not None]
+def _scores(result: Ranking) -> list[float]:
+    return [o.score for o in result.rows]
 
 
-def _ranked(result: Result) -> list[tuple[str, float | None]]:
-    return [(str(o.path), o.score) for o in result.observations]
+def _ranked(result: Ranking) -> list[tuple[str, float]]:
+    return [(str(o.path), o.score) for o in result.rows]
 
 
 @contextmanager
@@ -203,12 +203,11 @@ async def _entry_ids(storage: DatabaseStorage, paths: Sequence[str]) -> set[Any]
         return set((await session.execute(stmt)).scalars().all())
 
 
-def _seen(result: Result) -> tuple[Any, ...]:
+def _seen(result: Ranking) -> tuple[Any, ...]:
     """What a caller observes: paths, order and scores, every error whole, and the search envelope's two exports."""
-    extra = result.model_extra or {}
-    observed = [(str(o.path), o.score) for o in result.observations]
+    observed = [(str(o.path), o.score) for o in result.rows]
     errors = [(e.kind, e.severity, e.data, e.message) for e in result.errors]
-    return observed, errors, extra.get("lexical_stats"), extra.get("legs")
+    return observed, errors, result.lexical_stats, result.legs
 
 
 async def _twenty_folders(tmp_path: Any, readable: Sequence[str], hidden: Sequence[str]) -> DatabaseStorage:
@@ -292,22 +291,22 @@ class TestRanking:
 
     async def test_a_hit_carries_its_chunks_with_bounds_text_and_score(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
-        [row] = (await storage.search(query="dispatches", limit=1)).observations
+        [row] = (await storage.search(query="dispatches", limit=1)).rows
         assert str(row.path) == "/docs/routing.md"
-        [match] = row.matches or []
-        assert (match.start, match.end) == (1, 1)
-        assert match.match is None and match.content is not None and "dispatches" in match.content
-        assert match.score == row.score == 1.0
-        assert {"path", "kind", "version", "score", "matches"} <= row.populated
+        [region] = row.regions
+        assert (region.start, region.end) == (1, 1)
+        assert isinstance(region, SearchRegion) and region.content is not None and "dispatches" in region.content
+        assert region.score == row.score == 1.0
+        assert {"path", "kind", "version", "score", "regions"} <= row.populated
         await storage.close()
 
     async def test_a_chunk_hit_carries_a_bolded_preview_inside_its_bounds(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
-        [row] = (await storage.search(query="Tokens", limit=1, globs=("src/**",))).observations
-        for match in row.matches or []:
-            assert match.preview is not None and "**tokens**" in match.preview
-            assert match.preview_start is not None and match.preview_end is not None
-            assert match.start <= match.preview_start <= match.preview_end <= match.end
+        [row] = (await storage.search(query="Tokens", limit=1, globs=("src/**",))).rows
+        for region in row.regions:
+            assert region.preview is not None and "**tokens**" in region.preview
+            assert region.preview_start is not None and region.preview_end is not None
+            assert region.start <= region.preview_start <= region.preview_end <= region.end
         await storage.close()
 
     async def test_a_query_term_absent_from_a_chunk_leaves_its_head_unbolded(self, tmp_path: Any) -> None:
@@ -315,22 +314,22 @@ class TestRanking:
         files = {"/a.md": "stream of tokens\n", "/b.md": "a request arrives\nand a stream flows\n"}
         storage = await _indexed(tmp_path, files)
         result = await storage.search(query="tokens request")
-        [b] = [o for o in result.observations if str(o.path) == "/b.md"]
-        [match] = b.matches or []
-        assert match.preview == "a **request** arrives\nand a stream flows"
+        [b] = [o for o in result.rows if str(o.path) == "/b.md"]
+        [region] = b.regions
+        assert region.preview == "a **request** arrives\nand a stream flows"
         await storage.close()
 
     async def test_a_long_entry_carries_its_best_chunks_with_distinct_bounds(self, tmp_path: Any) -> None:
         sections = (f"## Section {i}\n\nlantern words in section {i}, plain prose sentence.\n\n" for i in range(120))
         storage = await _indexed(tmp_path, {"/doc/big.md": "".join(sections), "/doc/small.md": "no lantern here\n"})
-        [row] = (await storage.search(query="lantern", limit=1)).observations
+        [row] = (await storage.search(query="lantern", limit=1)).rows
         assert str(row.path) == "/doc/big.md"
-        matches = row.matches or []
-        assert len(matches) == search_module.TOP_CHUNKS
-        bounds = [(m.start, m.end) for m in matches]
+        regions = row.regions
+        assert len(regions) == search_module.TOP_CHUNKS
+        bounds = [(region.start, region.end) for region in regions]
         assert len(set(bounds)) == len(bounds) and bounds == sorted(bounds)
-        assert matches[0].score == row.score == 1.0
-        assert all(m.score is not None and 0.0 < m.score <= 1.0 for m in matches)
+        assert regions[0].score == row.score == 1.0
+        assert all(0.0 < region.score <= 1.0 for region in regions)
         await storage.close()
 
     async def test_the_limit_counts_entries_and_ties_break_by_path(self, tmp_path: Any) -> None:
@@ -338,20 +337,21 @@ class TestRanking:
         storage = await _indexed(tmp_path, files)
         result = await storage.search(query="same words", limit=2)
         assert _paths(result) == ["/a.txt", "/b.txt"]
-        assert [o.score for o in result.observations] == [1.0, 1.0]
+        assert [o.score for o in result.rows] == [1.0, 1.0]
         await storage.close()
 
     async def test_columns_narrow_the_mask_and_identity_stays(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
-        [row] = (await storage.search(query="dispatches", limit=1, columns=frozenset({"path"}))).observations
-        assert row.populated == {"path", "kind", "version", "vid", "score", "matches"}
+        [row] = (await storage.search(query="dispatches", limit=1, columns=frozenset({"path"}))).rows
+        assert row.populated == {"path", "kind", "version", "vid", "score", "regions"}
         assert row.size_bytes is None
         await storage.close()
 
     async def test_term_statistics_ride_the_envelope(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
         result = await storage.search(query="tokens unknownword")
-        export = result.lexical_stats  # ty: ignore[unresolved-attribute]
+        export = result.lexical_stats
+        assert export is not None
         assert export["n_docs"] == len(CORPUS) and export["avg_dl"] > 0
         assert set(export["terms"]) == {"tokens"} and export["terms"]["tokens"]["df"] == 4
         await storage.close()
@@ -359,7 +359,7 @@ class TestRanking:
     async def test_an_indexed_term_absent_from_the_corpus_answers_empty(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
         result = await storage.search(query="unknownword")
-        assert result.success is True and result.observations == []
+        assert result.success is True and result.rows == ()
         await storage.close()
 
 
@@ -390,7 +390,7 @@ class TestScope:
         wide = await storage.search(query="tokens", globs=("src/**",))
         assert narrowed == []  # over the budget: no allow-list resolution
         assert _paths(wide) == _paths(narrow) and wide.errors == narrow.errors
-        assert [o.score for o in wide.observations] == [o.score for o in narrow.observations]
+        assert [o.score for o in wide.rows] == [o.score for o in narrow.rows]
         await storage.close()
 
     async def test_exclusions_and_ext_gate_every_row(self, tmp_path: Any) -> None:
@@ -409,7 +409,7 @@ class TestScope:
         storage = await _fresh(tmp_path)
         for _world in ("overlay", "indexed"):
             result = await storage.search(query="tokens", globs=("*.py",), ext=("md",))
-            assert result.success is True and result.observations == []
+            assert result.success is True and result.rows == ()
             assert (await storage.rebuild()).success is True
         await storage.close()
 
@@ -423,11 +423,13 @@ class TestScope:
         assert _paths(await storage.search(query="tokens", globs=("/.vfs/**",))) == ["/.vfs/hidden.txt"]
         await storage.close()
 
-    async def test_piped_rows_admit_their_own_paths(self, tmp_path: Any) -> None:
+    async def test_a_found_files_own_path_as_the_glob_admits_that_file_alone(self, tmp_path: Any) -> None:
+        # A second search narrowed to one file an earlier answer found names it by its exact path.
         storage = await _indexed(tmp_path)
-        rows = (await storage.search(query="tokens", globs=("docs/**", "notes.txt"))).observations
-        piped = await storage.search(query="tokens", observations=rows[:1])
-        assert _paths(piped) == [str(rows[0].path)]
+        found = (await storage.search(query="tokens", globs=("docs/**", "notes.txt"))).paths
+        assert len(found) == 2
+        narrowed = await storage.search(query="tokens", globs=(str(found[0]),))
+        assert _paths(narrowed) == [str(found[0])]
         await storage.close()
 
     async def test_the_same_scope_answers_identically_before_and_after_rebuild(self, tmp_path: Any) -> None:
@@ -498,12 +500,13 @@ class TestScope:
                 assert spy.sizes and None not in spy.sizes, (roots, query)  # the pin is non-vacuous
                 spy.void = True
                 void = await fs.search(query, paths=roots)
-                assert [(str(o.path), o.score) for o in built.observations] == [
-                    (str(o.path), o.score) for o in void.observations
-                ], (roots, query)
+                assert [(str(o.path), o.score) for o in built.rows] == [(str(o.path), o.score) for o in void.rows], (
+                    roots,
+                    query,
+                )
                 assert built.errors == void.errors, (roots, query)
                 assert not [e for e in built.errors if e.kind == ErrorKind.truncated], (roots, query)
-                answered += len(built.observations)
+                answered += len(built.rows)
         assert answered >= 15
         await fs.close()
 
@@ -548,9 +551,7 @@ class TestRounds:
         monkeypatch.setattr(lexical_module, "HEAD_BLOCKS", 1)
         result = await storage.search(query="common anchor", limit=5)
         assert wanted == [{"common": [1]}]  # one term wanting one block: the second block of ``common``
-        assert [(str(o.path), o.score) for o in result.observations] == [
-            (str(o.path), o.score) for o in reference.observations
-        ]
+        assert [(str(o.path), o.score) for o in result.rows] == [(str(o.path), o.score) for o in reference.rows]
         await storage.close()
 
     async def test_the_tail_fetch_returns_every_terms_blocks_under_statistics(
@@ -661,12 +662,12 @@ class TestOverlay:
         result = await storage.search(query="tokens")
         assert result.success is True, result.errors
         assert _paths(result)[0] == "/notes.txt"
-        [match] = result.observations[0].matches or []
-        assert (match.start, match.end, match.content) == (1, 1, None)
+        [region] = result.rows[0].regions
+        assert (region.start, region.end, region.content) == (1, 1, None)
         # The overlay's preview is cut from the live body, read once more for the entries that answer — no chunk row.
-        assert match.preview == "A stream of **tokens**, **tokens**, **tokens**."
-        assert (match.preview_start, match.preview_end) == (1, 1)
-        assert result.lexical_stats["n_docs"] == 0  # ty: ignore[unresolved-attribute]
+        assert region.preview == "A stream of **tokens**, **tokens**, **tokens**."
+        assert (region.preview_start, region.preview_end) == (1, 1)
+        assert result.lexical_stats is not None and result.lexical_stats["n_docs"] == 0
         await storage.close()
 
     async def test_a_written_file_with_a_new_word_is_found_before_rebuild(self, tmp_path: Any) -> None:
@@ -676,7 +677,7 @@ class TestOverlay:
         assert _paths(result) == ["/fresh.txt"]
         # The overlay and the index share one scale: the fresh row ranks among indexed rows.
         mixed = await storage.search(query="tokens")
-        assert "/fresh.txt" in _paths(mixed) and mixed.observations[0].score == 1.0
+        assert "/fresh.txt" in _paths(mixed) and mixed.rows[0].score == 1.0
         await storage.close()
 
     async def test_a_dirty_row_out_of_scope_leaves_the_overlay_empty(
@@ -803,7 +804,7 @@ class TestOverlay:
         dirty = [Entry(path=Path(f"/dirty/{i:02}.txt"), content=body) for i, body in enumerate(bodies)]
         assert (await storage.write(entries=dirty, parents=True)).success is True
         kernel = await storage.search(query="tokens parser stream", limit=20)
-        assert kernel.success is True and len(kernel.observations) == 15
+        assert kernel.success is True and len(kernel.rows) == 15
 
         def counted(docs: Any, terms: Any, *, budget: float | None) -> OverlayPostings:
             return pure_overlay_postings(docs, terms)
@@ -824,7 +825,7 @@ class TestOverlay:
         storage = await _fresh(tmp_path, files)
         with _recorded(storage) as whole:
             reference = await storage.search(query="tokens")
-        assert len(reference.observations) == 5
+        assert len(reference.rows) == 5
         # One nominee fetch, one surrogate fetch, one body fetch, plus the preview fetch.
         assert _overlay_legs(whole) == (2, 1, 1)
         monkeypatch.setattr(search_module, "CONTENT_BYTE_BUDGET", len(files["/d/0.txt"].encode()))
@@ -1010,11 +1011,11 @@ class TestOverlay:
     async def test_an_overlay_hit_spans_its_whole_body_and_previews_the_best_window(self, tmp_path: Any) -> None:
         body = "".join(f"line {i} of prose\n" for i in range(1, 9)) + "the lantern line\nlast line\n"
         storage = await _fresh(tmp_path, {"/fresh.md": body})
-        [row] = (await storage.search(query="lantern")).observations
-        [match] = row.matches or []
-        assert (match.start, match.end, match.content) == (1, 10, None)
-        assert match.preview is not None and match.preview.endswith("line 8 of prose\nthe **lantern** line")
-        assert (match.preview_start, match.preview_end) == (6, 9)  # the earliest window holding the hit
+        [row] = (await storage.search(query="lantern")).rows
+        [region] = row.regions
+        assert (region.start, region.end, region.content) == (1, 10, None)
+        assert region.preview is not None and region.preview.endswith("line 8 of prose\nthe **lantern** line")
+        assert (region.preview_start, region.preview_end) == (6, 9)  # the earliest window holding the hit
         await storage.close()
 
 
@@ -1304,11 +1305,11 @@ async def _chunk_owner(storage: DatabaseStorage, chunk_id: int | None) -> str:
         return (await session.execute(owner)).scalar_one()
 
 
-def _matches(result: Result) -> dict[str, Any]:
-    return {str(o.path): o.matches for o in result.observations}
+def _regions(result: Ranking) -> dict[str, Any]:
+    return {str(o.path): o.regions for o in result.rows}
 
 
-def _kinds(result: Result) -> list[Any]:
+def _kinds(result: Rows[Any]) -> list[Any]:
     return [error.kind for error in result.errors]
 
 
@@ -1323,7 +1324,7 @@ class TestVanishedChunks:
         search that then raises for the first of them."""
         storage = await _indexed(tmp_path)
         settled = await storage.search(query="tokens")
-        assert settled.success is True and len(settled.observations) == 4
+        assert settled.success is True and len(settled.rows) == 4
         _bump_the_chunk_generation(monkeypatch)
         assert (await storage.rebuild()).success is True
         bumped = await storage.search(query="tokens")
@@ -1341,7 +1342,7 @@ class TestVanishedChunks:
             settled = await storage.search(query="tokens")
         reads = _text_reads(monkeypatch)
         _bump_the_chunk_generation(monkeypatch)
-        during: list[tuple[Result, int]] = []
+        during: list[tuple[Ranking, int]] = []
 
         async def observe() -> None:
             with _recorded(storage) as statements:
@@ -1353,9 +1354,9 @@ class TestVanishedChunks:
         [(result, issued)] = during
         assert result.success is True, result.errors
         assert _ranked(result) == _ranked(settled) and result.errors == settled.errors
-        for row in result.observations:
-            [match] = row.matches or []
-            assert (match.start, match.content) == (1, None)
+        for row in result.rows:
+            [region] = row.regions
+            assert (region.start, region.content) == (1, None)
         assert reads == [None]  # one text read: nothing was redriven
         assert (len(undisturbed), issued) == (9, 10)  # one bounded body read more than the settled search
         await storage.close()
@@ -1376,7 +1377,7 @@ class TestVanishedChunks:
         assert set(_paths(searched)) == set(_paths(grepped)) == {"/d/f18.txt", "/d/f19.txt"}
         assert ErrorKind.truncated not in _kinds(searched) and ErrorKind.truncated not in _kinds(grepped)
         _bump_the_chunk_generation(monkeypatch)
-        during: list[tuple[Result, Result]] = []
+        during: list[tuple[Ranking, Rows[GrepHit]]] = []
 
         async def observe() -> None:
             during.append((await storage.search(query="lantern"), await storage.grep(pattern="lantern")))
@@ -1407,7 +1408,7 @@ class TestVanishedChunks:
         assert await _chunk_owner(storage, removed) == "/notes.txt"
         assert (len(undisturbed), len(disturbed)) == (9, 10)
         assert sum(1 for sql in disturbed if _CONTENT_READ.search(sql)) == 1
-        before, after = _matches(settled), _matches(result)
+        before, after = _regions(settled), _regions(result)
         [whole] = after.pop("/notes.txt")
         [chunk] = before.pop("/notes.txt")
         assert (whole.start, whole.end, whole.content, whole.score) == (1, 1, None, chunk.score)
@@ -1428,7 +1429,7 @@ class TestVanishedChunks:
         with _recorded(storage) as redriven:
             result = await storage.search(query="tokens")
         assert result.success is True, result.errors
-        assert _ranked(result) == _ranked(settled) and _matches(result) == _matches(settled)
+        assert _ranked(result) == _ranked(settled) and _regions(result) == _regions(settled)
         assert len(reads) == 2 and asked == [1, 0]
         assert (len(undisturbed), len(redriven)) == (9, 19)  # both attempts whole, and the one body read
         assert not {ErrorKind.conflict, ErrorKind.truncated} & set(_kinds(result))
@@ -1444,7 +1445,7 @@ class TestVanishedChunks:
         reads = _text_reads(monkeypatch, lose="every")
         _body_reads(monkeypatch, lose="every")
         result = await storage.search(query="tokens")
-        assert result.success is False and result.observations == []
+        assert result.success is False and result.rows == ()
         [error] = result.errors
         assert (error.kind, error.retryable, error.path) == (ErrorKind.conflict, True, None)
         lost = "search kept losing to concurrent changes: an entry the answer carries is gone since it was ranked"
@@ -1472,7 +1473,7 @@ class TestVanishedChunks:
             return bodies
 
         monkeypatch.setattr(search_module, "_resplit_bodies", losing_one)
-        during: list[Result] = []
+        during: list[Ranking] = []
 
         async def observe() -> None:
             during.append(await storage.search(query="tokens"))
@@ -1562,13 +1563,13 @@ class TestVanishedChunks:
         the assembly with a chunk id no row holds; or its whole match scored by a chunk other than its best."""
         sections = [f"## Section {i}\n\nlantern words in section {i}, plain prose sentence.\n\n" for i in range(120)]
         storage = await _indexed(tmp_path, {"/doc/big.md": "".join(sections), "/doc/small.md": "no lantern here\n"})
-        [settled] = (await storage.search(query="lantern", limit=1)).observations
-        chunks = settled.matches or []
+        [settled] = (await storage.search(query="lantern", limit=1)).rows
+        chunks = settled.regions
         assert len(chunks) == search_module.TOP_CHUNKS and chunks[-1].score != chunks[0].score == settled.score
         reads = _text_reads(monkeypatch, lose="first")
-        [row] = (await storage.search(query="lantern", limit=1)).observations
+        [row] = (await storage.search(query="lantern", limit=1)).rows
         assert (str(row.path), row.score) == ("/doc/big.md", settled.score)
-        [whole] = row.matches or []
+        [whole] = row.regions
         assert (whole.start, whole.end, whole.content) == (1, "".join(sections).count("\n"), None)
         assert whole.score == row.score  # the best chunk's score, on the entry's scale
         assert len(reads) == 1 and reads[0] is not None
@@ -1593,7 +1594,7 @@ class TestVanishedChunks:
         assert fired == [(0, True)]  # once, before the text read, and the purge committed
         # SQLite's read snapshot was taken at the call's first read: the purge is not seen by it.
         assert raced.success is True and len(reads) == 1
-        assert (_ranked(raced), _matches(raced)) == (_ranked(settled), _matches(settled))
+        assert (_ranked(raced), _regions(raced)) == (_ranked(settled), _regions(settled))
         assert "/notes.txt" not in _paths(await storage.search(query="tokens"))
         await storage.close()
 
@@ -1603,11 +1604,11 @@ class TestVanishedChunks:
         """Guards: the gone entries drawn from every ranked entry and not from the answer's, so a
         search with more hits than its limit reads the whole body of each hit it does not answer."""
         storage = await _indexed(tmp_path)
-        assert len((await storage.search(query="tokens")).observations) == 4  # four hits, and two are asked for
+        assert len((await storage.search(query="tokens")).rows) == 4  # four hits, and two are asked for
         asked = _body_reads(monkeypatch)
         with _recorded(storage) as undisturbed:
             answer = await storage.search(query="tokens", limit=2)
-        assert len(answer.observations) == 2 and asked == [0]
+        assert len(answer.rows) == 2 and asked == [0]
         assert not [sql for sql in undisturbed if _CONTENT_READ.search(sql)]
         reads = _text_reads(monkeypatch, lose="first")
         with _recorded(storage) as disturbed:
@@ -1657,7 +1658,7 @@ class TestVanishedChunks:
         assert raced.success is True, raced.errors
         assert len(reads) == 2 and "/notes.txt" not in _paths(raced)
         settled = await storage.search(query="tokens")
-        assert (_ranked(raced), _matches(raced)) == (_ranked(settled), _matches(settled))
+        assert (_ranked(raced), _regions(raced)) == (_ranked(settled), _regions(settled))
         await storage.close()
 
     async def test_an_entry_moved_out_of_the_view_before_its_body_read_redrives(
@@ -1684,7 +1685,7 @@ class TestVanishedChunks:
         assert committed == [True]
         assert raced.success is True, raced.errors
         assert _paths(raced) == ["/d/b.txt"] and len(reads) == 2  # the moved entry ran the call again and left
-        assert not [m for o in raced.observations for m in o.matches or [] if "moved" in (m.preview or "")]
+        assert not [region for o in raced.rows for region in o.regions if "moved" in (region.preview or "")]
         await storage.close()
 
 
@@ -1795,7 +1796,7 @@ class TestLiveSet:
         scoped = await storage.search(query="kestrel", globs=("/d/**",))
         for result in (viewed, scoped):
             assert result.success is True and _paths(result) == ["/d/fresh.txt"], result.errors
-            assert result.legs["lexical"]["hits"] == 1  # ty: ignore[unresolved-attribute]
+            assert result.legs is not None and result.legs["lexical"]["hits"] == 1
         await storage.close()
 
     async def test_the_export_reports_the_live_set(self, tmp_path: Any) -> None:
@@ -1806,7 +1807,8 @@ class TestLiveSet:
         async with storage._host.engine.connect() as conn:
             corpus = {row.epoch: row for row in await conn.execute(select(stats))}
         result = await storage.search(query="quokka")
-        export = result.lexical_stats  # ty: ignore[unresolved-attribute]
+        export = result.lexical_stats
+        assert export is not None
         assert export["terms"]["quokka"]["df"] == 3
         assert export["n_docs"] == sum(row.n_docs for row in corpus.values())
         assert export["avg_dl"] == corpus[min(corpus)].avg_dl
@@ -1816,7 +1818,7 @@ class TestLiveSet:
         files = {"/a.txt": "apricot body\n", "/b.txt": "bilberry body\n", "/c.txt": "cloudberry body\n"}
         storage = await _indexed(tmp_path, files)
         words = ("apricot", "bilberry", "cloudberry")
-        scores = {word: (await storage.search(query=word)).observations[0].score for word in words}
+        scores = {word: (await storage.search(query=word)).rows[0].score for word in words}
         tables = storage._host.tables
         lex = (tables.posting_list, tables.lex_docs, tables.lex_postings, tables.lex_df)
         async with storage._host.engine.connect() as conn:
@@ -1838,7 +1840,7 @@ class TestLiveSet:
                 segments.setdefault(chunk_id, set()).add(row.epoch)
         assert segments and all(len(epochs) == 1 for epochs in segments.values())
         for word, score in scores.items():
-            assert (await storage.search(query=word)).observations[0].score == score
+            assert (await storage.search(query=word)).rows[0].score == score
         await storage.close()
 
     @pytest.mark.parametrize("budget", [None, 2], ids=["whole", "one-epoch-a-statement"])
@@ -1875,7 +1877,8 @@ class TestLiveSet:
         n_v, avg_v = len(visible), sum(row.dl for row in visible) / len(visible)
         assert (lexicon.stats.n_docs, lexicon.stats.avg_dl) == (n_v, avg_v)
         assert sorted(lexicon.visible) == sorted(row.chunk_id for row in visible)
-        export = result.lexical_stats  # ty: ignore[unresolved-attribute]
+        export = result.lexical_stats
+        assert export is not None
         assert (export["n_docs"], export["avg_dl"]) == (n_v, avg_v)
         visible_ids = {row.chunk_id for row in visible}
         for term, summary in lexicon.stats.terms.items():
@@ -1912,7 +1915,7 @@ class TestLiveSet:
         query = " ".join(["kestrel", *(f"term{n:02}" for n in range(19))])
         with _recorded(storage) as statements:
             found = await storage.search(query=query)
-        assert found.success is True and found.observations, found.errors
+        assert found.success is True and found.rows, found.errors
         probes = [sql for sql in statements if "FROM vfs_lex_df" in sql and "vfs_lex_df.epoch IN" in sql]
         assert len(probes) == 15, len(probes)
         await storage.close()
@@ -1937,7 +1940,7 @@ class TestLiveSet:
         for authority, paths in ((SYSTEM, everyone), (BOB, bob)):
             found = await storage.search(query="kestrel tokens", authority=authority)
             assert found.success is True and sorted(_paths(found)) == paths, found.errors
-            assert all(o.score is not None and math.isfinite(o.score) for o in found.observations)
+            assert all(math.isfinite(o.score) for o in found.rows)
         await storage.close()
 
     async def test_a_hidden_document_moves_no_number_a_partial_caller_sees(self, tmp_path: Any) -> None:
@@ -1955,7 +1958,7 @@ PENDING_BODY = b"\x00\x01\x02 opaque payload "
 PENDING_REASON = "pending_rendering"
 
 
-def _pending_records(result: Result) -> list[Any]:
+def _pending_records(result: Ranking) -> list[Any]:
     return [error for error in result.errors if (error.data or {}).get("reason") == PENDING_REASON]
 
 
@@ -2029,8 +2032,8 @@ class TestUnrendered:
         await _write_pending(storage, ["/bin/a.bin", "/bin/b.bin"])
         result = await storage.search(query="tokens", columns=frozenset({"path"}))
         assert [r.data["unrendered"] for r in _pending_records(result)] == [2]
-        assert result.observations
-        assert all("render_status" not in o.populated for o in result.observations)
+        assert result.rows
+        assert all("render_status" not in o.populated for o in result.rows)
         await storage.close()
 
     async def test_settled_binaries_and_text_stores_carry_no_record(self, tmp_path: Any) -> None:
@@ -2042,7 +2045,7 @@ class TestUnrendered:
         assert (await storage.refresh()).success is True
         for path in ("/bin/a.bin", "/bin/b.bin"):
             stat = await storage.stat(path=Path(path))
-            assert stat.observations[0].render_status != "pending"
+            assert stat.rows[0].render_status != "pending"
         assert (await storage.write(entries=[Entry(path=Path("/dirty2.txt"), content="tokens\n")])).success
         assert _pending_records(await storage.search(query="tokens")) == []
         await storage.close()

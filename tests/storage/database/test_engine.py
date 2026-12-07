@@ -58,7 +58,7 @@ from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, ULID_LENGTH, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, classified
+from vfs.results import ErrorKind, Outcome, ResultError, classified
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage import TRAIT_KEYS, TRAIT_VALUES, StorageBackend, SupportsClose, SupportsTraits
 from vfs.storage.backends.database import DatabaseStorage
@@ -553,7 +553,7 @@ class TestFirstTouch:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.stat(path=Path("/"))
         assert result.success is True
-        assert result.observations[0].kind == "directory"
+        assert result.rows[0].kind == "directory"
         assert storage.mount_identity is not None
         await storage.close()
 
@@ -700,7 +700,7 @@ def _refusing_the_tables_once(monkeypatch: pytest.MonkeyPatch, storage: Database
     monkeypatch.setattr(metadata, "create_all", create_all)
 
 
-def _refusals(result: Result) -> list[tuple[object, bool, object]]:
+def _refusals(result: Outcome) -> list[tuple[object, bool, object]]:
     return [(error.kind, error.retryable, error.data) for error in result.errors]
 
 

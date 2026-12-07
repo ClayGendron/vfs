@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from sqlalchemy import select
 
 from vfs.paths import TRASH_ROOT, Path, address_of, trash_path_of
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, classified, refused
 from vfs.results.paging import FOREIGN_KEY, PAGE_BESIDE_MAX_COUNT, frontier_page, resumes
 
 if TYPE_CHECKING:
@@ -45,12 +45,13 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.models import Observation
+    from vfs.models import EntryRow
+    from vfs.results import Rows
 
     # One stream: the rows strictly after a path, in path order, at most a batch of them (``None`` for all).
     Fetch = Callable[[str | None, int | None], Awaitable[Sequence[RowMapping]]]
     # The rows shown from one fetched batch, in path order.
-    Emit = Callable[[Sequence[RowMapping]], Awaitable[list[Observation]]]
+    Emit = Callable[[Sequence[RowMapping]], Awaitable[list[EntryRow]]]
 
 # The most rows one fill statement fetches after the first: grep's verify pass reads as many at once.
 LISTING_FILL_CEILING: Final = 10_000
@@ -66,7 +67,7 @@ _TRASH_TIE: Final = "\x00"
 class Filled(NamedTuple):
     """The rows a fill showed, in path order, and its frontier: ``None`` once every stream ran out."""
 
-    rows: list[Observation]
+    rows: list[EntryRow]
     frontier: str | None
 
 
@@ -98,7 +99,7 @@ async def filled(
     after = None if after is None else page_order(after)
     positions: list[str | None] = [after] * len(streams)
     unfinished = list(range(len(streams)))
-    shown: dict[str, Observation] = {}
+    shown: dict[str, EntryRow] = {}
     wanted = None if limit is None else limit + 1
     batch = wanted
     frontier: str | None = None
@@ -131,9 +132,7 @@ async def filled(
     return Filled([shown[path] for path in sorted(shown, key=page_order)], frontier if unfinished else None)
 
 
-def _held(
-    shown: dict[str, Observation], positions: list[str | None], unfinished: list[int], after: str | None
-) -> Filled:
+def _held(shown: dict[str, EntryRow], positions: list[str | None], unfinished: list[int], after: str | None) -> Filled:
     """The rows a cut fill can serve: those at or before the least position of every stream with rows left.
 
     Each stream whose batch was cut is among them. When that least
@@ -201,12 +200,12 @@ def first_unjudged(cut: str | None, rows: Sequence[RowMapping], verdicts: Sequen
 
 
 def keyed(
-    rows: Iterable[Observation],
+    rows: Iterable[EntryRow],
     frontier: str | None,
     *,
     after: str | None,
     limit: int | None,
-) -> tuple[list[Observation], Path | None]:
+) -> tuple[list[EntryRow], Path | None]:
     """Return the page of ``rows`` under ``frontier`` and its key, by the frontier rule of :mod:`vfs.results.paging`.
 
     Rows are ordered and the page cut by :func:`page_order`, a deleted
@@ -263,7 +262,7 @@ def page_refused(
     limit: int | None,
     max_depth: int | None = None,
     max_count: int | None = None,
-) -> Result | None:
+) -> Rows[EntryRow] | None:
     """Return the ``invalid`` refusal of a listing call the storage cannot serve, before it reads a row, or ``None``.
 
     A page holds at least one row and lists one target, and a ``glob``
@@ -287,7 +286,7 @@ def page_refused(
         detail = "a page lists one directory"
     elif after is not None and op != "glob" and not resumes(op, str(targets[0]), after):
         detail = FOREIGN_KEY
-    return None if detail is None else Result(ops=(op,), errors=[classified(ErrorKind.invalid, detail=detail)])
+    return None if detail is None else refused(op, classified(ErrorKind.invalid, detail=detail))
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +294,7 @@ def page_refused(
 # ---------------------------------------------------------------------------
 
 
-def _path(row: Observation) -> str:
+def _path(row: EntryRow) -> str:
     """Return where a shown row sorts."""
     return page_order(row.path)
 

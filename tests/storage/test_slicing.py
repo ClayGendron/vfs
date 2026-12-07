@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import pytest
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.ops import ByteRange
 from vfs.params import INT_CEILING
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Rows, classified, refused
 from vfs.storage.slicing import range_violation, slice_rows, snap_text, text_window
 
 BODY = "aé€😀" * 7 + "z" * 7
@@ -79,21 +79,21 @@ def test_a_good_range_passes(value: object) -> None:
 
 
 def test_the_cut_of_an_ordinary_read_keeps_errors_masks_and_order() -> None:
-    text = Observation(path=Path._brand("/a.txt"), content="a😀z", source="text")
-    data = Observation(path=Path._brand("/b.bin"), data=b"\x00\x01\x02\x03", source="bytes")
-    bare = Observation(path=Path._brand("/c.txt"), kind="file", populated=frozenset({"path", "kind", "content"}))
-    result = Result(ops=("read",), observations=[text, data, bare], errors=[])
+    text = EntryRow(path=Path._brand("/a.txt"), content="a😀z", source="text")
+    data = EntryRow(path=Path._brand("/b.bin"), data=b"\x00\x01\x02\x03", source="bytes")
+    bare = EntryRow(path=Path._brand("/c.txt"), kind="file", populated=frozenset({"path", "kind", "content"}))
+    result = Rows[EntryRow](ops=("read",), rows=[text, data, bare], errors=[])
     cut = slice_rows(result, ByteRange(2, 1))
-    first, second, third = cut.observations
+    first, second, third = cut.rows
     assert (first.content, first.range_start, first.range_length) == ("😀", 1, 4)
     assert (second.data, second.range_start, second.range_length) == (b"\x02", 2, 1)
     assert {"range_start", "range_length"} <= first.populated and {"range_start", "range_length"} <= second.populated
     assert third.content is None and "range_start" not in third.populated
-    failed = Result(ops=("read",), errors=[classified(ErrorKind.not_found, Path._brand("/x"))])
+    failed = refused("read", classified(ErrorKind.not_found, Path._brand("/x")))
     assert slice_rows(failed, ByteRange(0, 1)).errors == failed.errors
 
 
 def test_past_the_end_serves_an_empty_slice_at_the_offset() -> None:
-    row = Observation(path=Path._brand("/a.txt"), content="abc", source="text")
-    [cut] = slice_rows(Result(ops=("read",), observations=[row]), ByteRange(9, 4)).observations
+    row = EntryRow(path=Path._brand("/a.txt"), content="abc", source="text")
+    [cut] = slice_rows(Rows[EntryRow](ops=("read",), rows=[row]), ByteRange(9, 4)).rows
     assert (cut.content, cut.range_start, cut.range_length) == ("", 9, 0)

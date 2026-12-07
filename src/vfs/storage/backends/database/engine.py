@@ -68,7 +68,7 @@ from vfs.authority import EVERYONE_NAME
 from vfs.models import encoded_at_creation
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_out_of_reach
 from vfs.storage.backends.database.core import BEGIN_TAG, EngineCore, begin_statement
 from vfs.storage.backends.database.dialects import (
@@ -104,6 +104,7 @@ if TYPE_CHECKING:
 
     from vfs.embedding import EmbeddingProvider
     from vfs.models.rows import VFSTables
+    from vfs.results import A
     from vfs.storage.backends.database.durability import Durability
     from vfs.storage.grants import Posture
 
@@ -413,7 +414,7 @@ class EngineHost(EngineCore):
             if current is not None and current.cancelling():
                 raise
 
-    def take_advisories(self, result: Result) -> Result:
+    def take_advisories(self, result: A) -> A:
         """*result* with every held advisory appended, once, for a public mutating verb at its return.
 
         An advisory is a fact about the store's health found by work
@@ -423,14 +424,13 @@ class EngineHost(EngineCore):
         on a later public write to the same host, whoever's it is; it
         names no path, principal or body and is not retryable, because
         nothing in that call is to be retried. Only the public runners
-        call this: an internal commit's Result discards its errors, and
+        call this: an internal commit's answer discards its errors, and
         a held fact must never vanish that way.
         """
         if not self._advisories:
             return result
         held, self._advisories = self._advisories, []
-        extras = result.model_extra or {}
-        return Result(ops=result.ops, observations=result.observations, errors=[*result.errors, *held], **extras)
+        return result.model_copy(update={"errors": [*result.errors, *held]})
 
     async def close(self) -> None:
         """Dispose the engine; every close releases.

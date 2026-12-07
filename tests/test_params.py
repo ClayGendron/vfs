@@ -11,7 +11,7 @@ import pytest
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.ops import (
     ALL_OPS,
     DEVELOPER_OPS,
@@ -22,8 +22,7 @@ from vfs.ops import (
     WRITE_GATED_OPS,
 )
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
-from vfs.paths import Path
-from vfs.results import ErrorKind, ExecResult
+from vfs.results import ErrorKind, Run
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
@@ -189,21 +188,21 @@ def test_violation_messages_name_the_parameter() -> None:
     assert param_violation("write", {"path": "/f", "content": "x", "if_absent": True, "if_vid": vid}) == absent
     assert param_violation("write", {"entries": [], "if_absent": True, "if_vids": {"/f": vid}}) == absent
     assert param_violation("write", {"path": "/f", "content": "x", "if_absent": False, "if_vid": vid}) is None
-    edit_forms = "edit takes if_vid with path, and if_vids with observations"
+    edit_forms = "edit takes if_vid with path, and if_vids with paths"
     assert param_violation("edit", {"path": "/f", "old": "a", "new": "b", "if_vid": vid}) is None
-    assert param_violation("edit", {"observations": [], "edits": [], "if_vids": {"/f": ABSENT}}) is None
-    assert param_violation("edit", {"observations": [], "edits": [], "if_vid": vid}) == edit_forms
+    assert param_violation("edit", {"paths": [], "edits": [], "if_vids": {"/f": ABSENT}}) is None
+    assert param_violation("edit", {"paths": [], "edits": [], "if_vid": vid}) == edit_forms
     assert param_violation("edit", {"path": "/f", "old": "a", "new": "b", "if_vids": {"/f": vid}}) == edit_forms
     assert param_violation("edit", {"path": "/f", "old": "a", "new": "b", "if_vid": 3}) == (
         f"edit if_vid must be a vid, {must}, got int"
     )
     for op, single, batch in (
-        ("delete", {"path": "/f"}, {"observations": []}),
-        ("restore", {"path": "/f"}, {"observations": []}),
+        ("delete", {"path": "/f"}, {"paths": []}),
+        ("restore", {"path": "/f"}, {"paths": []}),
         ("move", {"src": "/f", "dest": "/g"}, {"moves": []}),
     ):
         noun = "src and dest" if op == "move" else "path"
-        forms = f"{op} takes if_vid with {noun}, and if_vids with {'moves' if op == 'move' else 'observations'}"
+        forms = f"{op} takes if_vid with {noun}, and if_vids with {'moves' if op == 'move' else 'paths'}"
         assert param_violation(op, {**single, "if_vid": vid}) is None
         assert param_violation(op, {**batch, "if_vids": {"/f": ABSENT}}) is None
         assert param_violation(op, {**batch, "if_vid": vid}) == forms
@@ -229,7 +228,7 @@ def test_chmod_requires_a_boolean_executable() -> None:
     assert param_violation("chmod", {"path": "/f", "executable": False}) is None
     assert param_violation("chmod", {"path": "/f", "executable": None}) == "chmod executable is required"
     assert param_violation("chmod", {"path": "/f", "executable": 1}) == "chmod executable must be a boolean, got int"
-    assert param_violation("chmod", {"executable": True}) == "Exactly one of path or observations must be provided"
+    assert param_violation("chmod", {"executable": True}) == "Exactly one of path or paths must be provided"
 
 
 def test_write_refuses_executable_with_entries() -> None:
@@ -257,9 +256,12 @@ GARBAGE = [
     ("read-columns", lambda fs: fs.read("/f.txt", columns=123)),
     ("read-non-str-column-item", lambda fs: fs.read("/f.txt", columns=frozenset({"path", 7}))),
     ("read-authority", lambda fs: fs.read("/f.txt", authority=123)),
-    ("read-both-targets", lambda fs: fs.read("/f.txt", observations=[])),
-    ("stat-both-targets", lambda fs: fs.stat("/f.txt", observations=[])),
-    ("ls-both-targets", lambda fs: fs.ls("/f.txt", observations=[])),
+    ("read-both-targets", lambda fs: fs.read("/f.txt", paths=[])),
+    ("stat-both-targets", lambda fs: fs.stat("/f.txt", paths=[])),
+    ("ls-both-targets", lambda fs: fs.ls("/f.txt", paths=[])),
+    ("read-str-paths", lambda fs: fs.read(paths="/f.txt")),
+    ("stat-non-str-path-item", lambda fs: fs.stat(paths=["/f.txt", 1])),
+    ("ls-paged-batch", lambda fs: fs.ls(paths=["/d"], limit=1)),
     ("tree-bool-depth", lambda fs: fs.tree("/", max_depth=True)),
     ("tree-str-depth", lambda fs: fs.tree("/", max_depth="2")),
     ("tree-missing-path", lambda fs: fs.tree(None)),
@@ -287,9 +289,9 @@ GARBAGE = [
     ("write-absent-with-vids", lambda fs: fs.write(entries=[], if_absent=True, if_vids={"/f.txt": "0" * 20})),
     ("write-truthy-parents", lambda fs: fs.write(path="/f.txt", content="x", parents=1)),
     ("edit-int-vid", lambda fs: fs.edit("/f.txt", old="a", new="b", if_vid=7)),
-    ("edit-vid-with-observations", lambda fs: fs.edit(observations=[], edits=[], if_vid="0" * 20)),
+    ("edit-vid-with-paths", lambda fs: fs.edit(paths=[], edits=[], if_vid="0" * 20)),
     ("edit-vids-with-path", lambda fs: fs.edit("/f.txt", old="a", new="b", if_vids={"/f.txt": "0" * 20})),
-    ("edit-vids-not-a-vid", lambda fs: fs.edit(observations=[], edits=[], if_vids={"/f.txt": "x"})),
+    ("edit-vids-not-a-vid", lambda fs: fs.edit(paths=[], edits=[], if_vids={"/f.txt": "x"})),
     ("edit-partial-pair", lambda fs: fs.edit("/f.txt", old="a")),
     ("edit-non-str-old", lambda fs: fs.edit("/f.txt", old=1, new="b")),
     ("edit-truthy-replace-all", lambda fs: fs.edit("/f.txt", old="a", new="b", replace_all="yes")),
@@ -297,17 +299,11 @@ GARBAGE = [
     ("delete-vids-with-path", lambda fs: fs.delete("/f.txt", if_vids={"/f.txt": "0" * 20})),
     ("move-vid-with-moves", lambda fs: fs.move(moves=[("/a", "/b")], if_vid="0" * 20)),
     ("move-vids-not-a-vid", lambda fs: fs.move(moves=[("/a", "/b")], if_vids={"/a": 1})),
-    (
-        "delete-vids-not-a-vid",
-        lambda fs: fs.delete(observations=[Observation(path=Path("/f.txt"))], if_vids={"/f.txt": 1}),
-    ),
-    (
-        "restore-vids-not-a-vid",
-        lambda fs: fs.restore(observations=[Observation(path=Path("/f.txt"))], if_vids={"/f.txt": 1}),
-    ),
-    ("restore-vid-with-observations", lambda fs: fs.restore(observations=[], if_vid="0" * 20)),
+    ("delete-vids-not-a-vid", lambda fs: fs.delete(paths=["/f.txt"], if_vids={"/f.txt": 1})),
+    ("restore-vids-not-a-vid", lambda fs: fs.restore(paths=["/f.txt"], if_vids={"/f.txt": 1})),
+    ("restore-vid-with-paths", lambda fs: fs.restore(paths=[], if_vid="0" * 20)),
     ("delete-truthy-cascade", lambda fs: fs.delete("/f.txt", cascade=1)),
-    ("restore-both-forms", lambda fs: fs.restore("/f.txt", observations=[])),
+    ("restore-both-forms", lambda fs: fs.restore("/f.txt", paths=[])),
     ("destroy-non-str-path", lambda fs: fs.destroy(123)),
     ("destroy-non-authority", lambda fs: fs.destroy("/.vfs/trash", authority=123)),
     ("mkdir-truthy-parents", lambda fs: fs.mkdir("/d", parents="yes")),
@@ -336,7 +332,6 @@ GARBAGE = [
     ("grep-null-context", lambda fs: fs.grep("x", before_context=None)),
     ("grep-null-case-mode", lambda fs: fs.grep("x", case_mode=None)),
     ("glob-null-case-mode", lambda fs: fs.glob("x", case_mode=None)),
-    ("grep-null-paths", lambda fs: fs.grep("x", paths=None)),
     ("delete-null-cascade", lambda fs: fs.delete("/f.txt", cascade=None)),
     ("search-null-limit", lambda fs: fs.search("q", limit=None)),
     ("search-non-str-query", lambda fs: fs.search(123)),
@@ -495,7 +490,7 @@ async def test_exec_refusals_carry_exit_status_2() -> None:
         await fs.exec("/t", ["a\x00b"]),
         await fs.exec("/t", cwd="/a\x00b"),
     ]
-    assert [type(result) for result in refused] == [ExecResult] * 3
+    assert [type(result) for result in refused] == [Run] * 3
     assert [(result.exit_code, result.errors[0].kind) for result in refused] == [(2, ErrorKind.invalid)] * 3
     assert refused[2].errors[0].message == "Invalid: exec cwd: Path contains null bytes"
     assert fs.calls == []

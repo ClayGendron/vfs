@@ -15,10 +15,10 @@ import pytest
 from tests.support.base_doubles import EchoStorage, RecorderStorage
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Change, Entry
 from vfs.ops import ALL_OPS, Op
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage import SupportsModes, SupportsMutation
 from vfs.storage.backends.memory import InMemoryStorage
@@ -105,7 +105,7 @@ async def test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid(path: str)
     fs = AsyncVirtualFileSystem(storage=storage)
     result = await fs.chmod(path, executable=True)
     assert [e.kind for e in result.errors] == [ErrorKind.invalid]
-    batch = await fs.chmod(observations=[Observation(path=Path(path))], executable=True)
+    batch = await fs.chmod(paths=[path], executable=True)
     assert [e.kind for e in batch.errors] == [ErrorKind.invalid]
     assert storage.calls == []
 
@@ -113,10 +113,9 @@ async def test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid(path: str)
 async def test_chmod_with_no_target_or_two_or_a_bit_that_is_no_boolean_is_invalid_before_any_storage_call() -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    rows = [Observation(path=Path("/s.sh"))]
     calls = (
         fs.chmod(executable=True),
-        fs.chmod("/s.sh", observations=rows, executable=True),
+        fs.chmod("/s.sh", paths=["/s.sh"], executable=True),
         fs.chmod("/s.sh", executable=cast("bool", "yes")),
     )
     for call in calls:
@@ -159,6 +158,6 @@ def test_the_sync_facade_and_its_session_serve_chmod() -> None:
         assert _bits(blocking.chmod("/s.sh", executable=False)) == [("unchanged", False, 2)]
 
 
-def _bits(result: Result) -> list[tuple[str | None, bool | None, int | None]]:
+def _bits(result: Rows[Change]) -> list[tuple[str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
-    return [(row.status, row.executable, row.version) for row in result.observations]
+    return [(row.status, row.executable, row.version) for row in result.rows]

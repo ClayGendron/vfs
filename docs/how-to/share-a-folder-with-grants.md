@@ -62,8 +62,8 @@ A `list` grant shows the names and kinds under a prefix, nothing more. The calle
 await fs.grant("/eng", "alice", "list", authority=system)
 
 named = await fs.ls("/eng", authority=alice)
-assert {str(row.path) for row in named.observations} == {"/eng/spec.md", "/eng/plan.md"}
-assert named.observations[0].populated == frozenset({"path", "kind"})
+assert {str(row.path) for row in named.rows} == {"/eng/spec.md", "/eng/plan.md"}
+assert named.rows[0].populated == frozenset({"path", "kind"})
 refused = await fs.read("/eng/spec.md", authority=alice)
 assert refused.errors[0].kind is ErrorKind.permission_denied
 ```
@@ -112,7 +112,7 @@ assert (await fs.read("/eng/plan.md", authority=bob)).success
 
 ```python
 listed = await fs.grants("/eng/plan.md", authority=alice)
-rows = {(row["principal_id"], row["path_prefix"], row["level"]) for row in listed.grants}
+rows = {(row.principal_id, row.path_prefix, row.level) for row in listed.grants}
 assert ("group:eng", "/eng", "read_write") in rows
 assert ("bob", "/eng/plan.md", "read") in rows
 ```

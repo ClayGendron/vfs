@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.models.rows import VFSTables
     from vfs.ops import Op, Rung
-    from vfs.results import Result, ResultError
+    from vfs.results import A, ResultError
     from vfs.storage import ResolvedPair
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
@@ -218,9 +218,7 @@ async def destination_postures(
 # ---------------------------------------------------------------------------
 
 
-def fenced(
-    fn: Callable[[AsyncSession], Awaitable[Result]], host: EngineHost
-) -> Callable[[AsyncSession], Awaitable[Result]]:
+def fenced(fn: Callable[[AsyncSession], Awaitable[A]], host: EngineHost) -> Callable[[AsyncSession], Awaitable[A]]:
     """*fn* with the fence after it: a successful body proves its caller's rights still stand before it commits.
 
     A body that minted a row then proves that row's label the same
@@ -228,7 +226,7 @@ def fenced(
     but what every other caller's read is judged by.
     """
 
-    async def run(session: AsyncSession) -> Result:
+    async def run(session: AsyncSession) -> A:
         session.info[_FENCED_KEY] = True
         result = await fn(session)
         if result.success:

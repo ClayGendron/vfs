@@ -1,0 +1,195 @@
+"""What the rights verbs answer with: the grants or memberships a call wrote, removed or listed.
+
+``grant``, ``revoke``, ``grants``, ``set_posture``, ``add_member`` and
+``remove_member`` answer a :class:`Grants`. A grant is not a row of the
+namespace, so the answer holds no rows:
+
+    listed = fs.grants("/docs")
+    [(g.principal_id, g.level) for g in listed.grants or ()]
+"""
+
+from __future__ import annotations
+
+from datetime import datetime  # noqa: TC003 — Pydantic needs this at runtime for field resolution
+from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
+
+from pydantic import BaseModel, ConfigDict
+
+from vfs.paths import Path, resolve_path
+from vfs.results.envelope import Outcome, _validated_each
+from vfs.results.projection import validate_projection
+from vfs.results.render import render_grants
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from vfs.results.envelope import ResultError
+
+_NO_MERGE: Final = "a Grants is not merged: a rights verb is answered by one mount, and its grants are not joined"
+
+# ---------------------------------------------------------------------------
+# What a rights verb wrote, removed or listed
+# ---------------------------------------------------------------------------
+
+
+class Grant(BaseModel):
+    """One grant: what *principal_id* holds at *path_prefix* and everything beneath it.
+
+    ``level`` is the level granted, and ``None`` on the answer of a
+    ``revoke``, whose grant is gone. ``granted_by`` and ``granted_at``
+    say who wrote the grant and when, and ``revision`` is the revision
+    of the rights the write was made at; a ``revoke`` carries none of
+    the three, and a listing carries no ``revision``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    principal_id: str
+    path_prefix: str
+    level: str | None = None
+    granted_by: str | None = None
+    granted_at: datetime | None = None
+    revision: int | None = None
+
+
+class Membership(BaseModel):
+    """One membership: *principal_id* is a member of the group *group_id*.
+
+    ``granted_by`` and ``granted_at`` say who added the member and when;
+    the answer of a ``remove_member`` carries neither.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    principal_id: str
+    group_id: str
+    granted_by: str | None = None
+    granted_at: datetime | None = None
+
+
+class RelabelReport(BaseModel):
+    """What a posture change's relabel did before the call answered.
+
+    ``rows`` is the entries whose level it changed, ``statements`` the
+    updates it ran, and ``transactions`` the chunks it committed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    rows: int
+    statements: int
+    transactions: int = 0
+
+
+# ---------------------------------------------------------------------------
+# The answer of a rights verb
+# ---------------------------------------------------------------------------
+
+
+class Grants(Outcome):
+    """The answer of a rights verb: the grants or the memberships it wrote, removed or listed.
+
+    ``grant``, ``revoke``, ``grants`` and ``set_posture`` fill ``grants``;
+    ``add_member`` and ``remove_member`` fill ``members``; ``set_posture``
+    also fills ``relabel`` once its relabel has run. A field the verb
+    does not fill is ``None``, and a listing that found nothing holds an
+    empty tuple. The answer has no rows and no length: a grant is not an
+    entry of the namespace.
+    """
+
+    grants: tuple[Grant, ...] | None = None
+    members: tuple[Membership, ...] | None = None
+    relabel: RelabelReport | None = None
+
+    # -------------------------------------------------------------------
+    # Merge policy
+    # -------------------------------------------------------------------
+
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Grants`` has no merge, and so no fan-out merge either.
+
+        A rights verb is answered by the one mount that holds its path,
+        so no two answers are joined, and a join that dropped the grants
+        would read as a verb that filled nothing. :meth:`Outcome.merge`
+        still joins the envelopes of rights answers.
+        """
+        raise TypeError(_NO_MERGE)
+
+    # -------------------------------------------------------------------
+    # Mount rebasing
+    # -------------------------------------------------------------------
+
+    def with_mount(self, mount: str) -> Self:
+        """New answer with *mount* put in front of each grant's prefix, and every error rebased.
+
+        A membership names no path and is left as it is. A prefix that
+        is not a valid path is left as the storage sent it.
+        """
+        rebased = super().with_mount(mount)
+        if not mount or mount == "/" or rebased.grants is None:
+            return rebased
+        return rebased.model_copy(update={"grants": tuple(_under(grant, Path(mount)) for grant in rebased.grants)})
+
+    def without_mount(self, mount: str) -> Self:
+        """New answer with the *mount* prefix stripped from each grant's prefix and every error."""
+        stripped = super().without_mount(mount)
+        if not mount or mount == "/" or stripped.grants is None:
+            return stripped
+        return stripped.model_copy(update={"grants": tuple(_outside(grant, mount) for grant in stripped.grants)})
+
+    # -------------------------------------------------------------------
+    # Serialization
+    # -------------------------------------------------------------------
+
+    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+        """The grants or the memberships as a table, then the errors.
+
+        The table has one arrangement, so a *projection* changes nothing; one that names an unknown
+        field raises ``ValueError``, as it does on every answer.
+        """
+        validate_projection(projection)
+        return render_grants(self)
+
+    # -------------------------------------------------------------------
+    # Internal helpers
+    # -------------------------------------------------------------------
+
+    @classmethod
+    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+        """The grants, members and relabel of *data* one at a time, a bad one quarantined, then the errors.
+
+        A field the payload does not hold stays unfilled, and a relabel
+        report that does not validate is quarantined alone.
+        """
+        kept: dict[str, Any] = {}
+        bad: list[ResultError] = []
+        for name, model, what in (("grants", Grant, "grant"), ("members", Membership, "member")):
+            raw = data.pop(name, None)
+            if raw is not None:
+                kept[name], quarantined = _validated_each(raw, model, what)
+                bad += quarantined
+        relabel = data.pop("relabel", None)
+        if relabel is not None:
+            reports, quarantined = _validated_each([relabel], RelabelReport, "relabel report")
+            kept["relabel"] = reports[0] if reports else None
+            bad += quarantined
+        _, errors = super()._validated_items(data)
+        return kept, bad + errors
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _under(grant: Grant, mount: Path) -> Grant:
+    """*grant* with *mount* in front of its prefix; a prefix that is no path is kept."""
+    local = resolve_path(grant.path_prefix).path
+    return grant if local is None else grant.model_copy(update={"path_prefix": str(local.with_mount(mount))})
+
+
+def _outside(grant: Grant, mount: str) -> Grant:
+    """*grant* with *mount* stripped from its prefix; a prefix that is no path is kept."""
+    local = resolve_path(grant.path_prefix).path
+    return grant if local is None else grant.model_copy(update={"path_prefix": str(local.without_mount(mount))})

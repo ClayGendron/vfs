@@ -1,34 +1,276 @@
 # Results
 
-Every call returns a `Result`. A failure is carried on it as a `ResultError`.
+Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass. A `Rows` holds rows. A `Graph` holds the nodes and the edges of a walk. A `Grants` holds grants and memberships. A `Run` holds what a program printed. [The Answer of Each Verb](#the-answer-of-each-verb) lists them all.
+
+An answer has no truth of its own. `bool()` of one raises `TypeError`, so `if answer:` cannot be written by mistake: `answer.success` says whether the call failed, and `len(answer)` says what an answer of rows found.
 
 ```python
-from vfs import Result, ResultError
+from vfs import Outcome, ResultError, Row, Rows
 ```
 
-::: vfs.Result
+::: vfs.Outcome
+
+## An Answer of Rows
+
+A verb that finds or changes entries answers with `Rows`, named with the row it holds: `Rows[EntryRow]`. Its `rows` is a tuple, so `sorted`, a slice and a comprehension order, cut and choose among them, and `filter` keeps the rows a function accepts.
+
+```python
+found = fs.glob("/docs/**/*.md")
+newest = sorted(found.rows, key=lambda row: row.path)[:3]
+files = found.filter(lambda row: row.kind == "file")
+```
+
+A payload is read back by the verb's own type, since that type names the row. A payload of the shape before this one, which held its rows under `observations`, is refused by name.
+
+::: vfs.Rows
 
 ::: vfs.ResultError
 
-## What a Line Returns
+## The Answer of Each Verb
 
-`cli` returns a `LineResult`: a `Result` that also carries what the line printed and how its commands fared. Its `success` says whether the line ran to its end; `exit_code` and `statuses` say how its commands exited. [The Shell](../shell.md) says how a line runs.
+Each verb answers with one type, and the type says what the answer holds. The first five lines of the table are answers of rows. The others hold no rows and have no length.
+
+| Verbs | Answer | What the answer holds |
+|---|---|---|
+| `read`, `stat`, `ls`, `tree`, `glob` | `Rows[EntryRow]` | one row for each entry: what is stored about it |
+| `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | one row for each entry changed: an entry row and the `status` of the change |
+| `mkedge`, `rmedge` | `Rows[EdgeChange]` | one row for each edge: the edge, and the `status` of the change |
+| `grep` | `Rows[GrepHit]` | one row for each entry matched: an entry row and the lines the pattern matched, or their count |
+| `search` | `Ranking`, an answer of `SearchHit` rows | one row for each entry ranked: an entry row, its score and the regions that earned it |
+| `traverse` | `Graph` | the nodes a walk reached and the edges among them |
+| `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
+| `cli`, `exec` | `Run` | what a program printed and how it exited |
+| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered and embedded |
+| `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
+
+`rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
+
+## The Row of Each Verb
+
+Each verb that answers with rows names the row its answer holds, and a row holds the facts of that verb and no other. Every row is a `Row`: it has a `path`.
 
 ```python
-from vfs import LineResult
+from vfs import Change, ChangeStatus, EdgeChange, EntryRow
+from vfs import GrepHit, GrepLine
+from vfs import Ranking, SearchHit, SearchRegion
 ```
 
-::: vfs.LineResult
+```python
+wrote = fs.write(path="/docs/a.md", content="alpha\n")
+print([row.status for row in wrote.rows])
+```
+
+```text
+['created']
+```
+
+A `grep` answers one `GrepHit` for each entry it matched. What a hit holds follows the `output_mode` of the call.
+
+- In the mode `lines`, the default, `lines` holds one `GrepLine` for each matching line. A `GrepLine` has the `number` of the matching line and its `content`. With lines of context asked for, `start` and `end` bound the line and its context, and `content` is the text of them all.
+- In the mode `count`, `count` holds how many lines matched.
+- In the mode `files`, a hit holds neither. The row being there is the answer.
+
+A hit of `grep` has no score.
+
+```python
+fs.write(
+    path="/docs/b.md",
+    content="Refund policy\nA refund is paid within 30 days.\n",
+)
+found = fs.grep("refund", paths=("/docs",))
+for hit in found.rows:
+    for line in hit.lines or ():
+        print(f"{hit.path}:{line.number}:{line.content}")
+counted = fs.grep("refund", output_mode="count")
+print([(str(hit.path), hit.count) for hit in counted.rows])
+```
+
+```text
+/docs/b.md:2:A refund is paid within 30 days.
+[('/docs/b.md', 1)]
+```
+
+A `search` answers a `Ranking`. A `Ranking` is a `Rows` whose rows are `SearchHit` rows, best first.
+
+A hit's `score` is how well the entry answers the query, and higher is better. Its `regions` are the parts of the entry that earned the score, best first. Each is a `SearchRegion`: the `start` and `end` lines of the part, its own `score`, and a `preview`, a few lines of it with the words of the query in bold.
+
+The `Ranking` holds two fields of its own, and both describe the one search that made it.
+
+- `legs` says what each leg did. A leg is one way a search finds entries: the lexical leg finds them by the words of the query, and the vector leg by its meaning. After a search over several mounts, `legs` holds what the merge did under `merge` and each mount's own legs under `mounts`.
+- `lexical_stats` holds the counts a storage backend's lexical leg scored against: how many documents it holds, their average length, and how many of them hold each word of the query. A file system reads them to join the rankings of its mounts, and the answer it returns holds `None`.
+
+```python
+ranked = fs.search("refund policy")
+best = ranked.rows[0]
+print(best.path, best.score)
+region = best.regions[0]
+print(region.start, region.end, region.score)
+print(region.preview)
+print(ranked.legs["lexical"]["hits"])
+```
+
+```text
+/docs/b.md 1.0
+1 2 1.0
+**Refund** **policy**
+A **refund** is paid within 30 days.
+1
+```
+
+Two answers of one row type join with `&` and `|`, by path: two rows of one path become one row that holds what either fetched. Between two row types `&` and `|` raise `TypeError`, since the joined row would be the row of neither verb. `-` reads the paths of its right side alone, so it takes an answer of any row type and keeps the left side's rows whole. A `Ranking` joined with `&`, `|` or `-` answers a plain `Rows[SearchHit]`: `legs` and `lexical_stats` describe one search, so a join carries neither.
+
+```python
+listed = fs.ls("/docs")
+gone = fs.delete("/docs/a.md")
+print((listed - gone).paths)
+```
+
+```text
+('/docs/b.md',)
+```
+
+::: vfs.Row
+
+::: vfs.EntryRow
+
+::: vfs.Change
+
+::: vfs.ChangeStatus
+
+::: vfs.EdgeChange
+
+::: vfs.GrepHit
+
+::: vfs.GrepLine
+
+::: vfs.SearchHit
+
+::: vfs.SearchRegion
+
+::: vfs.Ranking
+
+## What a Walk Returns
+
+`traverse` returns a `Graph`. A walk starts from one or more entries and follows the edges between entries. An edge is a typed link from one entry to another. A `Graph` holds what the walk reached, in two tuples.
+
+- `nodes` holds one `Node` for each entry the walk reached, the starts among them. A `Node` is an entry row with a `depth`: how many edges the walk crossed to reach the entry from the nearest start. A start has the depth 0.
+- `edges` holds one `EdgeRow` for each edge among those nodes. An `EdgeRow` names its edge by its `source`, its `type` and its `target`. Its `weight` and `distance` are the edge's own, and `None` on an edge made without them.
+
+Nodes and edges are kept apart, so a node is never mistaken for an edge. Read `nodes` for the entries and `edges` for the links. `paths` is each node's path, once, in the order of the nodes. It is what the next call takes as `paths=`.
+
+```python
+from vfs import EdgeRow, Graph, Node
+```
+
+```python
+fs.write(path="/docs/c.md", content="See the refund policy.\n")
+fs.mkedge(
+    source="/docs/c.md", target="/docs/b.md",
+    edge_type="links",
+)
+walked = fs.traverse("inbound", path="/docs/b.md")
+for node in walked.nodes:
+    print(node.depth, node.path)
+for edge in walked.edges:
+    print(edge.source, edge.type, edge.target)
+print(walked.paths)
+```
+
+```text
+0 /docs/b.md
+1 /docs/c.md
+/docs/c.md links /docs/b.md
+('/docs/b.md', '/docs/c.md')
+```
+
+A `Graph` is not an answer of rows. It has no `rows` and no length, and `&`, `|` and `-` are not defined on it. `Graph.merge` joins several walks into one. Two nodes of one path become one node, and an edge that two walks both crossed is kept once.
+
+```python
+again = fs.traverse("outbound", path="/docs/c.md")
+both = Graph.merge([walked, again])
+print(len(both.nodes), len(both.edges))
+```
+
+```text
+2 1
+```
+
+An `EdgeChange`, the row of `mkedge` and `rmedge`, is an `EdgeRow` with the `status` of the change.
+
+::: vfs.Graph
+
+::: vfs.Node
+
+::: vfs.EdgeRow
+
+## What a Rights Verb Returns
+
+The six rights verbs return a `Grants`: `grant`, `revoke`, `grants`, `set_posture`, `add_member` and `remove_member`. A grant gives one person or one group a level of access at a path and everything beneath it. A membership puts a person or a group in a group. [Access Levels](../access-levels.md) says how the two decide what a caller may do.
+
+A `Grants` has three fields, and each verb fills the ones it is about.
+
+- `grants` holds one `Grant` for each grant the call wrote, removed or listed. `grant`, `revoke`, `grants` and `set_posture` fill it. A `Grant` says who holds it in `principal_id`, where in `path_prefix`, and what in `level`. A posture is the level everyone holds, and it is a `Grant` whose `principal_id` is `*`.
+- `members` holds one `Membership` for each member the call added or removed. `add_member` and `remove_member` fill it. A `Membership` names the member in `principal_id` and the group in `group_id`.
+- `relabel` holds a `RelabelReport`. `set_posture` fills it. Each entry stores the level everyone holds at its path, and a posture change rewrites that level on the entries beneath the path. The rewrite is the relabel. The report counts the entries it changed in `rows`, the updates it ran in `statements` and the chunks it committed in `transactions`.
+
+A field the verb does not fill is `None`, and never an empty tuple. An empty `grants` is a listing that found no grant. A `Grants` holds no rows and has no length, since a grant is not an entry.
+
+```python
+from vfs import Grant, Grants, Membership, RelabelReport
+```
+
+```python
+from vfs import Authority
+
+system = Authority.system()
+given = fs.grant("/docs", "ada", "read", authority=system)
+grant = given.grants[0]
+print(grant.principal_id, grant.path_prefix, grant.level)
+print(given.members)
+joined = fs.add_member("group:eng", "ada", authority=system)
+member = joined.members[0]
+print(member.principal_id, member.group_id)
+print(joined.grants)
+```
+
+```text
+ada /docs read
+None
+ada group:eng
+None
+```
+
+::: vfs.Grants
+
+::: vfs.Grant
+
+::: vfs.Membership
+
+::: vfs.RelabelReport
+
+## What an Index Pass Returns
+
+`rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
+
+```python
+from vfs import EmbeddingReport, Maintenance, RenderingReport
+```
+
+::: vfs.Maintenance
+
+::: vfs.RenderingReport
+
+::: vfs.EmbeddingReport
 
 ## What a Program Returns
 
-`exec` returns an `ExecResult`: a `Result` that also carries what the thing at the path printed and its exit status. Its `success` says whether the thing was run, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`.
+`cli` and `exec` return a `Run`: what was printed and how it exited. Its `success` says whether the line or the thing was run as written, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`. A `Run` holds no rows and has no length. `statuses` and `fuel_used` are a line's, and `exec` leaves them empty and 0. [The Shell](../shell.md) says how a line runs.
 
 ```python
-from vfs import ExecResult
+from vfs import Run
 ```
 
-::: vfs.ExecResult
+::: vfs.Run
 
 ## What an Error Says
 
