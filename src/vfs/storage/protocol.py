@@ -455,6 +455,10 @@ class SupportsRankedSearch(Protocol):
     the arms (*scope*), the law read from the scope and the prefilter
     the backend's own — in the same one call and snapshot, with the
     ``ext`` channels verbatim.
+
+    The answer is a :class:`~vfs.results.Ranking`: the router's merge of
+    several mounts reads its ``legs`` and ``lexical_stats``, and an
+    answer of another class raises there.
     """
 
     async def search(

@@ -30,7 +30,9 @@ class Ranking(Rows[SearchHit]):
     lexical leg scored against (``n_docs``, ``avg_dl`` and each term's
     ``df`` and ``idf``), which a merge of several mounts sums so that
     every mount's rows are scored against one corpus. Both are ``None``
-    on an answer no search made, such as a refusal.
+    on an answer no search made, such as a refusal; a file system's
+    answer holds no ``legs`` when no mount found a row, and never holds
+    ``lexical_stats``.
 
     The two describe one search, so nothing that joins answers carries
     them: ``&``, ``|`` and ``-`` answer a plain ``Rows[SearchHit]``, and a

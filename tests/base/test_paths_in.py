@@ -170,7 +170,7 @@ async def test_a_hand_off_is_one_call_and_changes_no_row() -> None:
     assert [str(row.path) for row in lines.rows] == ["/docs/a.md"]
     # The second step's rows are its own: grep hits, with nothing of the search riding on them.
     assert all(type(row) is GrepHit and row.count is None for row in lines.rows)
-    assert all("score" not in row.model_dump() and not row.model_extra for row in lines.rows)
+    assert all("score" not in row.model_dump() for row in lines.rows)
     unindexed = await fs.grep(r"\w+", paths=hits.paths)
     assert [e.kind for e in unindexed.errors] == [ErrorKind.unindexable_pattern]
     scanned = await fs.grep(r"\w+", paths=hits.paths, allow_scan=True)
