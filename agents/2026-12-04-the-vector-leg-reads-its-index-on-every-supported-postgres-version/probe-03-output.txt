@@ -1,0 +1,21 @@
+# probe-03-a-warm-connection.py, run 2026-12-04 on Postgres 19.0 twice: run 1 at bc2b3f56, before the amendment, run 2 at 46f654e7. Run 1 had no forced-generic mode and no direct comparison; run 2 is the script as recorded.
+# run 1
+{"shape": "new", "mode": "default", "cold_equal_exact": 8, "after_80_equal_exact": 8, "of": 9}
+{"shape": "new", "mode": "cache0", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "new", "mode": "custom", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "default", "cold_equal_exact": 8, "after_80_equal_exact": 8, "of": 9}
+{"shape": "old", "mode": "cache0", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "custom", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+# run 2
+{"shape": "new", "mode": "default", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "new", "mode": "cache0", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "new", "mode": "custom", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "new", "mode": "generic", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "default", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "cache0", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "custom", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"shape": "old", "mode": "generic", "cold_equal_exact": 9, "after_80_equal_exact": 9, "of": 9}
+{"mode": "default", "new_equals_old_after_80": 9}
+{"mode": "cache0", "new_equals_old_after_80": 9}
+{"mode": "custom", "new_equals_old_after_80": 9}
+{"mode": "generic", "new_equals_old_after_80": 9}
