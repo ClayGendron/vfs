@@ -10,9 +10,11 @@ import pytest
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
+from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
+from vfs.shell import invocation as invocation_module
 from vfs.shell import programs as programs_module
 from vfs.shell import run_line
 from vfs.shell.host import ENVIRONMENT
@@ -22,11 +24,13 @@ from .test_host import AGENT, _cases, _known_failures, _seeded, _stream, ok
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from vfs.results import ResultError
+
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
 
 
-async def _hand_back(caller: Any, words: list[str], cwd: str) -> None:
+async def _hand_back(caller: Any, asked: invocation_module.Invocation) -> None:
     return None
 
 
@@ -77,6 +81,7 @@ SERVED_GREP = (
     "grep -r TODO .",
     "grep -rn 'def ' src",
     "grep -rl alpha .",
+    "grep -rnealpha docs",
     "grep -rc alpha docs",
     "grep -rc alpha docs/a.md docs",
     "grep -r return src/lib",
@@ -110,6 +115,8 @@ SERVED_GREP = (
     "grep -rl alpha docs | head -1",
     "grep -r --color=never alpha docs",
     "grep -r --regexp=alpha docs",
+    "grep -rL alpha docs",
+    "grep -rL alpha docs/a.md src",
 )
 
 
@@ -126,7 +133,7 @@ async def test_a_served_grep_prints_what_the_library_prints_at_one_grep_call(
     assert "read" not in calls
     assert "ls" not in calls
     assert calls.count("grep") == 1
-    assert calls.count("glob") == (1 if " -rc " in line else 0)
+    assert calls.count("glob") == (1 if " -rc " in line or " -rL " in line else 0)
 
 
 LIBRARY_GREP = (
@@ -136,7 +143,6 @@ LIBRARY_GREP = (
     "grep -ro alpha docs",
     "grep -rm1 alpha docs",
     "grep -rC1 alpha docs",
-    "grep -rL alpha docs",
     "grep -r '\\<alpha' docs",
     "grep -r '[[:digit:]]' data",
     "grep -rw add src",
@@ -407,7 +413,7 @@ async def _graph() -> AsyncVirtualFileSystem:
         ("traverse -d 2 -t links outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
         ("traverse -e -d 2 outbound /g/a.md", "traverse", "/g/a.md\tlinks\t/g/b.md\n/g/b.md\tcites\t/g/c.md\n", 0),
         ("traverse inbound /g/c.md", "traverse", "/g/c.md\n/g/b.md\n", 0),
-        ("traverse outbound /g/none.md", "traverse", "", 1),
+        ("traverse outbound /g/none.md", "traverse", "", 2),
         ("cd /g && grant sub bob read", "grant", "", 0),
         ("revoke /g bob", "revoke", "", 0),
         ("cd /g && grants a.md", "grants", "/\t*\tread_write\n/\tada\tread_write\n", 0),
@@ -621,3 +627,629 @@ async def test_a_served_find_iname_folds_each_character_as_gnu_find_does(pattern
     result = await run_line(fs, f"find fold -iname '{pattern}'", AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert sorted(result.stdout.splitlines()) == sorted(f"fold/{name}" for name in names)
+
+
+# ---------------------------------------------------------------------------
+# Steps: a finding program reads a list of paths when told to
+# ---------------------------------------------------------------------------
+
+
+async def _steps() -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem()
+    bodies = {
+        "/d/a.md": "refund policy\n30 days\n",
+        "/d/b.md": "refund token\n",
+        "/d/sub/c.md": "token expiry\nrefund\n",
+        "/e/z.md": "refund zeta\n",
+        "/e/y.txt": "nothing here\n",
+    }
+    for path, body in bodies.items():
+        ok(await fs.write(path=path, content=body, parents=True, authority=SYSTEM))
+    ok(await fs.mkedge(source="/d/a.md", target="/d/b.md", edge_type="cites", authority=SYSTEM))
+    ok(await fs.mkedge(source="/d/sub/c.md", target="/d/b.md", edge_type="cites", authority=SYSTEM))
+    ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
+    return fs
+
+
+async def _ran(fs: AsyncVirtualFileSystem, line: str, cwd: str = "/") -> tuple[str, str, int]:
+    result = await fs.cli(line, cwd=cwd, authority=AGENT)
+    return result.stdout, result.stderr, result.exit_code
+
+
+FINDING = ("glob", "grep", "search", "traverse")
+UNREAD = "standard input was not read; add --files-from=- to read paths from it\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "stdout"),
+    [
+        ("grep -rlF refund /d | search token --files-from=-", "/d/b.md\n/d/sub/c.md\n"),
+        ("search -n 5 token /d | traverse inbound --files-from=-", "/d/b.md\n/d/sub/c.md\n/d/a.md\n"),
+        ("search refund /d | grep -n '30 days' --files-from=-", "/d/a.md:2:30 days\n"),
+        (
+            "{ search -n 3 policy; search -n 3 expiry; } | traverse meet --files-from=-",
+            "/d/a.md\n/d/sub/c.md\n/d/b.md\n",
+        ),
+        ("glob -t d sub | grep -l refund --files-from=-", "/d/sub/c.md\n"),
+        ('grep -rl refund /d | while read f; do search token "$f"; done', "/d/b.md\n/d/sub/c.md\n"),
+    ],
+)
+async def test_the_steps_of_the_outcome_wanted(line: str, stdout: str) -> None:
+    fs = await _steps()
+    assert await _ran(fs, line) == (stdout, "", 0)
+    await fs.close()
+
+
+@pytest.mark.parametrize(
+    ("listed", "typed"),
+    [
+        ("glob '*.md' --files-from=-", "glob '*.md' /d/sub /e/z.md /d/a.md"),
+        ("glob '*.md' /e --files-from=-", "glob '*.md' /e /d/sub /e/z.md /d/a.md"),
+        ("search refund --files-from=-", "search refund /d/sub /e/z.md /d/a.md"),
+        ("search -n 2 refund --files-from -", "search -n 2 refund /d/sub /e/z.md /d/a.md"),
+        ("grep -n refund --files-from=-", "grep -rn refund /d/sub /e/z.md /d/a.md"),
+        ("grep -c refund /d/b.md --files-from=-", "grep -rc refund /d/b.md /d/sub /e/z.md /d/a.md"),
+        ("grep -l zzz --files-from=-", "grep -rl zzz /d/sub /e/z.md /d/a.md"),
+        ("grep -q refund --files-from=-", "grep -rq refund /d/sub /e/z.md /d/a.md"),
+        ("traverse outbound --files-from=-", "traverse outbound /d/sub /e/z.md /d/a.md"),
+        ("traverse -e outbound /d/sub/c.md --files-from=-", "traverse -e outbound /d/sub/c.md /d/sub /e/z.md /d/a.md"),
+        ("cd /d && glob '*.md' --files-from=list", "glob '*.md' /d/sub /d/a.md"),
+        ("cd /d && search refund --files-from=list", "search refund /d/sub /d/a.md"),
+        ("cd /d && grep -n refund --files-from=list", "cd /d && grep -rn refund sub a.md"),
+        ("cd /d && traverse outbound --files-from=list", "traverse outbound /d/sub /d/a.md"),
+    ],
+)
+async def test_a_list_is_read_as_operands(listed: str, typed: str) -> None:
+    fs = await _steps()
+    ok(await fs.write(path="/d/list", content="sub\na.md\n", authority=SYSTEM))
+    want = await _ran(fs, typed)
+    got = await _ran(fs, f"printf '/d/sub\\n/e/z.md\\n/d/a.md\\n' | {listed}" if "=list" not in listed else listed)
+    await fs.close()
+    assert got == want
+    assert want[1:] in (("", 0), ("", 1)), typed
+    assert want[0] or "zzz" in typed or "-rq" in typed, typed
+
+
+def test_a_list_is_lines_and_a_tab_ends_a_path() -> None:
+    data = b"\n/d/a.md\n\nsub/c.md\tcites\t/d/b.md\n/d/a.md\n./x/../a.md\n\t/skipped\n/d/\xff.md\n/last"
+    assert invocation_module.listed(data, "/d") == [
+        ("/d/a.md", "/d/a.md"),
+        ("/d/sub/c.md", "sub/c.md"),
+        ("/d/�.md", "/d/�.md"),
+        ("/last", "/last"),
+    ]
+    assert invocation_module.listed(b"", "/") == []
+
+
+async def test_the_option_is_read_by_the_programs_own_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    ok(await fs.write(path="/d/opt.md", content="x --files-from=- y\n", authority=SYSTEM))
+    ok(await fs.write(path="/--files-from=-", content="refund\n", authority=SYSTEM))
+    assert await _ran(fs, "echo /e | grep -rl -e --files-from=- /d") == ("/d/opt.md\n", "", 0)
+    assert await _ran(fs, "glob '*' -- --files-from=-") == ("/--files-from=-\n", "", 0)
+    assert await _ran(fs, "echo /e | search refund --files-from -") == ("/e/z.md\n", "", 0)
+    out, err, status = await _ran(fs, "echo /e | grep refund --files-from -")
+    assert (out, status) == ("", 2)
+    assert "write it as --files-from=FILE" in err
+    assert await _ran(fs, "echo /e | glob -n --files-from=- '*' /d/sub") == (
+        "",
+        "glob: invalid count: \N{LEFT SINGLE QUOTATION MARK}--files-from=-\N{RIGHT SINGLE QUOTATION MARK}\n"
+        + programs_module.USAGE["glob"]
+        + "Try 'glob --help' for more information.\n",
+        2,
+    )
+    for line in (
+        "glob '*' --files-from=- --files-from=-",
+        "search q --files-from=- --files-from /d/list",
+        "traverse inbound --files-from=- --files-from=-",
+        "grep x --files-from=- --files-from=-",
+    ):
+        calls = _spy(monkeypatch, fs, FINDING)
+        out, err, status = await _ran(fs, f"echo /e | {line}")
+        assert (out, status, calls) == ("", 2, []), line
+        assert "option '--files-from' given more than once" in err, line
+    await fs.close()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "glob '*' --files-from=-",
+        "search refund --files-from=-",
+        "traverse inbound --files-from=-",
+        "grep refund --files-from=-",
+        "grep -c refund --files-from=-",
+        "grep -L refund --files-from=-",
+    ],
+)
+async def test_an_empty_list_finds_nothing_and_calls_no_verb(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, (*FINDING, "stat"))
+    for feed in ("true", "printf '\\n\\t/d\\n'"):
+        assert await _ran(fs, f"{feed} | {line}") == ("", "", 1)
+    assert await _ran(fs, f"{line}") == ("", "", 1)
+    await fs.close()
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("line", "stdout"),
+    [
+        ("glob '*.md' --files-from=-", "/d/a.md\n"),
+        ("search refund --files-from=-", "/d/a.md\n"),
+        ("grep -l refund --files-from=-", "/d/a.md\n"),
+        ("traverse inbound --files-from=-", "/d/a.md\n"),
+        ("traverse inbound /d/a.md nope", "/d/a.md\n"),
+    ],
+)
+async def test_a_path_that_is_not_there_is_reported_and_the_rest_answer(line: str, stdout: str) -> None:
+    fs = await _steps()
+    name = line.split()[0]
+    out, err, status = await _ran(fs, f"printf '/d/a.md\\nnope\\n' | {line}" if "from" in line else line, cwd="/d")
+    await fs.close()
+    assert (out, err, status) == (stdout, f"{name}: nope: No such file or directory\n", 2)
+
+
+GATED = "$'/d/\\x01x'"
+"""A path the path gate refuses, as a line spells it: a control character in a segment."""
+
+
+@pytest.mark.parametrize(
+    ("line", "stdout", "verbs"),
+    [
+        (f"glob '*.md' /d/sub {GATED}", "/d/sub/c.md\n", ["glob"]),
+        (f"search zeta /e {GATED}", "/e/z.md\n", ["search"]),
+        (f"traverse inbound /d/a.md {GATED}", "/d/a.md\n", ["traverse"]),
+        (f"grep -rl zeta /e {GATED}", "/e/z.md\n", ["stat", "grep"]),
+        (f"glob '*.md' {GATED}", "", []),
+        (f"search zeta {GATED}", "", []),
+        (f"traverse inbound {GATED}", "", []),
+        (f"grep -rl zeta {GATED}", "", []),
+    ],
+)
+async def test_a_path_the_path_gate_refuses_is_reported_and_reaches_no_verb(
+    monkeypatch: pytest.MonkeyPatch, line: str, stdout: str, verbs: list[str]
+) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, (*FINDING, "stat"))
+    out, err, status = await _ran(fs, line)
+    await fs.close()
+    assert (out, status) == (stdout, 2)
+    assert err.startswith(f"{line.split()[0]}: /d/\x01x: ")
+    assert err.count("\n") == 1
+    assert calls == verbs
+
+
+async def test_a_grep_whose_paths_are_all_absent_calls_no_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, ("grep", "stat"))
+    assert await _ran(fs, "grep -rl refund nope", cwd="/d") == ("", "grep: nope: No such file or directory\n", 2)
+    assert await _ran(fs, "grep -rsl refund nope", cwd="/d") == ("", "", 2)
+    await fs.close()
+    assert calls == ["stat", "stat"]
+
+
+async def test_a_traverse_whose_starts_are_all_there_makes_no_stat(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, ("traverse", "stat"))
+    assert await _ran(fs, "printf '/d/b.md\\n' | traverse inbound --files-from=-") == (
+        "/d/b.md\n/d/a.md\n/d/sub/c.md\n",
+        "",
+        0,
+    )
+    assert calls == ["traverse"]
+    assert (await _ran(fs, "traverse inbound /d/b.md /nope"))[2] == 2
+    assert calls == ["traverse", "traverse", "stat"]
+    # A walk the verb refuses found no node, and its starts are not asked after.
+    assert (await _ran(fs, "traverse -d 0 inbound /d/b.md"))[2] == 2
+    await fs.close()
+    assert calls == ["traverse", "traverse", "stat", "traverse"]
+
+
+@pytest.mark.parametrize(
+    ("line", "verbs"),
+    [
+        ("glob 'f*' --files-from=/many/list", ["read", "glob"]),
+        ("search refund --files-from=/many/list", ["read", "search"]),
+        ("traverse -n 5000 outbound --files-from=/many/list", ["read", "traverse"]),
+        ("traverse outbound --files-from=/many/list", ["read", "traverse", "stat"]),
+        ("grep -l refund --files-from=/many/list", ["read", "stat", "grep"]),
+        ("grep -L refund --files-from=/many/list", ["read", "stat", "grep"]),
+        ("grep -c refund --files-from=- < /many/list", ["read", "stat", "grep"]),
+    ],
+)
+async def test_a_step_with_a_list_is_one_call_of_its_verb(
+    monkeypatch: pytest.MonkeyPatch, line: str, verbs: list[str]
+) -> None:
+    fs = await _steps()
+    count = 2000
+    for at in range(count):
+        ok(
+            await fs.write(
+                path=f"/many/f{at}", content="refund\n" if at % 2 else "none\n", parents=True, authority=SYSTEM
+            )
+        )
+    ok(await fs.write(path="/many/list", content="".join(f"/many/f{at}\n" for at in range(count)), authority=SYSTEM))
+    calls = _spy(monkeypatch, fs, (*FINDING, "stat", "read"))
+    out, err, status = await _ran(fs, line)
+    await fs.close()
+    assert (err, status) == ("", 0)
+    assert out
+    assert calls == verbs
+
+
+@pytest.mark.parametrize(
+    ("line", "verb"),
+    [
+        ("echo /d/a.md | search refund", "search"),
+        ("echo /d/a.md | glob '*'", "glob"),
+        ("echo /d/a.md | traverse inbound /d/b.md", "traverse"),
+        ("search refund < /d/a.md", "search"),
+        ("glob '*' /d <<< /d/a.md", "glob"),
+        ("echo /d | search refund --files-from=/d/list", "search"),
+    ],
+)
+async def test_an_unread_pipe_is_refused(monkeypatch: pytest.MonkeyPatch, line: str, verb: str) -> None:
+    fs = await _steps()
+    ok(await fs.write(path="/d/list", content="/d\n", authority=SYSTEM))
+    calls = _spy(monkeypatch, fs, (*FINDING, "read"))
+    assert await _ran(fs, line) == ("", f"{verb}: {UNREAD}", 2)
+    await fs.close()
+    assert [call for call in calls if call != "read" or "<" not in line] == []
+
+
+@pytest.mark.parametrize(
+    ("line", "stdout"),
+    [
+        ("search zeta /e </dev/null", "/e/z.md\n"),
+        ("echo x | { search zeta /e; }", "/e/z.md\n"),
+        ("echo x | while read l; do glob 'z*' /e; done", "/e/z.md\n"),
+        ("echo x | grep -rl zeta /e", "/e/z.md\n"),
+        ("echo /e | search --help | head -1", programs_module.USAGE["search"]),
+    ],
+)
+async def test_a_pipe_a_program_was_not_handed_is_not_refused(line: str, stdout: str) -> None:
+    fs = await _steps()
+    assert await _ran(fs, line) == (stdout, "", 0)
+    await fs.close()
+
+
+async def test_grep_keeps_the_order_of_its_list() -> None:
+    fs = await _steps()
+    out, err, status = await _ran(fs, "printf '/e/z.md\\n/d/sub\\n/d/a.md\\n' | grep -n refund --files-from=-")
+    assert (out, err, status) == ("/e/z.md:1:refund zeta\n/d/sub/c.md:2:refund\n/d/a.md:1:refund policy\n", "", 0)
+    out, _, _ = await _ran(fs, "search refund /d | grep -l refund --files-from=-")
+    await fs.close()
+    assert out == "/d/b.md\n/d/sub/c.md\n/d/a.md\n"
+
+
+async def test_a_list_implies_r_for_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    want = await _ran(fs, "grep -rn refund /e/z.md /d")
+    calls = _spy(monkeypatch, fs, ("grep", "read", "ls"))
+    assert await _ran(fs, "printf '/d\\n' | grep -n refund /e/z.md --files-from=-") == want
+    await fs.close()
+    assert calls == ["grep"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "grep -rL token /d; echo $?",
+        "grep -rL token /d/a.md /d/b.md; echo $?",
+        "grep -rL refund /d; echo $?",
+        "grep -rL zzz /d /e/y.txt; echo $?",
+        "grep -rLq token /d; echo $?",
+        "grep -rLc token /d",
+        "grep -rlL token /d",
+        "grep -r --files-without-match token /d",
+        "cd /d && grep -rL token",
+    ],
+)
+async def test_grep_with_capital_l_prints_the_files_that_do_not_match(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    fs = await _steps()
+    with monkeypatch.context() as patched:
+        patched.setitem(programs_module.PROGRAMS, "grep", _hand_back)
+        want = await _ran(fs, line)
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    got = await _ran(fs, line)
+    await fs.close()
+    assert got == want
+    assert "read" not in calls
+    assert calls.count("grep") == 1
+
+
+async def test_grep_with_capital_l_over_a_list_prints_the_listed_files_that_do_not_match() -> None:
+    fs = await _steps()
+    listed = "glob -t f '*' /d /e | grep -L token --files-from=-"
+    assert await _ran(fs, listed) == ("/d/a.md\n/e/y.txt\n/e/z.md\n", "", 0)
+    assert await _ran(fs, "echo /e/y.txt | grep -L token --files-from=-") == ("/e/y.txt\n", "", 1)
+    await fs.close()
+
+
+@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -v refund --files-from=/d/list /d"])
+async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, (*FINDING, "read", "stat"))
+    out, err, status = await _ran(fs, f"echo /d | {{ {line}; cat; }}")
+    await fs.close()
+    assert (out, status) == ("/d\n", 0)
+    assert err == (
+        "grep: --files-from is read only by the forms the index serves "
+        "(-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); "
+        "write it as --files-from=FILE, and give other forms their files as operands\n"
+    )
+    assert calls == []
+
+
+@pytest.mark.parametrize("source", ["printf '/d\\n' | grep -n refund --files-from=-", "grep -n refund --files-from=/l"])
+async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    fs = await _steps()
+    ok(await fs.write(path="/l", content="/d\n", authority=SYSTEM))
+    real = fs.grep
+
+    async def refused(*args: Any, **kwargs: Any) -> Result:
+        return Result(ops=("grep",), errors=[classified(ErrorKind.unavailable, detail="the index is stale")])
+
+    async def cut(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        short = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
+        return answer.model_copy(update={"observations": answer.observations[:2], "errors": [short]})
+
+    async def noted(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
+    real_glob = fs.glob
+
+    async def noted_beneath(*args: Any, **kwargs: Any) -> Result:
+        answer = await real_glob(*args, **kwargs)
+        note = classified(ErrorKind.unavailable, detail="a mount was skipped", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, "grep", refused)
+        out, err, status = await _ran(fs, source)
+        assert (out, status) == ("", 2)
+        assert err.startswith("grep: ") and "the index is stale" in err
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, "grep", cut)
+        result = await fs.cli(source, authority=AGENT)
+        assert result.stdout.count("\n") == 2 and result.stdout.startswith("/d/a.md:1:refund policy\n")
+        assert (result.stderr, result.exit_code) == ("grep: the answer is incomplete: the stage's time budget\n", 2)
+        assert [error.kind for error in result.errors] == [ErrorKind.truncated]
+        quiet = source.replace("-n refund", "-q refund")
+        assert await _ran(fs, quiet) == ("", "", 0)
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, "grep", noted)
+        out, err, status = await _ran(fs, source)
+        assert out.count("\n") == 3 and (err, status) == ("", 0)
+        # The glob beneath a listed directory, which -c runs, is read by the same rule.
+        patched.setattr(fs, "glob", noted_beneath)
+        counted = source.replace("-n refund", "-c refund")
+        assert await _ran(fs, counted) == ("/d/a.md:1\n/d/b.md:1\n/d/sub/c.md:1\n", "", 0)
+    filtered = source.replace("/d\\n", "/d/a.md\\n").replace("-n refund", "--include='*.md' refund")
+    ok(await fs.write(path="/l", content="/d/a.md\n", authority=SYSTEM))
+    calls = _spy(monkeypatch, fs, ("grep",))
+    assert await _ran(fs, filtered) == (
+        "",
+        "grep: --include and --exclude need every listed path to be a directory\n",
+        2,
+    )
+    await fs.close()
+    assert calls == []
+
+
+WALL = wall_truncation("narrow it")
+BUDGET = classified(ErrorKind.truncated, detail="at the overlay budget; scope with paths", severity=Severity.warning)
+
+
+@pytest.mark.parametrize(
+    ("line", "verb", "cut", "words"),
+    [
+        ("search refund /d", "search", WALL, "at the wall-time budget; narrow it"),
+        ("printf '/d\\n/e\\n' | search refund --files-from=-", "search", WALL, "at the wall-time budget; narrow it"),
+        ("glob '*.md' /d", "glob", WALL, "at the wall-time budget; narrow it"),
+        ("printf '/d\\n/e\\n' | glob '*.md' --files-from=-", "glob", BUDGET, "at the overlay budget; scope with paths"),
+    ],
+)
+async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, line: str, verb: str, cut: ResultError, words: str
+) -> None:
+    fs = await _steps()
+    whole = await _ran(fs, line)
+    assert whole[0].count("\n") > 1 and whole[1:] == ("", 0)
+    said = f"{verb}: the answer is incomplete: {words}\n"
+    real = getattr(fs, verb)
+
+    async def some(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        return answer.model_copy(update={"observations": answer.observations[:1], "errors": [cut]})
+
+    async def nothing(*args: Any, **kwargs: Any) -> Result:
+        return Result(ops=(verb,), errors=[cut])
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, verb, some)
+        out, err, status = await _ran(fs, line)
+        assert out.count("\n") == 1 and out in whole[0]
+        assert (err, status) == (said, 2)
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, verb, nothing)
+        result = await fs.cli(line, authority=AGENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == ("", said, 2)
+    assert [error.kind for error in result.errors] == [ErrorKind.truncated]
+
+
+@pytest.mark.parametrize("line", ["search -n 1 zeta /e", "printf '/e\\n' | search -n 1 zeta --files-from=-"])
+async def test_a_search_at_a_recall_budget_says_so_and_exits_by_what_it_printed(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    fs = await _steps()
+    real = fs.search
+    said = "search: the answer is incomplete: at the overlay budget; scope with paths\n"
+
+    async def lagging(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        return answer.model_copy(update={"errors": [BUDGET]})
+
+    monkeypatch.setattr(fs, "search", lagging)
+    found = await fs.cli(line, authority=AGENT)
+    assert (found.stdout, found.stderr, found.exit_code) == ("/e/z.md\n", said, 0)
+    assert [error.kind for error in found.errors] == [ErrorKind.truncated]
+    # A cut search that prints no path cannot say that nothing is there, so it does not exit 1.
+    assert await _ran(fs, line.replace("zeta", "nothinglikethis")) == ("", said, 2)
+    await fs.close()
+
+
+async def test_a_long_list_is_split_and_gated_in_one_hop_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    hops: list[str] = []
+    real = invocation_module.call_offloaded
+
+    async def counted(executor: Any, work: Any) -> Any:
+        hops.append(work.func.__name__)
+        return await real(executor, work)
+
+    monkeypatch.setattr(invocation_module, "call_offloaded", counted)
+    lines = [
+        "printf '/d\\n/e\\n' | search refund --files-from=-",
+        "printf '/d\\n/e\\n' | glob '*.md' --files-from=-",
+        "printf '/d\\n/e\\n' | grep -l refund --files-from=-",
+        "printf '/d\\n/e\\n' | traverse outbound --files-from=-",
+    ]
+    inline = [await _ran(fs, line) for line in lines]
+    assert hops == []
+    monkeypatch.setattr(invocation_module, "LIST_OFFLOAD_BYTES", 7)
+    assert [await _ran(fs, line) for line in lines] == inline
+    assert hops == []
+    monkeypatch.setattr(invocation_module, "LIST_OFFLOAD_BYTES", 6)
+    assert [await _ran(fs, line) for line in lines] == inline
+    await fs.close()
+    assert hops == ["gathered"] * 4
+
+
+async def test_a_refusal_names_the_list_as_the_line_wrote_it_and_a_hidden_directory_once() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/a.md", content="refund\n", parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/secret/list", content="/d\n", parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/secret/s.md", content="refund\n", authority=SYSTEM))
+    ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.grant("/d", "agent", "read", authority=SYSTEM))
+    absent = "No such file or directory\n"
+    for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound"), ("grep", "-l refund")):
+        assert await _ran(fs, f"{name} {words} --files-from=/secret/list") == ("", f"{name}: /secret/list: {absent}", 2)
+        assert await _ran(fs, f"{name} {words} --files-from=secret/list") == ("", f"{name}: secret/list: {absent}", 2)
+    for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound")):
+        got = await _ran(fs, f"{name} {words} /secret/s.md /secret/nothing")
+        assert got == ("", f"{name}: /secret: {absent}", 2)
+    await fs.close()
+
+
+async def test_a_listed_path_that_repeats_a_typed_one_is_read_once() -> None:
+    fs = await _steps()
+    want = await _ran(fs, "grep -rc refund /d/a.md")
+    assert want == ("/d/a.md:1\n", "", 0)
+    assert await _ran(fs, "printf '/d/a.md\\n./d//a.md\\n' | grep -c refund /d/a.md --files-from=-") == want
+    assert await _ran(fs, "printf '/d/a.md\\n' | search -n 5 policy /d/a.md --files-from=-") == ("/d/a.md\n", "", 0)
+    await fs.close()
+
+
+async def test_a_walk_its_own_limit_cut_is_not_trouble() -> None:
+    fs = await _steps()
+    assert await _ran(fs, "traverse -n 2 inbound /d/b.md") == ("/d/b.md\n/d/a.md\n", "", 0)
+    await fs.close()
+
+
+async def test_a_note_that_is_not_a_warning_is_not_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    real = fs.search
+
+    async def noted(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
+    monkeypatch.setattr(fs, "search", noted)
+    assert await _ran(fs, "search -n 1 zeta /e") == ("/e/z.md\n", "", 0)
+    await fs.close()
+
+
+async def test_a_list_from_a_file_is_one_read_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    ok(await fs.write(path="/l/list", content="/e\n", parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/l/bytes", data=b"/e\n\xff\n", authority=SYSTEM))
+    reads: list[dict[str, Any]] = []
+    real = fs.read
+
+    async def spy(*args: Any, **kwargs: Any) -> Result:
+        reads.append({"path": args[0], **kwargs})
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "read", spy)
+    assert await _ran(fs, "cd /l && search zeta --files-from=list") == ("/e/z.md\n", "", 0)
+    assert [(read["path"], read["range"], read["authority"]) for read in reads] == [
+        ("/l/list", (0, invocation_module.FILES_FROM_BYTES + 1), AGENT)
+    ]
+    calls = _spy(monkeypatch, fs, FINDING)
+    for name in FINDING:
+        line = {"glob": "glob '*'", "grep": "grep x", "search": "search x", "traverse": "traverse inbound"}[name]
+        assert await _ran(fs, f"{line} --files-from=/l/nope") == (
+            "",
+            f"{name}: /l/nope: No such file or directory\n",
+            2,
+        )
+        assert await _ran(fs, f"cd /l && {line} --files-from=.") == ("", f"{name}: .: Is a directory\n", 2)
+        assert await _ran(fs, f"{line} --files-from=/l/bytes") == ("", f"{name}: /l/bytes: not a text file\n", 2)
+    await fs.close()
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", FINDING)
+async def test_a_list_past_its_bound_ends_the_program(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    fs = await _steps()
+    monkeypatch.setattr(invocation_module, "FILES_FROM_BYTES", 64)
+    ok(await fs.write(path="/long", content="/d/a.md\n" * 9, authority=SYSTEM))
+    ok(await fs.write(path="/fits", content="/d/a.md\n" * 8, authority=SYSTEM))
+    line = {"glob": "glob '*'", "grep": "grep -l refund", "search": "search refund", "traverse": "traverse inbound"}[
+        name
+    ]
+    calls = _spy(monkeypatch, fs, FINDING)
+    gathered: list[int] = []
+    program = programs_module.PROGRAMS[name]
+
+    async def seen(caller: Any, asked: invocation_module.Invocation) -> Any:
+        if asked.stdin is not None:
+            gathered.append(len(asked.stdin))
+        return await program(caller, asked)
+
+    monkeypatch.setitem(programs_module.PROGRAMS, name, seen)
+    want = f"{name}: the list of paths is larger than 16 MiB; narrow the step before it\n"
+    assert await _ran(fs, f"{line} --files-from=/long") == ("", want, 2)
+    assert await _ran(fs, f"seq 1 300000 | {line} --files-from=-; echo ${{PIPESTATUS[@]}}") == ("141 2\n", want, 0)
+    assert calls == []
+    assert gathered == [65]
+    assert (await _ran(fs, f"{line} --files-from=/fits"))[1:] == ("", 0)
+    assert (await _ran(fs, f"cat /fits | {line} --files-from=-"))[1:] == ("", 0)
+    await fs.close()
+
+
+@pytest.mark.parametrize("name", ["glob", "search", "traverse"])
+async def test_usage_and_help_name_the_option(name: str) -> None:
+    fs = await _steps()
+    out, _, status = await _ran(fs, f"{name} --help")
+    _, err, _ = await _ran(fs, name)
+    await fs.close()
+    assert status == 0
+    assert "[--files-from=FILE]" in out.splitlines()[0]
+    assert "[--files-from=FILE]" in err
+    operand = "START" if name == "traverse" else "PATH"
+    assert f"      --files-from=FILE  read more {operand}s from FILE, one a line; - is standard input\n" in out

@@ -33,6 +33,7 @@ from vfs.models import MEASURE_OFFLOAD_BYTES, Entry, Observation
 from vfs.offload import (
     OFFLOAD_WORKERS,
     VerifyOffload,
+    at_the_wall,
     judge_rows,
     offload_pool,
     offloaded_per_call,
@@ -42,7 +43,7 @@ from vfs.offload import (
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_gates, compile_verifier
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, ResultError, Severity
+from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
@@ -611,6 +612,14 @@ def test_the_wall_truncation_has_one_text() -> None:
     assert isinstance(record, ResultError)
     assert (record.kind, record.severity, record.data) == (ErrorKind.truncated, Severity.warning, None)
     assert record.message == "Truncated: at the wall-time budget; narrow it"
+
+
+def test_the_wall_truncation_is_told_from_every_other_record() -> None:
+    """Guards: a caller that reads the wall's words itself, or takes another budget's record for the wall's."""
+    warning = Severity.warning
+    assert at_the_wall(wall_truncation("narrow it"))
+    assert not at_the_wall(classified(ErrorKind.truncated, severity=warning, detail="at the overlay budget; narrow it"))
+    assert not at_the_wall(classified(ErrorKind.unavailable, severity=warning, detail="at the wall-time budget; wait"))
 
 
 # ---------------------------------------------------------------------------
