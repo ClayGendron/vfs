@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast, get_args
 
 from vfs.authority import Authority
+from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS, CaseMode, GrepOutputMode
 from vfs.paths import ObjectKind, validate_segment
 from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
@@ -244,7 +245,20 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("if_absent", "bool", nullable=False, default=False, doc="create only: refuse a path that is held"),
         ParamSpec("append", "bool", nullable=False, default=False, doc="single form: add the body to the file's end"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors, mkdir -p style"),
+        ParamSpec("executable", "bool", doc="single form: set or clear the file's executable bit; None keeps it"),
         _REQUEST_KEY,
+        _AUTHORITY,
+    ),
+    "chmod": (
+        ParamSpec("path", "path", doc="the file whose executable bit is set or cleared"),
+        _OBSERVATIONS,
+        ParamSpec(
+            "executable",
+            "bool",
+            required=True,
+            nullable=False,
+            doc="True sets the file's executable bit, False clears it",
+        ),
         _AUTHORITY,
     ),
     "edit": (
@@ -559,7 +573,13 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
         ),
         ShapeRule((("if_vid",), ("entries",)), exactly_one=False, msg_both=_VID_FORMS),
         ShapeRule((("if_vids",), ("path", "content", "data")), exactly_one=False, msg_both=_VID_FORMS),
+        ShapeRule(
+            (("executable",), ("entries",)),
+            exactly_one=False,
+            msg_both="write takes executable with path; an entry states its own",
+        ),
     ),
+    "chmod": (_ONE_TARGET,),
     "move": (
         ShapeRule(
             (("moves",), ("src", "dest")),
@@ -648,6 +668,7 @@ VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
         OnlyWith("append", True, "entries", None, "write append=True takes one file: path with content or data"),
         NotBoth("append", "if_absent", _APPEND_CREATES),
         NotWith("append", True, "if_vid", ABSENT, _APPEND_CREATES),
+        OnlyWith("append", True, "executable", None, APPEND_STATES_NO_BIT),
     ),
     "exec": (Words("args"), Environment("env")),
 }

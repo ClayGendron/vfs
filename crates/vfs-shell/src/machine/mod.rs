@@ -211,6 +211,11 @@ pub enum Request {
         from: String,
         to: String,
     },
+    /// Set or clear a file's executable bit. A directory answers `Done` and changes nothing.
+    Chmod {
+        path: String,
+        executable: bool,
+    },
     /// A value that is not a function of the line: `time` (seconds since the epoch) or `random`.
     Value {
         name: String,
@@ -238,6 +243,8 @@ pub enum Request {
 pub struct Entry {
     pub name: String,
     pub kind: EntryKind,
+    /// Whether the file carries the executable bit; false for a directory and for a row shown bare.
+    pub executable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +285,8 @@ pub enum Reply {
     Stat {
         kind: EntryKind,
         size: u64,
+        /// Whether the file carries the executable bit; false for a directory and for a bare row.
+        executable: bool,
     },
     Entries(Vec<Entry>),
     Text(String),

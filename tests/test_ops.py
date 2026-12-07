@@ -26,6 +26,7 @@ from vfs.ops import (
     GRANT_OPS,
     GRANT_WRITE_OPS,
     MANAGEMENT_METHODS,
+    MODE_OPS,
     MUTATING_OPS,
     READ_OPS,
     RUNGS,
@@ -72,6 +73,13 @@ def test_two_path_ops_are_mutations() -> None:
     assert TWO_PATH_OPS <= MUTATING_OPS
 
 
+def test_chmod_is_a_mutation_at_contribute_and_no_developer_op() -> None:
+    assert {"chmod"} == MODE_OPS
+    assert MODE_OPS <= MUTATING_OPS
+    assert VERB_RUNGS["chmod"] == Needs("contribute")
+    assert "chmod" not in DEVELOPER_OPS
+
+
 def test_cli_and_rm_are_not_ops() -> None:
     # cli is a meta-verb (parses into real ops); rm lost to delete.
     for banned in ("cli", "rm"):
@@ -95,6 +103,7 @@ def test_expected_vocabulary() -> None:
                 "rmedge",
                 "move",
                 "copy",
+                "chmod",
                 "ls",
                 "tree",
                 "glob",
@@ -302,6 +311,7 @@ async def test_no_agent_surface_op_ever_dispatches_destroy() -> None:
         "rmedge": lambda: fs.rmedge(source="/a.py", target="/b.py", edge_type="imports"),
         "move": lambda: fs.move(src="/a.txt", dest="/b.txt"),
         "copy": lambda: fs.copy(src="/a.txt", dest="/b.txt"),
+        "chmod": lambda: fs.chmod("/f.txt", executable=True),
         "exec": lambda: fs.exec("/tool"),
         "grant": lambda: fs.grant("/d", "bob", "read"),
         "revoke": lambda: fs.revoke("/d", "bob"),

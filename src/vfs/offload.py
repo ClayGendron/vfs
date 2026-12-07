@@ -196,22 +196,25 @@ async def offloaded_per_call(
     return await call_offloaded(executor, lambda: [work(body) for body in bodies])
 
 
-async def measured_entry(path: Path, content: str | None, data: bytes | None) -> Entry:
-    """Build the :term:`entry` that a write to one path makes.
+async def measured_entry(
+    path: Path, content: str | None, data: bytes | None, *, executable: bool | None = None
+) -> Entry:
+    """Build the :term:`entry` that a write to one path makes, stating ``executable`` as the caller gave it.
 
     A small body is hashed in place by the model's own validator, because the hash costs less than a hop
     to another thread. A body at or past ``MEASURE_OFFLOAD_BYTES`` is measured on the process pool first
     and handed to the validator already measured. One caller's 16 MB write then never stalls every other
     coroutine for the length of a SHA-256.
     """
+    fields = {"path": str(path), "content": content, "data": data, "executable": executable}
     body: str | bytes | None = data if data is not None else content
     if body is None or len(body) < MEASURE_OFFLOAD_BYTES:
-        return Entry(path=str(path), content=content, data=data)
+        return Entry.model_validate(fields)
     if isinstance(body, bytes):
         metrics = await call_offloaded(offload_pool(), partial(measure_bytes, body))
     else:
         metrics = await call_offloaded(offload_pool(), partial(measure_text, body))
-    return Entry.model_validate({"path": str(path), "content": content, "data": data}, context={MEASURED_BODY: metrics})
+    return Entry.model_validate(fields, context={MEASURED_BODY: metrics})
 
 
 async def judge_rows(

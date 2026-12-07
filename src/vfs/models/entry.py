@@ -58,6 +58,10 @@ def encoded_at_creation(kind: str) -> bool:
 ContentHash = Annotated[str, "sha-256 hex of the body, 64 lowercase chars"]
 """The SHA-256 of a body, written as 64 lowercase hex characters."""
 
+APPEND_STATES_NO_BIT: Final = "an append keeps the file's executable bit; chmod sets it"
+"""Why an append that states ``executable`` is refused: an append is judged at ``add`` on another's
+file, so it may not set or clear that file's bit."""
+
 
 # ---------------------------------------------------------------------------
 # The namespace object model
@@ -85,6 +89,13 @@ class Entry(BaseModel):
     and neither does the per-entry ``version``: like the ids, it is minted and
     guarded inside the persistence layer and reported on observations — a
     caller cannot author one. ``path`` is the model's only identity.
+
+    ``executable`` is the file's executable bit, the one mode bit a file
+    stores: ``True`` marks it as meant to be run by naming it. On an entry a
+    caller writes, ``None`` states nothing, so the write keeps the bit the
+    file holds, and a new file starts without it; ``True`` or ``False`` sets
+    or clears it. A directory carries no bit: ``True`` there is refused, and
+    ``False`` is dropped to ``None``.
 
     ``model_fields_set`` semantics, repo-wide: the set records every field
     *assigned* rather than defaulted — and validator assignments count. After
@@ -116,6 +127,10 @@ class Entry(BaseModel):
 
     lines: int = 0
     size_bytes: int = 0
+
+    # --- Mode ---------------------------------------------------------------
+
+    executable: bool | None = None
 
     # --- Ownership ----------------------------------------------------------
 
@@ -242,7 +257,11 @@ class Entry(BaseModel):
         # starts pending. A bytes-sourced entry hydrated without its body
         # keeps the metrics the row carries.
         if self.kind == "directory":
+            if self.executable:
+                msg = f"a directory carries no executable bit: whoever may list it may enter it (path={self.path!r})"
+                raise ValueError(msg)
             self.content = None
+            self.executable = None
         elif self.data is not None:
             self.source = "bytes"
             self.content = None
@@ -299,6 +318,7 @@ class Entry(BaseModel):
             content_hash=self.content_hash,
             mime_type=self.mime_type,
             size_bytes=self.size_bytes,
+            executable=self.executable,
             created_at=self.created_at,
             updated_at=self.updated_at,
             deleted_at=self.deleted_at,
@@ -440,8 +460,9 @@ class Observation(BaseModel):
     for good and ``deleted`` one a restore can bring back, the byte
     interval a ranged read served (``range_start`` and ``range_length``,
     in bytes of the served body's UTF-8 or raw form) — and are never
-    persisted. ``name`` / ``ext`` / ``parent_dir`` need no
-    mirrors:
+    persisted. ``executable`` mirrors the entry's executable bit; a
+    directory's row, like its ``size_bytes``, carries none. ``name`` /
+    ``ext`` / ``parent_dir`` need no mirrors:
     ``path`` is a :class:`Path`, so they come free (``obs.path.name``).
 
     ``populated`` is the explicit field mask: the names this call actually
@@ -467,6 +488,7 @@ class Observation(BaseModel):
     content_hash: ContentHash | None = None
     mime_type: str | None = None
     size_bytes: int | None = None
+    executable: bool | None = None
     version: int | None = None
     vid: Vid | None = None
     edge_type: str | None = None
@@ -512,6 +534,7 @@ class Observation(BaseModel):
         kind = data.get("kind")
         if kind is not None and kind not in CONTENT_KINDS:
             data["size_bytes"] = None
+            data["executable"] = None
         if "populated" not in data:
             data["populated"] = frozenset(k for k, v in data.items() if v is not None and k in cls.model_fields)
         return data

@@ -236,7 +236,7 @@ def _write(entries: list[Entry], **changes: Any) -> dict[str, Any]:
 
 
 PINNED_FINGERPRINTS: dict[str, str] = {
-    "write": "c3337c684f3bc5a5310ad656b217d86a4fed0a9524f84e5f3104d39b4a56afd3",
+    "write": "26b053b5736efbdbe78709335694d13c5a446f6bb3458086effe37fa4a02a8a5",
     "edit": "8755c7465d5945299fe978f8ad5315ab6a4e4c6fce69b18b67c0675e4f351ef3",
     "delete": "622768169d542a1f859fa57d05363ebc05acdf095e9d8954b095361b336bf2ff",
     "restore": "775f29e390f9244cded92f542ac43a8ead375d24a917e91cb033392ce391714a",
@@ -267,6 +267,9 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
                 _write([other_body]),
                 _write([other_mime]),
                 _write([both]),
+                # A write that sets or clears the executable bit is another call than one that keeps it.
+                _write([one.model_copy(update={"executable": True})]),
+                _write([one.model_copy(update={"executable": False})]),
                 _write([one, second]),
                 _write([one], if_vids={Path("/a.txt"): "absent"}),
                 _write([one], if_absent=True),
@@ -591,6 +594,21 @@ class Special(Observation):
     """A row of a model the codec has no plan for."""
 
 
+async def test_a_keyed_write_that_sets_the_executable_bit_is_kept_with_its_bit(tmp_path: pathlib.Path) -> None:
+    """Breaks if a resend applies the write again, or a resend with another bit passes for the same call."""
+    async with _storage(None, tmp_path) as storage:
+        script = Entry(path=Path("/s.sh"), content="echo hi\n", executable=True)
+        first = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
+        again = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
+        assert first.success is True and [e.kind for e in again.errors] == [ErrorKind.replayed]
+        assert again.observations == first.observations
+        cleared = script.model_copy(update={"executable": False})
+        other = await storage.write(entries=[cleared], request_key=KEY, authority=ALICE)
+        assert other.success is False and ErrorKind.replayed not in [e.kind for e in other.errors]
+        [kept] = (await storage.stat(path=Path("/s.sh"), authority=ALICE)).observations
+        assert (kept.executable, kept.version) == (True, 1)
+
+
 def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
     """Breaks if the tests' equality calls two answers equal across a model, a float's type, a key or a length."""
     unequal = [
@@ -678,6 +696,7 @@ _RULES = {
     ("Observation", "content_hash"): "text",
     ("Observation", "mime_type"): "text",
     ("Observation", "size_bytes"): "integer",
+    ("Observation", "executable"): "boolean",
     ("Observation", "version"): "integer",
     ("Observation", "vid"): "text",
     ("Observation", "edge_type"): "text",

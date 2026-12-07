@@ -195,6 +195,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             "stat" => Reply::Stat {
                 kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
                 size: item.u64_or("size", 0),
+                executable: matches!(item.get("executable"), Some(Json::Bool(true))),
             },
             "entries" => Reply::Entries(
                 item.get("entries")
@@ -205,6 +206,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                         Some(Entry {
                             name: e.get("name")?.text()?.to_owned(),
                             kind: kind_of(e.get("kind").and_then(Json::text).unwrap_or_default()),
+                            executable: matches!(e.get("executable"), Some(Json::Bool(true))),
                         })
                     })
                     .collect(),
@@ -349,6 +351,10 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
                 quote(to)
             )
         }
+        Request::Chmod { path, executable } => format!(
+            "{{\"key\":{key},\"op\":\"chmod\",\"path\":{},\"executable\":{executable}}}",
+            quote(path)
+        ),
         Request::Value { name } => format!(
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
             quote(name)
@@ -460,8 +466,12 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     base64_encode(bytes)
                 ),
                 Reply::Done => format!("{{\"key\":{key},\"reply\":\"done\"}}"),
-                Reply::Stat { kind, size } => format!(
-                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size}}}",
+                Reply::Stat {
+                    kind,
+                    size,
+                    executable,
+                } => format!(
+                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable}}}",
                     kind_name(*kind)
                 ),
                 Reply::Entries(entries) => {
@@ -469,9 +479,10 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                         .iter()
                         .map(|e| {
                             format!(
-                                "{{\"name\":{},\"kind\":\"{}\"}}",
+                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{}}}",
                                 quote(&e.name),
-                                kind_name(e.kind)
+                                kind_name(e.kind),
+                                e.executable
                             )
                         })
                         .collect();
@@ -627,6 +638,10 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
         "move" => Request::Move {
             from: text("from")?,
             to: text("to")?,
+        },
+        "chmod" => Request::Chmod {
+            path: text("path")?,
+            executable: flag("executable"),
         },
         "value" => Request::Value {
             name: text("name")?,

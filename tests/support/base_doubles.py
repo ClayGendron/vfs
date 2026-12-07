@@ -120,6 +120,9 @@ class RecorderStorage:
     async def copy(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("copy", kwargs, authority)
 
+    async def chmod(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+        return self._answer("chmod", kwargs, authority)
+
     async def traverse(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("traverse", kwargs, authority)
 
@@ -502,6 +505,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "rmedge": lambda: fs.rmedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
         "move": lambda: fs.move(src=f"{base}/a.txt", dest=f"{base}/b.txt"),
         "copy": lambda: fs.copy(src=f"{base}/a.txt", dest=f"{base}/b.txt"),
+        "chmod": lambda: fs.chmod(f"{base}/f.txt", executable=True),
     }
     return calls[op]()
 
@@ -519,6 +523,7 @@ def _mutate_at_root(fs: AsyncVirtualFileSystem, op: str, target: str):
         "rmedge": lambda: fs.rmedge(source=target, target="/b.py", edge_type="imports"),
         "move": lambda: fs.move(src="/a.txt", dest=target),
         "copy": lambda: fs.copy(src="/a.txt", dest=target),
+        "chmod": lambda: fs.chmod(target, executable=True),
     }
     return calls[op]()
 

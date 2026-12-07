@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
+import re
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import fields, replace
@@ -21,6 +23,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from sqlalchemy import Select, event, insert, select, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
 from ulid import ULID
 
 from tests.support.commit_worlds import (
@@ -47,7 +50,13 @@ from vfs.paths import ObjectKind, Path
 from vfs.results import ErrorKind, ResultError
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import writes as writes_module
-from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, StaleSnapshot
+from vfs.storage.backends.database.dialects import (
+    POSTGRESQL,
+    SQLITE,
+    StaleSnapshot,
+    statement_budget,
+    supports_values_update,
+)
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan
@@ -61,6 +70,7 @@ from vfs.storage.backends.database.writes import (
     _resolve_rows,
     _update_materials,
     _upsert_layer,
+    _values_update_stmt,
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import ResolvedPair
@@ -84,6 +94,9 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 
+# An update of the entries table, on SQLite and in a server leg's own schema (``vfs_t_<hex>.vfs_entries``).
+_ENTRIES_UPDATE = re.compile(r"UPDATE (?:\w+\.)?vfs_entries SET")
+
 
 class TestWriteMechanics:
     """One transaction per batch, bounded statements, per-entry versions."""
@@ -96,6 +109,56 @@ class TestWriteMechanics:
         )
         material = _material_values(staged, datetime.now(UTC))
         assert set(material) == set(_CLOBBER_COLUMNS)
+
+    def test_the_values_join_row_carries_the_bit_as_one_bind(self) -> None:
+        """A row is 23 cells: its address, its bit and its material; each cell that is not NULL is one bind."""
+        entry = build_vfs_tables().entry
+        dialect = asyncpg_dialect.dialect()
+
+        def binds(rows: list[tuple[object, ...]]) -> int:
+            return len(_values_update_stmt(entry, rows, guard=True).compile(dialect=dialect).params)
+
+        staged = _staged_material("/f.txt", str(ULID()))
+        quiet = _values_row(staged)
+        stating = _values_row(replace(staged, executable=True))
+        assert len(stating) == 23 == 4 + 1 + len(_CLOBBER_COLUMNS)
+        # A NULL cell renders as a literal, so one more row costs the binds of its stated cells.
+        assert binds([stating] * 2) - binds([stating]) == sum(cell is not None for cell in stating)
+        assert binds([stating]) - binds([quiet]) == 1
+        sql = str(_values_update_stmt(entry, [stating], guard=True).compile(dialect=dialect))
+        # A NULL cell keeps the stored bit: the SET reads the column back, never the cell alone.
+        assert "executable=coalesce(CAST(incoming.v_executable AS BOOLEAN), vfs_entries.executable)" in sql
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+    async def test_a_ten_thousand_file_overwrite_issues_the_updates_the_budget_names(
+        self, env_var: str | None, tmp_path: FsPath
+    ) -> None:
+        """An overwrite that states no bit: one update on SQLite, and budget pages of the values join elsewhere."""
+        async with _plain_store(env_var, tmp_path) as storage:
+            paths = [Path(f"/o/f{i:05d}.txt") for i in range(10_000)]
+            made = await storage.write(entries=[Entry(path=p, content="one") for p in paths], parents=True)
+            assert made.success is True, made.errors
+            statements: list[str] = []
+            engine = storage._host.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", lambda conn, cursor, sql, *rest: statements.append(sql))
+            result = await storage.write(entries=[Entry(path=p, content="two") for p in paths])
+            assert result.success is True, result.errors
+            updates = [sql for sql in statements if _ENTRIES_UPDATE.match(" ".join(sql.split()))]
+            host = storage._host
+            if not supports_values_update(host.profile, engine.dialect):
+                assert len(updates) == 1
+                return
+            row = _values_row(_staged_material("/o/f00000.txt", str(ULID())))
+            rows = statement_budget(
+                lambda probe: _values_update_stmt(host.tables.entry, probe, guard=True),
+                row,
+                engine.dialect,
+                parameter_budget=host.parameter_budget,
+                row_width=len(row),
+                row_cap=host.membership_budget,
+            )
+            assert len(updates) == math.ceil(len(paths) / rows)
 
     async def test_failed_batch_commits_nothing(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -1291,7 +1354,7 @@ class TestGuardedAttribution:
         # batch size.
         tables = build_vfs_tables()
         staged = [_staged_material(f"/f{i}.txt", str(ULID())) for i in range(3)]
-        width = len(_CLOBBER_COLUMNS) + 4
+        width = len(_CLOBBER_COLUMNS) + 5
         double = _ReturningSession([{"entry_id": s.entry_id, "version": 2} for s in staged])
         errors = await _update_materials(
             cast("AsyncSession", double),
@@ -1968,6 +2031,27 @@ def _is_stamp_read(statement: str) -> bool:
     """A read of one stamp row, the watch or the hold: never the fence's maximum over the caller's ids."""
     lowered = statement.lstrip().lower()
     return lowered.startswith("select") and "principal_revisions" in lowered and "max(" not in lowered
+
+
+@asynccontextmanager
+async def _plain_store(env_var: str | None, tmp_path: FsPath) -> AsyncIterator[DatabaseStorage]:
+    """An empty storage on SQLite, or on the server leg *env_var* names."""
+    if env_var is None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var) as served:
+        yield served
+
+
+def _values_row(staged: StagedEntry) -> tuple[object, ...]:
+    """The values-join row the update builds for *staged*: its address, its bit, then its material."""
+    material = _material_values(staged, datetime.now(UTC))
+    address = (staged.entry_id, staged.base_version, staged.version, str(staged.path))
+    return (*address, staged.executable, *(material[name] for name in _CLOBBER_COLUMNS))
 
 
 @asynccontextmanager

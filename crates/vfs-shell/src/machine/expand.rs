@@ -1925,10 +1925,12 @@ async fn glob(
                     names.push(Entry {
                         name: ".".to_owned(),
                         kind: EntryKind::Directory,
+                        executable: false,
                     });
                     names.push(Entry {
                         name: "..".to_owned(),
                         kind: EntryKind::Directory,
+                        executable: false,
                     });
                 }
             }

@@ -829,6 +829,7 @@ class TestUnlandedVerbStubs:
             "destroy",
             "move",
             "copy",
+            "chmod",
             "grant",
             "revoke",
             "grants",

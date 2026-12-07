@@ -29,6 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
+from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
 from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
@@ -60,6 +61,7 @@ from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
+from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
@@ -772,6 +774,8 @@ class DatabaseStorage:
         if append and (len(entries) != 1 or entries[0].kind == "directory"):
             refusal = classified(ErrorKind.invalid, detail="an append takes one file")
             return Result(ops=("write",), errors=[refusal])
+        if append and entries[0].executable is not None:
+            return Result(ops=("write",), errors=[classified(ErrorKind.invalid, detail=APPEND_STATES_NO_BIT)])
         if append and (if_vids or {}).get(entries[0].path) == ABSENT:
             refusal = classified(
                 ErrorKind.invalid, detail="an append takes no ABSENT: an append to an absent path already creates it"
@@ -824,6 +828,35 @@ class DatabaseStorage:
 
         runner = self._execute_append if append else self._execute_file_write
         return await runner("write", run, keyed)
+
+    async def chmod(
+        self,
+        *,
+        executable: bool,
+        path: Path | None = None,
+        observations: list[Observation] | None = None,
+        authority: Authority | None = None,
+    ) -> Result:
+        targets = targets_of(path, observations)
+        host = self._host
+
+        async def run(session: AsyncSession) -> Result:
+            gate = await self._gate(session, authority, VERB_RUNGS["chmod"])
+            if isinstance(gate, ResultError):
+                return Result(ops=("chmod",), errors=[gate])
+            return await chmod_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                targets=targets,
+                executable=executable,
+                gate=gate,
+                mint=host.mint,
+            )
+
+        # The rows are locked and then read, so the reads must see what a rival committed while the lock waited.
+        return await self._execute_topology("chmod", run)
 
     async def edit(
         self,

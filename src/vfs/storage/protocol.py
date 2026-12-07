@@ -72,7 +72,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
-from vfs.ops import GRANT_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -141,6 +141,7 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "destroy": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
+    "chmod": "whole_batch",
     "grant": "whole_batch",
     "revoke": "whole_batch",
     "add_member": "whole_batch",
@@ -259,11 +260,13 @@ class SupportsRead(Protocol):
 
 @runtime_checkable
 class SupportsMutation(Protocol):
-    """The mutation family: exactly the write-gated ops (``MUTATING_OPS``).
+    """The mutation family: the write-gated ops on files, edges and the trash (``MUTATING_OPS`` less ``MODE_OPS``).
 
     ``mkedge`` and ``rmedge`` live here, not in the traversal family — they
     write the edge projection, and the family boundary follows the
-    write gate.
+    write gate. ``chmod`` is not here: it is :class:`SupportsModes`, so a
+    storage that writes files and keeps no executable bit is still a whole
+    mutating storage.
     """
 
     async def write(
@@ -349,6 +352,30 @@ class SupportsMutation(Protocol):
         self,
         *,
         edges: list[Edge],
+        authority: Authority | None = None,
+    ) -> Result: ...
+
+
+@runtime_checkable
+class SupportsModes(Protocol):
+    """The mode family: a storage that keeps each file's executable bit (``MODE_OPS``).
+
+    The bit is a mark that a file is meant to be run by naming it, never a
+    right: who may read or write a file is a grant. A storage that does not
+    satisfy this family declares no ``chmod``; the router then refuses
+    ``chmod`` there, and refuses a write that states the bit, with
+    ``unsupported``, and its rows carry no ``executable`` at all.
+
+    ``chmod`` sets or clears the bit on every file the call names, at the
+    rung of an edit, and commits whole or not at all.
+    """
+
+    async def chmod(
+        self,
+        *,
+        executable: bool,
+        path: Path | None = None,
+        observations: list[Observation] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -824,7 +851,8 @@ _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsRead, frozenset({"read", "stat", "ls", "tree"})),
     (SupportsPatternSearch, frozenset({"glob", "grep"})),
     (SupportsRankedSearch, frozenset({"search"})),
-    (SupportsMutation, MUTATING_OPS),
+    (SupportsMutation, MUTATING_OPS - MODE_OPS),
+    (SupportsModes, MODE_OPS),
     (SupportsTraversal, frozenset({"traverse"})),
     (SupportsExec, frozenset({"exec"})),
     (SupportsGrants, GRANT_OPS),

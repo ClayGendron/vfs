@@ -67,6 +67,18 @@ async def _body(fs: AsyncVirtualFileSystem, path: str) -> str:
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+async def test_chmod_lands_on_each_engine(engine: str, tmp_path: Path) -> None:
+    async with _engine(engine, tmp_path) as fs:
+        assert (await fs.mkdir("/w", authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/w", "ada", "read_write", authority=SYSTEM)).success
+        result = await fs.cli("cd /w; printf 'echo hi\\n' > s.sh; chmod +x s.sh; test -x s.sh && ls -F", authority=ADA)
+        assert (result.stdout, result.stderr) == ("s.sh*\n", "")
+        stat = (await fs.stat("/w/s.sh", authority=SYSTEM)).one()
+        assert (stat.executable, stat.version) == (True, 2)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 async def test_each_effect_lands_on_the_engine(engine: str, tmp_path: Path) -> None:
     async with _engine(engine, tmp_path) as fs:
         assert (await fs.mkdir("/ro", authority=SYSTEM)).success

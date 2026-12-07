@@ -553,6 +553,7 @@ GATED_CALLS = {
     "mkdir": lambda s, who: s.mkdir(path=Path("/d/sub"), authority=who),
     "move": lambda s, who: s.move(operations=[ResolvedPair(Path("/d/f.md"), Path("/d/g.md"))], authority=who),
     "copy": lambda s, who: s.copy(operations=[ResolvedPair(Path("/d/f.md"), Path("/d/g.md"))], authority=who),
+    "chmod": lambda s, who: s.chmod(path=Path("/d/f.md"), executable=True, authority=who),
     "mkedge": lambda s, who: s.mkedge(
         edges=[Edge(source=Path("/d/f.md"), target=Path("/d/f.md"), edge_type="r")], authority=who
     ),

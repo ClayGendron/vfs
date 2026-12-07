@@ -17,6 +17,7 @@ from sqlalchemy import event
 
 from tests.support.statements import is_statistics_statement, recorded
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, Entry
+from vfs.models import Observation
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import rows_per_statement
@@ -135,6 +136,41 @@ async def test_a_ten_thousand_entry_write_issues_the_statements_the_formula_name
     assert result.success is True
     assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
     assert counts["entries"] > 1  # the chunk arithmetic is exercised, not a trivial one page
+
+
+@pytest.mark.slow
+async def test_a_ten_thousand_entry_write_that_states_the_bit_issues_the_statements_the_formula_names(
+    tmp_path: FsPath,
+) -> None:
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/stating.sqlite")
+    entries = [e.model_copy(update={"executable": True}) for e in _entries(DIRECTORIES, FILES)]
+    result, counts, columns = await _count(storage, entries)
+    assert result.success is True
+    assert "executable" in columns["entries"]
+    assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
+
+
+@pytest.mark.slow
+async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_path: FsPath) -> None:
+    """Files that state the bit and files that do not land in two arbitration inserts of their layer."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
+    entries = [
+        e.model_copy(update={"executable": True}) if i % 2 else e for i, e in enumerate(_entries(DIRECTORIES, FILES))
+    ]
+    result, counts, columns = await _count(storage, entries)
+    assert result.success is True
+    expected = _expected(storage._host, columns, DIRECTORIES, FILES)
+    per = rows_per_statement(storage._host.parameter_budget, [dict.fromkeys(columns["entries"])])
+    # The file layer pages its two halves apart; the directory layer states nothing and pages as before.
+    split = math.ceil(FILES / 2 / per) * 2 - math.ceil(FILES / per)
+    assert split in (0, 1)
+    for family in ("savepoint", "entries", "release"):
+        expected[family] += split
+    assert counts == expected
+    reopened = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
+    bits = await reopened.stat(observations=[Observation(path=Path(p)) for p in ("/d0/f0.txt", "/d1/f1.txt")])
+    assert [o.executable for o in bits.observations] == [False, True]
+    await reopened.close()
 
 
 @pytest.mark.slow

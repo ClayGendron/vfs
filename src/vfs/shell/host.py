@@ -564,7 +564,7 @@ class _Host:
             return refusal
         row = result.observations[0]
         kind = _KIND_OF.get(row.kind or "", "file")
-        return "stat", (kind, row.size_bytes or 0)
+        return "stat", (kind, row.size_bytes or 0, row.executable is True)
 
     async def _list(self, path: str) -> tuple[str, object]:
         result = await self._fs.ls(path, authority=self._authority)
@@ -572,7 +572,8 @@ class _Host:
         if refusal is not None:
             return refusal
         entries = [
-            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file")) for row in result.observations
+            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
+            for row in result.observations
         ]
         return "entries", entries
 
@@ -644,6 +645,16 @@ class _Host:
             result = await fs.copy(args["source"], args["target"], authority=who)
         elif op == "move":
             result = await fs.move(args["source"], args["target"], authority=who)
+        elif op == "chmod":
+            result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
+            # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.
+            first = result.failures[0] if result.failures else None
+            if (
+                first is not None
+                and first.kind == ErrorKind.wrong_kind
+                and (first.data or {}).get("kind") == "directory"
+            ):
+                return "done", None
         else:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)

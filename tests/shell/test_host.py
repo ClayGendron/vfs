@@ -25,6 +25,7 @@ from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -893,7 +894,82 @@ async def test_a_refused_listing_reads_as_its_unix_error() -> None:
 
 async def test_an_unknown_request_is_unsupported() -> None:
     host = host_module._Host(AsyncVirtualFileSystem(), ADA, 10)
-    assert await host.answer("chmod", {"path": "/x"}) == ("error", "unsupported")
+    assert await host.answer("chown", {"path": "/x"}) == ("error", "unsupported")
+
+
+# ---------------------------------------------------------------------------
+# The executable bit: chmod, stat and list
+# ---------------------------------------------------------------------------
+
+
+async def test_chmod_is_one_verb_call_as_the_caller_for_each_operand(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = AsyncVirtualFileSystem()
+    for name in ("a.sh", "b.sh"):
+        ok(await fs.write(path=f"/{name}", content="echo hi\n", authority=ADA))
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    chmod = fs.chmod
+
+    async def spied(*args: Any, **kwargs: Any) -> Result:
+        calls.append((args, kwargs))
+        return await chmod(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "chmod", spied)
+    result = await fs.cli("chmod +x /a.sh /b.sh && test -x /a.sh && echo yes", authority=ADA)
+    assert (result.stdout, result.stderr) == ("yes\n", "")
+    assert calls == [
+        (("/a.sh",), {"executable": True, "authority": ADA}),
+        (("/b.sh",), {"executable": True, "authority": ADA}),
+    ]
+    assert (await fs.stat("/b.sh", authority=SYSTEM)).one().executable is True
+
+
+async def test_a_chmod_of_a_directory_is_done() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/d", authority=ADA))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/d", "executable": True}) == ("done", None)
+    assert host.evidence == []
+
+
+async def test_a_refused_chmod_reads_as_its_unix_error() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/theirs.sh", content="x", authority=SYSTEM))
+    ok(await fs.set_posture("/", "read", authority=SYSTEM))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/missing", "executable": True}) == ("error", "not_found")
+    assert await host.answer("chmod", {"path": "/theirs.sh", "executable": True}) == ("error", "permission_denied")
+    line = await fs.cli("chmod +x /theirs.sh /missing", authority=ADA)
+    assert line.stderr == (
+        "chmod: changing permissions of '/theirs.sh': Operation not permitted\n"
+        "chmod: cannot access '/missing': No such file or directory\n"
+    )
+    assert line.exit_code == 1
+
+
+async def test_a_chmod_where_the_storage_keeps_no_bit_is_unsupported() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/m", authority=SYSTEM))
+    await fs.add_mount(InMemoryStorage(), "/m", deny_ops=("chmod",))
+    ok(await fs.write(path="/m/f.sh", content="x", authority=SYSTEM))
+    host = host_module._Host(fs, ADA, 10)
+    assert await host.answer("chmod", {"path": "/m/f.sh", "executable": True}) == ("error", "unsupported")
+    line = await fs.cli("chmod +x /m/f.sh; test -x /m/f.sh || echo no", authority=ADA)
+    assert (line.stdout, line.stderr) == ("no\n", "chmod: changing permissions of '/m/f.sh': Operation not supported\n")
+
+
+async def test_stat_and_list_replies_carry_the_bit() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/s.sh", content="echo hi\n", executable=True, parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/d/p.txt", content="x", authority=SYSTEM))
+    host = host_module._Host(fs, SYSTEM, 10)
+    assert await host.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 8, True))
+    assert await host.answer("stat", {"path": "/d/p.txt"}) == ("stat", ("file", 1, False))
+    assert await host.answer("stat", {"path": "/d"}) == ("stat", ("directory", 0, False))
+    assert await host.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", True)])
+    ok(await fs.set_posture("/", "list", authority=SYSTEM))
+    bare = host_module._Host(fs, ADA, 10)
+    assert await bare.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 0, False))
+    assert await bare.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", False)])
 
 
 @pytest.mark.parametrize(

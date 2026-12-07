@@ -120,6 +120,7 @@ class Session:
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        executable: bool | None = None,
         request_key: str | None = None,
     ) -> Result:
         return self._result(
@@ -132,6 +133,7 @@ class Session:
             if_absent=if_absent,
             append=append,
             parents=parents,
+            executable=executable,
             request_key=request_key,
         )
 
@@ -240,6 +242,20 @@ class Session:
         request_key: str | None = None,
     ) -> Result:
         return self._result("copy", self._session.copy, src, dest, copies, request_key=request_key)
+
+    def chmod(
+        self,
+        path: str | None = None,
+        observations: list[Observation] | None = None,
+        *,
+        executable: bool,
+    ) -> Result:
+        """Set or clear a file's executable bit as the session's caller, blocking until it is done.
+
+        The session's own ``chmod``, run on the filesystem's loop: the rung of an edit or the file's owner,
+        ``unchanged`` when the file already holds the bit, ``unsupported`` where the storage keeps none.
+        """
+        return self._result("chmod", self._session.chmod, path, observations, executable=executable)
 
     # -------------------------------------------------------------------
     # find, execution

@@ -112,7 +112,7 @@ if TYPE_CHECKING:
 # label IS its version (one per-entry sequence); version_number surfaces
 # only on Version rows, never from the entries table.
 ENTRY_OBSERVATION_FIELDS: Final[frozenset[str]] = frozenset(
-    {"path", "kind", "version", "content_hash", "mime_type", "size_bytes"}
+    {"path", "kind", "version", "content_hash", "mime_type", "size_bytes", "executable"}
     | {"source", "render_status", "created_at", "updated_at", "deleted_at"},
 )
 
