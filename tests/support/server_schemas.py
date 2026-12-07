@@ -53,6 +53,12 @@ ENGINE_LEGS = [
     pytest.param("VFS_TEST_POSTGRES_URL", marks=pytest.mark.postgres, id="postgres"),
 ]
 
+# Each server driver as a leg of its own, for a case whose outcome rests on what a driver reports.
+DRIVER_LEGS = [
+    *ENGINE_LEGS,
+    pytest.param("VFS_TEST_POSTGRES_PSYCOPG_URL", marks=pytest.mark.postgres_psycopg, id="psycopg"),
+]
+
 
 @asynccontextmanager
 async def server_storage(env_var: str, **options: Any) -> AsyncIterator[PostgresStorage]:

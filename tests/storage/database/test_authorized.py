@@ -603,10 +603,12 @@ class TestCost:
         database = storage._host.engine.url.database
         assert database is not None
         steps: dict[str, list[dict[str, int]]] = {"analysed": [], "none": []}
-        # Off the loop: the backend's own statistics pass may hold the file's writer, and must run to release it.
-        await asyncio.to_thread(_on_file, database, "ANALYZE")
         for _ in range(2):
+            # The storage's own statistics pass ends first: one landing between two counts mixes the two states.
+            await storage._host.settle_statistics()
+            await asyncio.to_thread(_on_file, database, "ANALYZE")
             probes = await _probes(storage)
+            await storage._host.settle_statistics()
             for state in ("analysed", "none"):
                 if state == "none":
                     await asyncio.to_thread(_on_file, database, "DROP TABLE IF EXISTS sqlite_stat1")
@@ -623,7 +625,6 @@ class TestCost:
                 steps[state].append(measured)
             more = [Entry(path=Path(f"/src/e{n % 10}/f{n}.txt"), content="f") for n in range(10_000)]
             assert (await storage.write(entries=more, parents=True, authority=SYSTEM)).success is True
-            await asyncio.to_thread(_on_file, database, "ANALYZE")
         assert steps["analysed"][0] == steps["analysed"][1]
         assert steps["none"][0] == steps["none"][1]
         await storage.close()

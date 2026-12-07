@@ -225,6 +225,8 @@ class TestBuildVFSTables:
             "vfs_relabels",
             "vfs_principal_revisions",
             "vfs_embed_refusals",
+            "vfs_replays",
+            "vfs_replay_pages",
         }
         for attr in TABLE_ATTRS:
             assert getattr(tables, attr).metadata is tables.metadata
@@ -244,9 +246,34 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_30(self) -> None:
-        # The entries row carries the executable bit, so a database made before it is refused and provisioned again.
-        assert SCHEMA_FORMAT_VERSION == 30
+    def test_the_schema_format_is_32(self) -> None:
+        # The kept answers' tables, then the executable bit on the entries row: each refuses an older database.
+        assert SCHEMA_FORMAT_VERSION == 32
+
+    def test_the_replay_tables_key_their_answers_and_index_their_expiry(self, tables: VFSTables) -> None:
+        """Breaks if a head can name two answers, a page lacks its key, or a reclaim must scan for expiry."""
+        heads, pages = tables.replays, tables.replay_pages
+        assert [c.name for c in heads.primary_key.columns] == ["request_id"]
+        assert [c.name for c in pages.primary_key.columns] == ["answer_id", "page"]
+        assert set(heads.c.keys()) == {"request_id", "answer_id", "op", "fingerprint", "created_at", "expires_at"}
+        assert set(pages.c.keys()) == {"answer_id", "page", "expires_at", "payload"}
+        assert not [c.name for table in (heads, pages) for c in table.columns if c.nullable]
+        widths = [cast("String", heads.c[name].type).length for name in ("request_id", "fingerprint", "op")]
+        assert widths == [64, 64, 16]
+        unique = {
+            str(constraint.name): [c.name for c in constraint.columns]
+            for constraint in heads.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert unique == {"uq_vfs_replays_answer": ["answer_id"]}
+        for table in (heads, pages):
+            indexes = {str(index.name): [c.name for c in index.columns] for index in table.indexes}
+            assert indexes == {f"ix_{table.name}_expires_at": ["expires_at"]}
+            assert not table.foreign_keys
+            for dialect in (postgresql.dialect(), sqlite.dialect()):
+                assert table.name in str(CreateTable(table).compile(dialect=dialect))
+                for index in table.indexes:
+                    assert "expires_at" in str(CreateIndex(index).compile(dialect=dialect))
 
     def test_mounts_in_different_schemas_never_share_schema_objects(self, tables: VFSTables) -> None:
         other = build_vfs_tables(schema="tenant")

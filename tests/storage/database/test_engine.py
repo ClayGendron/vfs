@@ -49,6 +49,8 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.drivers import ClosingConnection
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
@@ -174,6 +176,24 @@ class TestConstruction:
         assert floor._host.profile.name not in PROFILES
         assert "atomic_unit" not in floor.traits()
         await floor.close()
+
+    @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+    async def test_the_tuned_profiles_keep_answers_from_construction_and_the_floor_does_not(
+        self, env_var: str | None, tmp_path
+    ) -> None:
+        """Breaks if the trait waits for first touch, reaches the floor, or survives ``replay_hours=0``."""
+        if env_var is not None:
+            async with server_storage(env_var) as storage:
+                assert storage.traits()["replay"] == "keyed"
+            return
+        for storage in (SQLiteStorage(path=tmp_path / "a.db"), InMemoryStorage()):
+            assert storage.traits()["replay"] == "keyed"
+            await storage.close()
+        floor = DatabaseStorage(url=FLOOR_URL)
+        keeps_none = SQLiteStorage(path=tmp_path / "b.db", replay_hours=0)
+        assert "replay" not in floor.traits() and "replay" not in keeps_none.traits()
+        await floor.close()
+        await keeps_none.close()
 
 
 # ---------------------------------------------------------------------------

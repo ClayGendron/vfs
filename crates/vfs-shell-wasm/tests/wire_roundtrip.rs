@@ -67,6 +67,13 @@ fn every_request_reads_back_as_itself() {
             name: "search".to_owned(),
             args: vec!["x y".to_owned(), String::new()],
             cwd: "/work".to_owned(),
+            piped: false,
+        },
+        Request::Start {
+            name: "search".to_owned(),
+            args: Vec::new(),
+            cwd: "/".to_owned(),
+            piped: true,
         },
         Request::Feed {
             program: key(4),
@@ -131,7 +138,8 @@ fn every_reply_reads_back_as_itself() {
         (key(4), Reply::Text("t".to_owned())),
         (key(5), Reply::Error(HostError::NotEmpty)),
         (key(6), Reply::Library),
-        (key(7), Reply::Started),
+        (key(7), Reply::Started { input: true }),
+        (key(11), Reply::Started { input: false }),
         (
             key(8),
             Reply::Output {

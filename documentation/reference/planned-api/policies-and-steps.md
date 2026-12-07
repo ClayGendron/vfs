@@ -90,9 +90,9 @@ There are 27 step classes, one for each of the 26 verbs and one more, `RewindSte
 | Group | Classes |
 |---|---|
 | Under `Mutation` | `WriteStep`, `EditStep`, `DeleteStep`, `RestoreStep`, `DestroyStep`, `MkdirStep`, `MkedgeStep`, `RmedgeStep`, `MoveStep`, `CopyStep`, `ChmodStep`, `GrantStep`, `RevokeStep`, `SetPostureStep`, `AddMemberStep`, `RemoveMemberStep`, `RewindStep` |
-| Not under `Mutation` | `ReadStep`, `StatStep`, `LsStep`, `TreeStep`, `GlobStep`, `GrepStep`, `SearchStep`, `TraverseStep`, `GrantsStep`, `RunStep` |
+| Not under `Mutation` | `ReadStep`, `StatStep`, `LsStep`, `TreeStep`, `GlobStep`, `GrepStep`, `SearchStep`, `TraverseStep`, `GrantsStep`, `ExecStep` |
 
-`RewindStep` is the one step that is no verb. It is a rewind that puts a session's files back, and a policy is asked about it once, as a whole. `RunStep` is a run of a tool. It is in no group, so a policy names it directly, as `Mutation | RunStep`.
+`RewindStep` is the one step that is no verb. It is a rewind that puts a session's files back, and a policy is asked about it once, as a whole. `ExecStep` is a call of `exec`. It is in no group, so a policy names it directly, as `Mutation | ExecStep`.
 
 ## When a Policy Is Asked
 

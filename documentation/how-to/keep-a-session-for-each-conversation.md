@@ -42,9 +42,9 @@ scout.id
 'conv_123'
 ```
 
-`fs.session(authority, id)` gives you the session with that id. It does not matter whether this is the first time the id has been used: the first call and the hundredth are the same call, and they return the same session. Nothing is stored until the session has something to remember, so the call itself costs nothing. Use the id your application already has for the conversation, and you never need a table that maps one id to the other. An id is 1 to 255 visible ASCII characters, kept exactly as given. When you pass no id, VFS makes one, and `scout.id` holds it.
+`fs.session(authority, id)` gives you the session with that id. It does not matter whether this is the first time the id has been used: the first call and the hundredth are the same call, and they return the same session. Nothing is stored until the session has something to remember, so the call itself costs nothing. Use the id your application already has for the conversation, and you never need a table that maps one id to the other. An id may hold anything one segment of a VFS path may hold, written as a path keeps it, up to 255 bytes, so it is always safe as the name of a folder. It may not be `.`, `..`, `.vfs` or `.agents`. It is kept exactly as given. When you pass no id, VFS makes one that no one can guess, and `scout.id` holds it.
 
-**A session belongs to the authority that uses it.** VFS stores a session under its owner and its id together, so the id is a name and never a key that opens anything. Another caller who passes `"conv_123"` gets a session of their own with that name, empty, and never sees Scout's. [Who Owns a Session](#who-owns-a-session) says exactly what the owner is.
+**A session belongs to the authority it was made for.** An id is unique across the whole file system, so it names one session. Another caller who passes `"conv_123"` is refused and reaches nothing of Scout's session. [Who Owns a Session](#who-owns-a-session) says exactly what the owner is.
 
 ## Step 2: Read a File, Then Change It
 
@@ -248,7 +248,7 @@ A session also has a limit on how much it remembers. When a long conversation pa
 
 ## Who Owns a Session
 
-The owner of a session is the whole authority: the agent, and the people it acts for. Scout working for Ada and Scout working for Grace are two owners, so `fs.session(authority, "conv_123")` is two different sessions for them, and neither can reach the other's by knowing its id. A caller with no name owns no session, and asking for one is an error. Give each caller a principal of its own. Every call through a session is still checked against what its authority may do at the time of the call. A session stores no rights, so taking a right away from Scout takes effect on Scout's next call.
+The owner of a session is the whole authority: the agent, and the people it acts for. Scout working for Ada and Scout working for Grace are two owners. A session belongs to the owner it was made for, and its id is unique across the file system, so once Scout working for Ada has used `"conv_123"`, Scout working for Grace is refused that id and reaches nothing of the session. A caller with no name owns no session, and asking for one is an error. Give each caller a principal of its own. Every call through a session is still checked against what its authority may do at the time of the call. A session stores no rights, so taking a right away from Scout takes effect on Scout's next call.
 
 ## Calls at the Same Time
 
@@ -269,9 +269,9 @@ Every chat protocol already carries the two ids a session needs.
 
 A request handler therefore begins with two lines: `scout = fs.session(authority, session_id)` and `scout.start_turn(turn_id)`. In AG-UI one message can span several runs, so the turn id is the message's id and not `runId`.
 
-When the people an agent acts for change, as when someone joins a group chat, the authority changes, and `fs.session(authority, session_id)` then names a new session. Carry the earlier one over with a fork to the new authority: `earlier.fork(session_id, authority=new_authority)` gives the new group what the session had read, its turns and its shell's place. The two groups must have at least one person in common. A question still waiting stays with the people it was asked of.
+When the people an agent acts for change, as when someone joins a group chat, the authority changes, and the new authority is refused the id the conversation used, because that id belongs to the session of the earlier group. Carry the session over with a fork to a new id and the new authority: `earlier.fork(new_id, authority=new_authority)` gives the new group what the session had read, its turns and its shell's place. The two groups must have at least one person in common. A question still waiting stays with the people it was asked of.
 
-These ids often come from the browser. That is safe, because the session id is only a name inside its owner. Check who the user is in your own code, build the authority from that, and pass the id as it came.
+These ids often come from the browser, and a session id from the browser is not safe as it comes. A session is tied to the authority it was made for, so another caller who uses its id is refused and reaches nothing: the id is not a secret. But the id is also not free for anyone to take. A host that passes an id straight from a browser lets one caller take the id another caller will use, and the second caller is then refused. Let VFS make the id, or make it from something the caller cannot choose, such as the conversation's own id on your server. Check who the user is in your own code, and build the authority from that.
 
 To rewind a whole stack to one point, use the turn's id in each layer: cut your chat history before the message, take your agent framework back to the checkpoint it saved for that turn, and call `scout.rewind(before=turn_id)`.
 

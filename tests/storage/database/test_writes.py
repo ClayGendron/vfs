@@ -231,6 +231,27 @@ class TestWriteMechanics:
         assert len(mutations()) == 8, mutations()
         await storage.close()
 
+    async def test_a_one_file_keyed_create_adds_three_statements(self, tmp_path) -> None:
+        """Breaks if a keyed miss adds a statement past its lookup, its claim and its one page, or sends a SET."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        statements: list[str] = []
+
+        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append(statement)
+
+        control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK")
+        created = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a")], request_key="k")
+        assert created.success is True
+        counted = [s for s in statements if not s.startswith(control) and not is_statistics_statement(s)]
+        assert len(counted) == 11, counted
+        added = [s for s in counted if "vfs_replay" in s]
+        assert [s.split()[0] for s in added] == ["SELECT", "INSERT", "INSERT"], added
+        assert "vfs_replay_pages" in added[0] and "INTO vfs_replay_pages" in added[2]
+        assert not [s for s in statements if s.startswith("SET")]
+        await storage.close()
+
     async def test_an_identical_rewrite_runs_the_snapshot_and_nothing_else(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()

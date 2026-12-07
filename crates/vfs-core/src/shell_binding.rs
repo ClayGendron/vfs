@@ -685,7 +685,9 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         "text" => Reply::Text(value.extract()?),
         "error" => Reply::Error(error_of(&value.extract::<String>()?)),
         "library" => Reply::Library,
-        "started" => Reply::Started,
+        "started" => Reply::Started {
+            input: value.extract::<Option<bool>>()?.unwrap_or(false),
+        },
         "output" => {
             let (stdout, stderr, status): (Vec<u8>, Vec<u8>, Option<i32>) = value.extract()?;
             Reply::Output {
@@ -783,10 +785,12 @@ fn encode_request<'py>(
             name,
             args: words,
             cwd,
+            piped,
         } => {
             args.set_item("name", name)?;
             args.set_item("args", words)?;
             args.set_item("cwd", cwd)?;
+            args.set_item("piped", piped)?;
             "start"
         }
         Request::Feed { program, data, eof } => {

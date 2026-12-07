@@ -1,5 +1,6 @@
 """The shell's effects on the two engines vfs serves: each redirection and file program lands in
-SQLite and in Postgres as it lands in memory, and lines that append at once lose no line."""
+SQLite and in Postgres as it lands in memory, lines that append at once lose no line, and a finding
+program's statements grow with the chunks of its list, never with each path."""
 
 from __future__ import annotations
 
@@ -10,36 +11,50 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests.support.server_schemas import server_storage
+from tests.support.statements import recorded
 from vfs import AsyncVirtualFileSystem, SQLiteStorage
 from vfs.authority import Authority, Principal
+from vfs.models.entry import Entry
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
-    from vfs import StorageBackend
+    from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
 CONCURRENT_LINES = 20
 
+LIST_STEP = 1_000
+"""The paths each list of the statement-count test adds to the one before it."""
+
+STATEMENTS_A_STEP = 10
+"""The most statements one more ``LIST_STEP`` may cost: the storage fans 200 roots to a statement, on two legs."""
+
 
 @asynccontextmanager
-async def _engine(name: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSystem]:
+async def _stored(name: str, tmp_path: Path) -> AsyncIterator[tuple[AsyncVirtualFileSystem, DatabaseStorage]]:
     if name == "sqlite":
-        storage: StorageBackend = SQLiteStorage(path=tmp_path / "shell.db")
+        storage: DatabaseStorage = SQLiteStorage(path=tmp_path / "shell.db")
         fs = AsyncVirtualFileSystem(storage=storage)
         try:
-            yield fs
+            yield fs, storage
         finally:
             await fs.close()
         return
     async with server_storage("VFS_TEST_POSTGRES_URL") as server:
         fs = AsyncVirtualFileSystem(storage=server)
         try:
-            yield fs
+            yield fs, server
         finally:
             await fs.close()
+
+
+@asynccontextmanager
+async def _engine(name: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSystem]:
+    async with _stored(name, tmp_path) as (fs, _):
+        yield fs
 
 
 ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
@@ -97,3 +112,43 @@ async def test_lines_that_append_at_once_lose_no_line(engine: str, tmp_path: Pat
         assert {r.exit_code for r in results} == {0}
         written = (await _body(fs, "/log")).splitlines()
         assert sorted(written) == sorted(f"line{n}" for n in range(CONCURRENT_LINES))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("program", "printed"),
+    [
+        ("search refund", [10, 10, 10]),
+        ("grep -l refund", [LIST_STEP // 2, LIST_STEP, 3 * LIST_STEP // 2]),
+        ("grep -c refund", [LIST_STEP, 2 * LIST_STEP, 3 * LIST_STEP]),
+        ("glob 'f*'", [LIST_STEP, 2 * LIST_STEP, 3 * LIST_STEP]),
+        ("traverse -n 5 outbound", [5, 5, 5]),
+    ],
+)
+async def test_a_statement_count_grows_with_the_chunks_of_the_list(
+    engine: str, tmp_path: Path, program: str, printed: list[int]
+) -> None:
+    """Three lists, each ``LIST_STEP`` paths longer: each step costs the same few statements, never one a path."""
+    async with _stored(engine, tmp_path) as (fs, storage):
+        files = [
+            Entry(path=f"/many/f{at}", content="refund policy\n" if at % 2 else "none here\n")
+            for at in range(3 * LIST_STEP)
+        ]
+        assert (await fs.write(files, parents=True, authority=SYSTEM)).success
+        for steps in (1, 2, 3):
+            listed = "".join(f"/many/f{at}\n" for at in range(steps * LIST_STEP))
+            assert (await fs.write(path=f"/lists/{steps}", content=listed, parents=True, authority=SYSTEM)).success
+        assert (await fs.grant("/", "ada", "read", authority=SYSTEM)).success
+        # The caller's first line loads its grants; that load is no part of a list's cost.
+        assert (await fs.cli("glob f0 /many", authority=ADA)).stdout == "/many/f0\n"
+        statements = recorded(storage)
+        counts: list[int] = []
+        for steps, lines in zip((1, 2, 3), printed, strict=True):
+            statements.clear()
+            result = await fs.cli(f"{program} --files-from=/lists/{steps} | wc -l", authority=ADA)
+            assert (result.stdout.strip(), result.stderr) == (str(lines), "")
+            counts.append(len(statements))
+        first, second, third = counts
+        assert second - first == third - second
+        assert 0 <= second - first <= STATEMENTS_A_STEP

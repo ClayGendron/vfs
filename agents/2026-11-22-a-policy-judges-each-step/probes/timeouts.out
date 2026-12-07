@@ -1,0 +1,4 @@
+waits past the limit: TimeoutError, expired True
+holds the loop past the limit: returned, expired False
+catches the cancellation and returns: returned, expired True
+cancelled by its caller: CancelledError reaches the caller

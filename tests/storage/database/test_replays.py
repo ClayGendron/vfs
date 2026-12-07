@@ -1,0 +1,1491 @@
+"""The kept answers of keyed calls: the digests, the codec, the claim, the bounded wait and the reclaim.
+
+The contract every storage that declares ``replay: keyed`` keeps is in
+``tests.support.replay_contract``. This file pins what is the database
+backend's own: the request id and the fingerprint as digests, the codec's
+rules and refusals, the claim that lets one of two sends of a key run, the
+wait a second send takes on each engine, a damaged answer, and the retention
+pass that gives expired answers' space back. Each concurrency case holds one
+send at a seam and counts the seams the other passes, never a clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import inspect
+import json
+import math
+import os
+import subprocess
+import sys
+import zlib
+from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from enum import Enum, IntEnum
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
+from pydantic import BaseModel
+from sqlalchemy import delete, event, insert, select, text, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import DBAPIError
+from ulid import ULID
+
+from tests.support.database_helpers import _url, begin_as_writer
+from tests.support.lock_waits import lock_waiters, until_a_call_waits_on_a_lock
+from tests.support.replay_contract import (
+    ALICE,
+    BOB,
+    SYSTEM,
+    Level,
+    Name,
+    answer_rows,
+    counted,
+    heads,
+    replayed_apart,
+    same_answer,
+)
+from tests.support.server_schemas import DRIVER_LEGS, server_storage, sibling
+from tests.support.statements import recorded
+from vfs.authority import Authority, Principal
+from vfs.models import Edge, Entry, Match, Observation
+from vfs.models.rows import build_vfs_tables
+from vfs.paths import TRASH_ROOT, Path
+from vfs.results import ErrorKind, Result, ResultError, Severity, classified
+from vfs.storage import ResolvedPair
+from vfs.storage.backends.database import DatabaseStorage, seams
+from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import replays as replays_module
+from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP
+from vfs.storage.backends.database.dialects import POSTGRESQL, StaleSnapshot
+from vfs.storage.backends.database.replays import (
+    KeyedCall,
+    ReplayStore,
+    UnkeptAnswerError,
+    answer_rules,
+    checked_replay_hours,
+    decode_answer,
+    encode_answer,
+    fingerprint_of,
+    request_id_of,
+)
+from vfs.storage.backends.database.writes import measured_entries
+from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.postgres import PostgresStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
+from vfs.storage.replace import EditOperation
+
+if TYPE_CHECKING:
+    import pathlib
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
+KEY = "job-7/step-1"
+TRASH = Path(TRASH_ROOT)
+LEGS = [pytest.param(None, id="sqlite"), *DRIVER_LEGS]
+DEADLINE = 30
+
+
+@asynccontextmanager
+async def _storage(env_var: str | None, tmp_path: pathlib.Path, **options: Any) -> AsyncIterator[DatabaseStorage]:
+    """A storage on a SQLite file under *tmp_path*, or on the server *env_var* names, first touched."""
+    if env_var is None:
+        storage = DatabaseStorage(url=_url(tmp_path), **options)
+        try:
+            assert (await storage.first_touch()).success
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var, **options) as storage:
+        assert (await storage.first_touch()).success
+        yield storage
+
+
+class Seam:
+    """A handler on one seam: it counts every call, and holds the calls numbered in *hold* until released."""
+
+    def __init__(self, name: str, *, hold: tuple[int, ...] = (), raising: dict[int, BaseException] | None = None):
+        self.name = name
+        self.calls = 0
+        self.hold = hold
+        self.raising = raising or {}
+        self.reached = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self) -> None:
+        self.calls += 1
+        if self.calls in self.raising:
+            raise self.raising[self.calls]
+        if self.calls in self.hold:
+            self.reached.set()
+            await self.release.wait()
+
+
+def _installed(stack: AsyncExitStack, *handlers: Seam) -> None:
+    for handler in handlers:
+        stack.enter_context(seams.installed(handler.name, handler))
+
+
+def _started(stack: AsyncExitStack, call: Awaitable[Result], *holds: Seam) -> asyncio.Future[Result]:
+    """*call* as a task that, however the test ends, has *holds* released and is ended under the deadline."""
+    task = asyncio.ensure_future(call)
+    stack.push_async_callback(_ended, task, holds)
+    return task
+
+
+async def _ended(task: asyncio.Future[Result], holds: tuple[Seam, ...]) -> None:
+    """Release *holds*, then wait for *task* under the deadline and cancel it past that, so teardown never waits."""
+    for held in holds:
+        held.release.set()
+    await asyncio.wait({task}, timeout=DEADLINE)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    """Return once *condition* holds, under the test's deadline."""
+    async with asyncio.timeout(DEADLINE):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+def _file(path: str, body: str) -> Entry:
+    return Entry(path=Path(path), content=body)
+
+
+def _append(storage: DatabaseStorage, key: str = KEY) -> Awaitable[Result]:
+    return storage.write(entries=[_file("/f.txt", "tail\n")], append=True, request_key=key, authority=ALICE)
+
+
+# ---------------------------------------------------------------------------
+# The request id and the fingerprint
+# ---------------------------------------------------------------------------
+
+_REQUEST_IDS = {
+    "system": (SYSTEM, "k"),
+    "alice": (ALICE, "k"),
+    "alice-read": (Authority.of(Principal("alice", scopes=frozenset({"read"}))), "k"),
+    "alice-and-bob": (
+        Authority.on_behalf_of({Principal("alice"), Principal("bob")}, actor=Principal("alice")),
+        "k",
+    ),
+}
+
+PINNED_REQUEST_IDS = {
+    "system": "1902fe8a874cc805396a4796a010432f350e430979eb39649b1a60265c9ff8cd",
+    "alice": "90d7c97003f444dcc0078dddc19e3f98bdc40d6d6736b8b375e968f84fd32df1",
+    "alice-read": "f8e726af4d7e80e936ea7ba370c41b16f354a6f45fc57c8298d0d6ec929be06c",
+    "alice-and-bob": "34bbe829ae7b31c6751bd49c1259c5ffd8018783866f3445807bf4064b4176d0",
+}
+
+_DIGESTS_IN_A_FRESH_PROCESS = """
+import json
+from vfs.authority import Authority, Principal
+from vfs.storage.backends.database.replays import request_id_of, fingerprint_of
+from vfs.paths import Path
+alice = Authority.of(Principal("alice"))
+pair = Authority.on_behalf_of({Principal("bob"), Principal("alice")}, actor=Principal("alice"))
+print(json.dumps([
+    request_id_of(alice, "k"),
+    request_id_of(pair, "k"),
+    fingerprint_of("mkdir", {"path": Path("/d"), "parents": True, "exist_ok": False}),
+]))
+"""
+
+
+def _fresh_process_digests() -> list[str]:
+    """The three digests :data:`_DIGESTS_IN_A_FRESH_PROCESS` prints, under a hash seed of its own."""
+    env = {**os.environ, "PYTHONHASHSEED": "4242"}
+    run = subprocess.run(
+        [sys.executable, "-c", _DIGESTS_IN_A_FRESH_PROCESS], capture_output=True, text=True, env=env, timeout=120
+    )
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_a_request_id_is_the_digest_of_its_owner_and_key() -> None:
+    """Breaks if the owner's form leaves a field out, hashes in set order, or keys on how the proof arrived."""
+    found = {label: request_id_of(who, key) for label, (who, key) in _REQUEST_IDS.items()}
+    assert found == PINNED_REQUEST_IDS
+    assert all(len(digest) == 64 and digest == digest.lower() for digest in found.values())
+    reversed_pair = Authority.on_behalf_of({Principal("bob"), Principal("alice")}, actor=Principal("alice"))
+    assert request_id_of(reversed_pair, "k") == found["alice-and-bob"]
+    changed = {
+        request_id_of(Authority.of(Principal("bob")), "k"),
+        request_id_of(Authority.on_behalf_of({Principal("alice")}, actor=Principal("bob")), "k"),
+        request_id_of(Authority.of(Principal("alice", kind="service")), "k"),
+        request_id_of(ALICE, "k2"),
+    }
+    assert len(changed) == 4 and not changed & set(found.values())
+    assert request_id_of(Authority.of(Principal("alice"), source_identity="other"), "k") == found["alice"]
+    assert request_id_of(Authority.of(Principal(Name("alice"))), "k") == found["alice"]
+    alice, pair, _mkdir = _fresh_process_digests()
+    assert (alice, pair) == (found["alice"], found["alice-and-bob"])
+
+
+async def _measured(*entries: Entry) -> list[Entry]:
+    measured, refused = await measured_entries(list(entries), None)  # ty: ignore[invalid-argument-type]
+    assert not refused
+    return measured
+
+
+def _write(entries: list[Entry], **changes: Any) -> dict[str, Any]:
+    return {"entries": entries, "if_vids": None, "if_absent": False, "append": False, "parents": False, **changes}
+
+
+PINNED_FINGERPRINTS: dict[str, str] = {
+    "write": "26b053b5736efbdbe78709335694d13c5a446f6bb3458086effe37fa4a02a8a5",
+    "edit": "8755c7465d5945299fe978f8ad5315ab6a4e4c6fce69b18b67c0675e4f351ef3",
+    "delete": "622768169d542a1f859fa57d05363ebc05acdf095e9d8954b095361b336bf2ff",
+    "restore": "775f29e390f9244cded92f542ac43a8ead375d24a917e91cb033392ce391714a",
+    "mkdir": "f0222c058a31bfaa6416ee896a85b4e16e978e5e78d591f385cdd571199f8f91",
+    "copy": "a9f5302c751a91dd7ed07f7b20782ad78f11a6ad2c77ae12fecaacd5694dc65d",
+    "move": "7451bc612e6bba4766dc8d168bf68f9e3504b328626912419b4cb377b7328b89",
+    "mkedge": "8f43237c9b2f2a8c01bd52276d56b6b3e7727a88aad706340a79a316c3f9ba55",
+    "rmedge": "3f02a4601e47eb9112143f2b881a45731e22c7e49017701075f4ffeeadf91c66",
+    "grant": "5ca0c3de0522f06875fa8f167375f99147bf8f659e3eb143d5a5920f26e94d55",
+    "revoke": "6cba370193add14e6eaaf6c3c319ce5f574cdfd7289ab4c74a6d4abe96a69a64",
+}
+
+
+async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
+    """Breaks if an argument the body reads is left out, or a stamp the router adds anew is put in."""
+    [one] = await _measured(_file("/a.txt", "alpha\n"))
+    [other_body] = await _measured(_file("/a.txt", "omega\n"))
+    [other_mime] = await _measured(Entry(path=Path("/a.txt"), content="alpha\n", mime_type="text/x-other"))
+    # A model's validator refuses both bodies, and a copy does not run it: the storage is handed both that way.
+    [both] = await _measured(Entry(path=Path("/a.txt"), data=b"alpha\n").model_copy(update={"content": "alpha\n"}))
+    [second] = await _measured(_file("/b.txt", "beta\n"))
+    edge = Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type="cites", weight=0.5)
+    pair = ResolvedPair(Path("/a.txt"), Path("/c.txt"))
+    calls: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {
+        "write": (
+            _write([one]),
+            [
+                _write([other_body]),
+                _write([other_mime]),
+                _write([both]),
+                # A write that sets or clears the executable bit is another call than one that keeps it.
+                _write([one.model_copy(update={"executable": True})]),
+                _write([one.model_copy(update={"executable": False})]),
+                _write([one, second]),
+                _write([one], if_vids={Path("/a.txt"): "absent"}),
+                _write([one], if_absent=True),
+                _write([one], append=True),
+                _write([one], parents=True),
+            ],
+        ),
+        "edit": (
+            {"targets": [Path("/a.txt")], "edits": [EditOperation("a", "b")], "if_vids": None},
+            [
+                {"targets": [Path("/b.txt")], "edits": [EditOperation("a", "b")], "if_vids": None},
+                {"targets": [Path("/a.txt")], "edits": [EditOperation("a", "c")], "if_vids": None},
+                {"targets": [Path("/a.txt")], "edits": [EditOperation("x", "b")], "if_vids": None},
+                {"targets": [Path("/a.txt")], "edits": [EditOperation("a", "b", True)], "if_vids": None},
+                {
+                    "targets": [Path("/a.txt")],
+                    "edits": [EditOperation("a", "b")],
+                    "if_vids": {Path("/a.txt"): "absent"},
+                },
+            ],
+        ),
+        "delete": (
+            {"targets": [Path("/a.txt")], "cascade": True, "if_vids": None},
+            [
+                {"targets": [Path("/b.txt")], "cascade": True, "if_vids": None},
+                {"targets": [Path("/a.txt")], "cascade": False, "if_vids": None},
+                {"targets": [Path("/a.txt")], "cascade": True, "if_vids": {Path("/a.txt"): "absent"}},
+            ],
+        ),
+        "restore": (
+            {"targets": [Path("/a.txt")], "if_vids": None},
+            [
+                {"targets": [Path("/b.txt")], "if_vids": None},
+                {"targets": [Path("/a.txt")], "if_vids": {Path("/a.txt"): "absent"}},
+            ],
+        ),
+        "mkdir": (
+            {"path": Path("/d"), "parents": True, "exist_ok": False},
+            [
+                {"path": Path("/e"), "parents": True, "exist_ok": False},
+                {"path": Path("/d"), "parents": False, "exist_ok": False},
+                {"path": Path("/d"), "parents": True, "exist_ok": True},
+            ],
+        ),
+        "copy": ({"operations": [pair]}, [{"operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))]}]),
+        "move": (
+            {"operations": [pair], "if_vids": None},
+            [
+                {"operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))], "if_vids": None},
+                {"operations": [pair], "if_vids": {Path("/a.txt"): "absent"}},
+            ],
+        ),
+        "mkedge": (
+            {"edges": [edge], "provenance": "system"},
+            [
+                {"edges": [edge.model_copy(update={"source": Path("/x.txt")})], "provenance": "system"},
+                {"edges": [edge.model_copy(update={"target": Path("/x.txt")})], "provenance": "system"},
+                {"edges": [edge.model_copy(update={"edge_type": "refs"})], "provenance": "system"},
+                {"edges": [edge.model_copy(update={"weight": 0.25})], "provenance": "system"},
+                {"edges": [edge.model_copy(update={"distance": 2.0})], "provenance": "system"},
+                {"edges": [edge], "provenance": "agent"},
+            ],
+        ),
+        "rmedge": ({"edges": [edge]}, [{"edges": [edge.model_copy(update={"edge_type": "refs"})]}]),
+        "grant": (
+            {"path": Path("/d"), "principal": "bob", "level": "read"},
+            [
+                {"path": Path("/e"), "principal": "bob", "level": "read"},
+                {"path": Path("/d"), "principal": "carol", "level": "read"},
+                {"path": Path("/d"), "principal": "bob", "level": "read_write"},
+            ],
+        ),
+        "revoke": (
+            {"path": Path("/d"), "principal": "bob"},
+            [{"path": Path("/e"), "principal": "bob"}, {"path": Path("/d"), "principal": "carol"}],
+        ),
+    }
+    found = {}
+    for op, (base, variants) in calls.items():
+        found[op] = fingerprint_of(op, base)
+        digests = {fingerprint_of(op, variant) for variant in variants}
+        assert len(digests) == len(variants) and found[op] not in digests, op
+    assert found == PINNED_FINGERPRINTS
+    assert fingerprint_of("mkdir", {"path": Path("/d"), "parents": True, "exist_ok": False}) != found["write"]
+    stamped = one.model_copy(
+        update={
+            "created_at": datetime(2001, 1, 1, tzinfo=UTC),
+            "updated_at": datetime(2002, 1, 1, tzinfo=UTC),
+            "deleted_at": datetime(2003, 1, 1, tzinfo=UTC),
+            "lines": 99,
+            "size_bytes": 99,
+        }
+    )
+    assert fingerprint_of("write", _write([stamped])) == found["write"]
+    two = {Path("/a.txt"): "absent", Path("/b.txt"): "absent"}
+    assert fingerprint_of("write", _write([one], if_vids=two)) == fingerprint_of(
+        "write", _write([one], if_vids=dict(reversed(two.items())))
+    )
+    assert fingerprint_of("write", _write([one], if_vids={})) == found["write"]
+    assert fingerprint_of("write", _write([second, one])) != fingerprint_of("write", _write([one, second]))
+    zero, minus_zero = (edge.model_copy(update={"weight": w}) for w in (0.0, -0.0))
+    assert fingerprint_of("rmedge", {"edges": [zero]}) != fingerprint_of("rmedge", {"edges": [minus_zero]})
+    assert fingerprint_of("write", _write([both])) != fingerprint_of("write", _write([one]))
+    *_, mkdir = _fresh_process_digests()
+    assert mkdir == found["mkdir"]
+
+
+# The methods whose path and observations are one argument to the fingerprint, and what no fingerprint names.
+_TARGETED = {"edit", "delete", "restore"}
+_NOT_FINGERPRINTED = {"self", "authority", "request_key"}
+
+_KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[Result]]] = {
+    "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),
+    "edit": lambda s: s.edit(path=Path("/a.txt"), edits=[EditOperation("a", "b")], request_key="e", authority=ALICE),
+    "mkdir": lambda s: s.mkdir(path=Path("/m"), request_key="m", authority=ALICE),
+    "delete": lambda s: s.delete(path=Path("/b.txt"), request_key="d", authority=ALICE),
+    "restore": lambda s: s.restore(path=Path("/b.txt"), request_key="r", authority=ALICE),
+    "copy": lambda s: s.copy(
+        operations=[ResolvedPair(Path("/a.txt"), Path("/c.txt"))], request_key="c", authority=ALICE
+    ),
+    "move": lambda s: s.move(
+        operations=[ResolvedPair(Path("/c.txt"), Path("/v.txt"))], request_key="v", authority=ALICE
+    ),
+    "mkedge": lambda s: s.mkedge(
+        edges=[Edge(source=Path("/a.txt"), target=Path("/v.txt"), edge_type="x")], request_key="k", authority=ALICE
+    ),
+    "rmedge": lambda s: s.rmedge(
+        edges=[Edge(source=Path("/a.txt"), target=Path("/v.txt"), edge_type="x")], request_key="u", authority=ALICE
+    ),
+    "grant": lambda s: s.grant(path=Path("/m"), principal="bob", level="read", request_key="g", authority=ALICE),
+    "revoke": lambda s: s.revoke(path=Path("/m"), principal="bob", request_key="o", authority=ALICE),
+}
+
+
+async def test_every_keyed_method_fingerprints_every_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Breaks for a keyed method that gains an argument its fingerprint does not name."""
+    storage = InMemoryStorage()
+    seen: dict[str, set[str]] = {}
+    prepare = replays_module.ReplayStore.prepare
+
+    async def spied(self: Any, op: str, request_key: str, authority: Any, arguments: dict[str, Any]) -> Any:
+        seen[op] = set(arguments)
+        return await prepare(self, op, request_key, authority, arguments)
+
+    monkeypatch.setattr(replays_module.ReplayStore, "prepare", spied)
+    try:
+        assert (await storage.write(entries=[_file("/a.txt", "a"), _file("/b.txt", "b")])).success
+        for op, call in _KEYED_CALLS.items():
+            result = await call(storage)
+            assert result.success, (op, result.errors)
+    finally:
+        await storage.close()
+    for op in _KEYED_CALLS:
+        parameters = set(inspect.signature(getattr(DatabaseStorage, op)).parameters) - _NOT_FINGERPRINTED
+        if op in _TARGETED:
+            parameters = (parameters - {"path", "observations"}) | {"targets"}
+        assert seen[op] == parameters, op
+
+
+def test_a_fingerprint_spells_an_int_apart_and_refuses_an_argument_it_cannot_spell() -> None:
+    """Breaks if an int and its float share a digest, or an argument with no canonical form is hashed anyway."""
+    assert fingerprint_of("write", {"n": Kind.ONE}) == fingerprint_of("write", {"n": 1})
+    assert fingerprint_of("write", {"n": 1}) != fingerprint_of("write", {"n": 1.0})
+    with pytest.raises(TypeError, match="a keyed call's argument has no canonical form: object"):
+        fingerprint_of("write", {"n": object()})
+
+
+# ---------------------------------------------------------------------------
+# The codec
+# ---------------------------------------------------------------------------
+
+
+class Kind(IntEnum):
+    ONE = 1
+
+
+class Plain(Enum):
+    ONE = "one"
+
+
+class Wide(float):
+    __slots__ = ()
+
+
+async def _lawful_answers() -> list[tuple[str, Result]]:
+    """The successful answers of the eleven verbs to keyless calls, their corner cases among them.
+
+    Written from a read of every success path of the eleven verbs and every warning or info record they
+    build: ``rmedge``'s missing edge and ``revoke``'s missing grant are the only two, and ``grants`` is the
+    only extra, which ``grant`` and ``revoke`` fill.
+    """
+    storage = InMemoryStorage()
+    system = Authority.system()
+
+    def edge(weight: float | None = None, distance: float | None = None, kind: str = "cites") -> Edge:
+        return Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type=kind, weight=weight, distance=distance)
+
+    calls: list[tuple[str, Callable[[], Awaitable[Result]]]] = [
+        ("write one", lambda: storage.write(entries=[_file("/a.txt", "one\n")], authority=system)),
+        (
+            "write two",
+            lambda: storage.write(
+                entries=[_file("/b.txt", "b\n"), Entry(path=Path("/c.md"), content="# c\n", mime_type="text/markdown")]
+            ),
+        ),
+        ("write bytes", lambda: storage.write(entries=[Entry(path=Path("/bin.dat"), data=b"\x00\xff\x10")])),
+        ("write overwrite", lambda: storage.write(entries=[_file("/a.txt", "one\ntwo\n")])),
+        ("write unchanged", lambda: storage.write(entries=[_file("/a.txt", "one\ntwo\n")])),
+        ("write append", lambda: storage.write(entries=[_file("/a.txt", "three\n")], append=True)),
+        ("write if_absent", lambda: storage.write(entries=[_file("/new.txt", "n\n")], if_absent=True)),
+        ("write parents", lambda: storage.write(entries=[_file("/d/e/f.txt", "f\n")], parents=True)),
+        ("edit", lambda: storage.edit(path=Path("/a.txt"), edits=[EditOperation("three", "four")])),
+        ("edit replace_all", lambda: storage.edit(path=Path("/a.txt"), edits=[EditOperation("o", "0", True)])),
+        ("mkdir", lambda: storage.mkdir(path=Path("/m"))),
+        ("mkdir parents", lambda: storage.mkdir(path=Path("/p/q/r"), parents=True)),
+        ("mkdir exist_ok", lambda: storage.mkdir(path=Path("/m"), exist_ok=True)),
+        ("copy file", lambda: storage.copy(operations=[ResolvedPair(Path("/new.txt"), Path("/m/g.txt"))])),
+        ("copy directory", lambda: storage.copy(operations=[ResolvedPair(Path("/d"), Path("/d2"))])),
+        ("move file", lambda: storage.move(operations=[ResolvedPair(Path("/m/g.txt"), Path("/m/h.txt"))])),
+        ("move directory", lambda: storage.move(operations=[ResolvedPair(Path("/d2"), Path("/d3"))])),
+        ("mkedge plain", lambda: storage.mkedge(edges=[edge(kind="plain")])),
+        ("mkedge finite", lambda: storage.mkedge(edges=[edge(0.5, 2.0)])),
+        (
+            "mkedge extremes",
+            lambda: storage.mkedge(edges=[edge(-0.0, 1.7976931348623157e308, "ext"), edge(5e-324, -1e-300, "tiny")]),
+        ),
+        ("mkedge inf", lambda: storage.mkedge(edges=[edge(math.inf, -math.inf, "inf")])),
+        ("mkedge nan", lambda: storage.mkedge(edges=[edge(math.nan, None, "nan")])),
+        ("mkedge agent", lambda: storage.mkedge(edges=[edge(1.0, None, "byagent")], provenance="agent")),
+        ("rmedge finite", lambda: storage.rmedge(edges=[edge(0.5, 2.0)])),
+        ("rmedge inf", lambda: storage.rmedge(edges=[edge(math.inf, -math.inf, "inf")])),
+        ("rmedge nan", lambda: storage.rmedge(edges=[edge(math.nan, None, "nan")])),
+        ("rmedge missing", lambda: storage.rmedge(edges=[edge(0.5, 2.0)])),
+        ("delete file", lambda: storage.delete(path=Path("/new.txt"))),
+        ("delete cascade", lambda: storage.delete(path=Path("/d3"))),
+        ("restore file", lambda: storage.restore(path=Path("/new.txt"))),
+        ("grant", lambda: storage.grant(path=Path("/m"), principal="alice", level="read")),
+        ("grant replaces", lambda: storage.grant(path=Path("/m"), principal="alice", level="read_write")),
+        ("grant enum level", lambda: storage.grant(path=Path("/m"), principal="erin", level=Level.READ)),  # ty: ignore[invalid-argument-type]
+        (
+            "grant by a subclass sub",
+            lambda: storage.grant(
+                path=Path("/m"), principal="erin", level="read", authority=Authority.of(Principal(Name("carol")))
+            ),
+        ),
+        ("revoke subclass", lambda: storage.revoke(path=Path("/m"), principal=Name("erin"))),
+        ("revoke", lambda: storage.revoke(path=Path("/m"), principal="alice")),
+        ("revoke missing", lambda: storage.revoke(path=Path("/m"), principal="alice")),
+        ("revoke missing subclass", lambda: storage.revoke(path=Path("/m"), principal=Name("alice"))),
+    ]
+    answers: list[tuple[str, Result]] = []
+    try:
+        for label, call in calls:
+            result = await call()
+            assert result.success, (label, result.errors)
+            answers.append((label, result))
+        batch = [_file(f"/batch/d{i % 100:03}/f{i:05}.txt", f"body {i}\n") for i in range(10_000)]
+        answers.append(("write 10,000", await storage.write(entries=batch, parents=True)))
+    finally:
+        await storage.close()
+    return answers
+
+
+def _built_answers() -> list[tuple[str, Result]]:
+    """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain."""
+    when = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+    nan_row = Observation(path=Path("/a"), score=math.nan, matches=[Match(start=1, end=2, score=math.nan)])
+    warning = classified(ErrorKind.not_found, severity=Severity.warning, data={"x": math.inf, "y": -0.0})
+    subclasses = {"level": Level.READ, "path": Path("/p"), "name": Name("n"), "kind": Kind.ONE}
+    return [
+        ("nan score", Result(ops=("write",), observations=[nan_row])),
+        ("free-form floats", Result(ops=("write",), floats=[math.inf, -math.inf, math.nan, -0.0])),
+        ("error data float", Result(ops=("write",), errors=[warning])),
+        ("datetime in a list", Result(ops=("write",), times=[{"at": [when, "x"]}])),
+        (
+            "datetime in an extra and in error data",
+            Result(
+                ops=("write",),
+                stamp=when,
+                errors=[classified(ErrorKind.not_found, severity=Severity.warning, data={"at": [when]})],
+            ),
+        ),
+        (
+            "subclasses",
+            Result(
+                ops=("write",),
+                kept=subclasses,
+                errors=[classified(ErrorKind.not_found, severity=Severity.warning, data=subclasses)],
+            ),
+        ),
+    ]
+
+
+async def test_the_codec_keeps_every_answer_equal() -> None:
+    """Breaks if the codec drops a non-finite float, a datetime, a mask or the sign of a zero, or keeps a subclass."""
+    for label, answer in [*await _lawful_answers(), *_built_answers()]:
+        packed = encode_answer(answer)
+        back = decode_answer(answer.ops[0], [(0, packed)])
+        assert back is not None, label
+        assert same_answer(answer, back), label
+        assert [o.populated for o in back.observations] == [o.populated for o in answer.observations], label
+    _label, built = _built_answers()[1]
+    back = decode_answer("write", [(0, encode_answer(built))])
+    assert back is not None
+    floats = (back.model_extra or {})["floats"]
+    assert floats[:2] == [math.inf, -math.inf] and math.isnan(floats[2])
+    assert math.copysign(1.0, floats[3]) == -1.0
+    _label, stamped = _built_answers()[4]
+    back = decode_answer("write", [(0, encode_answer(stamped))])
+    assert back is not None
+    assert type((back.model_extra or {})["stamp"]) is datetime
+    assert [type(value) for value in (back.errors[0].data or {})["at"]] == [datetime]
+    _label, kept = _built_answers()[5]
+    back = decode_answer("write", [(0, encode_answer(kept))])
+    assert back is not None
+    plain = (back.model_extra or {})["kept"]
+    assert [type(plain[key]) for key in ("level", "path", "name", "kind")] == [str, str, str, int]
+    assert [type(value) for value in (back.errors[0].data or {}).values()] == [str, str, str, int]
+
+
+class Special(Observation):
+    """A row of a model the codec has no plan for."""
+
+
+async def test_a_keyed_write_that_sets_the_executable_bit_is_kept_with_its_bit(tmp_path: pathlib.Path) -> None:
+    """Breaks if a resend applies the write again, or a resend with another bit passes for the same call."""
+    async with _storage(None, tmp_path) as storage:
+        script = Entry(path=Path("/s.sh"), content="echo hi\n", executable=True)
+        first = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
+        again = await storage.write(entries=[script], request_key=KEY, authority=ALICE)
+        assert first.success is True and [e.kind for e in again.errors] == [ErrorKind.replayed]
+        assert again.observations == first.observations
+        cleared = script.model_copy(update={"executable": False})
+        other = await storage.write(entries=[cleared], request_key=KEY, authority=ALICE)
+        assert other.success is False and ErrorKind.replayed not in [e.kind for e in other.errors]
+        [kept] = (await storage.stat(path=Path("/s.sh"), authority=ALICE)).observations
+        assert (kept.executable, kept.version) == (True, 1)
+
+
+def test_the_equality_of_answers_tells_apart_what_a_codec_could_lose() -> None:
+    """Breaks if the tests' equality calls two answers equal across a model, a float's type, a key or a length."""
+    unequal = [
+        (Result(ops=("write",)), Observation(path=Path("/a"))),
+        (1.0, 1),
+        ({"a": 1}, {"b": 1}),
+        ([1, 2], [1]),
+        ((1,), [1]),
+    ]
+    assert [same_answer(first, second) for first, second in unequal] == [False] * len(unequal)
+    assert same_answer({"n": [math.nan, -0.0]}, {"n": [math.nan, -0.0]})
+
+
+_REFUSED: list[tuple[str, Result, str, list[Any]]] = [
+    ("model subclass", Result(ops=("write",), observations=[Special(path=Path("/a"))]), "Special", ["observations", 0]),
+    ("tuple in an extra", Result(ops=("write",), bad=("x",)), "tuple", ["bad"]),
+    (
+        "tuple in error data",
+        Result(
+            ops=("write",),
+            errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"t": (1,)})],
+        ),
+        "tuple",
+        ["errors", 0, "data", "t"],
+    ),
+    ("datetime in a tuple", Result(ops=("write",), bad=[(datetime(2026, 1, 1, tzinfo=UTC),)]), "tuple", ["bad", 0]),
+    ("frozenset", Result(ops=("write",), bad=frozenset({"x"})), "frozenset", ["bad"]),
+    ("set", Result(ops=("write",), bad={"x"}), "set", ["bad"]),
+    ("int key", Result(ops=("write",), bad={1: "x"}), "a dict key of type int", ["bad"]),
+    (
+        "None key",
+        Result(
+            ops=("write",),
+            errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"n": {None: 1}})],
+        ),
+        "a dict key of type NoneType",
+        ["errors", 0, "data", "n"],
+    ),
+    (
+        "float subclass",
+        Result(
+            ops=("write",),
+            errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"w": Wide(1.5)})],
+        ),
+        "Wide",
+        ["errors", 0, "data", "w"],
+    ),
+    (
+        "plain enum",
+        Result(
+            ops=("write",),
+            errors=[ResultError(kind="vfs.not_found", message="m", severity="warning", data={"e": Plain.ONE})],
+        ),
+        "Plain",
+        ["errors", 0, "data", "e"],
+    ),
+    ("object", Result(ops=("write",), bad=object()), "object", ["bad"]),
+]
+
+
+@pytest.mark.parametrize(("label", "answer", "shape", "place"), _REFUSED, ids=[case[0] for case in _REFUSED])
+def test_the_codec_refuses_a_shape_no_verb_can_produce(
+    label: str, answer: Result, shape: str, place: list[Any]
+) -> None:
+    """Breaks if a shape JSON gives back as another type or value is kept, or the refusal shows a value."""
+    with pytest.raises(UnkeptAnswerError) as refused:
+        encode_answer(answer)
+    assert (refused.value.shape, refused.value.place) == (shape, place), label
+    assert str(refused.value) == f"{shape} at {json.dumps(place)}"
+
+
+# Every field an answer can carry, by model and name, with the rule the codec carries it by.
+_RULES = {
+    ("Result", "ops"): "text list",
+    ("Result", "observations"): "Observation list",
+    ("Result", "errors"): "ResultError list",
+    ("Result", "next_after"): "text",
+    ("Result", "(extras)"): "free-form",
+    ("Observation", "path"): "text",
+    ("Observation", "kind"): "text",
+    ("Observation", "content"): "text",
+    ("Observation", "data"): "bytes",
+    ("Observation", "source"): "text",
+    ("Observation", "render_status"): "text",
+    ("Observation", "content_hash"): "text",
+    ("Observation", "mime_type"): "text",
+    ("Observation", "size_bytes"): "integer",
+    ("Observation", "executable"): "boolean",
+    ("Observation", "version"): "integer",
+    ("Observation", "vid"): "text",
+    ("Observation", "edge_type"): "text",
+    ("Observation", "edge_target"): "text",
+    ("Observation", "edge_weight"): "float",
+    ("Observation", "edge_distance"): "float",
+    ("Observation", "created_at"): "datetime",
+    ("Observation", "updated_at"): "datetime",
+    ("Observation", "deleted_at"): "datetime",
+    ("Observation", "score"): "float",
+    ("Observation", "matches"): "Match list",
+    ("Observation", "in_degree"): "integer",
+    ("Observation", "out_degree"): "integer",
+    ("Observation", "depth"): "integer",
+    ("Observation", "status"): "text",
+    ("Observation", "range_start"): "integer",
+    ("Observation", "range_length"): "integer",
+    ("Observation", "populated"): "text list",
+    ("ResultError", "kind"): "text",
+    ("ResultError", "message"): "text",
+    ("ResultError", "severity"): "text",
+    ("ResultError", "path"): "text",
+    ("ResultError", "source"): "text",
+    ("ResultError", "data"): "free-form",
+    ("ResultError", "retryable"): "boolean",
+    ("ResultError", "(extras)"): "free-form",
+    ("Match", "start"): "integer",
+    ("Match", "end"): "integer",
+    ("Match", "match"): "integer",
+    ("Match", "content"): "text",
+    ("Match", "score"): "float",
+    ("Match", "preview"): "text",
+    ("Match", "preview_start"): "integer",
+    ("Match", "preview_end"): "integer",
+}
+
+
+class _Complex(BaseModel):
+    ratio: complex
+
+
+class _TwoRules(BaseModel):
+    either: int | str
+
+
+class _Numbers(BaseModel):
+    counts: list[int]
+
+
+def test_the_codec_has_a_rule_for_every_field_an_answer_can_carry() -> None:
+    """Breaks for a field added to an answer's models, or retyped, until the codec is read for it."""
+    assert answer_rules(Result) == _RULES
+    for model, field in ((_Complex, "ratio"), (_TwoRules, "either"), (_Numbers, "counts")):
+        with pytest.raises(TypeError, match=rf"{model.__name__}\.{field}"):
+            answer_rules(model)
+
+
+# ---------------------------------------------------------------------------
+# replay_hours
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hours", [True, 1.5, -1, 10**12])
+def test_replay_hours_is_checked_at_construction(hours: object, tmp_path: pathlib.Path) -> None:
+    """Breaks if a bool, a fraction, a negative or an expiry past what a datetime holds is taken."""
+    with pytest.raises(ValueError, match="replay_hours"):
+        checked_replay_hours(hours)
+    builders: list[Callable[[], object]] = [
+        lambda: DatabaseStorage(url=_url(tmp_path), replay_hours=hours),  # ty: ignore[invalid-argument-type]
+        lambda: SQLiteStorage(path=tmp_path / "s.db", replay_hours=hours),  # ty: ignore[invalid-argument-type]
+        lambda: PostgresStorage(url="postgresql+asyncpg://u@h/d", replay_hours=hours),  # ty: ignore[invalid-argument-type]
+        lambda: InMemoryStorage(replay_hours=hours),  # ty: ignore[invalid-argument-type]
+    ]
+    for build in builders:
+        with pytest.raises(ValueError, match="replay_hours"):
+            build()
+
+
+async def test_every_constructor_hands_its_replay_hours_on(tmp_path: pathlib.Path) -> None:
+    """Breaks if a subclass drops ``replay_hours`` on its way to ``DatabaseStorage``."""
+    assert checked_replay_hours(24) == 24 and checked_replay_hours(0) == 0
+    built = [
+        DatabaseStorage(url=_url(tmp_path), replay_hours=3),
+        SQLiteStorage(path=tmp_path / "s.db", replay_hours=3),
+        PostgresStorage(url="postgresql+asyncpg://u@h/d", replay_hours=3),
+        InMemoryStorage(replay_hours=3),
+    ]
+    try:
+        assert [storage._replays.hours for storage in built] == [3, 3, 3, 3]
+        assert DatabaseStorage(url=_url(tmp_path))._replays.hours == 24
+    finally:
+        for storage in built:
+            await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# A damaged answer, and an answer that cannot be kept
+# ---------------------------------------------------------------------------
+
+
+def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
+    """The statements that damage one kept answer's pages, *rows* in page order, as each case names."""
+    answer_id, last = rows[0].answer_id, rows[-1]
+    where = pages.c.answer_id == answer_id
+    if case == "first-page-deleted":
+        return [delete(pages).where(where, pages.c.page == 0)]
+    if case == "interior-page-deleted":
+        return [delete(pages).where(where, pages.c.page == 1)]
+    if case == "last-page-deleted":
+        return [delete(pages).where(where, pages.c.page == last.page)]
+    if case == "bytes-replaced":
+        return [update(pages).where(where, pages.c.page == 1).values(payload=b"\x00" * 16)]
+    if case == "byte-appended":
+        return [update(pages).where(where, pages.c.page == last.page).values(payload=last.payload + b"\x00")]
+    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":1', b'"format":2', 1)
+    return [
+        delete(pages).where(where),
+        insert(pages).values(
+            answer_id=answer_id, page=0, expires_at=rows[0].expires_at, payload=zlib.compress(packed, 1)
+        ),
+    ]
+
+
+_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
+_NO_PLACES = '{"datetimes":[],"floats":[]}'
+_BAD_RECORDS = {
+    "no result": f'{{"format":1,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
+    "a float spelled as a number": (
+        f'{{"format":1,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
+    ),
+    "a datetime in a declared field": (
+        f'{{"format":1,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
+    ),
+    "another op": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
+    "a failure": (
+        f'{{"format":1,"places":{_NO_PLACES},"result":'
+        '{"ops":["write"],"errors":[{"kind":"vfs.internal","message":"m","severity":"error"}]}}'
+    ),
+}
+
+
+@pytest.mark.parametrize("record", _BAD_RECORDS.values(), ids=_BAD_RECORDS)
+def test_a_record_out_of_the_codecs_layout_decodes_to_nothing(record: str) -> None:
+    """Breaks if a record the encoder cannot have written is served as an answer of the op that asks for it."""
+    assert decode_answer("write", [(0, zlib.compress(record.encode(), 1))]) is None
+    good = f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}'
+    assert decode_answer("write", [(0, zlib.compress(good.encode(), 1))]) is not None
+
+
+_DAMAGES = [
+    "first-page-deleted",
+    "interior-page-deleted",
+    "last-page-deleted",
+    "bytes-replaced",
+    "byte-appended",
+    "format-2",
+]
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_damaged_answer_is_internal_and_runs_nothing(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a damaged answer is served, or answered by running the call again."""
+    monkeypatch.setattr(replays_module, "ANSWER_PAGE_BYTES", 64)
+    async with _storage(env_var, tmp_path) as storage:
+        pages = storage._host.tables.replay_pages
+        for number, case in enumerate(_DAMAGES):
+            key, entries = f"k{number}", [_file(f"/f{number}-{i}.txt", f"body {i}\n") for i in range(4)]
+            statements = recorded(storage)
+            first = await storage.write(entries=entries, request_key=key, authority=ALICE)
+            assert first.success
+            inserts = [s for s in statements if s.startswith("INSERT") and "vfs_replay_pages" in s]
+            [head] = [row for row in await heads(storage) if row["request_id"] == request_id_of(ALICE, key)]
+            async with storage._host.session_factory() as session:
+                await begin_as_writer(session)
+                rows = (
+                    await session.execute(
+                        select(pages.c.answer_id, pages.c.page, pages.c.payload, pages.c.expires_at)
+                        .where(pages.c.answer_id == head["answer_id"])
+                        .order_by(pages.c.page)
+                    )
+                ).all()
+                assert len(rows) >= 3 and len(inserts) == len(rows), case
+                for statement in _damage(pages, list(rows), case):
+                    await session.execute(statement)
+                await session.commit()
+            before = await answer_rows(storage)
+            statements = recorded(storage)
+            again = await storage.write(entries=entries, request_key=key, authority=ALICE)
+            [error] = again.errors
+            assert (error.kind, error.path) == (ErrorKind.internal, None), case
+            assert error.message.endswith("the answer kept for this request_key is damaged"), case
+            assert counted(statements) == ["SELECT"], (case, statements)
+            assert await answer_rows(storage) == before, case
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_an_answer_that_cannot_be_kept_rolls_the_change_back(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a change lands with no answer kept, or a claim lands with no change."""
+    encode = replays_module.encode_answer
+    monkeypatch.setattr(replays_module, "encode_answer", lambda result: encode(result.model_copy(update={"odd": (1,)})))
+    async with _storage(env_var, tmp_path) as storage:
+        call: dict[str, Any] = {"entries": [_file("/a.txt", "a\n")], "request_key": KEY, "authority": ALICE}
+        refused = await storage.write(**call)
+        [error] = refused.errors
+        assert (error.kind, error.retryable, error.path) == (ErrorKind.internal, False, None)
+        assert error.message.endswith('the answer to this call could not be kept: tuple at ["odd"]')
+        assert await answer_rows(storage) == (0, 0)
+        assert [e.kind for e in (await storage.stat(path=Path("/a.txt"))).errors] == [ErrorKind.not_found]
+        monkeypatch.setattr(replays_module, "encode_answer", encode)
+        assert (await storage.write(**call)).success
+        assert [e.kind for e in (await storage.write(**call)).errors] == [ErrorKind.replayed]
+
+
+# ---------------------------------------------------------------------------
+# Two sends of one key
+# ---------------------------------------------------------------------------
+
+
+def _profile_with(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """*storage*'s profile with *fields* replaced, for the rest of the test."""
+    monkeypatch.setattr(storage._host, "_profile", dataclasses.replace(storage._host.profile, **fields))
+
+
+def _begins(storage: DatabaseStorage) -> list[str]:
+    """Every ``BEGIN IMMEDIATE`` *storage* sends from now on."""
+    sent: list[str] = []
+
+    @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+    def record(conn, cursor, statement, parameters, context, executemany) -> None:
+        if statement.startswith("BEGIN IMMEDIATE"):
+            sent.append(statement)
+
+    return sent
+
+
+async def _until_the_second_waits(
+    storage: DatabaseStorage, second: asyncio.Future[Result], writer: Seam, claim: Seam, begins: list[str], seen: int
+) -> None:
+    """Return once the second send waits where its engine holds it: SQLite's writer lock, or Postgres's claim."""
+    if storage._host.profile.name == "sqlite":
+        await _until(lambda: writer.calls == 2 and len(begins) > seen)
+    else:
+        await _until(lambda: claim.calls == 2)
+        await until_a_call_waits_on_a_lock(storage, second)
+
+
+@pytest.mark.parametrize("case", ["first-commits", "first-fails", "expired-head"])
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_two_sends_of_one_key_at_once_apply_once(
+    env_var: str | None, case: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks with the claim made a no-op: the second's lookup missed, so it runs its body and appends twice."""
+    async with _storage(env_var, tmp_path) as storage:
+        if env_var:
+            _profile_with(storage, monkeypatch, claim_lock_wait_ms=30_000)
+        assert (await storage.write(entries=[_file("/f.txt", "head\n")])).success
+        expected = "head\ntail\n"
+        if case == "expired-head":
+            assert (await _append(storage)).success
+            [head] = await heads(storage)
+            storage._replays._clock = lambda: head["expires_at"]
+            expected = "head\ntail\ntail\n"
+        writer = Seam("replay:before-writer")
+        claim = Seam("replay:before-claim")
+        claimed = Seam("replay:after-claim", hold=(1,))
+        body = Seam("write:before-apply", raising={1: OSError("the body failed")} if case == "first-fails" else None)
+        begins = _begins(storage)
+        async with AsyncExitStack() as stack:
+            _installed(stack, writer, claim, claimed, body)
+            first = _started(stack, _append(storage), claimed)
+            await asyncio.wait_for(claimed.reached.wait(), DEADLINE)
+            seen = len(begins)
+            second = _started(stack, _append(storage), claimed)
+            await _until_the_second_waits(storage, second, writer, claim, begins, seen)
+            claimed.release.set()
+            one, two = await asyncio.wait_for(asyncio.gather(first, second), DEADLINE)
+        assert claim.calls == 2
+        content = (await storage.read(path=Path("/f.txt"))).one().content
+        if case == "first-fails":
+            assert [e.kind for e in one.errors] == [ErrorKind.unavailable]
+            assert two.success and not two.errors
+            assert (claimed.calls, body.calls, content) == (2, 2, expected)
+            return
+        assert (claimed.calls, body.calls, content) == (1, 1, expected)
+        plain, [_mark] = replayed_apart(two)
+        assert same_answer(one, plain)
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_second_send_waits_its_bound_then_answers_conflict(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a second send waits without bound, runs its body, or a timed-out claim is run again."""
+    async with _storage(env_var, tmp_path) as storage:
+        assert (await storage.write(entries=[_file("/f.txt", "head\n")])).success
+        if env_var:
+            _profile_with(storage, monkeypatch, claim_lock_wait_ms=50)
+        claimed = Seam("replay:after-claim", hold=(1,))
+        async with AsyncExitStack() as stack:
+            _installed(stack, claimed)
+            first = _started(stack, _append(storage), claimed)
+            await asyncio.wait_for(claimed.reached.wait(), DEADLINE)
+            if not env_var:
+                options = backend_module.topology_execution_options
+                capped = lambda profile: {**options(profile), BUSY_TIMEOUT_CAP: 50}  # noqa: E731
+                monkeypatch.setattr(backend_module, "topology_execution_options", capped)
+            writer, claim = Seam("replay:before-writer"), Seam("replay:before-claim")
+            _installed(stack, writer, claim)
+            second = await asyncio.wait_for(_append(storage), DEADLINE)
+            [error] = second.errors
+            assert (error.kind, error.retryable, error.path) == (ErrorKind.conflict, True, None)
+            if env_var:
+                assert error.message.endswith("write request_key: another send of this request_key is still running")
+                assert (writer.calls, claim.calls) == (1, 1)
+                assert "55P03" not in POSTGRESQL.retryable_sqlstates
+            else:
+                assert error.message.endswith("a retryable engine conflict outlived 4 attempts")
+                assert (writer.calls, claim.calls) == (4, 0)
+            monkeypatch.undo()
+            claimed.release.set()
+            assert (await asyncio.wait_for(first, DEADLINE)).success
+        assert (await storage.read(path=Path("/f.txt"))).one().content == "head\ntail\n"
+        assert [e.kind for e in (await _append(storage)).errors] == [ErrorKind.replayed]
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_claim_that_fails_otherwise_is_not_answered_as_a_running_send(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if an engine error from the claim other than a lock wait is answered as another send running."""
+
+    async def failing(session: Any, statement: Any) -> int:
+        raise DBAPIError("claim", {}, OSError("the disk went away"))
+
+    async with _storage(env_var, tmp_path) as storage:
+        monkeypatch.setattr(storage._replays, "_claimed", failing)
+        result = await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)
+        [error] = result.errors
+        assert (error.kind, error.retryable) == (ErrorKind.unavailable, True)
+        assert error.message.endswith("write failed: the disk went away")
+        assert await answer_rows(storage) == (0, 0)
+
+
+async def test_a_malformed_key_sent_to_the_storage_is_refused_before_any_statement(tmp_path: pathlib.Path) -> None:
+    """Breaks if a storage called past the router takes a key the router would refuse."""
+    async with _storage(None, tmp_path) as storage:
+        statements = recorded(storage)
+        written = await storage.write(entries=[_file("/a.txt", "a")], request_key="a b", authority=ALICE)
+        made = await storage.mkdir(path=Path("/m"), request_key="", authority=ALICE)
+        for op, result in (("write", written), ("mkdir", made)):
+            [error] = result.errors
+            assert (error.kind, error.path) == (ErrorKind.invalid, None)
+            assert f"{op} request_key " in error.message
+        assert counted(statements) == []
+
+
+async def test_a_write_whose_key_is_refused_measures_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a write measures its entries, a whole batch's work, before refusing its key."""
+    measured: list[int] = []
+    measure = backend_module.measured_entries
+
+    async def counting(entries: list[Entry], pool: Any) -> Any:
+        measured.append(len(entries))
+        return await measure(entries, pool)
+
+    monkeypatch.setattr(backend_module, "measured_entries", counting)
+    keeps_none = tmp_path / "keeps-none"
+    keeps_none.mkdir()
+    async with _storage(None, tmp_path) as storage, _storage(None, keeps_none, replay_hours=0) as unkept:
+        for target, request_key, authority, kind in (
+            (storage, "a b", ALICE, ErrorKind.invalid),
+            (storage, KEY, Authority.anonymous(), ErrorKind.invalid),
+            (unkept, KEY, ALICE, ErrorKind.unsupported),
+        ):
+            refused = await target.write(entries=[_file("/a.txt", "a")], request_key=request_key, authority=authority)
+            assert [e.kind for e in refused.errors] == [kind]
+        assert measured == []
+
+
+# The probe's own spelling differs from the claim's, so counting the claim's statements never counts a probe.
+_SETTING = text("SHOW lock_timeout")
+_AROUND_THE_CLAIM = ("current_setting('lock_timeout')", "SET LOCAL lock_timeout", "set_config('lock_timeout'")
+
+
+@pytest.mark.parametrize("host_value", [None, "7s"])
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
+async def test_the_claims_lock_wait_ends_with_the_claim(
+    env_var: str, host_value: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if the claim's ``lock_timeout`` leaks to the body or the pooled connection, or a host's value is lost."""
+    async with server_storage(env_var, engine_arguments={"pool_size": 1, "max_overflow": 0}) as storage:
+        if host_value is not None:
+
+            @event.listens_for(storage._host.engine.sync_engine, "connect")
+            def setting(dbapi_connection, _record) -> None:
+                cursor = dbapi_connection.cursor()
+                cursor.execute(f"SET lock_timeout = '{host_value}'")
+                cursor.close()
+                dbapi_connection.commit()  # the pool's rollback would undo a SET left in the driver's transaction
+
+            await storage._host.engine.dispose()  # a connection opened before the listener never set it
+        assert (await storage.first_touch()).success
+
+        async def setting_now() -> str:
+            async with storage._host.engine.connect() as connection:
+                return (await connection.execute(_SETTING)).scalar_one()
+
+        prior = await setting_now()
+        assert prior == (host_value or "0")
+        in_body, at_claim = await _settings_seen(storage, monkeypatch)
+        statements = recorded(storage)
+        assert (await storage.write(entries=[_file("/a.txt", "a")], request_key="a", authority=ALICE)).success
+        assert (in_body, at_claim) == ([prior], ["1s"])
+        assert [sum(marker in s for s in statements) for marker in _AROUND_THE_CLAIM] == [1, 1, 1]
+        assert await setting_now() == prior
+        for keyless_or_hit in (
+            storage.write(entries=[_file("/a.txt", "a")], request_key="a", authority=ALICE),
+            storage.write(entries=[_file("/b.txt", "b")], authority=ALICE),
+        ):
+            statements = recorded(storage)
+            assert (await keyless_or_hit).success
+            assert [sum(marker in s for s in statements) for marker in _AROUND_THE_CLAIM] == [0, 0, 0]
+        failing = Seam("write:before-apply", raising={1: OSError("the body failed")})
+        with seams.installed(failing.name, failing):
+            assert not (await storage.write(entries=[_file("/c.txt", "c")], request_key="c", authority=ALICE)).success
+        assert await setting_now() == prior
+        rival = sibling(env_var, storage)
+        held = Seam("replay:after-claim", hold=(1,))
+        try:
+            _profile_with(storage, monkeypatch, claim_lock_wait_ms=50)
+            async with AsyncExitStack() as stack:
+                _installed(stack, held)
+                first = _started(
+                    stack, rival.write(entries=[_file("/d.txt", "d")], request_key="d", authority=ALICE), held
+                )
+                await asyncio.wait_for(held.reached.wait(), DEADLINE)
+                refused = await storage.write(entries=[_file("/d.txt", "d")], request_key="d", authority=ALICE)
+                assert [e.kind for e in refused.errors] == [ErrorKind.conflict]
+                held.release.set()
+                assert (await asyncio.wait_for(first, DEADLINE)).success
+            assert await setting_now() == prior
+        finally:
+            await rival.close()
+
+
+async def _settings_seen(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
+    """The ``lock_timeout`` each body of a write reads, and each claim reads just before it runs, from now on."""
+    in_body: list[str] = []
+    at_claim: list[str] = []
+    write_rows, claimed = backend_module.write_rows, storage._replays._claimed
+
+    async def body(session: Any, *args: Any, **kwargs: Any) -> Result:
+        in_body.append((await session.execute(_SETTING)).scalar_one())
+        return await write_rows(session, *args, **kwargs)
+
+    async def claim(session: Any, *args: Any, **kwargs: Any) -> int:
+        at_claim.append((await session.execute(_SETTING)).scalar_one())
+        return await claimed(session, *args, **kwargs)
+
+    monkeypatch.setattr(backend_module, "write_rows", body)
+    monkeypatch.setattr(storage._replays, "_claimed", claim)
+    return in_body, at_claim
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_hit_reads_beside_a_held_writer(env_var: str | None, tmp_path: pathlib.Path) -> None:
+    """Breaks if a resend's lookup waits for the writer lock, as one inside the writer's transaction would."""
+    async with _storage(env_var, tmp_path) as storage:
+        assert (await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)).success
+        held = Seam("mutate:before-commit", hold=(1,))
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
+            writer = _started(stack, storage.write(entries=[_file("/b.txt", "b")], authority=BOB), held)
+            await asyncio.wait_for(held.reached.wait(), DEADLINE)
+            statements = recorded(storage)
+            hit = await asyncio.wait_for(
+                storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE), DEADLINE
+            )
+            assert [e.kind for e in hit.errors] == [ErrorKind.replayed]
+            assert counted(statements) == ["SELECT"]
+            assert not writer.done()
+            held.release.set()
+            assert (await asyncio.wait_for(writer, DEADLINE)).success
+
+
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
+async def test_a_claim_holds_only_its_own_key(env_var: str) -> None:
+    """Breaks if a claim takes a lock any call but a send of its own key needs."""
+    async with server_storage(env_var) as storage:
+        assert (await storage.write(entries=[_file("/other.txt", "o")])).success
+        held = Seam("replay:after-claim", hold=(1,))
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
+            batch = [_file(f"/batch/f{i:04}.txt", f"{i}") for i in range(1_000)]
+            first = _started(stack, storage.write(entries=batch, parents=True, request_key=KEY, authority=ALICE), held)
+            await asyncio.wait_for(held.reached.wait(), DEADLINE)
+            beside = [
+                storage.read(path=Path("/other.txt")),
+                storage.write(entries=[_file("/other.txt", "o2")], authority=BOB),
+                storage.write(entries=[_file("/third.txt", "t")], request_key="another", authority=ALICE),
+            ]
+            for call in beside:
+                assert (await asyncio.wait_for(call, DEADLINE)).success
+            assert not first.done()
+            held.release.set()
+            assert (await asyncio.wait_for(first, DEADLINE)).success
+
+
+# ---------------------------------------------------------------------------
+# The claim and the lookup on the Postgres profile, through a session double
+# ---------------------------------------------------------------------------
+
+
+class _LockNotAvailableError(Exception):
+    sqlstate = "55P03"
+
+
+class _Answer:
+    """A statement's answer as the double scripts it."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalar_one(self) -> Any:
+        return self._rows[0]
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class _PostgresSession:
+    """A session on the Postgres profile: each statement compiled for Postgres and kept, each answer scripted.
+
+    *claimed* is the rows the claim returns, or the error it raises; the setting read answers ``5s``.
+    """
+
+    def __init__(self, claimed: int | BaseException = 1) -> None:
+        self.statements: list[str] = []
+        self.parameters: list[Any] = []
+        self.options: list[dict[str, Any]] = []
+        self.info: dict[str, Any] = {}
+        self._claimed = claimed
+
+    async def __aenter__(self) -> _PostgresSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def connection(self, execution_options: dict[str, Any]) -> None:
+        self.options.append(execution_options)
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _Answer:
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        self.statements.append(sql)
+        self.parameters.append(parameters)
+        if sql.startswith("SELECT current_setting"):
+            return _Answer(["5s"])
+        if sql.startswith(("INSERT INTO vfs_replays ", "UPDATE vfs_replays ")):
+            if isinstance(self._claimed, BaseException):
+                raise self._claimed
+            return _Answer([("id",)] * self._claimed)
+        return _Answer([])
+
+
+def _on_postgres(session: _PostgresSession) -> ReplayStore:
+    host = SimpleNamespace(tables=build_vfs_tables(), profile=POSTGRESQL, tuned=True, session_factory=lambda: session)
+    return ReplayStore(cast("Any", host), 24)
+
+
+_CALL = KeyedCall("write", "r" * 64, "f" * 64)
+_NOW = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("seen", [None, "an-expired-answer"], ids=["insert", "renewal"])
+async def test_a_claim_on_postgres_is_bounded_proven_by_its_row_and_puts_the_setting_back(seen: str | None) -> None:
+    """Breaks if the claim drops its bound, trusts a driver's rowcount, or leaves the host's setting changed."""
+    session = _PostgresSession()
+    assert await _on_postgres(session).claim(cast("Any", session), replays_module._Miss(_CALL, _NOW, seen)) is None
+    reading, bound, claim, restore = session.statements
+    assert (reading, bound) == ("SELECT current_setting('lock_timeout')", "SET LOCAL lock_timeout = '1000ms'")
+    assert claim.startswith("INSERT INTO vfs_replays " if seen is None else "UPDATE vfs_replays ")
+    assert claim.endswith("RETURNING vfs_replays.request_id")
+    assert ("ON CONFLICT (request_id) DO NOTHING" in claim) is (seen is None)
+    assert restore.startswith("SELECT set_config('lock_timeout', ") and session.parameters[3] == {"prior": "5s"}
+    # Put back for the transaction alone: a session-wide write would outlive the claim on a pooled connection.
+    assert restore.endswith(", true)")
+    lost = _PostgresSession(claimed=0)
+    with pytest.raises(StaleSnapshot):
+        await _on_postgres(lost).claim(cast("Any", lost), replays_module._Miss(_CALL, _NOW, seen))
+
+
+async def test_a_claim_on_postgres_that_waits_out_its_bound_answers_a_retryable_conflict() -> None:
+    """Breaks if a claim's ``55P03`` is raised, retried, or answered as anything but a send still running."""
+    session = _PostgresSession(claimed=DBAPIError("claim", {}, _LockNotAvailableError()))
+    answer = await _on_postgres(session).claim(cast("Any", session), replays_module._Miss(_CALL, _NOW, None))
+    assert answer is not None
+    [error] = answer.errors
+    assert (error.kind, error.retryable, error.path) == (ErrorKind.conflict, True, None)
+    assert error.message.endswith("write request_key: another send of this request_key is still running")
+    assert len(session.statements) == 3 and replays_module._CLAIM_KEY not in session.info
+
+
+async def test_a_lookup_on_postgres_reads_at_the_profiles_isolation() -> None:
+    """Breaks if the lookup reads outside the snapshot level every Postgres op connection is pinned to."""
+    session = _PostgresSession()
+    missed = await _on_postgres(session).lookup(_CALL)
+    assert isinstance(missed, replays_module._Miss) and missed.seen is None
+    assert session.options == [{"isolation_level": "REPEATABLE READ"}]
+    [lookup] = session.statements
+    assert lookup.startswith("SELECT vfs_replays.answer_id")
+
+
+async def test_a_claim_that_answers_ends_the_call_with_its_answer(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a claim's answer, another send still running, is dropped and the body runs anyway."""
+    detail = "write request_key: another send of this request_key is still running"
+    running = Result(ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
+
+    async def answering(session: Any, miss: Any) -> Result:
+        return running
+
+    async with _storage(None, tmp_path) as storage:
+        monkeypatch.setattr(storage._replays, "claim", answering)
+        body = Seam("write:before-apply")
+        with seams.installed(body.name, body):
+            answered = await storage.write(entries=[_file("/a.txt", "a")], request_key=KEY, authority=ALICE)
+        assert answered.errors == running.errors and body.calls == 0
+        assert await answer_rows(storage) == (0, 0)
+        assert [e.kind for e in (await storage.stat(path=Path("/a.txt"))).errors] == [ErrorKind.not_found]
+
+
+# ---------------------------------------------------------------------------
+# The retention pass
+# ---------------------------------------------------------------------------
+
+
+async def _plant(storage: DatabaseStorage, count: int, expires_at: datetime, *, with_heads: bool = True) -> list[str]:
+    """*count* answers of one page that expire at *expires_at*, with no head naming them unless *with_heads*."""
+    tables = storage._host.tables
+    answers = [str(ULID()) for _ in range(count)]
+    head_rows = [
+        {
+            "request_id": f"{index:064x}",
+            "answer_id": answer,
+            "op": "write",
+            "fingerprint": "0" * 64,
+            "created_at": expires_at - timedelta(hours=24),
+            "expires_at": expires_at,
+        }
+        for index, answer in enumerate(answers)
+    ]
+    page_rows = [{"answer_id": answer, "page": 0, "expires_at": expires_at, "payload": b"x"} for answer in answers]
+    async with storage._host.session_factory() as session:
+        for start in range(0, count, 2_000):
+            if with_heads:
+                await session.execute(insert(tables.replays), head_rows[start : start + 2_000])
+            await session.execute(insert(tables.replay_pages), page_rows[start : start + 2_000])
+        await session.commit()
+    return answers
+
+
+def _deletes(storage: DatabaseStorage) -> list[str]:
+    """``heads`` or ``pages`` for every delete of a kept answer *storage* sends from now on, in order."""
+    sent: list[str] = []
+
+    @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+    def record(conn, cursor, statement, parameters, context, executemany) -> None:
+        if statement.startswith("DELETE FROM") and "vfs_replay" in statement.split("WHERE")[0]:
+            sent.append("pages" if "vfs_replay_pages" in statement.split("WHERE")[0] else "heads")
+
+    return sent
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_the_retention_pass_removes_expired_answers_in_chunks(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if the pass removes a live answer, a page a head names, or takes more than one chunk a statement."""
+    monkeypatch.setattr(replays_module, "REPLAY_RECLAIM_ROWS", 1_000)
+    cutoff = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
+    async with _storage(env_var, tmp_path) as storage:
+        replays = storage._replays
+        await _plant(storage, 10_000, cutoff - timedelta(hours=1))
+        replays._clock = lambda: cutoff - timedelta(hours=48)
+        renewed: dict[str, Any] = {"entries": [_file("/r.txt", "r")], "request_key": "renewed", "authority": ALICE}
+        assert (await storage.write(**renewed)).success
+        replays._clock = lambda: cutoff - timedelta(hours=24)
+        assert (await storage.write(entries=[_file("/c.txt", "c")], request_key="at-cutoff", authority=ALICE)).success
+        replays._clock = lambda: cutoff - timedelta(hours=1)
+        for number in range(3):
+            live: dict[str, Any] = {
+                "entries": [_file(f"/l{number}.txt", "l")],
+                "request_key": f"live-{number}",
+                "authority": ALICE,
+            }
+            assert (await storage.write(**live)).success
+        assert (await storage.write(**renewed)).success
+        assert (await answer_rows(storage)) == (10_005, 10_006)
+        replays._clock = lambda: cutoff
+        deletes = _deletes(storage)
+        await storage.destroy(path=Path(f"{TRASH_ROOT}/r.txt"), authority=SYSTEM)
+        assert (await storage.set_posture(path=Path("/"), posture="read")).success
+        assert not (await storage.destroy(path=TRASH, authority=ALICE)).success
+        assert deletes == [] and await answer_rows(storage) == (10_005, 10_006)
+        assert (await storage.set_posture(path=Path("/"), posture="read_write")).success
+        chunk = Seam("replay:reclaim-chunk")
+        with seams.installed(chunk.name, chunk):
+            passed = await storage.destroy(path=TRASH, authority=SYSTEM)
+        assert passed.success and not passed.errors
+        assert deletes == ["heads"] * 11 + ["pages"] * 11
+        assert chunk.calls == 22
+        left = await heads(storage)
+        assert sorted(row["request_id"] for row in left) == sorted(
+            request_id_of(ALICE, key) for key in ("renewed", "live-0", "live-1", "live-2")
+        )
+        assert await answer_rows(storage) == (4, 4)
+        await _plant(storage, 3_000, cutoff - timedelta(hours=1), with_heads=False)
+        failing = Seam("replay:reclaim-chunk", raising={4: OSError("the disk went away")})
+        with seams.installed(failing.name, failing):
+            partial = await storage.destroy(path=TRASH, authority=SYSTEM)
+        assert partial.success is True
+        [warning] = partial.errors
+        assert (warning.kind, warning.severity) == (ErrorKind.unavailable, Severity.warning)
+        assert "the retention pass ran, and the expired answers were not all removed: " in warning.message
+        assert await answer_rows(storage) == (4, 4 + 1_000)
+
+
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
+async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Breaks on a pass without ``SKIP LOCKED``: it waits on the renewal's row, and runs into the deadline."""
+    monkeypatch.setattr(replays_module, "REPLAY_RECLAIM_ROWS", 1_000)
+    async with server_storage(env_var) as storage:
+        assert (await storage.first_touch()).success
+        past = datetime.now(UTC) - timedelta(hours=2)
+        await _plant(storage, 3_000, past - timedelta(minutes=1))
+        replays = storage._replays
+        now = replays._clock
+        replays._clock = lambda: past - timedelta(hours=24)
+        held_key: dict[str, Any] = {"entries": [_file("/k.txt", "k")], "request_key": "K", "authority": ALICE}
+        assert (await storage.write(**held_key)).success
+        [old] = [row for row in await heads(storage) if row["request_id"] == request_id_of(ALICE, "K")]
+        replays._clock = now
+        held = Seam("replay:after-claim", hold=(1,))
+        waiters: list[int] = []
+
+        async def counted_chunk() -> None:
+            waiters.append(await lock_waiters(storage))
+
+        deletes = _deletes(storage)
+        async with AsyncExitStack() as stack:
+            _installed(stack, held)
+            stack.enter_context(seams.installed("replay:reclaim-chunk", counted_chunk))
+            renewal = _started(stack, storage.write(**held_key), held)
+            await asyncio.wait_for(held.reached.wait(), DEADLINE)
+            passed = await asyncio.wait_for(storage.destroy(path=TRASH, authority=SYSTEM), DEADLINE)
+            assert passed.success and not passed.errors
+            assert waiters and set(waiters) == {0}
+            assert deletes == ["heads"] * 4 + ["pages"] * 4
+            assert await answer_rows(storage) == (1, 1)
+            held.release.set()
+            assert (await asyncio.wait_for(renewal, DEADLINE)).success
+        [renewed] = await heads(storage)
+        assert renewed["answer_id"] != old["answer_id"]
+        assert await answer_rows(storage) == (1, 2)
+        deletes.clear()
+        assert (await storage.destroy(path=TRASH, authority=SYSTEM)).success
+        assert deletes.count("pages") == 1 and await answer_rows(storage) == (1, 1)
+
+        await _plant(storage, 3_000, past - timedelta(minutes=1))
+        replays._clock = lambda: past - timedelta(hours=23)
+        late: dict[str, Any] = {"entries": [_file("/late.txt", "l")], "request_key": "late", "authority": ALICE}
+        assert (await storage.write(**late)).success
+        replays._clock = now
+        paused = Seam("replay:reclaim-chunk", hold=(2,))
+        async with AsyncExitStack() as stack:
+            _installed(stack, paused)
+            reclaim = _started(stack, storage.destroy(path=TRASH, authority=SYSTEM), paused)
+            await asyncio.wait_for(paused.reached.wait(), DEADLINE)
+            assert (await asyncio.wait_for(storage.write(**late), DEADLINE)).success
+            paused.release.set()
+            assert (await asyncio.wait_for(reclaim, DEADLINE)).success
+        kept = {row["request_id"] for row in await heads(storage)}
+        assert request_id_of(ALICE, "late") in kept and len(kept) == 2
+        assert await answer_rows(storage) == (2, 2)

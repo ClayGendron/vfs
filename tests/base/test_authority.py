@@ -53,7 +53,7 @@ CALLS: dict[Op, dict[str, Any]] = {
     "grep": {"pattern": "x"},
     "search": {"query": "x"},
     "traverse": {"method": "outbound", "path": "/f.txt"},
-    "run": {"path": "/t"},
+    "exec": {"path": "/t"},
     "grant": {"path": "/d", "principal": "bob", "level": "read"},
     "revoke": {"path": "/d", "principal": "bob"},
     "grants": {"path": "/d"},
@@ -202,6 +202,49 @@ async def test_the_authority_is_threaded_not_cached() -> None:
     assert seen(storage) == [("read", ALICE), ("read", bob)]
 
 
+_NEEDS_A_NAME = "write request_key needs a named caller: the anonymous caller is shared by everyone"
+
+
+async def test_a_keyed_call_needs_a_named_caller(caplog: pytest.LogCaptureFixture) -> None:
+    """Breaks if the anonymous test is dropped from the gate, or reads the default the way ``caller_for`` logs it."""
+    bare = RecorderStorage(replay=True)
+    over_alice = RecorderStorage(replay=True)
+    refusals = (
+        (bare, RecorderFS(bare).write(path="/f.txt", content="x", request_key="k")),
+        (
+            over_alice,
+            RecorderFS(over_alice, default_authority=ALICE).write(
+                path="/f.txt", content="x", request_key="k", authority=ANON
+            ),
+        ),
+        (bare, RecorderFS(bare).write([], request_key="k")),
+    )
+    for storage, call in refusals:
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="vfs.authority"):
+            result = await call
+        [error] = result.errors
+        assert (error.kind, error.path) == (ErrorKind.invalid, None)
+        assert error.message.endswith(f": {_NEEDS_A_NAME}")
+        assert storage.calls == []
+        assert caplog.records == []
+    for default, authority, expected in ((None, ALICE, ALICE), (ALICE, None, ALICE), (None, SYSTEM, SYSTEM)):
+        storage = RecorderStorage(replay=True)
+        result = await RecorderFS(storage, default_authority=default).write(
+            path="/f.txt", content="x", request_key="k", authority=authority
+        )
+        assert result.success is True
+        assert seen(storage) == [("write", expected)]
+    storage = RecorderStorage(replay=True)
+    fs = RecorderFS(storage)
+    assert (await fs.session(ALICE).write(path="/f.txt", content="x", request_key="k")).success is True
+    assert seen(storage) == [("write", ALICE)]
+    # Without a key, the anonymous calls run as they always have.
+    for unkeyed in (RecorderFS(storage).write(path="/f.txt", content="x"), RecorderFS(storage).write([])):
+        assert (await unkeyed).success is True
+    assert seen(storage)[1:] == [("write", ANON)]
+
+
 # ---------------------------------------------------------------------------
 # A declared owner
 # ---------------------------------------------------------------------------
@@ -268,9 +311,9 @@ async def test_a_session_verb_is_the_direct_call_with_the_authority_filled_in(op
     direct = AsyncVirtualFileSystem(storage=direct_storage)
     routed = AsyncVirtualFileSystem(storage=session_storage)
     expected = await getattr(direct, op)(**CALLS[op], authority=ALICE)
-    async with routed.open_session(ALICE) as s:
-        assert s.authority == ALICE and s.closed is False
-        result = await getattr(s, op)(**CALLS[op])
+    s = routed.session(ALICE, "c")
+    assert s.authority == ALICE and s.id == "c"
+    result = await getattr(s, op)(**CALLS[op])
     assert result == expected
     assert seen(session_storage) == seen(direct_storage)
     assert all(authority == ALICE for _op, authority in seen(session_storage))
@@ -290,47 +333,25 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
     ]
 
 
-@pytest.mark.parametrize("op", sorted(ALL_OPS))
-async def test_a_closed_session_refuses_and_dispatches_nothing(op: Op) -> None:
-    storage = RecorderStorage()
-    fs = AsyncVirtualFileSystem(storage=storage)
-    async with fs.open_session(ALICE) as s:
-        pass
-    assert s.closed is True
-    result = await getattr(s, op)(**CALLS[op])
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.invalid
-    assert "closed" in result.errors[0].message
-    assert storage.calls == []
-
-
-async def test_closed_is_final() -> None:
-    fs = AsyncVirtualFileSystem(storage=RecorderStorage())
-    s = fs.open_session(ALICE)
-    await s.close()
-    await s.close()  # idempotent
-    with pytest.raises(ValueError, match="cannot reopen"):
-        async with s:
-            pass
-
-
 @pytest.mark.parametrize("face", [AsyncSession, Session])
 def test_a_session_cannot_reach_a_mount(face: type) -> None:
     # A mount carries its storage, and reaching the storage would go around
-    # permissions: a session is the verbs, cli and its own lifecycle, nothing else.
+    # permissions: a session is the verbs, cli, its authority and its id, nothing else.
     public = {name for name in dir(face) if not name.startswith("_")}
-    assert public == ALL_OPS | {"authority", "closed", "close", "cli"}
+    assert public == ALL_OPS | {"authority", "cli", "id"}
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
-        assert returns in {"Result", "LineResult", "Authority", "bool", "None"}, name
+        assert returns in {"Result", "LineResult", "ExecResult", "Authority", "str"}, name
+    lifecycle = {"close", "closed", "__enter__", "__exit__", "__aenter__", "__aexit__"}
+    assert lifecycle.isdisjoint(dir(face))
 
 
 async def test_a_session_needs_no_default_on_the_filesystem() -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    async with fs.open_session(ALICE) as s:
-        assert (await s.ls("/")).success is True
+    s = fs.session(ALICE)
+    assert (await s.ls("/")).success is True
     assert seen(storage) == [("ls", ALICE)]
 
 

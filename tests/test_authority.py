@@ -30,6 +30,7 @@ from vfs.authority import (
     authority_from_token,
     caller_for,
     owner_for,
+    owner_key,
     owner_refusal,
     warn_if_system_default,
 )
@@ -320,6 +321,63 @@ def test_a_reserved_name_can_own_no_row(declared: str) -> None:
 @pytest.mark.parametrize("declared", [None, "alice", "carol", "systems", "anonymous", "groups", "eng:group"])
 def test_any_other_owner_is_admitted(declared: str | None) -> None:
     assert owner_refusal(declared) is None
+
+
+# ---------------------------------------------------------------------------
+# The owner key
+# ---------------------------------------------------------------------------
+
+
+def test_the_owner_key_is_64_hex_characters() -> None:
+    key = owner_key(Authority.of(ALICE))
+    assert len(key) == 64 and set(key) <= set("0123456789abcdef")
+
+
+def test_the_owner_key_ignores_order_kind_scopes_and_repeats() -> None:
+    """Mutant: hash the principals' kinds or scopes, or keep a repeated name, and one caller is two owners."""
+    one = Authority.on_behalf_of({ALICE, BOB}, actor=BOT)
+    rescoped_bob = Principal("bob", kind="service", scopes=frozenset({"x"}))
+    other = Authority.on_behalf_of({rescoped_bob, Principal("alice"), BOB}, actor=Principal("bot"))
+    assert other.subject_names == ("alice", "bob", "bob")
+    assert {owner_key(one), owner_key(other)} == {owner_key(one)}
+
+
+def test_a_joined_subject_is_another_owner() -> None:
+    pair = Authority.on_behalf_of({ALICE}, actor=BOT)
+    trio = Authority.on_behalf_of({ALICE, BOB}, actor=BOT)
+    assert len({owner_key(pair), owner_key(trio)}) == 2
+
+
+def test_names_that_join_alike_do_not_collide() -> None:
+    """Mutant: join the names with ``:``, and actor ``a:b`` for ``c`` meets actor ``a`` for ``b:c``."""
+    first = Authority.on_behalf_of({Principal("c")}, actor=Principal("a:b"))
+    second = Authority.on_behalf_of({Principal("b:c")}, actor=Principal("a"))
+    assert len({owner_key(first), owner_key(second)}) == 2
+
+
+def test_the_owner_key_takes_any_name() -> None:
+    assert len(owner_key(Authority.of(Principal("ada\ud800")))) == 64
+
+
+def test_a_surrogate_pair_is_not_the_character_it_encodes() -> None:
+    """Mutant: hash the JSON's ASCII escapes, and ``\\U0001f600`` meets ``\\ud83d\\ude00``, two names as one owner."""
+    # A literal joins a pair of surrogate escapes into one character, so the pair is built with chr.
+    astral = Authority.of(Principal(chr(0x1F600)))
+    paired = Authority.of(Principal(chr(0xD83D) + chr(0xDE00)))
+    assert len(astral.actor.sub) == 1 and len(paired.actor.sub) == 2
+    assert len({owner_key(astral), owner_key(paired)}) == 2
+
+
+def test_every_authority_has_an_owner_key() -> None:
+    anonymous, system = owner_key(Authority.anonymous()), owner_key(Authority.system())
+    assert len(anonymous) == 64 and len(system) == 64
+    assert anonymous != system
+
+
+def test_the_owner_key_is_pinned() -> None:
+    """Mutant: change the domain, the separators or the order of the encoding, and the literal differs."""
+    expected = "c89785ff169d1036d93fffc2def73fe29597cba670397ba904dc4cf1d0ccdd55"
+    assert owner_key(Authority.of(Principal("ada"))) == expected
 
 
 # ---------------------------------------------------------------------------

@@ -60,6 +60,9 @@ class PostgresStorage(DatabaseStorage):
     refused the records, with the grant it needs named, until a role that
     may has made them and granted it ``SELECT``, ``INSERT``, ``UPDATE``
     and ``DELETE`` on each.
+
+    It takes ``replay_hours`` and keeps the answers to keyed calls in its
+    own schema, as ``DatabaseStorage`` says under "Sending a call twice".
     """
 
     def __init__(
@@ -71,6 +74,7 @@ class PostgresStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
@@ -90,6 +94,7 @@ class PostgresStorage(DatabaseStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             search_wall_seconds=search_wall_seconds,
             glob_wall_seconds=glob_wall_seconds,

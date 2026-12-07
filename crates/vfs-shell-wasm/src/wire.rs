@@ -218,7 +218,9 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .to_owned(),
             ),
             "library" => Reply::Library,
-            "started" => Reply::Started,
+            "started" => Reply::Started {
+                input: matches!(item.get("input"), Some(Json::Bool(true))),
+            },
             "output" => Reply::Output {
                 stdout: item.get("stdout").map(Json::bytes).unwrap_or_default(),
                 stderr: item.get("stderr").map(Json::bytes).unwrap_or_default(),
@@ -357,10 +359,15 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
             quote(name)
         ),
-        Request::Start { name, args, cwd } => {
+        Request::Start {
+            name,
+            args,
+            cwd,
+            piped,
+        } => {
             let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
             format!(
-                "{{\"key\":{key},\"op\":\"start\",\"name\":{},\"args\":[{}],\"cwd\":{}}}",
+                "{{\"key\":{key},\"op\":\"start\",\"name\":{},\"args\":[{}],\"cwd\":{},\"piped\":{piped}}}",
                 quote(name),
                 args.join(","),
                 quote(cwd)
@@ -493,7 +500,9 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     error_name(*error)
                 ),
                 Reply::Library => format!("{{\"key\":{key},\"reply\":\"library\"}}"),
-                Reply::Started => format!("{{\"key\":{key},\"reply\":\"started\"}}"),
+                Reply::Started { input } => {
+                    format!("{{\"key\":{key},\"reply\":\"started\",\"input\":{input}}}")
+                }
                 Reply::Output {
                     stdout,
                     stderr,
@@ -647,6 +656,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
                 .filter_map(|a| a.text().map(str::to_owned))
                 .collect(),
             cwd: text("cwd")?,
+            piped: flag("piped"),
         },
         "feed" => Request::Feed {
             program: parse_key(&text("program")?)?,

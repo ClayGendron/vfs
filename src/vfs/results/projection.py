@@ -58,7 +58,7 @@ _DEFAULT_PROJECTION: dict[str, tuple[str, ...]] = {
     "tree": ("path",),
     "read": ("content",),
     "stat": ("path", "kind", "size_bytes", "executable", "updated_at"),
-    "run": ("path",),
+    "exec": ("path",),
     "traverse": ("path", "kind", "depth"),
 }
 for _fn in ACTION_FUNCTIONS | GRANT_FUNCTIONS:

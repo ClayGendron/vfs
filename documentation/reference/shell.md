@@ -22,7 +22,7 @@ The interpreter does no input or output of its own. It asks for every effect as 
 | tests or lists (`[ -f f ]`, `cd d`, `*.md`, `ls`) | `stat`, `ls` |
 | writes (`> f`, `>> f`, `touch f`) | `write`, with `append` or `if_absent` |
 | `mkdir`, `rm`, `cp`, `mv` | `mkdir`, `delete`, `copy`, `move` |
-| `grep -r`, `find` | `grep`, `glob`, as described under *The Programs* |
+| `grep -r`, `find` | `grep`, `glob`, as described under *The Builtins* |
 
 A line never runs as the system actor.
 
@@ -75,11 +75,18 @@ These words are refused, because they have no meaning inside one call:
 | `jobs`, `fg`, `bg`, `disown`, `suspend`, `coproc` | Job control does not reach past the call. |
 | `alias`, `unalias` | Aliases are not expanded in a non-interactive shell. |
 
-## The Programs
+## The Builtins
 
-These programs run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself, at no path. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`. None is a file. So the shell answers for `grep` as bash answers for `cd`:
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command. `which` names `/usr/bin/NAME` for each program the shell runs.
+- `type grep` prints `grep is a shell builtin`, and `type -t grep` prints `builtin`.
+- `command -v grep` prints `grep`.
+- `which grep` prints nothing and exits 1, since no file holds `grep`.
+- `builtin grep` runs `grep`, even past a function named `grep`.
+
+These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+
+A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
 
 `ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
 
@@ -95,10 +102,13 @@ A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one c
 
 vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large tree costs one call, not one call per file.
 
-- `grep -r` is one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` adds one call of `glob`, to print the files that hold no match.
+- `grep -r` is one `stat` of the paths it names and one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-L`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` and `-L` over a directory add one call of `glob`, to list the files that hold no match.
+- `grep` with `--files-from=FILE` reads more paths from a list, by the rules under [Steps](#steps). The option implies `-r`, for the listed paths and for the paths typed beside them. It is read only in the served forms, and only written with `=`.
 - `find` is one `stat` and one call of `glob` for each place it starts from. It is served with `-name`, `-iname`, `-path`, `-ipath`, `-wholename`, `-type f`, `-type d`, `-maxdepth`, `-mindepth`, `-true` and `-print`, joined by `-a`.
 
-Any other form runs as the shell's own program, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own program prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+
+The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `unrecognized option`.
 
 A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
 
@@ -111,19 +121,70 @@ A file the shell writes is stored as text when it is UTF-8. So the second case m
 
 ### The verbs with no Unix name
 
-vfs runs these programs itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
+vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
 
-| Program | What it prints |
+| Builtin | What it prints |
 |---|---|
-| `glob [-t f\|d] [-n MAX] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
-| `search [-n LIMIT] QUERY [PATH...]` | The paths `search` ranks first, best first. |
-| `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] METHOD PATH...` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
+| `glob [-t f\|d] [-n MAX] [--files-from=FILE] PATTERN [PATH...]` | The matching paths, one a line, in path order. A trash entry comes right after the live row at its own path. |
+| `search [-n LIMIT] [--files-from=FILE] QUERY [PATH...]` | The paths `search` ranks first, best first. |
+| `traverse [-e] [-m] [-d DEPTH\|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] [--files-from=FILE] METHOD [START...]` | The nodes the walk reaches, nearest first; with `-e`, `SOURCE`, `TYPE` and `TARGET` for each edge, separated by tabs. |
 | `grants PATH` | `PATH`, `PRINCIPAL` and `LEVEL` for each grant that decides access at `PATH`, separated by tabs. |
 | `grant PATH PRINCIPAL LEVEL`, `revoke PATH PRINCIPAL` | Nothing, when the grant is given or removed. |
 | `edit [-a] PATH OLD NEW` | Nothing, when the edit applies. `-a` replaces every `OLD`. |
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+### Steps
+
+A line finds things in steps. Each step prints paths, one a line, and the next step reads them when it is told to, with `--files-from=-`. A step never reads a list it was not told to read.
+
+```bash
+grep -rlF 'TODO(security)' /repo |
+  search 'token expiry' --files-from=-
+search -n 5 'session design' /docs |
+  traverse inbound --files-from=-
+search 'refund policy' /docs |
+  grep -n '30 days' --files-from=-
+glob -t d migrations |
+  grep -l 'DROP TABLE' --files-from=-
+```
+
+`glob`, `search`, `traverse` and `grep` take the option. `--files-from=-` reads the list from standard input, and `--files-from=FILE` reads it from a file of the file system, as the caller. These rules hold for all four:
+
+| Rule | What it means |
+|---|---|
+| A list is lines | Each line is one path. Text after the first tab of a line is ignored, an empty line is skipped, and a path named twice counts once. A relative path is read from the directory the program runs in. |
+| A listed path counts as a typed one | For `glob`, `search` and `grep` it is a place to look: a file is that file, and a directory is everything beneath it. For `traverse` it is a start. Paths typed on the line come first, then the list. |
+| An empty list finds nothing | The program calls no verb, prints nothing and exits 1. A step never looks at every mount because the step before it found nothing. |
+| A path that is not there is reported | The program prints `name: path: No such file or directory` on standard error, answers for the other paths, and exits 2. A path the file system cannot hold, such as one with a control character, is reported the same way with its reason, and by `grep` as `No such file or directory`. A path beneath a directory the caller cannot see is reported once, by that directory. This holds for a typed path too. |
+| An answer cut short says so | A verb that stops at a budget before its answer is whole returns the rows it has. The program prints them, then `name: the answer is incomplete:` and the verb's words for what would shrink the work. It never prints a part as the whole. `glob` and `grep` then exit 2, since their answer is meant to be every match. `search` exits 2 when it stopped at its time budget. A `search` that reached one of its recall budgets, as it does while many files are written and not yet indexed, prints the line and exits 0 when it printed a path, and 2 when it printed none, since an answer cut short cannot say that nothing is there. This holds without a list too. `traverse` says nothing when its own `-n` cut the walk. |
+| A pipe nobody asked for is refused | `glob`, `search` and `traverse` refuse a pipe or a redirected input they were not told to read. They print `name: standard input was not read; add --files-from=- to read paths from it`, call no verb and exit 2. |
+| A list is at most 16 MiB | A longer list ends the program with `name: the list of paths is larger than 16 MiB; narrow the step before it` and status 2. That is about 280,000 paths of 60 bytes. |
+
+`grep` prints in the order of its list, so a ranking survives a `grep` step. `glob` prints its paths sorted, `search` best first and `traverse` nearest first, with or without a list.
+
+The refusal of a pipe is for a program that is itself a stage of a pipeline after the first, or that carries its own redirection of standard input. A finding program inside `{ }`, `( )`, a loop or a function is not told that its input is a pipe. It is never refused, and it reads that input only when it is given `--files-from=-`. So a loop that reads lines keeps every line:
+
+```bash
+grep -rl refund /docs | while read f; do
+  search -n 1 policy "$f"
+done
+```
+
+An input from `/dev/null`, a closed input and an input opened only for writing are not pipes. `grep` is never refused, since its standard input is text to search.
+
+**A list is read whole, and a step with a list is one call of its verb.** One ranking and one walk need every path at once, so a list is never split into several runs. A program that splits a long list, as `xargs` does on other systems, would rank each part alone. A served `grep` adds its one `stat`, and a `traverse` adds one `stat` when a start is not among the nodes it reached. On a database the verb reads the listed paths 200 to a statement, so a list of 10,000 paths costs about 50 statements for each table the verb reads, never one for each path.
+
+**A long list over a large store is slow, and says so when it is cut short.** Each of those statements of `search` and `grep` reads past every text file of the store, so the time of a step grows with the length of its list times the size of the store. Measured on SQLite on a laptop, 1,000 listed files took about 1 second over a store of 6,000 files and about 3 seconds over 30,000, and 6,000 listed files over 60,000 passed the verb's time budget of 10 seconds. A step that reaches the budget prints what it found and this line, and exits 2:
+
+```text
+search: the answer is incomplete: at the wall-time budget; narrow the query, add globs or ext filters, or scope with paths
+```
+
+A listed `glob` slows with the store too: 1,000 listed files took 0.4 seconds over 6,000 files and 2.6 seconds over 60,000. `glob`'s time budget covers matching its pattern, not reading the rows, so a listed `glob` whose rows take long to read runs to the line's deadline, which ends the line with status 124.
+
+To shorten a step, hand it fewer paths, or name a directory in place of the files beneath it: a directory is one path, however many files it holds. A list of 64 KiB or more is split and checked off the event loop, so a long list does not stall the process's other callers while it is read.
 
 ### `rm` and `sed`
 
@@ -147,7 +208,7 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | 0 | The last command succeeded. |
 | 1 to 125 | The last command's own status. |
 | 2 | The line did not parse, or it holds a refused word. |
-| 126 | vfs knows the program and will not run it. |
+| 126 | vfs knows the name and will not run it. |
 | 127 | A command was not found. |
 | 124 | The line's deadline passed. |
 | 130 | The line was cancelled. |
@@ -168,15 +229,15 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Compound commands and substitutions open inside one another | 1,000 |
 | Bytes the shell holds at once | 64 MiB |
 | Bytes written to standard output and error | 16 MiB |
-| Verb calls: every request the line sends its host but a clock reading and a program's next output, and every verb a program the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
+| Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Seconds from the line's start to its end, its verbs included | 30 |
 
-Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own program. A form the shell's own program runs reads every entry beneath its root, which bounds it to thousands of files a line.
+Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.
 
 The instruction count is a function of the line and its replies, and the result reports it as `fuel_used`. An arithmetic expression or a `[[ ]]` condition counts each link of a long chain, such as `1+1+1`, against the parse depth, so a chain thousands of links long is an error rather than a crash. A regular expression that cannot be matched within its own budget fails with status 2 and says so; it never answers "no match".
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,339 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,218 of the 3,339 pass; the other 121 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,369 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,249 of the 3,369 pass; the other 120 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.

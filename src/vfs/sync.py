@@ -36,6 +36,7 @@ from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Result, classified
+from vfs.results.execution import exec_result
 from vfs.shell import refused_line
 from vfs.sync_session import Session
 
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
+    from vfs.results import ExecResult
     from vfs.shell import LineResult
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
@@ -101,6 +103,9 @@ class VirtualFileSystem(Kernel):
     ``invalid`` row rather than waited on, because that wait never ends.
     A verb called on a thread whose own loop is running is served and,
     once per facade, warned about, because it blocks that loop meanwhile.
+    A verb that takes ``request_key`` is safe to send again where the
+    storage keeps answers, as :class:`~vfs.base.AsyncVirtualFileSystem`
+    says under "Sending a call twice".
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -262,9 +267,14 @@ class VirtualFileSystem(Kernel):
     ) -> EdgeLocation:
         return self._await("locate_edge", self._fs.locate_edge, source, target, exists=exists, authority=authority)
 
-    def open_session(self, authority: Authority) -> Session:
-        """Open an authority-scoped twin of the router's session: the verbs without the identity argument."""
-        return Session(self, authority)
+    def session(self, authority: Authority | None = None, id: str | None = None) -> Session:
+        """Return a handle to the session named ``id``, whose calls are made as ``authority``, with no hop.
+
+        It takes the arguments and raises the errors of the kernel's own ``session``, and its verbs
+        are the facade's verbs with the identity argument filled in.
+        """
+        handle = self._fs.session(authority, id)
+        return Session(self, handle.authority, handle.id)
 
     def capabilities(self) -> frozenset[str]:
         return self._fs.capabilities()
@@ -341,6 +351,7 @@ class VirtualFileSystem(Kernel):
         append: bool = False,
         parents: bool = False,
         executable: bool | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -356,6 +367,7 @@ class VirtualFileSystem(Kernel):
             append=append,
             parents=parents,
             executable=executable,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -370,6 +382,7 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -383,6 +396,7 @@ class VirtualFileSystem(Kernel):
             replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -394,6 +408,7 @@ class VirtualFileSystem(Kernel):
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -404,6 +419,7 @@ class VirtualFileSystem(Kernel):
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -414,10 +430,18 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "restore", self._fs.restore, path, observations, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "restore",
+            self._fs.restore,
+            path,
+            observations,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
@@ -429,9 +453,18 @@ class VirtualFileSystem(Kernel):
         *,
         parents: bool = False,
         exist_ok: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("mkdir", self._fs.mkdir, path, parents=parents, exist_ok=exist_ok, authority=authority)
+        return self._result(
+            "mkdir",
+            self._fs.mkdir,
+            path,
+            parents=parents,
+            exist_ok=exist_ok,
+            request_key=request_key,
+            authority=authority,
+        )
 
     def mkedge(
         self,
@@ -441,6 +474,7 @@ class VirtualFileSystem(Kernel):
         target: str | None = None,
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -451,6 +485,7 @@ class VirtualFileSystem(Kernel):
             target=target,
             edge_type=edge_type,
             provenance=provenance,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -461,10 +496,18 @@ class VirtualFileSystem(Kernel):
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "rmedge", self._fs.rmedge, edges, source=source, target=target, edge_type=edge_type, authority=authority
+            "rmedge",
+            self._fs.rmedge,
+            edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            request_key=request_key,
+            authority=authority,
         )
 
     def move(
@@ -475,10 +518,19 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "move", self._fs.move, src, dest, moves, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "move",
+            self._fs.move,
+            src,
+            dest,
+            moves,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     def copy(
@@ -487,9 +539,10 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("copy", self._fs.copy, src, dest, copies, authority=authority)
+        return self._result("copy", self._fs.copy, src, dest, copies, request_key=request_key, authority=authority)
 
     def chmod(
         self,
@@ -649,14 +702,20 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def run(
+    def exec(
         self,
         path: str,
+        args: tuple[str, ...] | list[str] = (),
         *,
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        return self._result("run", self._fs.run, path, arguments=arguments, authority=authority)
+    ) -> ExecResult:
+        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
+        return exec_result(self._result("exec", self._fs.exec, path, args, **asked))
 
     def cli(
         self,
@@ -679,12 +738,17 @@ class VirtualFileSystem(Kernel):
         principal: str,
         level: GrantLevel,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("grant", self._fs.grant, path, principal, level, authority=authority)
+        return self._result(
+            "grant", self._fs.grant, path, principal, level, request_key=request_key, authority=authority
+        )
 
-    def revoke(self, path: str, principal: str, *, authority: Authority | None = None) -> Result:
-        return self._result("revoke", self._fs.revoke, path, principal, authority=authority)
+    def revoke(
+        self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
+    ) -> Result:
+        return self._result("revoke", self._fs.revoke, path, principal, request_key=request_key, authority=authority)
 
     def grants(self, path: str, *, authority: Authority | None = None) -> Result:
         return self._result("grants", self._fs.grants, path, authority=authority)

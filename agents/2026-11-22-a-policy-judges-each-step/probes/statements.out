@@ -1,0 +1,12 @@
+write of one file as system: 9 statements ['SELECT', 'SELECT', 'SELECT', 'INSERT', 'INSERT', 'INSERT', 'INSERT', 'UPDATE', 'SELECT']
+write of one file as named, cached: 15 statements ['SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'SELECT', 'SELECT', 'INSERT', 'INSERT', 'DELETE', 'DELETE', 'INSERT', 'SELECT']
+the write's gate alone in a read session: 4 statements ['SELECT', 'SELECT', 'SELECT', 'SELECT']; success True
+the gate alone over 10 new paths beneath a missing folder: 4 statements; success True
+the gate alone over 1,000 new paths beneath a missing folder: 4 statements; success True
+the gate alone over 10,000 new paths beneath a missing folder: 4 statements; success True
+write of one file as system: 9 statements ['SELECT', 'SELECT', 'SELECT', 'INSERT', 'INSERT', 'INSERT', 'INSERT', 'UPDATE', 'SELECT']
+write of one file as named, cached: 15 statements ['SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'SELECT', 'SELECT', 'INSERT', 'INSERT', 'DELETE', 'DELETE', 'INSERT', 'SELECT']
+the write's gate alone in a read session: 4 statements ['SELECT', 'SELECT', 'SELECT', 'SELECT']; success True
+the gate alone over 10 new paths beneath a missing folder: 4 statements; success True
+the gate alone over 1,000 new paths beneath a missing folder: 4 statements; success True
+the gate alone over 10,000 new paths beneath a missing folder: 4 statements; success True

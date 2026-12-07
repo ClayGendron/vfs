@@ -508,10 +508,10 @@ class TestEmptyMarkers:
 
     def test_no_successful_result_renders_the_empty_string(self) -> None:
         ops = [*sorted(ALL_OPS), "zzz"]
-        assert "run" in ops and len(ALL_OPS) == 26
+        assert "exec" in ops and len(ALL_OPS) == 26
         assert all(Result(ops=(op,)).to_str() for op in ops)
         assert Result(ops=("ls", "grep")).to_str() == "(no rows)"
-        for op in ("read", "stat", "run", "traverse", "zzz"):
+        for op in ("read", "stat", "exec", "traverse", "zzz"):
             assert Result(ops=(op,)).to_str() == "(no rows)"
 
     def test_the_word_follows_the_rows_and_not_the_drawing(self) -> None:
@@ -604,7 +604,7 @@ class TestDirectorySlash:
             "| /d   | directory |"
         )
         assert Result(ops=("search",), observations=[row]).to_str(projection=("path",)) == "/d"
-        for op in ("run", "zzz"):
+        for op in ("exec", "zzz"):
             assert Result(ops=(op,), observations=[row]).to_str() == "/d"
 
 

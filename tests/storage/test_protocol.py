@@ -114,8 +114,8 @@ class Everything(PatternSearcher):
     async def rmedge(self, **kwargs: Any) -> Result:
         return _ok("rmedge")
 
-    async def run(self, **kwargs: Any) -> Result:
-        return _ok("run")
+    async def exec(self, **kwargs: Any) -> Result:
+        return _ok("exec")
 
     async def grant(self, **kwargs: Any) -> Result:
         return _ok("grant")

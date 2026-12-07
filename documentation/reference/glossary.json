@@ -57,7 +57,7 @@
   {
     "term": "Session",
     "summary": "The record VFS keeps of one conversation with an agent, which remembers the files the agent has seen and where its shell is.",
-    "types": ["AsyncSession"]
+    "types": ["AsyncSession", "Session"]
   },
   {
     "term": "Stamp",

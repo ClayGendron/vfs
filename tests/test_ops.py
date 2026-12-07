@@ -13,6 +13,7 @@ from typing import get_args
 
 import pytest
 
+import vfs.storage
 from tests.support.base_doubles import BindableStorage, RecorderFS, RecorderStorage
 from vfs import mounts, ops, permissions
 from vfs.base import AsyncVirtualFileSystem
@@ -40,7 +41,7 @@ from vfs.params import PARAMS
 from vfs.results import projection
 from vfs.session import AsyncSession
 from vfs.shell.host import library_programs
-from vfs.storage import SupportsMutation
+from vfs.storage import SupportsExec, SupportsMutation
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.sync import VirtualFileSystem
@@ -109,7 +110,7 @@ def test_expected_vocabulary() -> None:
                 "grep",
                 "search",
                 "traverse",
-                "run",
+                "exec",
                 "grant",
                 "revoke",
                 "grants",
@@ -214,13 +215,48 @@ def test_projection_derives_grant_functions_from_the_shared_set() -> None:
     assert all(projection.default_projection(op) == ("path",) for op in GRANT_OPS)
 
 
-def test_search_and_run_have_default_projections() -> None:
+def test_search_and_exec_have_default_projections() -> None:
     assert projection.default_projection("search") == ("path", "rank", "matches")
     assert projection.default_projection("traverse") == ("path", "kind", "depth")
-    assert projection.default_projection("run") == ("path",)
+    assert projection.default_projection("exec") == ("path",)
     assert "search" in projection.KNOWN_FUNCTIONS
-    assert "run" in projection.KNOWN_FUNCTIONS
+    assert "exec" in projection.KNOWN_FUNCTIONS
     assert not {"glean", "graph"} & projection.KNOWN_FUNCTIONS
+
+
+# ---------------------------------------------------------------------------
+# exec — the verb that runs the thing at a path, renamed from run
+# ---------------------------------------------------------------------------
+
+
+def test_run_is_gone_from_every_face_and_table() -> None:
+    """Eleven absences: the old verb on six faces, in four tables, and its protocol's export."""
+    faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, DatabaseStorage, SupportsExec)
+    absences = [not hasattr(face, "run") for face in faces]
+    absences += [
+        "run" not in get_args(Op),
+        "run" not in PARAMS,
+        "run" not in VERB_RUNGS,
+        "run" not in projection.KNOWN_FUNCTIONS,
+    ]
+    absences.append(not hasattr(vfs.storage, "SupportsRun"))
+    assert absences == [True] * 11
+
+
+def test_exec_sits_at_read_and_is_no_developer_verb() -> None:
+    assert VERB_RUNGS["exec"] == Needs("read")
+    assert frozenset({"exec"}) == EXEC_OPS
+    assert "exec" not in DEVELOPER_OPS
+
+
+def test_every_face_offers_exec_with_the_same_defaults() -> None:
+    expected = {"args": (), "arguments": None, "stdin": None, "cwd": "/", "env": None}
+    table = {spec.name: spec.default for spec in PARAMS["exec"] if spec.name in expected}
+    assert table == expected
+    for face in (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session):
+        parameters = inspect.signature(face.exec).parameters
+        assert {name: parameters[name].default for name in expected} == expected, face.__name__
+        assert parameters["args"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD, face.__name__
 
 
 def test_pruned_vocabularies_are_gone() -> None:
@@ -276,7 +312,7 @@ async def test_no_agent_surface_op_ever_dispatches_destroy() -> None:
         "move": lambda: fs.move(src="/a.txt", dest="/b.txt"),
         "copy": lambda: fs.copy(src="/a.txt", dest="/b.txt"),
         "chmod": lambda: fs.chmod("/f.txt", executable=True),
-        "run": lambda: fs.run("/tool"),
+        "exec": lambda: fs.exec("/tool"),
         "grant": lambda: fs.grant("/d", "bob", "read"),
         "revoke": lambda: fs.revoke("/d", "bob"),
         "grants": lambda: fs.grants("/d"),

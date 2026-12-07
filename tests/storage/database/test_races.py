@@ -30,7 +30,7 @@ from typing import Any, ClassVar, NamedTuple
 
 import pytest
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -53,6 +53,7 @@ from tests.support.commit_worlds import (
 )
 from tests.support.database_helpers import _url, begin_as_writer, purge, writer_engine
 from tests.support.integrity_contract import plant_rewrite
+from tests.support.lock_waits import until_a_call_waits_on_a_lock
 from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
@@ -350,21 +351,6 @@ class TestReverseOrdering:
 # A cascade waits on a create's parent bump, then commits after it
 # ---------------------------------------------------------------------------
 
-_LOCK_WAITERS = text(
-    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND position(:schema IN query) > 0"
-)
-"""How many server backends queue behind another transaction's lock on a statement naming ``:schema``."""
-
-
-async def _until_a_call_waits_on_a_lock(storage: DatabaseStorage, task: asyncio.Future[Result]) -> None:
-    """Return once a statement on *storage*'s schema waits on a lock, or *task* has ended."""
-    schema = {"schema": f"{storage._host.tables.entry.schema}."}
-    async with storage._host.engine.connect() as probe:
-        await probe.execution_options(isolation_level="AUTOCOMMIT")
-        async with asyncio.timeout(30):
-            while not task.done() and not (await probe.execute(_LOCK_WAITERS, schema)).scalar():
-                await asyncio.sleep(0.01)
-
 
 def _read_committed(profile: dialects.DialectProfile, *, writer: bool) -> dict[str, str | bool]:
     """The op connection's options with plain writes moved to READ COMMITTED, as the cascade runs."""
@@ -410,7 +396,7 @@ class TestCascadeAfterALateCreate:
                     else:
                         call = storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/z"))])
                     rivals.append(asyncio.ensure_future(call))
-                    await _until_a_call_waits_on_a_lock(storage, rivals[0])
+                    await until_a_call_waits_on_a_lock(storage, rivals[0])
                 return errors
 
             monkeypatch.setattr(writes_module, "_bump_parents", cascade_waits_on_the_bump)

@@ -46,7 +46,7 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import replace
 from functools import partial
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, assert_never,
 
 from pydantic import ValidationError
 
-from vfs.authority import Authority, caller_for, owner_refusal, warn_if_system_default
+from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
 from vfs.chain import admit_rows_in_hand, glob_rows_in_hand, grep_rows_in_hand
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
@@ -77,6 +77,7 @@ from vfs.mounts import (
     mount_table_refusal,
     normalize_mount_path,
     rebase_grant_rows,
+    replay_refusal,
     require_gate_allows,
     require_judgement_stands,
     require_mount,
@@ -120,21 +121,23 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ErrorKind, Result, ResultError, classified, validation_message
+from vfs.results import ErrorKind, ExecResult, Result, ResultError, classified, validation_message
+from vfs.results.execution import exec_result
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
+from vfs.session_ids import new_session_id
 from vfs.shell.host import host_budgets, run_cli
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
     SupportsClose,
+    SupportsExec,
     SupportsGrants,
     SupportsInstallExtensions,
     SupportsModes,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
-    SupportsRun,
     SupportsTraversal,
     TransportError,
 )
@@ -143,7 +146,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Sequence
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
@@ -271,6 +274,19 @@ class AsyncVirtualFileSystem(Kernel):
 
     A verb that changes something can also be refused with ``read_only``, when a permission map forbids
     the change whoever the caller is.
+
+    Sending a call twice. A request key is the caller's name for one call, 1 to 255 characters from ``!`` to
+    ``~``, passed as ``request_key``. A mount whose storage declares the ``replay`` trait keeps the answer to a
+    keyed call that committed, and the same call sent again with the same key, by the same caller, to the same
+    storage, within the time that storage keeps answers, gets the first answer back instead of running again. A
+    call that was refused keeps no answer, so sent again it runs again and is judged afresh. A mount whose storage
+    does not declare it refuses a keyed call with ``unsupported`` at the mount's path before any storage is called,
+    and the call without the key runs as usual. The anonymous caller cannot send a key. A call over several mounts
+    sends each mount its own part under the same key, so a resend after one mount committed and another failed gets
+    the first mount's answer back and runs the other's part once. Where two mounts keep their answers in the same
+    tables, the two parts of one keyed call share its key: where the two parts are the same in the storage's own
+    paths, the second gets the first's answer back, which names the same rows, and where they differ, the first to
+    claim the key runs and the other is refused ``invalid``. Such a call is sent as one keyed call for each mount.
     """
 
     def __init__(
@@ -677,15 +693,24 @@ class AsyncVirtualFileSystem(Kernel):
             reason = f"the target does not exist: {tgt.path}"
         return EdgeLocation(source=src, target=tgt, same_storage=same, reason=reason)
 
-    def open_session(self, authority: Authority) -> AsyncSession:
-        """Open a session, which is the kernel's verbs for one caller.
+    def session(self, authority: Authority | None = None, id: str | None = None) -> AsyncSession:
+        """Return a handle to the :term:`session` named ``id``, whose calls are made as ``authority``.
 
-        Every verb of the session is the same call on the :term:`kernel` with ``authority`` filled in,
-        so a result through a session equals the direct one. The call returns a new
-        :class:`AsyncSession` each time. Use it with ``async with`` or close it yourself. A closed
-        session stays closed.
+        Every verb of the handle is the same call on the :term:`kernel` with ``authority`` filled in,
+        so a result through a handle equals the direct one. The call does no I/O and stores nothing,
+        and there is nothing to close. It returns a new :class:`AsyncSession` each time, and the same
+        call names the same session whether or not that session has stored anything.
+
+        If ``authority`` is ``None``, the kernel's ``default_authority`` is used, else the anonymous
+        caller. If ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as
+        given. It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
+
+        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
+        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
+        caller, who owns no session, and for an unlawful id.
         """
-        return AsyncSession(self, authority)
+        caller = caller_for(authority, self._default_authority, op="session")
+        return AsyncSession(self, caller, new_session_id() if id is None else id)
 
     def capabilities(self) -> frozenset[str]:
         """Return the operations this kernel can answer, which is every capability of every :term:`mount`.
@@ -979,6 +1004,7 @@ class AsyncVirtualFileSystem(Kernel):
         append: bool = False,
         parents: bool = False,
         executable: bool | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Write one file, or a batch of entries.
@@ -1043,6 +1069,8 @@ class AsyncVirtualFileSystem(Kernel):
         mount then writes its own entries, so one mount can succeed where another fails. An exception
         that the ``entries`` iterable raises while it is read reaches the caller unchanged, and nothing
         has been written at that point.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
             "write",
@@ -1056,13 +1084,19 @@ class AsyncVirtualFileSystem(Kernel):
             append=append,
             parents=parents,
             executable=executable,
+            request_key=request_key,
             authority=authority,
         )
         if refusal is not None:
             return refusal
         if entries is not None:
             return await self._route_entry_batch(
-                entries, if_vids=if_vids, if_absent=if_absent, parents=parents, authority=authority
+                entries,
+                if_vids=if_vids,
+                if_absent=if_absent,
+                parents=parents,
+                request_key=request_key,
+                authority=authority,
             )
         if path is None or (content is None and data is None):
             return self._error(
@@ -1077,7 +1111,13 @@ class AsyncVirtualFileSystem(Kernel):
             return self._error(ErrorKind.invalid, op="write", detail=validation_message(exc))
         required = single_or_batch(path, if_vid, None)
         return await self._route_entry_batch(
-            [entry], if_vids=required, if_absent=if_absent, append=append, parents=parents, authority=authority
+            [entry],
+            if_vids=required,
+            if_absent=if_absent,
+            append=append,
+            parents=parents,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def edit(
@@ -1091,6 +1131,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Replace text in one file, or in each file in ``observations``.
@@ -1113,6 +1154,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Result`; each edited file's row carries the ``content_hash`` recorded
         for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
             "edit",
@@ -1124,6 +1166,7 @@ class AsyncVirtualFileSystem(Kernel):
             replace_all=replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
         if refusal is not None:
@@ -1139,7 +1182,9 @@ class AsyncVirtualFileSystem(Kernel):
             assert old is not None and new is not None
             edits = [EditOperation(old=old, new=new, replace_all=replace_all)]
         required = single_or_batch(path, if_vid, if_vids)
-        return await self._route_single("edit", path, observations, edits=edits, required=required, authority=authority)
+        return await self._route_single(
+            "edit", path, observations, edits=edits, required=required, request_key=request_key, authority=authority
+        )
 
     async def delete(
         self,
@@ -1149,6 +1194,7 @@ class AsyncVirtualFileSystem(Kernel):
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Delete the :term:`entry` at ``path``, or each row in ``observations``. A delete can be undone.
@@ -1174,6 +1220,8 @@ class AsyncVirtualFileSystem(Kernel):
         must be the path of a row in ``observations``, and no two keys may name one path. A mount whose storage
         issues no vid refuses a call that requires one there with ``unsupported``. The vids of the rows passed as
         ``observations`` are not read: only ``if_vid`` and ``if_vids`` require anything.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
             "delete",
@@ -1182,13 +1230,20 @@ class AsyncVirtualFileSystem(Kernel):
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
         if refusal is not None:
             return refusal
         required = single_or_batch(path, if_vid, if_vids)
         return await self._route_single(
-            "delete", path, observations, cascade=cascade, required=required, authority=authority
+            "delete",
+            path,
+            observations,
+            cascade=cascade,
+            required=required,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def restore(
@@ -1198,6 +1253,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Bring back the newest deleted :term:`entry` at a path, at that path.
@@ -1218,14 +1274,24 @@ class AsyncVirtualFileSystem(Kernel):
         mount. The vid a ``delete`` reports is from before the delete. Each key of ``if_vids`` is a row's path in
         the spelling the row was named by, and no two keys may name one path. A storage that issues no vid refuses a
         required one with ``unsupported``. The vids of the rows passed as ``observations`` are not read.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
-            "restore", path=path, observations=observations, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "restore",
+            path=path,
+            observations=observations,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
         if refusal is not None:
             return refusal
         required = single_or_batch(path, if_vid, if_vids)
-        return await self._route_single("restore", path, observations, required=required, authority=authority)
+        return await self._route_single(
+            "restore", path, observations, required=required, request_key=request_key, authority=authority
+        )
 
     async def destroy(
         self,
@@ -1276,6 +1342,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         parents: bool = False,
         exist_ok: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Make a directory at ``path``.
@@ -1287,11 +1354,17 @@ class AsyncVirtualFileSystem(Kernel):
         ``exist_ok`` forgives only a directory, so a file there is still refused. A path that holds only deleted
         rows holds nothing, and the directory is made there. Beneath such a path the call is ``not_found`` there,
         with the ``vfs.trashed`` hint, unless ``parents`` makes the missing directory.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params("mkdir", path=path, parents=parents, exist_ok=exist_ok, authority=authority)
+        refusal = self._gate_params(
+            "mkdir", path=path, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=authority
+        )
         if refusal is not None:
             return refusal
-        return await self._route_single("mkdir", path, None, parents=parents, exist_ok=exist_ok, authority=authority)
+        return await self._route_single(
+            "mkdir", path, None, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=authority
+        )
 
     async def mkedge(
         self,
@@ -1301,6 +1374,7 @@ class AsyncVirtualFileSystem(Kernel):
         target: str | None = None,
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Make typed edges between entries, or refresh the ones that exist.
@@ -1314,6 +1388,8 @@ class AsyncVirtualFileSystem(Kernel):
         ``updated``. The two ends of an edge must lie in one :term:`mount`, or the edge is refused with
         ``cross_mount``. The same edge given twice in one call is refused with ``invalid``. The gate
         must allow a write at the path of each end.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
             "mkedge",
@@ -1322,6 +1398,7 @@ class AsyncVirtualFileSystem(Kernel):
             target=target,
             edge_type=edge_type,
             provenance=provenance,
+            request_key=request_key,
             authority=authority,
         )
         if refusal is not None:
@@ -1334,6 +1411,7 @@ class AsyncVirtualFileSystem(Kernel):
             edge_type=edge_type,
             authority=authority,
             provenance=provenance,
+            request_key=request_key,
         )
 
     async def rmedge(
@@ -1343,6 +1421,7 @@ class AsyncVirtualFileSystem(Kernel):
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Remove typed edges, each named exactly as it was made.
@@ -1354,14 +1433,28 @@ class AsyncVirtualFileSystem(Kernel):
         own row and never fails the call, because the end state is the same. The two ends must lie in
         one :term:`mount`, or the edge is refused with ``cross_mount``. The gate must allow a write at
         the path of each end.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
-            "rmedge", edges=edges, source=source, target=target, edge_type=edge_type, authority=authority
+            "rmedge",
+            edges=edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            request_key=request_key,
+            authority=authority,
         )
         if refusal is not None:
             return refusal
         return await self._route_edge_batch(
-            "rmedge", edges, source=source, target=target, edge_type=edge_type, authority=authority
+            "rmedge",
+            edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            authority=authority,
+            request_key=request_key,
         )
 
     async def move(
@@ -1372,6 +1465,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Move one :term:`entry`, or each pair in ``moves``, to a new path.
@@ -1392,14 +1486,25 @@ class AsyncVirtualFileSystem(Kernel):
         holds only deleted rows holds nothing. The deleted rows beneath a moved directory stay at their own paths.
         Each key of ``if_vids`` must be the path of a source in ``moves``, and no two keys may name one path. A
         mount whose storage issues no vid refuses a call that requires one there with ``unsupported``.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         refusal = self._gate_params(
-            "move", src=src, dest=dest, moves=moves, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "move",
+            src=src,
+            dest=dest,
+            moves=moves,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
         if refusal is not None:
             return refusal
         required = single_or_batch(src, if_vid, if_vids)
-        return await self._route_pairs("move", src, dest, moves, required=required, authority=authority)
+        return await self._route_pairs(
+            "move", src, dest, moves, required=required, request_key=request_key, authority=authority
+        )
 
     async def copy(
         self,
@@ -1407,6 +1512,7 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
@@ -1417,11 +1523,15 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Result`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
         point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash and its
         executable bit.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params("copy", src=src, dest=dest, copies=copies, authority=authority)
+        refusal = self._gate_params(
+            "copy", src=src, dest=dest, copies=copies, request_key=request_key, authority=authority
+        )
         if refusal is not None:
             return refusal
-        return await self._route_pairs("copy", src, dest, copies, authority=authority)
+        return await self._route_pairs("copy", src, dest, copies, request_key=request_key, authority=authority)
 
     async def chmod(
         self,
@@ -1864,24 +1974,61 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="cli")
         return await run_cli(self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin)
 
-    async def run(
+    async def exec(
         self,
         path: str,
+        args: tuple[str, ...] | list[str] = (),
         *,
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Run the tool at ``path`` with ``arguments``.
+    ) -> ExecResult:
+        """Run the thing at ``path`` with words and input, and return what it printed and how it exited.
 
-        ``read``, ``stat`` and ``ls`` show what a tool is, and ``run`` is the only verb that runs it. It
-        does not change the file tree, so the permission maps are not asked.
+        ``path`` is a full path, made absolute from the root as every verb's path is, and it is never
+        searched for: ``exec("tool")`` runs ``/tool``. ``args`` are the words handed to the thing,
+        without its own name, as a shell hands ``argv``. ``arguments`` is an object for a thing with a
+        schema, and is the same call as the words ``--json`` and the object as JSON; words and an
+        object are not sent together. ``stdin`` is the input: ``None`` leaves it unconnected and
+        ``b""`` connects it empty. ``cwd`` is the directory the thing runs in, a path of the whole
+        file system; it never joins ``path``, and whether it exists is the storage's to know. ``env``
+        is the thing's environment, names to values, and ``None`` hands none. A word, a name or a
+        value that holds a NUL character, a name that is empty or holds ``=``, and a ``cwd`` the path
+        check refuses are each ``invalid`` before any storage is called.
 
-        The call returns a :class:`Result`.
+        A storage that declares ``exec`` runs the thing, and it judges the caller's rights at the path
+        itself, so the permission maps are not asked. Nothing else runs anything in this release:
+        where no storage serves the path, the answer is ``unsupported``, exit status 126. A call is
+        sent to the storage once, and a call sent twice runs twice: the verb takes no request key.
+
+        Every answer is an :class:`ExecResult`, refusals included. ``success``
+        says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
+        error's kind and the kind's dotted parents:
+
+        | Kind | Status |
+        |---|---|
+        | ``invalid`` and its children | 2 |
+        | ``not_found`` | 127 |
+        | ``timeout`` | 124 |
+        | ``cancelled`` | 130 |
+        | ``budget_exhausted.authority`` | 126 |
+        | ``budget_exhausted`` and its other children | 137 |
+        | every other kind | 126 |
         """
-        refusal = self._gate_params("run", path=path, arguments=arguments, authority=authority)
+        # The words and the environment are read once, so the storage is handed exactly what the gate judged.
+        words = tuple(args) if isinstance(args, (tuple, list)) else args
+        environment = dict(env) if isinstance(env, Mapping) else env
+        asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
+        refusal = self._gate_params("exec", path=path, authority=authority, **asked)
         if refusal is not None:
-            return refusal
-        return await self._route_single("run", path, None, arguments=arguments, authority=authority)
+            return exec_result(refusal)
+        directory = resolve_path(cwd, verb="exec")
+        if directory.path is None:
+            return exec_result(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
+        asked["cwd"] = directory.path
+        return exec_result(await self._route_single("exec", path, None, authority=authority, **asked))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -1893,6 +2040,7 @@ class AsyncVirtualFileSystem(Kernel):
         principal: str,
         level: GrantLevel,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Give ``principal`` the level ``level`` at ``path`` and everything below it.
@@ -1906,13 +2054,21 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Result` that carries the grant as ``grants=``. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
         grants more than it holds.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params("grant", path=path, principal=principal, level=level, authority=authority)
+        refusal = self._gate_params(
+            "grant", path=path, principal=principal, level=level, request_key=request_key, authority=authority
+        )
         if refusal is not None:
             return refusal
-        return await self._route_grant("grant", path, principal=principal, level=level, authority=authority)
+        return await self._route_grant(
+            "grant", path, principal=principal, level=level, request_key=request_key, authority=authority
+        )
 
-    async def revoke(self, path: str, principal: str, *, authority: Authority | None = None) -> Result:
+    async def revoke(
+        self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
+    ) -> Result:
         """Remove the grant of ``principal`` at exactly ``path``.
 
         A grant on a path above is not touched, so revoke a grant at the path where it was given.
@@ -1920,11 +2076,17 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Result`. The caller must hold ``read_write`` at ``path`` and
         everywhere beneath it, as for :meth:`grant`, because the grant reaches that far. A grant that
         is not there is a warning and not a failure.
+
+        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
-        refusal = self._gate_params("revoke", path=path, principal=principal, authority=authority)
+        refusal = self._gate_params(
+            "revoke", path=path, principal=principal, request_key=request_key, authority=authority
+        )
         if refusal is not None:
             return refusal
-        return await self._route_grant("revoke", path, principal=principal, authority=authority)
+        return await self._route_grant(
+            "revoke", path, principal=principal, request_key=request_key, authority=authority
+        )
 
     async def grants(self, path: str, *, authority: Authority | None = None) -> Result:
         """Return the grants that decide access at ``path``, which are the ones on it and on the paths above.
@@ -2019,6 +2181,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         cursor: Cursor | None = None,
         required: Mapping[str, VidOrAbsent] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
     ) -> Result:
@@ -2032,12 +2195,13 @@ class AsyncVirtualFileSystem(Kernel):
         ``busy`` first when the path is a mount point or holds one. A ``cursor`` pages the listing, and
         a key that cannot resume it is refused with ``invalid`` before any storage is called. ``required``
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
+        A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
         if not self._mounts:
             return self._closed_error(op)
         if observations is not None:
             return await self._dispatch_grouped_observations(
-                op, observations, required=required, authority=authority, **kwargs
+                op, observations, required=required, request_key=request_key, authority=authority, **kwargs
             )
 
         assert path is not None
@@ -2059,6 +2223,10 @@ class AsyncVirtualFileSystem(Kernel):
             if isinstance(keyed, ResultError):
                 return Result(ops=(op,), errors=[keyed])
             kwargs["if_vids"] = keyed[terminal.mount.path]
+        if request_key is not None:
+            if (refused := replay_refusal((terminal.mount,))) is not None:
+                return Result(ops=(op,), errors=[refused])
+            kwargs["request_key"] = request_key
         if cursor is None:
             return await self._dispatch_read(terminal.mount, op, path=terminal.rel, authority=authority, **kwargs)
         if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
@@ -2081,6 +2249,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         ranked: _Ranked | None = None,
         required: Mapping[str, VidOrAbsent] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
     ) -> Result:
@@ -2126,6 +2295,8 @@ class AsyncVirtualFileSystem(Kernel):
         keyed = routed_vids(required or {}, sites, mounts, noun="a row in observations", verb=op)
         if isinstance(keyed, ResultError):
             return Result(ops=(op,), errors=[keyed])
+        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
+            return Result(ops=(op,), errors=[refused])
         if ranked is not None and len(groups) > 1:
             kwargs = {**kwargs, "limit": ranked.depth}
         results = await gather_settled(
@@ -2136,6 +2307,7 @@ class AsyncVirtualFileSystem(Kernel):
                 observations=group,
                 authority=authority,
                 **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
+                **({"request_key": request_key} if request_key is not None else {}),
                 **kwargs,
             )
             for mount, group in groups.values()
@@ -2158,7 +2330,9 @@ class AsyncVirtualFileSystem(Kernel):
                 return [], self._error(ErrorKind.invalid, op=op, detail=detail)
         return rows, None
 
-    async def _route_grant(self, op: Op, path: str, *, authority: Authority | None, **kwargs: Any) -> Result:
+    async def _route_grant(
+        self, op: Op, path: str, *, request_key: str | None = None, authority: Authority | None, **kwargs: Any
+    ) -> Result:
         """Send a grant verb to the :term:`mount` that holds ``path``, and restore the paths in its answer.
 
         A grant verb names a prefix and not a row, so the path rules for a mutation do not apply, and
@@ -2174,6 +2348,10 @@ class AsyncVirtualFileSystem(Kernel):
         err = self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))
         if err is not None:
             return err
+        if request_key is not None:
+            if (refused := replay_refusal((terminal.mount,))) is not None:
+                return Result(ops=(op,), errors=[refused])
+            kwargs["request_key"] = request_key
         if op not in _MEMBERSHIP_OPS:
             kwargs["path"] = terminal.rel
         result = await self._dispatch_entry(terminal.mount, op, authority=authority, **kwargs)
@@ -2228,7 +2406,7 @@ class AsyncVirtualFileSystem(Kernel):
             return self._closed_error(op)
         if observations is not None:
             merged = await self._dispatch_grouped_observations(
-                op, observations, ranked=ranked, required=None, authority=authority, **kwargs
+                op, observations, ranked=ranked, required=None, request_key=None, authority=authority, **kwargs
             )
             return merged if ranked is not None else self._cap_rows(merged, op, row_cap)
 
@@ -2527,6 +2705,7 @@ class AsyncVirtualFileSystem(Kernel):
         operations: list[TwoPathOperation],
         *,
         required: Mapping[str, VidOrAbsent] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
     ) -> Result:
@@ -2586,6 +2765,8 @@ class AsyncVirtualFileSystem(Kernel):
         keyed = routed_vids(required or {}, sources, mounts, noun="a source in moves")
         if isinstance(keyed, ResultError):
             return Result(ops=(op,), errors=[keyed])
+        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
+            return Result(ops=(op,), errors=[refused])
         results = await gather_settled(
             self._dispatch_entry(
                 mount,
@@ -2593,6 +2774,7 @@ class AsyncVirtualFileSystem(Kernel):
                 operations=group,
                 authority=authority,
                 **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
+                **({"request_key": request_key} if request_key is not None else {}),
                 **kwargs,
             )
             for mount, group in groups.values()
@@ -2624,6 +2806,7 @@ class AsyncVirtualFileSystem(Kernel):
         batch: Sequence[TwoPathOperation | tuple[str, str]] | None,
         *,
         required: Mapping[str, VidOrAbsent] | None = None,
+        request_key: str | None = None,
         authority: Authority | None,
     ) -> Result:
         """Turn the arguments of a move or a copy into a list of pairs, and send the pairs on.
@@ -2648,7 +2831,9 @@ class AsyncVirtualFileSystem(Kernel):
                     ErrorKind.invalid, op=op, detail=f"{op} pair must be (src, dest) of two strings: {item!r}"
                 )
             operations.append(pair)
-        return await self._route_two_path(op, operations, required=required, authority=authority)
+        return await self._route_two_path(
+            op, operations, required=required, request_key=request_key, authority=authority
+        )
 
     async def _route_entry_batch(
         self,
@@ -2658,6 +2843,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         """Send a batch of entries to the mounts that hold them, after checking every entry.
@@ -2711,6 +2897,8 @@ class AsyncVirtualFileSystem(Kernel):
         required = routed_vids(if_vids or {}, files, mounts, noun="a file in entries")
         if isinstance(required, ResultError):
             return Result(ops=("write",), errors=[required])
+        if request_key is not None and (refused := replay_refusal(mounts.values())) is not None:
+            return Result(ops=("write",), errors=[refused])
 
         results = await gather_settled(
             self._dispatch_entry(
@@ -2718,6 +2906,7 @@ class AsyncVirtualFileSystem(Kernel):
                 "write",
                 entries=sorted(group, key=lambda e: e.path.depth),
                 **({"if_vids": required[mount.path]} if mount.path in required else {}),
+                **({"request_key": request_key} if request_key is not None else {}),
                 if_absent=if_absent,
                 append=append,
                 parents=parents,
@@ -2737,6 +2926,7 @@ class AsyncVirtualFileSystem(Kernel):
         edge_type: str | None,
         authority: Authority | None,
         provenance: str | None = None,
+        request_key: str | None = None,
     ) -> Result:
         """Send a batch of edges to the mounts that hold them, after checking every edge.
 
@@ -2806,7 +2996,12 @@ class AsyncVirtualFileSystem(Kernel):
             _b, group = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
             group.append(edge)
 
+        mounts = [mount for mount, _ in groups.values()]
+        if request_key is not None and (refused := replay_refusal(mounts)) is not None:
+            return Result(ops=(op,), errors=[refused])
         extra = {"provenance": provenance} if provenance is not None else {}
+        if request_key is not None:
+            extra["request_key"] = request_key
         results = await gather_settled(
             self._dispatch_entry(mount, op, edges=group, authority=authority, **extra)
             for mount, group in groups.values()
@@ -2905,14 +3100,20 @@ class AsyncVirtualFileSystem(Kernel):
         The rules for each verb are in the table in ``vfs.params``. A wrong argument is refused with
         ``invalid``, and the refusal names the argument. This check runs first in every public verb,
         so a wrong argument is reported as ``invalid`` even on a closed kernel or a path that is
-        ``busy``. Who is calling is not checked here. A call that names no authority runs as the
-        default authority or as the anonymous caller, as ``caller_for`` says, and a mount whose
-        posture wants a name is what refuses it.
+        ``busy``. A call that carries a ``request_key`` must name a caller other than the anonymous
+        one, and is refused ``invalid`` here when it does not; no other check of the caller is made
+        here. A call that names no authority runs as the default authority or as the anonymous
+        caller, as ``caller_for`` says, and a mount whose posture wants a name is what refuses it.
         """
         problem = param_violation(op, params)
-        if problem is None:
-            return None
-        return self._error(ErrorKind.invalid, op=op, detail=problem)
+        if problem is not None:
+            return self._error(ErrorKind.invalid, op=op, detail=problem)
+        authority = params.get("authority")
+        assert authority is None or isinstance(authority, Authority)
+        if params.get("request_key") is not None and runs_anonymous(authority, self._default_authority):
+            detail = f"{op} request_key needs a named caller: the anonymous caller is shared by everyone"
+            return self._error(ErrorKind.invalid, op=op, detail=detail)
+        return None
 
     def _gate_entry(
         self,
@@ -3146,10 +3347,10 @@ class AsyncVirtualFileSystem(Kernel):
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
                     return await storage.rmedge(authority=authority, **kwargs)
-                case "run":
-                    if not isinstance(storage, SupportsRun):
+                case "exec":
+                    if not isinstance(storage, SupportsExec):
                         return self._backend_unsupported(op)
-                    return await storage.run(authority=authority, **kwargs)
+                    return await storage.exec(authority=authority, **kwargs)
                 case "grant":
                     if not isinstance(storage, SupportsGrants):
                         return self._backend_unsupported(op)

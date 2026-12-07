@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Result
+    from vfs.results import ExecResult, Result
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -106,6 +106,7 @@ TraitKey = Literal[
     "read_check",
     "read_range",
     "atomic_unit",
+    "replay",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -122,6 +123,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
+    "replay": frozenset({"keyed"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -493,16 +495,41 @@ class SupportsTraversal(Protocol):
 
 
 @runtime_checkable
-class SupportsRun(Protocol):
-    """The execution family: run the tool at a path."""
+class SupportsExec(Protocol):
+    """The execution family: run the thing at a path, with words, input, a directory and an environment.
 
-    async def run(
+    The kernel passes every keyword on every call. ``path`` is the
+    storage's own, as every routed path is; ``args`` is a new tuple of the
+    caller's words; ``arguments`` is the caller's own object as given, never
+    turned into words, and a storage reads it and does not change it;
+    ``stdin`` is passed as given, so ``None`` (no input connected) and
+    ``b""`` (input connected and empty) stay apart; ``cwd``
+    is the kernel's full path, not the storage's, since a relative word
+    names a path of the caller's namespace; ``env`` is a new ``dict`` of
+    the caller's mapping, or ``None``.
+
+    A storage that declares ``exec`` holds four obligations. (a) An object
+    in ``arguments`` is the same call as the words ``("--json", <the object
+    as JSON>)``: a storage that binds words to a schema answers both alike,
+    and one with no schema for the thing answers ``invalid`` and runs
+    nothing. (b) A thing that takes no input answers connected input with
+    ``invalid`` and exit status 2 and runs nothing; unconnected input is
+    never refused. (c) It judges the caller's rights at the path itself:
+    the kernel asks no permission map for ``exec``. (d) It runs the thing
+    once for each call it is sent; the verb takes no request key.
+    """
+
+    async def exec(
         self,
         *,
         path: Path,
+        args: tuple[str, ...] = (),
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: Path,
+        env: dict[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> ExecResult: ...
 
 
 @runtime_checkable
@@ -666,6 +693,18 @@ class SupportsTraits(Protocol):
     that serves a whole body with a recorded hash checks it, and refuses
     one that fails as ``integrity`` once a second read agrees. A backend
     that does not declare it serves its bodies unchecked.
+
+    ``replay``, declared as ``keyed``, promises that the backend takes a
+    keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,
+    and that a call that committed, sent again with the same key, by the
+    same caller, with the same arguments, within the time the backend keeps
+    answers, gets its first answer back and changes nothing. A call that was
+    refused keeps no answer, so sent again it runs again and is judged
+    afresh. A mount whose storage does not
+    declare it refuses a keyed call with ``unsupported`` before the storage
+    is called. A backend that declares it does so from construction, never
+    only after its first touch as ``durability`` is, because the kernel
+    reads it before the backend is first called.
     """
 
     def traits(self) -> Mapping[str, str]: ...
@@ -815,7 +854,7 @@ _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsMutation, MUTATING_OPS - MODE_OPS),
     (SupportsModes, MODE_OPS),
     (SupportsTraversal, frozenset({"traverse"})),
-    (SupportsRun, frozenset({"run"})),
+    (SupportsExec, frozenset({"exec"})),
     (SupportsGrants, GRANT_OPS),
 )
 

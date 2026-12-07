@@ -79,6 +79,8 @@ class ErrorKind(StrEnum):
     (the hash of the body as stored), ``body`` (the field that failed,
     ``content`` or ``data``), ``version`` and ``vid``, and never a byte of
     the body.
+    ``replayed`` carries ``first_at`` and ``expires_at``, UTC ISO 8601
+    text: when the answer was kept, and when it stops being kept.
     A failure of any kind classified from a database engine's error may
     carry ``vfs.engine_error``: ``dialect``, then whichever of
     ``sqlstate``, ``code`` and ``name`` the driver reports, and never
@@ -130,6 +132,9 @@ class ErrorKind(StrEnum):
     timeout = "vfs.timeout"  # ETIMEDOUT: the deadline passed before the work finished
     cancelled = "vfs.cancelled"  # ECANCELED / EINTR: the work was cancelled or interrupted
     internal = "vfs.internal"  # JSON-RPC INTERNAL_ERROR: vfs itself broke; report it
+
+    # replay
+    replayed = "vfs.replayed"  # info: the answer kept for this call's key, given back; nothing ran again
 
 
 # Permanent inbound tombstones: shipped kind strings that were re-parented.
@@ -218,7 +223,7 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.unauthenticated: KindContract(
         "Unauthenticated",
         RetryClass.never,
-        "This mount's posture needs a name: open a session with an authority, or configure a default.",
+        "This mount's posture needs a name: pass an authority, or configure a default.",
         "None — source carries the locus",
     ),
     ErrorKind.permission_denied: KindContract(
@@ -347,6 +352,12 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         RetryClass.never,
         "Report this failure; retrying the same request is unlikely to help.",
         "the implicated entry, when one is known; otherwise None with source as locus",
+    ),
+    ErrorKind.replayed: KindContract(
+        "Replayed",
+        RetryClass.never,
+        "This is the answer kept from the first time this call was sent with this key; nothing ran again.",
+        "None — source carries the mount",
     ),
 }
 

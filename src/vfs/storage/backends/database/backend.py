@@ -54,6 +54,7 @@ from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
@@ -63,6 +64,7 @@ from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuil
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
+from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -101,6 +103,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.storage import RecordPlace, ResolvedPair
+    from vfs.storage.backends.database.replays import KeyedCall
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -133,6 +136,21 @@ class DatabaseStorage:
     time: a write behind another writer's lock waits five seconds a try for four tries, so beside a long writer, such
     as a 10,000-file batch, it can give up after about twenty seconds, change nothing, and return a retryable
     ``conflict``, which succeeds once that writer has committed.
+
+    Sending a call twice: on SQLite and Postgres the storage keeps the answer to a call sent with a ``request_key``
+    in the transaction of its change, for ``replay_hours`` hours, 24 by default. The same call sent again with the
+    same key, by the same caller, gets that answer back with one ``vfs.replayed`` record and changes nothing. A call
+    that was refused keeps nothing, and sent again it is judged afresh. A key sent with other arguments is refused
+    ``invalid``. The anonymous caller cannot send a key; the system actor and every named caller each have their
+    own. A revoke does not withdraw a caller's kept answer. A second send of a key while the first still runs
+    answers a retryable ``conflict``, and a later send gets the first answer once the first has committed: the
+    answer is the same on both engines and the wait is not, at most one second, once, on Postgres, and the one
+    writer lock's wait on SQLite, up to about twenty seconds. ``replay_hours=0`` keeps nothing and declares no
+    ``replay`` trait. A commit answered in doubt is settled by sending the call again with its key. The retention
+    pass, a ``destroy`` of the trash's head, gives back the space of expired answers. An answer is kept only when
+    every value in its extras and its errors' ``data`` is a ``dict`` with ``str`` keys, a ``list``, a ``str``, an
+    ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or ``int`` subclass is kept as its plain
+    value, so a subclass that adds an extra knows what is kept.
     """
 
     def __init__(
@@ -144,6 +162,7 @@ class DatabaseStorage:
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
@@ -158,6 +177,7 @@ class DatabaseStorage:
     ) -> None:
         if trash_days < 0:
             raise ValueError(f"trash_days must be non-negative, got {trash_days}")
+        hours = checked_replay_hours(replay_hours)
         walls = {"grep": grep_wall_seconds, "search": search_wall_seconds, "glob": glob_wall_seconds}
         for verb, seconds in walls.items():
             if seconds <= 0:
@@ -176,6 +196,7 @@ class DatabaseStorage:
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
+        self._replays = ReplayStore(self._host, hours)
         self._trash_days = trash_days
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
@@ -272,6 +293,7 @@ class DatabaseStorage:
             "read_range": "engine" if self._host.profile.body_slice is not None else None,
             "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
             "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
+            "replay": "keyed" if self._replays.keeps else None,
         }
         return {key: value for key, value in declared.items() if value is not None}
 
@@ -740,9 +762,12 @@ class DatabaseStorage:
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         host = self._host
+        if request_key is not None and (unkeyed := self._replays.refusal("write", request_key, authority)) is not None:
+            return unkeyed
         entries, refused = await measured_entries(entries, offload_pool())
         if refused:
             return Result(ops=("write",), errors=refused)
@@ -761,6 +786,9 @@ class DatabaseStorage:
         required = if_vids or {}
         marked = [required.get(e.path) == ABSENT for e in entries if e.kind != "directory"]
         needs = ADDITIVE_WRITE if if_absent or append or (marked and all(marked)) else VERB_RUNGS["write"]
+        call = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
+        keyed = await self._keyed("write", request_key, authority, call)
+        assert not isinstance(keyed, Result), "a write's key was refused before its entries were measured"
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, needs)
@@ -798,7 +826,8 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await (self._execute_append("write", run) if append else self._execute_file_write("write", run))
+        runner = self._execute_append if append else self._execute_file_write
+        return await runner("write", run, keyed)
 
     async def chmod(
         self,
@@ -836,10 +865,14 @@ class DatabaseStorage:
         path: Path | None = None,
         observations: list[Observation] | None = None,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
         host = self._host
+        call = {"targets": targets, "edits": edits, "if_vids": if_vids}
+        if isinstance(keyed := await self._keyed("edit", request_key, authority, call), Result):
+            return keyed
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, VERB_RUNGS["edit"])
@@ -861,7 +894,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("edit", run)
+        return await self._execute_file_write("edit", run, keyed)
 
     async def delete(
         self,
@@ -870,9 +903,13 @@ class DatabaseStorage:
         observations: list[Observation] | None = None,
         cascade: bool = True,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
+        call = {"targets": targets, "cascade": cascade, "if_vids": if_vids}
+        if isinstance(keyed := await self._keyed("delete", request_key, authority, call), Result):
+            return keyed
 
         async def gate(session: AsyncSession) -> list[ResultError]:
             checks = await self._gate(session, authority, VERB_RUNGS["delete"])
@@ -897,6 +934,7 @@ class DatabaseStorage:
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
+            keyed,
         )
 
     async def restore(
@@ -905,9 +943,13 @@ class DatabaseStorage:
         path: Path | None = None,
         observations: list[Observation] | None = None,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         targets = targets_of(path, observations)
+        call = {"targets": targets, "if_vids": if_vids}
+        if isinstance(keyed := await self._keyed("restore", request_key, authority, call), Result):
+            return keyed
         checks: WriteGate | None = None
 
         async def gate(session: AsyncSession) -> list[ResultError]:
@@ -964,6 +1006,7 @@ class DatabaseStorage:
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
+            keyed,
         )
 
     async def destroy(
@@ -983,7 +1026,7 @@ class DatabaseStorage:
             stored = Path._brand(address_of(str(path)).stored)
             return [] if path == TRASH_ROOT else await checks.anonymous(session, [stored])
 
-        return await self._execute_topology(
+        outcome = await self._execute_topology(
             "destroy",
             lambda session: destroy_rows(
                 session,
@@ -998,6 +1041,8 @@ class DatabaseStorage:
                 mint=self._host.mint,
             ),
         )
+        # The retention pass at the trash's head also gives back the space of expired kept answers.
+        return await self._replays.reclaim(outcome, self._execute_maintenance) if path == TRASH_ROOT else outcome
 
     async def mkdir(
         self,
@@ -1005,9 +1050,13 @@ class DatabaseStorage:
         path: Path,
         parents: bool = False,
         exist_ok: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         host = self._host
+        call = {"path": path, "parents": parents, "exist_ok": exist_ok}
+        if isinstance(keyed := await self._keyed("mkdir", request_key, authority, call), Result):
+            return keyed
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, VERB_RUNGS["mkdir"])
@@ -1028,33 +1077,44 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("mkdir", run)
+        return await self._execute_file_write("mkdir", run, keyed)
 
     async def move(
         self,
         *,
         operations: list[ResolvedPair],
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority)
+        call = {"operations": operations, "if_vids": if_vids}
+        if isinstance(keyed := await self._keyed("move", request_key, authority, call), Result):
+            return keyed
+        return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority, keyed=keyed)
 
     async def copy(
         self,
         *,
         operations: list[ResolvedPair],
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return await self._execute_transfer("copy", operations, authority=authority)
+        if isinstance(keyed := await self._keyed("copy", request_key, authority, {"operations": operations}), Result):
+            return keyed
+        return await self._execute_transfer("copy", operations, authority=authority, keyed=keyed)
 
     async def mkedge(
         self,
         *,
         edges: list[Edge],
         provenance: str = "system",
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         host = self._host
+        call = {"edges": edges, "provenance": provenance}
+        if isinstance(keyed := await self._keyed("mkedge", request_key, authority, call), Result):
+            return keyed
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, VERB_RUNGS["mkedge"])
@@ -1075,15 +1135,18 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_file_write("mkedge", run)
+        return await self._execute_file_write("mkedge", run, keyed)
 
     async def rmedge(
         self,
         *,
         edges: list[Edge],
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         host = self._host
+        if isinstance(keyed := await self._keyed("rmedge", request_key, authority, {"edges": edges}), Result):
+            return keyed
 
         async def run(session: AsyncSession) -> Result:
             gate = await self._gate(session, authority, VERB_RUNGS["rmedge"])
@@ -1104,16 +1167,26 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_file_write("rmedge", run)
+        return await self._execute_file_write("rmedge", run, keyed)
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
     # -------------------------------------------------------------------
 
     async def grant(
-        self, *, path: Path, principal: str, level: GrantLevel, authority: Authority | None = None
+        self,
+        *,
+        path: Path,
+        principal: str,
+        level: GrantLevel,
+        request_key: str | None = None,
+        authority: Authority | None = None,
     ) -> Result:
         """Give *principal* (a ``sub`` or a ``group:`` id) *level* on *path* and below."""
+        principal, level = plain(principal), cast("GrantLevel", plain(level))
+        call = {"path": path, "principal": principal, "level": level}
+        if isinstance(keyed := await self._keyed("grant", request_key, authority, call), Result):
+            return keyed
         return await self._grant_write(
             "grant",
             authority,
@@ -1129,10 +1202,17 @@ class DatabaseStorage:
                 authority=who,
                 revision=revision,
             ),
+            keyed,
         )
 
-    async def revoke(self, *, path: Path, principal: str, authority: Authority | None = None) -> Result:
+    async def revoke(
+        self, *, path: Path, principal: str, request_key: str | None = None, authority: Authority | None = None
+    ) -> Result:
         """Remove *principal*'s row on *path*; a missing row is a warning."""
+        principal = plain(principal)
+        call = {"path": path, "principal": principal}
+        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call), Result):
+            return keyed
         return await self._grant_write(
             "revoke",
             authority,
@@ -1147,6 +1227,7 @@ class DatabaseStorage:
                 authority=who,
                 revision=revision,
             ),
+            keyed,
         )
 
     async def set_posture(self, *, path: Path, posture: Posture, authority: Authority | None = None) -> Result:
@@ -1368,6 +1449,7 @@ class DatabaseStorage:
         op: Op,
         authority: Authority | None,
         body: Callable[[AsyncSession, WriteGate, Authority, int], Awaitable[Result]],
+        keyed: KeyedCall | None = None,
     ) -> Result:
         """A grant-table write in one writer transaction: the lock, then the gate, then the body.
 
@@ -1387,7 +1469,7 @@ class DatabaseStorage:
             await seam("grants:before-write")
             return await body(session, gate, who, revision)
 
-        return await self._execute_write(op, run)
+        return await self._execute_write(op, run, keyed)
 
     async def _settled(self, written: Result) -> Result:
         """*written*, a posture verb's result, once every pending relabel has run to its end.
@@ -1448,7 +1530,15 @@ class DatabaseStorage:
 
         return await self._host.with_retry(attempt)
 
-    async def _execute_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+    async def _keyed(
+        self, op: str, request_key: str | None, authority: Authority | None, arguments: Mapping[str, object]
+    ) -> KeyedCall | Result | None:
+        """A keyed call's refusal or its digests, from its effective *arguments*; ``None`` for a keyless call."""
+        return None if request_key is None else await self._replays.prepare(op, request_key, authority, arguments)
+
+    async def _execute_write(
+        self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], keyed: KeyedCall | None = None
+    ) -> Result:
         """A public verb's batch = one writer transaction, committed iff the plan succeeded.
 
         The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
@@ -1456,12 +1546,16 @@ class DatabaseStorage:
         advisories at its one return; a maintenance commit, whose Result discards its errors, goes through
         :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
         """
-        outcome = await self._mutate(op, fenced(fn, self._host), op_execution_options(self._host.profile, writer=True))
+        options = op_execution_options(self._host.profile, writer=True)
+        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_file_write(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+    async def _execute_file_write(
+        self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], keyed: KeyedCall | None = None
+    ) -> Result:
         """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
-        outcome = await self._mutate(op, fenced(fn, self._host), write_execution_options(self._host.profile))
+        options = write_execution_options(self._host.profile)
+        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
@@ -1485,6 +1579,7 @@ class DatabaseStorage:
         *,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None,
+        keyed: KeyedCall | None = None,
     ) -> Result:
         """Move or copy under the gate: a moved source is modified and a copied one read, whole
         subtrees included; every destination is a creation."""
@@ -1518,17 +1613,22 @@ class DatabaseStorage:
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
+            keyed,
         )
 
-    async def _execute_append(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+    async def _execute_append(
+        self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], keyed: KeyedCall | None = None
+    ) -> Result:
         """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
 
         An append locks its row and then reads its body. That read must see what a rival committed while the lock was
         waited for, which the op snapshot, taken before the wait, would hide.
         """
-        return await self._execute_topology(op, fn)
+        return await self._execute_topology(op, fn, keyed)
 
-    async def _execute_topology(self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]]) -> Result:
+    async def _execute_topology(
+        self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], keyed: KeyedCall | None = None
+    ) -> Result:
         """One batch = one serialized transaction; the point is its first statement.
 
         Topology options trade the op snapshot for the serialization
@@ -1536,11 +1636,16 @@ class DatabaseStorage:
         pin, never ``op_isolation``. Every topology verb is public, so
         its Result takes the host's held advisories here.
         """
-        outcome = await self._mutate(op, fenced(fn, self._host), topology_execution_options(self._host.profile))
+        options = topology_execution_options(self._host.profile)
+        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
         return self._host.take_advisories(outcome)
 
     async def _mutate(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Result]], options: dict[str, str | bool]
+        self,
+        op: str,
+        fn: Callable[[AsyncSession], Awaitable[Result]],
+        options: dict[str, str | bool],
+        keyed: KeyedCall | None = None,
     ) -> Result:
         """The shared mutation runner: commit iff the batch succeeded.
 
@@ -1557,6 +1662,10 @@ class DatabaseStorage:
         the public runner that returns next does, as an advisory. A
         commit whose outcome is unknown answers in doubt after one
         attempt and requests no analysis.
+
+        A *keyed* attempt first looks for its kept answer, in a read of its
+        own, and returns a hit or a refusal with no writer; a miss claims
+        its key as the writer's first statement.
         """
         refusal = await self._host.ensure_ready()
         if refusal is not None:
@@ -1566,8 +1675,13 @@ class DatabaseStorage:
         async def attempt() -> Result:
             nonlocal due
             due = frozenset()
+            miss = None if keyed is None else await self._replays.lookup(keyed)
+            if isinstance(miss, Result):
+                return miss
             async with self._host.session_factory() as session:
                 await session.connection(execution_options=options)
+                if miss is not None and (claimed := await self._replays.claim(session, miss)) is not None:
+                    return claimed
                 result = await fn(session)
                 if result.success:
                     if self._host.statistics_enabled:

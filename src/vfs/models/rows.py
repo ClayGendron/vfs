@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 30
+SCHEMA_FORMAT_VERSION: Final = 32
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -350,6 +350,8 @@ class VFSTables(NamedTuple):
     embed_refusals: Table
     relabels: Table
     principal_revisions: Table
+    replays: Table
+    replay_pages: Table
 
     def content_joined(self) -> FromClause:
         """Entries LEFT-joined to content on ``entry_id`` — the one canonical join."""
@@ -891,6 +893,30 @@ def build_vfs_tables(
         schema=schema,
     )
 
+    # The kept answers of keyed calls: one head per request id naming its answer, and the
+    # answer's compressed bytes in pages; each expires on its own, so neither keys the other.
+    replays = Table(
+        "vfs_replays",
+        metadata,
+        Column("request_id", String(64), primary_key=True),
+        Column("answer_id", ULIDKey(), nullable=False),
+        Column("op", String(16), nullable=False),
+        Column("fingerprint", String(64), nullable=False),
+        Column("created_at", _timestamp(), nullable=False),
+        Column("expires_at", _timestamp(), nullable=False, index=True),
+        UniqueConstraint("answer_id", name="uq_vfs_replays_answer"),
+        schema=schema,
+    )
+    replay_pages = Table(
+        "vfs_replay_pages",
+        metadata,
+        Column("answer_id", ULIDKey(), primary_key=True),
+        Column("page", Integer, primary_key=True, autoincrement=False),
+        Column("expires_at", _timestamp(), nullable=False, index=True),
+        Column("payload", _body_bytes(), nullable=False),
+        schema=schema,
+    )
+
     return VFSTables(
         metadata=metadata,
         entry=entry,
@@ -917,6 +943,8 @@ def build_vfs_tables(
         embed_refusals=embed_refusals,
         relabels=relabels,
         principal_revisions=principal_revisions,
+        replays=replays,
+        replay_pages=replay_pages,
     )
 
 
