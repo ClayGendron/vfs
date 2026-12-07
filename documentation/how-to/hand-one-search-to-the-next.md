@@ -2,7 +2,7 @@
 
 This guide shows how to chain `glob`, `grep`, `search`, `traverse` and `read` in Python, so that each call looks only at what the call before it found. Use it when no single verb answers the question, such as "which of the files with a security note are about token expiry". It is the Python twin of [Find Things in Steps](find-things-in-steps.md), which does the same in one line of the shell.
 
-**Every answer has `paths`, and the next call takes `paths=`.** That is the whole of it. `answer.paths` is a tuple of the paths of the answer's rows, in the answer's order. For a `traverse` it is the paths of the entries the walk reached. Pass it to the next verb as `paths=`.
+**Every answer that finds entries has `paths`, and the next call takes `paths=`.** That is the whole of it. `answer.paths` is a tuple of the paths of the answer's rows, in the answer's order. For a `traverse` it is the paths of the entries the walk reached. Pass it to the next verb as `paths=`.
 
 **A call takes paths, never rows.** The second call reads what it needs from the store itself, under the caller's rights. Nothing of the first answer rides along: not its scores, not its matched lines.
 

@@ -10,12 +10,13 @@ with its depth; an edge is named by its source, its type and its target:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Final, Self
+
+from pydantic import model_validator
 
 from vfs.models import EdgeRow, Node
 from vfs.paths import Path, rebase_overflows
-from vfs.results.envelope import Outcome, _quarantine, _unaddressable
-from vfs.results.kinds import Severity
+from vfs.results.envelope import Outcome, _unaddressable, _validated_each
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_graph
 
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from vfs.results.envelope import ResultError
+
+_OLD_WALK: Final = "a walk of the old shape: it holds its nodes and edges under `rows`, and a Graph holds them apart"
+"""Why a graph that holds the key ``rows`` is refused: unread, its nodes and edges would be lost as an extra."""
 
 # ---------------------------------------------------------------------------
 # The answer of a walk
@@ -40,11 +44,20 @@ class Graph(Outcome):
 
     A graph has no rows and no length, and no ``&``, ``|`` or ``-``:
     two walks are joined by :meth:`merge`, which joins nodes by path and
-    edges by their three names.
+    edges by their three names. A graph built or read with the key
+    ``rows``, where a walk once held both, is refused.
     """
 
     nodes: tuple[Node, ...] = ()
     edges: tuple[EdgeRow, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_rows(cls, data: Any) -> Any:
+        """Refuse a graph built with ``rows``: the model is open, so they would be kept as an extra and lost."""
+        if isinstance(data, dict) and "rows" in data:
+            raise ValueError(_OLD_WALK)
+        return data
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -150,17 +163,14 @@ class Graph(Outcome):
 
     @classmethod
     def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
-        """The nodes and edges of *data* one at a time, a bad one quarantined as a warning, then the errors."""
-        kept: dict[str, Any] = {}
-        bad: list[ResultError] = []
-        for name, row_type in (("nodes", Node), ("edges", EdgeRow)):
-            raw = data.pop(name, None) or []
-            rows: list[Node | EdgeRow] = []
-            for item in raw if isinstance(raw, list | tuple) else [raw]:
-                try:
-                    rows.append(row_type.model_validate(item))
-                except Exception as exc:  # quarantine, never poison siblings
-                    bad.append(_quarantine(item, exc, Severity.warning, name.removesuffix("s")))
-            kept[name] = tuple(rows)
+        """The nodes and edges of *data* one at a time, a bad one quarantined as a warning, then the errors.
+
+        A payload that holds ``rows`` raises: a walk held its nodes and
+        edges there once, and read as an extra they would be lost unseen.
+        """
+        if "rows" in data:
+            raise ValueError(_OLD_WALK)
+        nodes, bad_nodes = _validated_each(data.pop("nodes", None) or [], Node, "node")
+        edges, bad_edges = _validated_each(data.pop("edges", None) or [], EdgeRow, "edge")
         _, errors = super()._validated_items(data)
-        return kept, bad + errors
+        return {"nodes": nodes, "edges": edges}, bad_nodes + bad_edges + errors

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vfs import AsyncVirtualFileSystem, EmbeddingReport, InMemoryStorage, Maintenance, RenderingReport
 from vfs.authority import Authority
-from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, classified, refused
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Severity, classified, refused
 
 _SYSTEM = Authority.system()
 
@@ -51,11 +53,35 @@ def test_a_maintenance_answer_holds_two_reports_and_survives_the_payload() -> No
     assert back == done and back.model_extra == {}
     empty = refused("rebuild", classified(ErrorKind.unavailable, detail="held"))
     assert type(empty) is Maintenance and (empty.rendering, empty.embedding, empty.success) == (None, None, False)
-    # A pass that holds a report has produced something, so a fan-out demotes the failure beside it.
-    assert Maintenance.merge_branches([empty, empty]).success is False
-    for report in ({"rendering": RenderingReport(rendered=1)}, {"embedding": EmbeddingReport(model="m@8")}):
-        held = Maintenance(ops=("rebuild",), errors=empty.errors, **report)
-        assert Maintenance.merge_branches([empty, held]).success is True
+
+
+def test_a_maintenance_answer_has_no_merge() -> None:
+    """Guards: two passes merged into one whose reports are silently gone."""
+    done = Maintenance(ops=("rebuild",), embedding=EmbeddingReport(model="m@8", embedded=3))
+    for merge in (Maintenance.merge, Maintenance.merge_branches):
+        with pytest.raises(TypeError, match="a Maintenance is not merged: an index pass runs on one storage"):
+            merge([done, done])
+    with pytest.raises(TypeError, match="a Maintenance is not merged"):
+        Maintenance.merge([], op="rebuild")
+
+
+def test_a_payload_quarantines_a_bad_report_and_keeps_the_other() -> None:
+    """Breaks if one malformed report from a peer drops the other, or passes without a warning."""
+    embedding = EmbeddingReport(model="m@8", embedded=3)
+    payload = Maintenance(ops=("rebuild",), embedding=embedding).to_payload()
+    payload["rendering"] = {"rendered": "some"}
+    back = Maintenance.from_payload(payload)
+    assert type(back) is Maintenance and back.success is True and back.model_extra == {}
+    assert (back.rendering, back.embedding) == (None, embedding)
+    assert [(e.kind, e.severity, e.message) for e in back.errors] == [
+        (ErrorKind.internal, Severity.warning, "Quarantined malformed rendering report from peer payload"),
+    ]
+    payload["rendering"], payload["embedding"] = {"rendered": 2}, {"embedded": 3}
+    back = Maintenance.from_payload(payload)
+    assert (back.rendering, back.embedding) == (RenderingReport(rendered=2), None)
+    assert [e.message for e in back.errors] == ["Quarantined malformed embedding report from peer payload"]
+    bare = Maintenance.from_payload({"ops": ["refresh"]})
+    assert (bare.rendering, bare.embedding, bare.errors) == (None, None, [])
 
 
 async def test_the_methods_that_answer_nothing_of_their_own_answer_the_bare_envelope() -> None:

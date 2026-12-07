@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from vfs import AsyncVirtualFileSystem, Grant, Grants, InMemoryStorage, Membership, RelabelReport
 from vfs.authority import Authority
-from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, classified, refused
+from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Severity, classified, refused
 
 _SYSTEM = Authority.system()
 _RIGHTS = ("grant", "revoke", "grants", "set_posture", "add_member", "remove_member")
@@ -88,17 +90,47 @@ async def test_a_grant_under_a_mount_names_the_callers_path() -> None:
     assert local.without_mount("/") == local
 
 
-def test_a_refused_rights_verb_prints_its_errors_alone_and_a_fan_out_counts_its_grants() -> None:
-    """Breaks if a refusal prints a table above its error, or a branch that holds a grant counts as nothing."""
-    fact = classified(ErrorKind.permission_denied, detail="no")
-    refusal = refused("grants", fact)
+def test_a_refused_rights_verb_prints_its_errors_alone() -> None:
+    """Breaks if a refusal prints a table, or a word for no grants, above its error."""
+    refusal = refused("grants", classified(ErrorKind.permission_denied, detail="no"))
     assert refusal.to_str() == str(refusal) and refusal.to_str().startswith("ERROR: ")
     assert "No grants" not in refusal.to_str() and "No changes" not in refusal.to_str()
-    held = Grants(ops=("grants",), grants=(Grant(principal_id="ann", path_prefix="/docs"),), errors=[fact])
-    joined = Grants(ops=("add_member",), members=(Membership(principal_id="ann", group_id="g"),), errors=[fact])
-    assert Grants.merge_branches([refusal, refusal]).success is False
-    for branch in (held, joined):
-        assert Grants.merge_branches([refusal, branch]).success is True
+
+
+def test_grants_have_no_merge() -> None:
+    """Guards: two rights answers merged into one whose grants and members are silently gone."""
+    held = Grants(ops=("grants",), grants=(Grant(principal_id="ann", path_prefix="/docs"),))
+    for merge in (Grants.merge, Grants.merge_branches):
+        with pytest.raises(TypeError, match="a Grants is not merged: a rights verb is answered by one mount"):
+            merge([held, held])
+    with pytest.raises(TypeError, match="a Grants is not merged"):
+        Grants.merge([], op="grants")
+
+
+def test_a_payload_quarantines_a_bad_grant_and_keeps_the_rest() -> None:
+    """Breaks if one malformed grant, member or report from a peer drops the others, or passes without a warning."""
+    good = Grant(principal_id="ann", path_prefix="/docs", level="read")
+    member = Membership(principal_id="ann", group_id="group:eng")
+    payload = Grants(ops=("grants",), grants=(good,), members=(member,)).to_payload()
+    no_prefix, no_group = {"principal_id": "bob"}, {"principal_id": "bob"}
+    payload["grants"] = [no_prefix, *payload["grants"]]
+    payload["members"] = [*payload["members"], no_group]
+    payload["relabel"] = {"rows": "many"}
+    back = Grants.from_payload(payload)
+    assert type(back) is Grants and back.success is True and back.model_extra == {}
+    assert (back.grants, back.members, back.relabel) == ((good,), (member,), None)
+    assert [(e.kind, e.severity, e.message) for e in back.errors] == [
+        (ErrorKind.internal, Severity.warning, "Quarantined malformed grant from peer payload"),
+        (ErrorKind.internal, Severity.warning, "Quarantined malformed member from peer payload"),
+        (ErrorKind.internal, Severity.warning, "Quarantined malformed relabel report from peer payload"),
+    ]
+    assert [(e.data or {})["vfs.quarantine"]["item"] for e in back.errors] == [no_prefix, no_group, {"rows": "many"}]
+    # A field the verb did not fill stays unfilled, and a listing of nobody stays a listing.
+    bare = Grants.from_payload({"ops": ["grant"]})
+    assert (bare.grants, bare.members, bare.relabel, bare.errors) == (None, None, None, [])
+    assert Grants.from_payload({"ops": ["grants"], "grants": []}).grants == ()
+    whole = Grants(ops=("set_posture",), grants=(good,), relabel=RelabelReport(rows=3, statements=2))
+    assert Grants.from_payload(whole.to_payload()) == whole
 
 
 def test_grants_survive_the_payload_and_print_their_table() -> None:

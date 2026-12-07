@@ -11,14 +11,21 @@ namespace, so the answer holds no rows:
 from __future__ import annotations
 
 from datetime import datetime  # noqa: TC003 — Pydantic needs this at runtime for field resolution
-from typing import Self
+from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
 from vfs.paths import Path, resolve_path
-from vfs.results.envelope import Outcome
+from vfs.results.envelope import Outcome, _validated_each
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_grants
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from vfs.results.envelope import ResultError
+
+_NO_MERGE: Final = "a Grants is not merged: a rights verb is answered by one mount, and its grants are not joined"
 
 # ---------------------------------------------------------------------------
 # What a rights verb wrote, removed or listed
@@ -98,9 +105,16 @@ class Grants(Outcome):
     # Merge policy
     # -------------------------------------------------------------------
 
-    def _produced(self) -> bool:
-        """A branch that holds a grant or a membership has produced something."""
-        return bool(self.grants or self.members)
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Grants`` has no merge, and so no fan-out merge either.
+
+        A rights verb is answered by the one mount that holds its path,
+        so no two answers are joined, and a join that dropped the grants
+        would read as a verb that filled nothing. :meth:`Outcome.merge`
+        still joins the envelopes of rights answers.
+        """
+        raise TypeError(_NO_MERGE)
 
     # -------------------------------------------------------------------
     # Mount rebasing
@@ -136,6 +150,32 @@ class Grants(Outcome):
         """
         validate_projection(projection)
         return render_grants(self)
+
+    # -------------------------------------------------------------------
+    # Internal helpers
+    # -------------------------------------------------------------------
+
+    @classmethod
+    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+        """The grants, members and relabel of *data* one at a time, a bad one quarantined, then the errors.
+
+        A field the payload does not hold stays unfilled, and a relabel
+        report that does not validate is quarantined alone.
+        """
+        kept: dict[str, Any] = {}
+        bad: list[ResultError] = []
+        for name, model, what in (("grants", Grant, "grant"), ("members", Membership, "member")):
+            raw = data.pop(name, None)
+            if raw is not None:
+                kept[name], quarantined = _validated_each(raw, model, what)
+                bad += quarantined
+        relabel = data.pop("relabel", None)
+        if relabel is not None:
+            reports, quarantined = _validated_each([relabel], RelabelReport, "relabel report")
+            kept["relabel"] = reports[0] if reports else None
+            bad += quarantined
+        _, errors = super()._validated_items(data)
+        return kept, bad + errors
 
 
 # ---------------------------------------------------------------------------

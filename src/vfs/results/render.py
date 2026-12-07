@@ -331,7 +331,7 @@ def _format_field(name: str, value: Any) -> str:
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "count", "rank", "in_degree", "out_degree", "depth", "version"},
+    {"size_bytes", "score", "count", "rank", "depth", "version"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 

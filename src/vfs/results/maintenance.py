@@ -11,9 +11,18 @@ did not touch that step:
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, Final, NoReturn
+
 from pydantic import BaseModel, ConfigDict
 
-from vfs.results.envelope import Outcome
+from vfs.results.envelope import Outcome, _validated_each
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from vfs.results.envelope import ResultError
+
+_NO_MERGE: Final = "a Maintenance is not merged: an index pass runs on one storage, and its reports are not joined"
 
 # ---------------------------------------------------------------------------
 # The reports of an index pass
@@ -79,6 +88,26 @@ class Maintenance(Outcome):
     rendering: RenderingReport | None = None
     embedding: EmbeddingReport | None = None
 
-    def _produced(self) -> bool:
-        """A pass that holds a report has produced something."""
-        return self.rendering is not None or self.embedding is not None
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Maintenance`` has no merge, and so no fan-out merge either.
+
+        An index pass runs on one storage, so no two answers are joined,
+        and a join that dropped the reports would read as a pass that
+        touched nothing. :meth:`Outcome.merge` still joins the envelopes.
+        """
+        raise TypeError(_NO_MERGE)
+
+    @classmethod
+    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+        """The two reports of *data*, each validated alone and a bad one quarantined, then the errors."""
+        kept: dict[str, Any] = {}
+        bad: list[ResultError] = []
+        for name, model in (("rendering", RenderingReport), ("embedding", EmbeddingReport)):
+            raw = data.pop(name, None)
+            if raw is not None:
+                reports, quarantined = _validated_each([raw], model, f"{name} report")
+                kept[name] = reports[0] if reports else None
+                bad += quarantined
+        _, errors = super()._validated_items(data)
+        return kept, bad + errors

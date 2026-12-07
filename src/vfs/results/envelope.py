@@ -802,19 +802,9 @@ class Rows(Outcome, Generic[R]):
     @classmethod
     def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
         """The rows of *data* one at a time, a bad one quarantined as a warning, then the envelope's errors."""
-        row_type = cls._row_type()
-        rows: list[R] = []
-        quarantined: list[ResultError] = []
-        raw_rows = data.pop("rows", None) or []
-        if not isinstance(raw_rows, list | tuple):
-            raw_rows = [raw_rows]
-        for item in raw_rows:
-            try:
-                rows.append(row_type.model_validate(item))
-            except Exception as exc:  # quarantine, never poison siblings
-                quarantined.append(_quarantine(item, exc, Severity.warning, "row"))
+        rows, quarantined = _validated_each(data.pop("rows", None) or [], cls._row_type(), "row")
         _, errors = super()._validated_items(data)
-        return {"rows": tuple(rows)}, quarantined + errors
+        return {"rows": rows}, quarantined + errors
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +842,27 @@ def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
         source=mount,
         data={"vfs.overflow": overflow},
     )
+
+
+_M = TypeVar("_M", bound=BaseModel)
+
+
+def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...], list[ResultError]]:
+    """The items of *raw* that validate as *model*, and one warning for each that does not.
+
+    *raw* is a list of items, or one item sent bare; ``None`` is no item.
+    A bad item is quarantined under the name *what* and never costs the
+    answer its siblings.
+    """
+    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
+    valid: list[_M] = []
+    quarantined: list[ResultError] = []
+    for item in items:
+        try:
+            valid.append(model.model_validate(item))
+        except Exception as exc:  # quarantine, never poison siblings
+            quarantined.append(_quarantine(item, exc, Severity.warning, what))
+    return tuple(valid), quarantined
 
 
 def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> ResultError:

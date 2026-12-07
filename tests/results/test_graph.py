@@ -158,15 +158,21 @@ def test_a_payload_quarantines_a_bad_node_or_edge_and_keeps_the_rest() -> None:
     assert [(e.data or {})["vfs.quarantine"]["item"] for e in back.errors] == [no_depth, no_target]
     # One node sent bare, with no list around it, is read as that node.
     lone = Graph.from_payload({"ops": ["traverse"], "nodes": {"path": "/a.md", "depth": 0}})
-    assert (
-        lone.paths
-        == (
-            Path(
-                "/a.md",
-            ),
-        )
-        and lone.errors == []
-    )
+    assert lone.paths == (Path("/a.md"),) and lone.errors == []
+
+
+def test_a_walk_of_the_old_shape_is_refused_by_name() -> None:
+    """Breaks if a walk that holds its nodes and edges under ``rows`` reads as a walk that reached nothing."""
+    old = {"ops": ["traverse"], "rows": [{"path": "/a.md", "depth": 0}, {"path": "/a.md", "edge_target": "/b.md"}]}
+    back = Graph.from_payload(old)
+    assert type(back) is Graph and back.success is False and (back.nodes, back.edges) == ((), ())
+    [error] = back.errors
+    assert error.kind is ErrorKind.internal
+    assert "under `rows`" in (error.data or {})["vfs.quarantine"]["reason"]
+    with pytest.raises(ValueError, match="under `rows`"):
+        Graph.from_payload(old, strict=True)
+    with pytest.raises(ValueError, match="under `rows`"):
+        Graph(ops=("traverse",), rows=[_node("/a.md", 0)])
 
 
 def test_a_graphs_payload_carries_no_bytes_unless_asked() -> None:
