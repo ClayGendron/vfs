@@ -1007,6 +1007,13 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
         note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
         return answer.model_copy(update={"errors": [note]})
 
+    real_glob = fs.glob
+
+    async def noted_beneath(*args: Any, **kwargs: Any) -> Result:
+        answer = await real_glob(*args, **kwargs)
+        note = classified(ErrorKind.unavailable, detail="a mount was skipped", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
     with monkeypatch.context() as patched:
         patched.setattr(fs, "grep", refused)
         out, err, status = await _ran(fs, source)
@@ -1024,6 +1031,10 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
         patched.setattr(fs, "grep", noted)
         out, err, status = await _ran(fs, source)
         assert out.count("\n") == 3 and (err, status) == ("", 0)
+        # The glob beneath a listed directory, which -c runs, is read by the same rule.
+        patched.setattr(fs, "glob", noted_beneath)
+        counted = source.replace("-n refund", "-c refund")
+        assert await _ran(fs, counted) == ("/d/a.md:1\n/d/b.md:1\n/d/sub/c.md:1\n", "", 0)
     filtered = source.replace("/d\\n", "/d/a.md\\n").replace("-n refund", "--include='*.md' refund")
     ok(await fs.write(path="/l", content="/d/a.md\n", authority=SYSTEM))
     calls = _spy(monkeypatch, fs, ("grep",))
@@ -1094,7 +1105,8 @@ async def test_a_search_at_a_recall_budget_says_so_and_exits_by_what_it_printed(
     found = await fs.cli(line, authority=AGENT)
     assert (found.stdout, found.stderr, found.exit_code) == ("/e/z.md\n", said, 0)
     assert [error.kind for error in found.errors] == [ErrorKind.truncated]
-    assert await _ran(fs, line.replace("zeta", "nothinglikethis")) == ("", said, 1)
+    # A cut search that prints no path cannot say that nothing is there, so it does not exit 1.
+    assert await _ran(fs, line.replace("zeta", "nothinglikethis")) == ("", said, 2)
     await fs.close()
 
 

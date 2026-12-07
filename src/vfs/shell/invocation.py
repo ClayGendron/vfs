@@ -69,7 +69,8 @@ INCOMPLETE: Final = "the answer is incomplete"
 Cuts = Literal["trouble", "wall", "limit"]
 """What an answer cut short means to a program. ``trouble``: the program's answer is exact, so any
 cut is said and exits 2. ``wall``: the answer is a ranking, so a cut at one of its recall budgets
-is said and only the time budget's exits 2. ``limit``: the one cut is the limit the line set
+is said and only the time budget's is trouble; the program itself exits 2 for a cut answer
+that holds no row, which cannot say nothing is there. ``limit``: the one cut is the limit the line set
 itself, which is not said."""
 
 

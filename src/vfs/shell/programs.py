@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.models import Observation
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
-from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, named_paths, quoted, report
+from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
 
 if TYPE_CHECKING:
@@ -140,7 +140,9 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     trouble = report(caller, out, "search", result, roots.named, cuts="wall")
     for row in result.observations:
         out.out(f"{row.path}\n")
-    return out.done(2 if trouble or roots.refused else 0 if result.observations else 1)
+    # Status 1 says nothing is there, which a cut answer with no row cannot say.
+    unsure = not result.observations and any(cut_short(fact) for fact in result.errors)
+    return out.done(2 if trouble or roots.refused or unsure else 0 if result.observations else 1)
 
 
 async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:

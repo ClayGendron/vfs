@@ -1028,6 +1028,28 @@ class TestBudgets:
         assert "/fresh.txt" not in _paths(result)
         await storage.close()
 
+    async def test_a_scan_the_wall_stops_records_the_wall(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guards: a scan stopped at the wall taken for a whole one: its loop breaks between statements
+        and writes no record, and the stages after it finish at once over the rows it did not read."""
+        storage = await _fresh(tmp_path)
+        assert "/src/lexer.py" in _paths(await storage.search(query="tokens"))
+        real = search_module.entries_for_scan
+        scans: list[int] = []
+
+        async def stopped(*args: Any, deadline: Any, **kwargs: Any) -> Any:
+            # The clock passes the wall as the scan begins: it issues no statement and returns no row.
+            object.__setattr__(deadline, "at", -1.0)
+            nominees = await real(*args, deadline=deadline, **kwargs)
+            scans.append(len(nominees.rows))
+            return nominees
+
+        monkeypatch.setattr(search_module, "entries_for_scan", stopped)
+        result = await storage.search(query="tokens")
+        assert scans == [0]
+        assert result.success is True and _paths(result) == []
+        assert len(_walls(result)) == 1
+        await storage.close()
+
     async def test_search_gates_judge_on_the_process_pool(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         """Guards: the gates built once per hop, or judged off the process pool."""
         storage = await _indexed(tmp_path)
