@@ -19,11 +19,12 @@ import pytest
 from pydantic import ValidationError
 
 from vfs.exceptions import VFSError, exception_for_kind
-from vfs.models import Change, EntryRow, Observation
+from vfs.models import Change, EntryRow, GrepHit, Observation, SearchHit
 from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import (
     KIND_CONTRACTS,
     ErrorKind,
+    Ranking,
     ResultError,
     RetryClass,
     Rows,
@@ -41,6 +42,14 @@ def obs(path: str, **kwargs: object) -> Observation:
 
 def entry(path: str, **kwargs: object) -> EntryRow:
     return EntryRow.model_validate({"path": path, **kwargs})
+
+
+def grep_hit(path: str, **kwargs: object) -> GrepHit:
+    return GrepHit.model_validate({"path": path, **kwargs})
+
+
+def search_hit(path: str, score: float, **kwargs: object) -> SearchHit:
+    return SearchHit.model_validate({"path": path, "score": score, **kwargs})
 
 
 def err(kind: ErrorKind | str = ErrorKind.timeout, message: str = "slow", **kwargs: object) -> ResultError:
@@ -64,21 +73,23 @@ LONG_MOUNT = "/" + "m" * 30
 
 class TestAlgebraLaws:
     def test_l1_union_is_associative(self) -> None:
-        a = Rows[Observation](ops=("search",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
-        b = Rows[Observation](ops=("grep",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
-        c = Rows[Observation](
-            ops=("search",), rows=[obs("/z.md")], errors=[err(kind=ErrorKind.not_found, message="gone")]
+        # The fold joins one row type, so the middle answer holds search hits under another op's name.
+        a = Ranking(ops=("search",), rows=[search_hit("/x.md", 0.9)], errors=[err(message="a down")])
+        b = Rows[SearchHit](ops=("grep",), rows=[search_hit("/x.md", 0.1, size_bytes=42), search_hit("/y.md", 0.2)])
+        c = Ranking(
+            ops=("search",), rows=[search_hit("/z.md", 0.3)], errors=[err(kind=ErrorKind.not_found, message="gone")]
         )
         assert (a | b) | c == a | (b | c)
+        assert ((a | b) | c).rows[0] == search_hit("/x.md", 0.9, size_bytes=42)
 
     def test_l2_union_is_idempotent_over_path_distinct_rows(self) -> None:
         a = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md"), entry("/b.md")], errors=[err()])
         assert a | a == a
 
     def test_l2_empty_result_is_the_identity(self) -> None:
-        a = Rows[Observation](ops=("grep",), rows=[obs("/a.md", score=0.5), obs("/a.md", score=0.1)], errors=[err()])
-        assert Rows[Observation]() | a == a
-        assert a | Rows[Observation]() == a
+        a = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md", count=5), grep_hit("/a.md", count=1)], errors=[err()])
+        assert Rows[GrepHit]() | a == a
+        assert a | Rows[GrepHit]() == a
 
     def test_l3_success_is_a_homomorphism(self) -> None:
         ok = Rows[Observation](rows=[obs("/a.md")])
@@ -88,8 +99,8 @@ class TestAlgebraLaws:
             assert (left | right).success == (left.success and right.success)
 
     def test_l4_rebase_distributes_over_merge(self) -> None:
-        a = Rows[Observation](ops=("search",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
-        b = Rows[Observation](ops=("search",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
+        a = Ranking(ops=("search",), rows=[search_hit("/x.md", 0.9)], errors=[err(message="a down")])
+        b = Ranking(ops=("search",), rows=[search_hit("/x.md", 0.1, size_bytes=42), search_hit("/y.md", 0.2)])
         left = (a | b).with_mount("/m")
         right = a.with_mount("/m") | b.with_mount("/m")
         assert left.rows == right.rows
@@ -108,13 +119,14 @@ class TestAlgebraLaws:
         assert err_multiset(left.errors) == err_multiset(right.errors)
 
     def test_l5_wire_round_trip_preserves_value(self) -> None:
-        r = Rows[Observation](
-            ops=("grep",),
-            rows=[obs("/a.md", score=0.9)],
-            errors=[err(path="/a.md", source="/m", data={"retry_after_ms": 50})],
-        )
-        assert Rows[Observation].from_payload(r.to_payload()) == r
-        assert Rows[Observation].from_payload(r.to_payload(exclude_none=False)) == r
+        errors = [err(path="/a.md", source="/m", data={"retry_after_ms": 50})]
+        r = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md", count=9)], errors=errors)
+        assert Rows[GrepHit].from_payload(r.to_payload()) == r
+        assert Rows[GrepHit].from_payload(r.to_payload(exclude_none=False)) == r
+        # A score is a float, and it crosses the wire with its value too.
+        ranked = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.9)], errors=errors)
+        assert Ranking.from_payload(ranked.to_payload()) == ranked
+        assert Ranking.from_payload(ranked.to_payload(exclude_none=False)) == ranked
 
     def test_l5_diamond_dedup_survives_the_wire(self) -> None:
         # (a|b)&b in-process and across one hop must agree — value
@@ -672,16 +684,16 @@ class TestRollup:
 
 class TestMergePolicy:
     def test_merge_is_the_plain_fold_no_demotion(self) -> None:
-        live = Rows[Observation](rows=[obs("/a.md")])
-        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
-        merged = Rows[Observation].merge([live, dead], op="grep")
+        live = Rows[GrepHit](rows=[grep_hit("/a.md")])
+        dead = Rows[GrepHit](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+        merged = Rows[GrepHit].merge([live, dead], op="grep")
         assert merged.success is False
         assert merged.ops == ("grep",)
 
     def test_merge_branches_demotes_when_any_branch_progressed(self) -> None:
-        live = Rows[Observation](rows=[obs("/live/hit.txt")]).with_mount("/live")
-        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/dead")
-        merged = Rows[Observation].merge_branches([live, dead], op="grep")
+        live = Rows[GrepHit](rows=[grep_hit("/live/hit.txt")]).with_mount("/live")
+        dead = Rows[GrepHit](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/dead")
+        merged = Rows[GrepHit].merge_branches([live, dead], op="grep")
         assert merged.success is True
         assert merged.paths == ("/live/live/hit.txt",)
         [demoted] = merged.errors
@@ -691,9 +703,9 @@ class TestMergePolicy:
         assert demoted.retry_class is RetryClass.transient
 
     def test_merge_branches_stays_fatal_when_every_branch_failed(self) -> None:
-        dead_a = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/a")
-        dead_b = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/b")
-        merged = Rows[Observation].merge_branches([dead_a, dead_b], op="grep")
+        dead_a = Rows[GrepHit](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/a")
+        dead_b = Rows[GrepHit](errors=[err(kind=ErrorKind.backend_unavailable, message="down")]).with_mount("/b")
+        merged = Rows[GrepHit].merge_branches([dead_a, dead_b], op="grep")
         assert merged.success is False
         assert all(e.is_fatal for e in merged.errors)
 
@@ -732,8 +744,8 @@ class TestMergePolicy:
         assert comparisons(400) <= 2 * comparisons(200) + 2
 
     def test_an_empty_successful_branch_counts_as_progress(self) -> None:
-        empty = Rows[Observation](ops=("grep",))
-        dead = Rows[Observation](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
-        merged = Rows[Observation].merge_branches([empty, dead], op="grep")
+        empty = Rows[GrepHit](ops=("grep",))
+        dead = Rows[GrepHit](errors=[err(kind=ErrorKind.backend_unavailable, message="down")])
+        merged = Rows[GrepHit].merge_branches([empty, dead], op="grep")
         assert merged.success is True
         assert merged.errors[0].severity is Severity.warning

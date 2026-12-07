@@ -58,9 +58,9 @@ from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
-from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, Outcome, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -1238,7 +1238,7 @@ class TestSearchChunkConsistency:
             else:
                 assert (answered, len(reads)) == (sorted(self.FILES), 1)
                 [notes] = [o for o in raced.rows if str(o.path) == "/notes.txt"]
-                [match] = notes.matches or []
+                [match] = notes.regions
                 assert match.content is None and match.preview == "A stream of **tokens**, rewritten."
             await _audit(storage)
 
@@ -1840,7 +1840,7 @@ class TestGenerationConsistency:
             elif case == "a":
                 assert len(attempts) == 1 and result.success, result.errors
                 [notes] = [o for o in result.rows if str(o.path) == "/notes.txt"]
-                assert len(notes.matches or []) == 1 and (notes.matches or [])[0].content is None
+                assert len(notes.regions) == 1 and notes.regions[0].content is None
             elif case == "b":
                 assert len(attempts) == 3 and "/notes.txt" not in paths and "/new.txt" in paths, (attempts, paths)
             else:
@@ -2549,7 +2549,7 @@ class TestRightsAtCommit:
             existing, other = Path("/p/d/f.txt"), Path("/p/d/sub/g.txt")
             created = ("/p/new-system.txt", "/p/new-granted.txt")
             creates: list[asyncio.Future[Rows[Change]]] = []
-            returned: list[Rows[EntryRow] | Rows[Observation] | Rows[Change]] = []
+            returned: list[Rows[EntryRow] | Rows[GrepHit] | Ranking | Rows[Change]] = []
             still_waiting: list[bool] = []
 
             async def beside_the_open_posture_write() -> Rows[Observation]:

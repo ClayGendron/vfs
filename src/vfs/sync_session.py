@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from vfs.models import Change, EdgeChange, EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import Rows
+from vfs.results import Ranking, Rows
 from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
@@ -325,10 +325,10 @@ class Session:
         max_count: int | None = None,
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[GrepHit]:
         return self._result(
             "grep",
-            Rows[Observation],
+            Rows[GrepHit],
             self._session.grep,
             pattern,
             paths=paths,
@@ -359,10 +359,10 @@ class Session:
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Ranking:
         return self._result(
             "search",
-            Rows[Observation],
+            Ranking,
             self._session.search,
             query,
             limit=limit,

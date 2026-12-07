@@ -56,8 +56,8 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from vfs.models import Change, Observation
-    from vfs.results import Outcome
+    from vfs.models import Change
+    from vfs.results import Outcome, Ranking
 
 needs = pytest.mark.needs
 
@@ -1442,11 +1442,12 @@ class GrantsContract:
         assert (await _rebuilder(storage).rebuild()).success is True
         result = await storage.search(query="quarantine lantern", authority=BOB)
         assert result.success is True
-        exported = (result.model_extra or {})["lexical_stats"]
+        exported = result.lexical_stats
+        assert exported is not None
         assert "quarantine" not in exported["terms"]
         assert exported["terms"]["lantern"]["df"] == 1
         whole = await storage.search(query="quarantine lantern", authority=SYSTEM)
-        assert "quarantine" in (whole.model_extra or {})["lexical_stats"]["terms"]
+        assert "quarantine" in (whole.lexical_stats or {})["terms"]
 
     @needs("grant", "search", "write")
     async def test_a_hidden_row_written_after_the_index_never_reaches_the_overlay(self, storage: GrantsBackend) -> None:
@@ -1460,7 +1461,7 @@ class GrantsContract:
         after = await storage.search(query="quarantine lantern", authority=BOB)
         assert after.success is True and "/hr/fresh.md" not in _paths(after)
         assert _paths(after) == _paths(before)
-        stats_before, stats_after = [(r.model_extra or {})["lexical_stats"] for r in (before, after)]
+        stats_before, stats_after = [r.lexical_stats or {} for r in (before, after)]
         assert stats_after["n_docs"] == stats_before["n_docs"]
         assert "quarantine" not in stats_after["terms"]
         assert stats_after["terms"]["lantern"]["df"] == stats_before["terms"]["lantern"]["df"]
@@ -1534,7 +1535,7 @@ class GrantsContract:
         found = [str(o.path) for o in searched.rows]
         assert found[:2] == list(SCAN_TIER_FRESH), (found, searched.errors)
         assert all(path.startswith("/pub/") for path in found), found
-        hits = (searched.model_extra or {})["legs"]["lexical"]["hits"]
+        hits = (searched.legs or {})["lexical"]["hits"]
         assert hits == 2, hits
         assert not [e for e in searched.errors if e.kind == ErrorKind.truncated], searched.errors
         grepped = await storage.grep(pattern="quarantine", authority=BOB)
@@ -1687,15 +1688,15 @@ def _ladder() -> list[Entry]:
     return plants
 
 
-def _scores(result: Rows[Observation]) -> list[tuple[str, float | None]]:
+def _scores(result: Ranking) -> list[tuple[str, float]]:
     assert result.success is True, result.errors
     return [(str(o.path), o.score) for o in result.rows]
 
 
-def _n_docs(result: Rows[Observation]) -> int:
+def _n_docs(result: Ranking) -> int:
     """The visible document count a partial caller's search exported."""
     assert result.success is True, result.errors
-    n_docs = (result.model_extra or {})["lexical_stats"]["n_docs"]
+    n_docs = (result.lexical_stats or {})["n_docs"]
     assert isinstance(n_docs, int)
     return n_docs
 
@@ -1733,20 +1734,16 @@ async def _pending_answer(storage: GrantsBackend, authority: Authority) -> tuple
 
 
 async def _scan_tier_answers(storage: GrantsBackend) -> list[tuple[Any, ...]]:
-    """bob's search and grep of the dirty bodies' word: paths, order and scores, and every error whole."""
-    answers = [
-        await storage.search(query="quarantine", authority=BOB),
-        await storage.grep(pattern="quarantine", authority=BOB),
+    """bob's search and grep of the dirty bodies' word: paths, order, scores and counts, and every error whole."""
+    searched = await storage.search(query="quarantine", authority=BOB)
+    grepped = await storage.grep(pattern="quarantine", authority=BOB)
+    answers: list[tuple[Outcome, list[tuple[str, float | None]]]] = [
+        (searched, [(str(o.path), o.score) for o in searched.rows]),
+        (grepped, [(str(o.path), o.count) for o in grepped.rows]),
     ]
-    for answer in answers:
+    for answer, _facts in answers:
         assert answer.success is True, answer.errors
-    return [
-        (
-            [(str(o.path), o.score) for o in answer.rows],
-            [(e.kind, e.severity, e.data, e.message) for e in answer.errors],
-        )
-        for answer in answers
-    ]
+    return [(facts, [(e.kind, e.severity, e.data, e.message) for e in answer.errors]) for answer, facts in answers]
 
 
 def _rebuilder(storage: GrantsBackend) -> SupportsRebuild:

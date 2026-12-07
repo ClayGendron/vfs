@@ -35,7 +35,7 @@ from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
 if TYPE_CHECKING:
-    from vfs.models import EntryRow, Observation
+    from vfs.models import EntryRow, GrepHit
     from vfs.ops import GrepOutputMode
     from vfs.paths import ObjectKind
     from vfs.results import ResultError
@@ -148,7 +148,7 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     elif "count" in form.options:
         mode = "count"
     listed_beneath = mode == "count" or (without and not quiet)
-    found: dict[str, Observation] = {}
+    found: dict[str, GrepHit] = {}
     every: list[EntryRow] = []
     facts: list[ResultError] = []
     if roots:
@@ -219,7 +219,7 @@ def _grep_print(
     form: _GrepForm,
     roots: list[_GrepRoot],
     mode: GrepOutputMode,
-    found: dict[str, Observation],
+    found: dict[str, GrepHit],
     beneath: list[EntryRow] | None,
 ) -> bool:
     """Print what a served ``grep`` found, root by root in the order named; whether a line matched.
@@ -246,13 +246,13 @@ def _grep_print(
                 if (row is None) == without and not quiet:
                     out.out(f"{name}\n")
             elif mode == "count":
-                count = int(row.score or 0) if row is not None else 0
+                count = (row.count or 0) if row is not None else 0
                 out.out(f"{name}:{count}\n" if show_name else f"{count}\n")
             elif row is not None:
                 prefix = f"{name}:" if show_name else ""
-                for match in row.matches or []:
-                    number = f"{match.match}:" if "number" in form.options else ""
-                    out.out(f"{prefix}{number}{match.content}\n")
+                for line in row.lines or ():
+                    number = f"{line.number}:" if "number" in form.options else ""
+                    out.out(f"{prefix}{number}{line.content}\n")
     return selected
 
 

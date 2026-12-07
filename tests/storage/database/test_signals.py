@@ -82,8 +82,8 @@ def _order(result) -> list[str]:
 
 
 def _legs(result) -> dict:
-    assert result.model_extra is not None
-    return result.model_extra["legs"]
+    assert result.legs is not None
+    return result.legs
 
 
 def _signal_records(result) -> list[str]:

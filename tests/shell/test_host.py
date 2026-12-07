@@ -31,8 +31,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from vfs.models import Change, EntryRow, Observation
-    from vfs.results import A, Rows
+    from vfs.models import Change, EntryRow
+    from vfs.results import A, Ranking, Rows
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -302,7 +302,7 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
     calls: list[tuple[str, Authority | None]] = []
     real_search = fs.search
 
-    async def spy(query: str, **kwargs: Any) -> Rows[Observation]:
+    async def spy(query: str, **kwargs: Any) -> Ranking:
         calls.append((query, kwargs.get("authority")))
         return await real_search(query, **kwargs)
 

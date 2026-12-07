@@ -22,8 +22,12 @@ from vfs.models import (
     Chunk,
     Edge,
     Entry,
-    Match,
+    EntryRow,
+    GrepHit,
+    GrepLine,
     Observation,
+    SearchHit,
+    SearchRegion,
     Version,
     content_digest,
     measure_bytes,
@@ -361,15 +365,24 @@ class TestEntryToObservation:
         assert "vid" not in obs.populated
 
     def test_query_fields_come_from_the_operation(self) -> None:
+        # The projection takes no query fact: an operation builds the hit that holds one.
         entry = Entry(path=Path("/a.md"), content="x")
-        obs = entry.to_observation(score=0.5, matches=[Match(start=1, end=1, match=1)])
-        assert obs.score == 0.5
-        assert obs.matches == [Match(start=1, end=1, match=1)]
+        with pytest.raises(TypeError):
+            entry.to_observation(score=0.5)  # ty: ignore[unknown-argument]
+        region = SearchRegion(start=1, end=1, score=0.5)
+        ranked = SearchHit(path=entry.path, score=0.5, regions=(region,))
+        assert ranked.score == 0.5
+        assert ranked.regions == (region,)
+        line = GrepLine(number=1, start=1, end=1, content="x")
+        assert GrepHit(path=entry.path, lines=(line,)).lines == (line,)
 
     def test_no_query_facts_unless_supplied(self) -> None:
         obs = Entry(path=Path("/a.md"), content="x").to_observation()
-        assert obs.score is None
-        assert obs.matches is None
+        assert not {"score", "matches"} & (set(Observation.model_fields) | OBSERVATION_QUERY_FIELDS)
+        assert (obs.depth, obs.in_degree, obs.out_degree) == (None, None, None)
+        bare = GrepHit(path=Path("/a.md"))
+        assert (bare.lines, bare.count) == (None, None)
+        assert SearchHit(path=Path("/a.md"), score=0.5).regions == ()
 
 
 # ---------------------------------------------------------------------------
@@ -408,9 +421,11 @@ class TestObservationPopulatedMask:
         obs = Entry(path=Path("/a.md"), content="x").to_observation()
         assert obs.populated == ENTRY_OWNED_MIRRORS
 
-    def test_to_observation_adds_supplied_query_fields(self) -> None:
-        obs = Entry(path=Path("/a.md"), content="x").to_observation(score=0.5)
-        assert obs.populated == ENTRY_OWNED_MIRRORS | {"score"}
+    def test_a_hit_masks_the_query_facts_it_is_built_with(self) -> None:
+        assert SearchHit(path=Path("/a.md"), score=0.5).populated == {"path", "score"}
+        assert GrepHit(path=Path("/a.md"), count=2).populated == {"path", "count"}
+        line = GrepLine(number=1, start=1, end=1, content="x")
+        assert GrepHit(path=Path("/a.md"), lines=(line,)).populated == {"path", "lines"}
 
     def test_rebasing_preserves_the_mask(self) -> None:
         obs = Observation(path=Path("/docs/a.md"), populated=frozenset({"path", "content"}))
@@ -451,12 +466,17 @@ class TestMountRebasing:
             entry.without_mount("/mnt/foo")
 
     def test_observation_rebases_as_frozen_copy(self) -> None:
-        obs = Observation(path=Path("/docs/a.md"), score=0.5)
+        obs = Observation(path=Path("/docs/a.md"), depth=2)
         rebased = obs.with_mount("/data")
         assert rebased.path == "/data/docs/a.md"
-        assert rebased.score == 0.5
+        assert rebased.depth == 2
         assert obs.path == "/docs/a.md"
         assert rebased.without_mount("/data") == obs
+        # A score lives on a search hit, and it crosses a mount the same way.
+        hit = SearchHit(path=Path("/docs/a.md"), score=0.5)
+        moved = hit.with_mount("/data")
+        assert (moved.path, moved.score, hit.path) == ("/data/docs/a.md", 0.5, "/docs/a.md")
+        assert moved.without_mount("/data") == hit
 
     def test_observation_rebase_carries_edge_target(self) -> None:
         obs = Observation(path=Path("/a.md"), edge_target=Path("/b.md"), edge_type="links")
@@ -735,7 +755,10 @@ class TestObservation:
     def test_frozen(self) -> None:
         obs = Observation(path=Path("/a.md"))
         with pytest.raises(ValidationError):
-            obs.score = 1.0  # ty: ignore[invalid-assignment]
+            obs.depth = 1  # ty: ignore[invalid-assignment]
+        hit = SearchHit(path=Path("/a.md"), score=0.5)
+        with pytest.raises(ValidationError):
+            hit.score = 1.0  # ty: ignore[invalid-assignment]
 
     def test_path_is_branded_and_canonical(self) -> None:
         # deliberately unwrapped: canonicalization must happen in model validation
@@ -753,46 +776,50 @@ class TestObservation:
     def test_branded_path_row_equals_gated_row(self) -> None:
         # Backend assembly hands model_validate a pre-branded path; every
         # row shape must equal the str-gated form field-for-field.
-        matches = [Match(start=1, end=3, match=2, content="x"), Match(start=9, end=9, match=9, content="y")]
-        shapes: list[dict[str, object]] = [
-            {"path": "/src/a.py"},
-            {"path": "/src/a.py", "kind": "file", "size_bytes": 10, "content": "x\n", "version": 2},
-            {"path": "/src/a.py", "kind": "directory", "size_bytes": 7},
-            {"path": "/src/a.py", "matches": matches, "score": None, "mime_type": None},
-            {"path": "/src/a.py", "matches": matches, "populated": frozenset({"path", "matches"})},
+        lines = (GrepLine(number=2, start=1, end=3, content="x"), GrepLine(number=9, start=9, end=9, content="y"))
+        regions = (SearchRegion(start=1, end=3, score=0.5, content="x"),)
+        shapes: list[tuple[type[EntryRow], dict[str, object]]] = [
+            (Observation, {"path": "/src/a.py"}),
+            (Observation, {"path": "/src/a.py", "kind": "file", "size_bytes": 10, "content": "x\n", "version": 2}),
+            (Observation, {"path": "/src/a.py", "kind": "directory", "size_bytes": 7}),
+            (GrepHit, {"path": "/src/a.py", "lines": lines, "count": None, "mime_type": None}),
+            (GrepHit, {"path": "/src/a.py", "lines": lines, "populated": frozenset({"path", "lines"})}),
+            (SearchHit, {"path": "/src/a.py", "score": 0.5, "regions": regions}),
         ]
-        for values in shapes:
-            gated = Observation.model_validate(values)
-            branded = Observation.model_validate({**values, "path": Path("/src/a.py")})
-            for field in Observation.model_fields:
+        for row, values in shapes:
+            gated = row.model_validate(values)
+            branded = row.model_validate({**values, "path": Path("/src/a.py")})
+            for field in row.model_fields:
                 assert getattr(gated, field) == getattr(branded, field)
             assert gated.model_fields_set == branded.model_fields_set
             assert gated.model_dump() == branded.model_dump()
 
-    def test_match_regions_carry_their_own_text(self) -> None:
-        chunk_hit = Match(start=10, end=42, content="def login(): ...", score=0.91)
-        grep_hit = Match(start=3, end=7, match=5, content="retry()")
-        obs = Observation(path=Path("/src/auth.py"), matches=[chunk_hit, grep_hit], score=0.91)
-        assert obs.content is None  # the file's own content was never fetched
-        assert obs.matches is not None
-        assert obs.matches[0].match is None  # whole-region hit (search chunk)
-        assert obs.matches[0].score == 0.91  # per-region relevance
-        assert obs.matches[1].match == 5  # grep hit line
-        assert obs.matches[1].score is None  # grep rows carry no relevance
-        assert [m.content for m in obs.matches] == ["def login(): ...", "retry()"]
+    def test_lines_and_regions_carry_their_own_text(self) -> None:
+        region = SearchRegion(start=10, end=42, content="def login(): ...", score=0.91)
+        line = GrepLine(number=5, start=3, end=7, content="retry()")
+        ranked = SearchHit(path=Path("/src/auth.py"), regions=(region,), score=0.91)
+        found = GrepHit(path=Path("/src/auth.py"), lines=(line,))
+        assert ranked.content is None and found.content is None  # the file's own content was never fetched
+        assert found.lines is not None
+        assert "number" not in SearchRegion.model_fields  # a region is matched whole and names no line
+        assert ranked.regions[0].score == 0.91  # per-region relevance
+        assert found.lines[0].number == 5  # grep hit line
+        assert not {"score"} & (set(GrepLine.model_fields) | set(GrepHit.model_fields))  # grep carries no relevance
+        assert [r.content for r in ranked.regions] + [m.content for m in found.lines] == ["def login(): ...", "retry()"]
 
-    def test_match_preview_travels_with_its_bounds_inside_the_region(self) -> None:
-        hit = Match(start=10, end=42, preview="**login**", preview_start=12, preview_end=13)
+    def test_a_region_preview_travels_with_its_bounds_inside_the_region(self) -> None:
+        hit = SearchRegion(start=10, end=42, score=0.5, preview="**login**", preview_start=12, preview_end=13)
         assert (hit.preview_start, hit.preview_end) == (12, 13)
-        assert Match(start=1, end=1).preview is None  # grep never fills the preview
+        assert SearchRegion(start=1, end=1, score=0.5).preview is None
+        assert "preview" not in GrepLine.model_fields  # grep never fills the preview
         with pytest.raises(ValidationError, match="set together"):
-            Match(start=10, end=42, preview="text")
+            SearchRegion(start=10, end=42, score=0.5, preview="text")
         with pytest.raises(ValidationError, match="set together"):
-            Match(start=10, end=42, preview_start=12, preview_end=13)
+            SearchRegion(start=10, end=42, score=0.5, preview_start=12, preview_end=13)
         with pytest.raises(ValidationError, match="fall outside"):
-            Match(start=10, end=42, preview="text", preview_start=9, preview_end=13)
+            SearchRegion(start=10, end=42, score=0.5, preview="text", preview_start=9, preview_end=13)
         with pytest.raises(ValidationError, match="fall outside"):
-            Match(start=10, end=42, preview="text", preview_start=13, preview_end=12)
+            SearchRegion(start=10, end=42, score=0.5, preview="text", preview_start=13, preview_end=12)
 
 
 class TestVersionAttribution:

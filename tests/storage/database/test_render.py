@@ -128,8 +128,8 @@ class TestRenderings:
             [hit] = hits.rows
             text = (await storage.read(path=Path(path))).rows[0].content
             assert text is not None and needle in text
-            assert hit.matches is not None and hit.matches[0].match is not None
-            above = text.splitlines()[: hit.matches[0].match - 1]
+            assert hit.lines is not None
+            above = text.splitlines()[: hit.lines[0].number - 1]
             if marker is not None:
                 assert above and marker in above
             stat = (await storage.stat(path=Path(path))).rows[0]

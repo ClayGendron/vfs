@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, Entry, EntryRow, Row
+from vfs.models import Change, EdgeChange, Entry, EntryRow, Row, SearchHit
 from vfs.paths import ObjectKind, Path
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, Rows, Run, refused
 from vfs.storage import TransportError, storage_ops
@@ -41,6 +41,7 @@ def row_of(op: str, path: Path, **facts: Any) -> Any:
     """One row of the type *op* answers with, at *path*; an edge change runs from *path* to itself.
 
     A program's answer holds no row, so for ``cli`` and ``exec`` this is the bare row :func:`answer_of` drops.
+    A search hit's score is required, so one the caller does not give is ``0.0``.
     """
     answer = ANSWERS[op]
     if not issubclass(answer, Rows):
@@ -48,6 +49,8 @@ def row_of(op: str, path: Path, **facts: Any) -> Any:
     row = cast("type[Rows[Any]]", answer)._row_type()
     if row is EdgeChange:
         return EdgeChange(source=path, type="echo", target=path, status="created")
+    if row is SearchHit:
+        return SearchHit(path=path, **{"score": 0.0, **facts})
     return row(path=path, **facts)
 
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from vfs.models import EntryRow, Match
+from vfs.models import EntryRow, GrepLine, SearchRegion
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
 from vfs.results.preview import select_preview
@@ -36,7 +36,7 @@ from vfs.results.projection import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.models import Change, Observation, Row
+    from vfs.models import Change, GrepHit, Observation, Row, SearchHit
     from vfs.results import ResultError, Rows
 
 
@@ -232,8 +232,8 @@ def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str
     Only fields the caller named outright are considered (``default`` / ``all``
     expand elsewhere). A field counts as populated when the body renderer shows
     data for it on at least one row; for ``grep`` the per-line fields draw from
-    the match regions, so a field carried by ``matches`` counts even when the
-    Observation column is null. Functions whose body ignores projection columns
+    the matched lines, so a field carried by ``lines`` counts even when the
+    row's own column is null. Functions whose body ignores projection columns
     (``tree``, the action one-liners) never emit the note.
     """
     observations = result.rows
@@ -260,16 +260,16 @@ def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str
 def _field_unpopulated(function: str | None, field: str, observations: Sequence[Any]) -> bool:
     """Whether *field* has no rendered data on any row, accounting for its source.
 
-    ``grep`` renders ``path`` / ``matches`` / ``content`` from the per-line
-    match regions, so those fields read from ``matches`` (with the Observation
-    column as a fallback for ``content``) rather than the column alone.
+    ``grep`` renders ``path`` / ``lines`` / ``content`` from the matched
+    lines, so those fields read from ``lines`` (with the row's own column
+    as a fallback for ``content``) rather than the column alone.
     """
     if function == "grep" and field in _GREP_LINE_LEVEL_FIELDS:
         if field == "path":
             return False
-        if field == "matches":
-            return all(not o.matches for o in observations)
-        return all(o.content is None and not any(m.content for m in (o.matches or [])) for o in observations)
+        if field == "lines":
+            return all(not o.lines for o in observations)
+        return all(o.content is None and not any(line.content for line in (o.lines or ())) for o in observations)
     if field == "data":
         return not any(is_bytes_sourced(o) for o in observations)
     if field == "rank":
@@ -305,18 +305,18 @@ def _render_body(result: Rows[Any], projection: tuple[str, ...]) -> str:
 
 
 def _format_field(name: str, value: Any) -> str:
-    """Canonical text rendering for a single Observation field value."""
+    """Canonical text rendering for a single field value of a row."""
     if value is None:
         return ""
     if isinstance(value, float):
         return f"{value:.4f}"
-    if isinstance(value, list):
-        return ",".join(f"{v.start}-{v.end}" if isinstance(v, Match) else str(v) for v in value)
+    if isinstance(value, (list, tuple)):
+        return ",".join(f"{v.start}-{v.end}" if isinstance(v, (GrepLine, SearchRegion)) else str(v) for v in value)
     return str(value)
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "rank", "in_degree", "out_degree", "depth", "version"},
+    {"size_bytes", "score", "count", "rank", "in_degree", "out_degree", "depth", "version"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
@@ -469,125 +469,96 @@ def _read_body(observation: EntryRow) -> str:
     return render_placeholder(observation)
 
 
-_GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "matches", "content"})
+_GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "lines", "content"})
 """Fields that make sense on a per-source-line basis in grep output."""
 
 
-def _render_grep(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
     """Ripgrep-style line output — or a Markdown table for row-level fields.
 
-    When the projection contains only ``path`` / ``matches`` / ``content``
-    (grep's native vocabulary), each source line in a match's region becomes
-    its own prefixed row:
+    When the projection contains only ``path`` / ``lines`` / ``content``
+    (grep's native vocabulary), each source line of a matched line's span
+    becomes its own prefixed row:
 
     - match lines use ``:`` separators (``path:N:text``).
     - context lines use ``-`` separators (``path-N-text``).
 
-    Region text comes from ``Match.content`` (each region carries its own
-    text), falling back to slicing ``Observation.content`` when the region
-    text was not fetched. A ``Match`` with ``match=None`` is a whole-region
-    hit (an indexed-chunk match) — every line in it renders as a match.
+    The text comes from ``GrepLine.content`` (each line carries its own
+    text with its context), falling back to slicing the row's ``content``
+    when a line's text is empty.
 
     As soon as the projection asks for row-level fields (``size_bytes``,
-    ``updated_at``, degrees, …) we switch to the standard Markdown-table
+    ``updated_at``, ``count``, …) we switch to the standard Markdown-table
     render — those fields are per-file, not per-line, and jamming them onto
     an rg-style line produces ambiguous mixed-separator output.
 
     A path-only projection renders one line per file regardless of how many
-    regions it matched — the files-with-matches view. ``--files-with-matches``
-    / ``--count`` output modes produce observations with no ``Match`` regions
-    and render the same way.
+    lines it matched — the files-with-matches view. The ``files`` and
+    ``count`` output modes produce rows with no ``lines`` and render the
+    same way.
     """
     if not set(projection).issubset(_GREP_LINE_LEVEL_FIELDS):
         return _render_path_list(result, projection)
 
     include_path = "path" in projection
-    include_numbers = "matches" in projection
+    include_numbers = "lines" in projection
     if not include_numbers and "content" not in projection:
         # Path-only projection — the files-with-matches view, one line per row.
         return "\n".join(sorted(o.path for o in result.rows))
 
     lines_out: list[str] = []
     for o in result.rows:
-        regions = o.matches or []
-        if not regions:
+        if not o.lines:
             if include_path:
                 lines_out.append(o.path)
             continue
 
-        # Multiple matches can share one merged region span. Emit each span
-        # once; collect every hit line inside it. A None hit marks the whole
-        # span as matched; the first non-empty region text wins.
-        grouped: dict[tuple[int, int], tuple[set[int], bool, str | None]] = {}
-        for region in regions:
-            key = (region.start, region.end)
-            hits, whole, text = grouped.get(key, (set(), False, None))
-            if region.match is None:
-                whole = True
-            else:
-                hits.add(region.match)
-            if not text:
-                text = region.content
-            grouped[key] = (hits, whole, text)
+        # Several matched lines can share one span. Emit each span once with
+        # every matching line inside it; the first non-empty text wins.
+        grouped: dict[tuple[int, int], tuple[set[int], str]] = {}
+        for line in o.lines:
+            key = (line.start, line.end)
+            hits, text = grouped.get(key, (set(), ""))
+            hits.add(line.number)
+            grouped[key] = (hits, text or line.content)
 
-        for (start, end), (hits, whole, region_text) in grouped.items():
-            text_lines = _region_lines(start, end, region_text, o.content)
-            if text_lines is None:
-                linenos = range(start, end + 1) if whole else sorted(hits)
-                for lineno in linenos:
-                    pieces = []
-                    if include_path:
-                        pieces.append(str(o.path))
-                    if include_numbers:
-                        pieces.append(str(lineno))
-                    if pieces:
-                        lines_out.append(":".join(pieces))
-                continue
-            for lineno, text in text_lines:
-                is_match = whole or lineno in hits
-                sep = ":" if is_match else "-"
+        for (start, end), (hits, span_text) in grouped.items():
+            for lineno, text in _span_lines(start, end, span_text, o.content):
                 pieces = []
                 if include_path:
                     pieces.append(str(o.path))
                 if include_numbers:
                     pieces.append(str(lineno))
                 pieces.append(text)
-                lines_out.append(sep.join(pieces))
+                lines_out.append((":" if lineno in hits else "-").join(pieces))
     return "\n".join(lines_out)
 
 
-def _region_lines(
-    start: int,
-    end: int,
-    region_text: str | None,
-    full_content: str | None,
-) -> list[tuple[int, str]] | None:
-    """Return ``(lineno, text)`` pairs for a match region, or None without text.
+def _span_lines(start: int, end: int, span_text: str, full_content: str | None) -> list[tuple[int, str]]:
+    """Return ``(lineno, text)`` pairs for the span of a matched line.
 
-    Prefers the region's own text; an empty-string region falls back to
-    slicing the full content, then to bare empty lines for the span — empty
-    is treated as "text not carried", never as "render nothing". Line
-    numbers are 1-indexed file positions.
+    Prefers the span's own text; an empty one falls back to slicing the
+    full content, then to bare empty lines for the span — empty is treated
+    as "text not carried", never as "render nothing". Line numbers are
+    1-indexed file positions.
     """
-    if region_text:
-        return list(enumerate(split_lines(region_text), start=start))
+    if span_text:
+        return list(enumerate(split_lines(span_text), start=start))
     if full_content:
         text_lines = split_lines(full_content)
         return [(n, text_lines[n - 1]) for n in range(start, end + 1) if 0 < n <= len(text_lines)]
-    if region_text is not None:
-        return [(n, "") for n in range(start, end + 1)]
-    return None
+    return [(n, "") for n in range(start, end + 1)]
 
 
-_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", "matches"})
+_SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", "regions"})
 """Fields search prints as ranked lines; anything else switches to the table."""
 
 
-def _render_search(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> str:
     """Rank-ordered output — a ranked list never renders path-sorted.
 
     With the native vocabulary (``path`` / ``rank`` / ``score`` /
-    ``matches``) each entry prints in rank order: a header line, the path
+    ``regions``) each entry prints in rank order: a header line, the path
     then ``#N`` when ``rank`` is projected then ``score=0.8731`` when the
     scaled score is projected, as ``path  #1  score=0.8731``,
     then per region a ``path:start-end`` locator and the preview as
@@ -596,29 +567,29 @@ def _render_search(result: Rows[Observation], projection: tuple[str, ...]) -> st
     that text; one with neither shows the locator alone.
 
     Row-level fields (``size_bytes``, ``updated_at``, …) switch to the
-    Markdown table, still in rank order, with ``matches`` as ``start-end``
+    Markdown table, still in rank order, with ``regions`` as ``start-end``
     spans.
     """
     if not set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS):
         return _render_rows(result.rows, projection, ranked=True)
     include_rank = "rank" in projection
     include_score = "score" in projection
-    include_matches = "matches" in projection
+    include_regions = "regions" in projection
     lines_out: list[str] = []
     for index, o in enumerate(result.rows, start=1):
         header = f"{o.path}  #{index}" if include_rank else str(o.path)
-        if include_score and o.score is not None:
+        if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
         lines_out.append(header)
-        if not include_matches:
+        if not include_regions:
             continue
-        for region in o.matches or []:
+        for region in o.regions:
             lines_out.append(f"{o.path}:{region.start}-{region.end}")
             lines_out.extend(f"> {line}" if line else ">" for line in _preview_lines(region))
     return "\n".join(lines_out)
 
 
-def _preview_lines(region: Match) -> list[str]:
+def _preview_lines(region: SearchRegion) -> list[str]:
     """The region's preview lines — the carried preview, else the head of its text."""
     if region.preview is not None:
         return split_lines(region.preview)

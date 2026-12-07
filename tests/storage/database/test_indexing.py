@@ -1225,7 +1225,7 @@ class TestPostingBatches:
         assert feeds == 5
         result = await storage.grep(pattern="needle")
         assert result.success is True
-        assert sum(len(o.matches or ()) for o in result.rows) == 5
+        assert sum(len(o.lines or ()) for o in result.rows) == 5
         await storage.close()
 
     async def test_posting_drain_actually_slices_by_the_byte_cap(self, tmp_path, monkeypatch) -> None:

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
+from vfs.models import GrepHit
 from vfs.ops import ALL_OPS
 from vfs.params import PARAMS
 from vfs.results import ErrorKind
@@ -167,8 +168,9 @@ async def test_a_hand_off_is_one_call_and_changes_no_row() -> None:
     assert [name for name, _kwargs in storage.calls] == ["stat", "grep"]
     # Only the files handed on are looked at: c.md holds the text too, and was not handed on.
     assert [str(row.path) for row in lines.rows] == ["/docs/a.md"]
-    # The second step's rows are its own: nothing of the search rides on them.
-    assert all(row.score is None for row in lines.rows)
+    # The second step's rows are its own: grep hits, with nothing of the search riding on them.
+    assert all(type(row) is GrepHit and row.count is None for row in lines.rows)
+    assert all("score" not in row.model_dump() and not row.model_extra for row in lines.rows)
     unindexed = await fs.grep(r"\w+", paths=hits.paths)
     assert [e.kind for e in unindexed.errors] == [ErrorKind.unindexable_pattern]
     scanned = await fs.grep(r"\w+", paths=hits.paths, allow_scan=True)

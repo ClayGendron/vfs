@@ -64,7 +64,7 @@ DEFAULT_RRF_K: Final = 10
 """The rank-only floor's per-leg constant — small, for two shallow legs; 60 is the library cargo."""
 
 TOP_CHUNKS: Final = 3
-"""Chunk ``Match`` rows an entry carries by default, best first."""
+"""Chunk regions an entry carries by default, best first."""
 
 SCORE_DECIMALS: Final = 9
 """Rounding applied before ordering — the last-ulp drift between engines never reorders."""
@@ -215,7 +215,7 @@ class RRF:
 
 
 class MaxP:
-    """Aggregate chunks to entries by the best chunk, carrying *chunks_per_entry* ``Match`` rows."""
+    """Aggregate chunks to entries by the best chunk, carrying *chunks_per_entry* regions."""
 
     __slots__ = ("chunks_per_entry",)
 

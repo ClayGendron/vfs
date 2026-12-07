@@ -43,11 +43,11 @@ from vfs import listing as listing_module
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
-from vfs.models import Entry, EntryRow, Observation
+from vfs.models import Entry, EntryRow, GrepHit
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import composed_pattern
 from vfs.pattern_matching import glob as glob_module
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Ranking, Rows
 from vfs.results.kinds import Severity
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.addressing import addressed_by
@@ -784,7 +784,7 @@ def _private(world: GrantWorld, path: str) -> bool:
 
 async def _ask_the_view(
     fs: AsyncVirtualFileSystem, verb: str, authority: Authority
-) -> Rows[EntryRow] | Rows[Observation]:
+) -> Rows[EntryRow] | Rows[GrepHit] | Ranking:
     """The one scoped call of *verb* whose root is the view ancestor and whose arm enters the trash view."""
     if verb == "glob":
         return await fs.glob(_VIEW_ARM, paths=(_VIEW_ROOT,), authority=authority)

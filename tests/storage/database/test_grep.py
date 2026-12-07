@@ -27,7 +27,7 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
-from vfs.models import CONTENT_KINDS, Entry, EntryRow, Observation
+from vfs.models import CONTENT_KINDS, Entry, EntryRow, GrepHit
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
@@ -108,15 +108,15 @@ def _paths(result: Rows[E]) -> list[str]:
     return [str(o.path) for o in result.rows]
 
 
-def _spans(result: Rows[Observation]) -> tuple[Any, ...]:
-    """What a grep answers line by line: each row's path with its matches' spans and text, and every error."""
-    rows = [(str(o.path), [(m.start, m.end, m.match, m.content) for m in o.matches or ()]) for o in result.rows]
+def _spans(result: Rows[GrepHit]) -> tuple[Any, ...]:
+    """What a grep answers line by line: each row's path with its lines' spans and text, and every error."""
+    rows = [(str(o.path), [(m.start, m.end, m.number, m.content) for m in o.lines or ()]) for o in result.rows]
     return rows, [(e.kind, e.severity, e.data, e.message) for e in result.errors]
 
 
-def _seen(result: Rows[Observation]) -> tuple[Any, ...]:
-    """What a caller observes of a grep: paths, order and scores, and every error whole."""
-    observed = [(str(o.path), o.score) for o in result.rows]
+def _seen(result: Rows[GrepHit]) -> tuple[Any, ...]:
+    """What a caller observes of a grep: paths, order and counts, and every error whole."""
+    observed = [(str(o.path), o.count) for o in result.rows]
     return observed, [(e.kind, e.severity, e.data, e.message) for e in result.errors]
 
 
@@ -237,7 +237,7 @@ class TestRefusalGate:
         storage = await _fresh(tmp_path, {"/a.txt": "keep\nzz gone"})
         result = await storage.grep(pattern="zz", invert_match=True)
         assert result.success is True
-        matches = result.rows[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
         assert [m.content for m in matches] == ["keep"]
         await storage.close()
@@ -711,10 +711,10 @@ class TestOutputModes:
     async def test_context_windows_clamp_to_the_file(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "one\ntwo\nneedle\nfour\nfive"})
         result = await storage.grep(pattern="needle", before_context=2, after_context=1)
-        matches = result.rows[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
         [match] = matches
-        assert (match.start, match.match, match.end) == (1, 3, 4)
+        assert (match.start, match.number, match.end) == (1, 3, 4)
         assert match.content == "one\ntwo\nneedle\nfour"
         await storage.close()
 
@@ -727,25 +727,25 @@ class TestOutputModes:
     async def test_max_count_caps_lines_mode_matches(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nplain\nneedle\nneedle"})
         result = await storage.grep(pattern="needle", max_count=2)
-        matches = result.rows[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
-        assert [m.match for m in matches] == [1, 3]
+        assert [m.number for m in matches] == [1, 3]
         await storage.close()
 
-    async def test_files_mode_carries_neither_content_nor_matches(self, tmp_path) -> None:
+    async def test_files_mode_carries_neither_content_nor_lines(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle"})
         result = await storage.grep(pattern="needle", output_mode="files", columns=frozenset({"content"}))
         row = result.rows[0]
         assert row.content is None
-        assert row.matches is None
+        assert row.lines is None
         await storage.close()
 
-    async def test_count_mode_reports_the_capped_hit_count_on_score(self, tmp_path) -> None:
+    async def test_count_mode_reports_the_capped_hit_count_on_count(self, tmp_path) -> None:
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nneedle\nneedle"})
         full = await storage.grep(pattern="needle", output_mode="count")
-        assert full.rows[0].score == 3.0
+        assert (full.rows[0].count, type(full.rows[0].count)) == (3, int)
         capped = await storage.grep(pattern="needle", output_mode="count", max_count=2)
-        assert capped.rows[0].score == 2.0
+        assert (capped.rows[0].count, type(capped.rows[0].count)) == (2, int)
         await storage.close()
 
     async def test_requested_content_column_rides_lines_mode_rows(self, tmp_path) -> None:
@@ -760,7 +760,7 @@ class TestOutputModes:
         # Exact equality, not subset: the name/ext/size ride serves the
         # row gates and pricing and must never leak into the wire mask.
         storage = await _fresh(tmp_path, {"/a.txt": "needle body"})
-        expected = {"path", "kind", "version", "vid", "content", "matches"}
+        expected = {"path", "kind", "version", "vid", "content", "lines"}
         scanned = await storage.grep(pattern="needle", columns=frozenset({"content"}))
         assert (await storage.rebuild()).success is True
         indexed = await storage.grep(pattern="needle", columns=frozenset({"content"}))
@@ -958,7 +958,7 @@ class TestBudgets:
         # projection must not ship bodies the mode cannot report.
         storage = await _fresh(tmp_path, {"/a.txt": "needle\nneedle"})
         result = await storage.grep(pattern="needle", output_mode="count", columns=frozenset({"content"}))
-        assert result.rows[0].score == 2.0
+        assert result.rows[0].count == 2
         assert result.rows[0].content is None
         await storage.close()
 
@@ -1464,9 +1464,9 @@ class TestBytesContentPath:
             lines = await storage.grep(pattern="needle", columns=frozenset({"content"}))
             assert _paths(lines) == ["/u.txt"]
             assert lines.rows[0].content == body
-            assert [(m.start, m.match) for m in lines.rows[0].matches or []] == [(2, 2)]
+            assert [(m.start, m.number) for m in lines.rows[0].lines or []] == [(2, 2)]
             counts = await storage.grep(pattern="needle", output_mode="count")
-            assert [(str(o.path), o.score) for o in counts.rows] == [("/u.txt", 1.0)]
+            assert [(str(o.path), o.count) for o in counts.rows] == [("/u.txt", 1)]
             files = await storage.grep(pattern="wörld🚀", output_mode="files")
             assert _paths(files) == ["/u.txt"]
             assert files.rows[0].content is None

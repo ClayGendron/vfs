@@ -27,10 +27,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from vfs.base import AsyncVirtualFileSystem
-    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Rows, Run
+    from vfs.results import Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -334,7 +334,7 @@ class AsyncSession:
         max_count: int | None = None,
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[GrepHit]:
         return await self._fs.grep(
             pattern,
             paths=paths,
@@ -366,7 +366,7 @@ class AsyncSession:
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Ranking:
         return await self._fs.search(
             query,
             limit=limit,

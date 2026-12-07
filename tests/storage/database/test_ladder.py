@@ -419,7 +419,7 @@ async def test_glob_and_tree_name_list_rows_bare_and_grep_and_search_never_searc
     assert _paths(grepped) == ["/pub/faq.md"] and grepped.errors == []
     searched = await storage.search(query="lantern", authority=BOB)
     assert _paths(searched) == ["/pub/faq.md"]
-    stats = (searched.model_extra or {})["lexical_stats"]
+    stats = searched.lexical_stats or {}
     assert stats["n_docs"] == 1 and stats["terms"]["lantern"]["df"] == 1
 
 

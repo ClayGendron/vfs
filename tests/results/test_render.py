@@ -10,10 +10,10 @@ import pytest
 
 from tests.support.base_doubles import answer_of, row_of
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, EntryRow, Match, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, GrepLine, Observation, SearchHit, SearchRegion
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
-from vfs.results import ANSWERS, ErrorKind, ResultError, Rows, Severity, refused, render
+from vfs.results import ANSWERS, ErrorKind, Ranking, ResultError, Rows, Severity, refused, render
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
@@ -32,6 +32,11 @@ def entry(path: str, **kwargs: Any) -> EntryRow:
 
 def change(path: str, **kwargs: Any) -> Change:
     return Change(path=Path(path), **kwargs)
+
+
+def grep_hit(path: str, *lines: GrepLine, **kwargs: Any) -> GrepHit:
+    """A grep row holding *lines*; with none it is a row of the mode ``files``."""
+    return GrepHit(path=Path(path), lines=lines or None, **kwargs)
 
 
 def answered(op: str | None, rows: list[Any] | None = None) -> Any:
@@ -123,7 +128,7 @@ class TestErrorRendering:
 
     def test_identical_fan_out_errors_print_once_naming_every_mount(self) -> None:
         errors = [_fanned(source) for source in ("/", "/course", "/mine")]
-        result = Rows[Observation](ops=("grep",), rows=[obs("/a.md")], errors=errors)
+        result = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md")], errors=errors)
         section = result.to_str().split("\n\n")[1]
         assert section.count("\n") == 0 and section.startswith("ERROR mounts /, /course, /mine: down — ")
         assert len(result.errors) == 3
@@ -217,20 +222,20 @@ class TestErrorRendering:
         out = result.to_str(projection=("path", "score"))
         assert "NOTE: score not populated for any observations." in out
 
-    def test_note_suppressed_when_grep_content_lives_on_matches(self) -> None:
-        # grep draws path/matches/content from the match regions, so a null
-        # Observation.content must not trigger a "not populated" note.
-        result = Rows[Observation](
+    def test_note_suppressed_when_grep_content_lives_on_lines(self) -> None:
+        # grep draws path/lines/content from the matched lines, so a null
+        # row content must not trigger a "not populated" note.
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=1, end=1, match=1, content="hit")])],
+            rows=[grep_hit("/a.py", GrepLine(number=1, start=1, end=1, content="hit"))],
         )
-        out = result.to_str(projection=("path", "matches", "content"))
+        out = result.to_str(projection=("path", "lines", "content"))
         assert "NOTE:" not in out
 
-    def test_note_fires_for_grep_when_matches_and_content_absent(self) -> None:
-        result = Rows[Observation](ops=("grep",), rows=[obs("/a.py")])
-        out = result.to_str(projection=("matches", "content"))
-        assert out == "NOTE: matches, content not populated for any observations."
+    def test_note_fires_for_grep_when_lines_and_content_absent(self) -> None:
+        result = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.py")])
+        out = result.to_str(projection=("lines", "content"))
+        assert out == "NOTE: lines, content not populated for any observations."
 
     def test_note_suppressed_for_renderers_that_ignore_projection(self) -> None:
         tree = Rows[EntryRow](ops=("tree",), rows=[entry("/d/a.py")])
@@ -251,7 +256,8 @@ class TestPathListAndTable:
 
     def test_wider_projection_renders_markdown_table(self) -> None:
         # No verb is named: a listing's rows hold no score, and the table is the arrangement of any op unknown here.
-        result = Rows[Observation](rows=[obs("/b.md", score=0.25), obs("/a.md", score=0.5)])
+        rows = [SearchHit(path=Path("/b.md"), score=0.25), SearchHit(path=Path("/a.md"), score=0.5)]
+        result = Rows[SearchHit](rows=rows)
         assert result.to_str(projection=("path", "score")) == (
             "| path  |  score |\n| ----- | -----: |\n| /a.md | 0.5000 |\n| /b.md | 0.2500 |"
         )
@@ -261,10 +267,10 @@ class TestPathListAndTable:
         assert str(result) == "/a.md"
 
     def test_table_renders_match_list_as_spans(self) -> None:
-        # A list-valued field (matches) rendered in a table formats each Match
-        # as a start-end span via _format_field's list branch.
-        result = Rows[Observation](rows=[obs("/a.py", matches=[Match(start=1, end=3, match=1)])])
-        out = result.to_str(projection=("path", "matches"))
+        # A tuple-valued field (lines) rendered in a table formats each line
+        # as a start-end span via _format_field's sequence branch.
+        result = Rows[GrepHit](rows=[grep_hit("/a.py", GrepLine(number=1, start=1, end=3, content=""))])
+        out = result.to_str(projection=("path", "lines"))
         assert "1-3" in out
 
     def test_table_cells_escape_pipes_and_newlines(self) -> None:
@@ -292,10 +298,10 @@ class TestPathListAndTable:
 
 class TestGrepRendering:
     def test_default_projection_renders_region_text_from_match(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs("/a.py", matches=[Match(start=3, end=5, match=4, content="ctx1\nhit\nctx2")]),
+                grep_hit("/a.py", GrepLine(number=4, start=3, end=5, content="ctx1\nhit\nctx2")),
             ],
         )
         assert str(result) == "/a.py-3-ctx1\n/a.py:4:hit\n/a.py-5-ctx2"
@@ -308,121 +314,120 @@ class TestGrepRendering:
         await fs.close()
 
     def test_whole_region_match_marks_every_line(self) -> None:
-        result = Rows[Observation](
-            ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=1, end=2, content="one\ntwo")])],
-        )
+        # A line always names its matching line, so a span matched whole is one line per line of it.
+        whole = [GrepLine(number=number, start=1, end=2, content="one\ntwo") for number in (1, 2)]
+        result = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.py", *whole)])
         assert str(result) == "/a.py:1:one\n/a.py:2:two"
 
     def test_falls_back_to_slicing_full_content(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs("/a.py", content="l1\nl2\nl3", matches=[Match(start=2, end=3, match=2)]),
+                grep_hit("/a.py", GrepLine(number=2, start=2, end=3, content=""), content="l1\nl2\nl3"),
             ],
         )
-        out = result.to_str(projection=("path", "matches", "content"))
+        out = result.to_str(projection=("path", "lines", "content"))
         assert out == "/a.py:2:l2\n/a.py-3-l3"
 
     def test_no_text_available_renders_path_and_line(self) -> None:
-        result = Rows[Observation](
+        # A line's text is always a string, so "no text" is the empty one and its separator prints.
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=7, end=7, match=7)])],
+            rows=[grep_hit("/a.py", GrepLine(number=7, start=7, end=7, content=""))],
         )
-        assert str(result) == "/a.py:7"
+        assert str(result) == "/a.py:7:"
 
     def test_empty_observation_content_does_not_swallow_the_match(self) -> None:
         # content="" must not be mistaken for "content available to slice" and
         # render nothing; the match still surfaces as a path:line.
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/x.py", content="", matches=[Match(start=1, end=1, match=1)])],
+            rows=[grep_hit("/x.py", GrepLine(number=1, start=1, end=1, content=""), content="")],
         )
-        assert str(result) == "/x.py:1"
+        assert str(result) == "/x.py:1:"
 
     def test_files_with_matches_mode_renders_paths(self) -> None:
-        result = Rows[Observation](ops=("grep",), rows=[obs("/a.py"), obs("/b.py")])
+        result = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.py"), grep_hit("/b.py")])
         assert str(result) == "/a.py\n/b.py"
 
     def test_control_bytes_in_region_text_stay_inside_their_line(self) -> None:
         # Rendering must split on the matcher's own line law — a form
         # feed re-split here would skew line numbers the match fixed.
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=2, end=2, match=2, content="hit\x0cstill line 2")])],
+            rows=[grep_hit("/a.py", GrepLine(number=2, start=2, end=2, content="hit\x0cstill line 2"))],
         )
         assert str(result) == "/a.py:2:hit\x0cstill line 2"
 
     def test_duplicate_spans_merge_their_hits(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs(
+                grep_hit(
                     "/a.py",
-                    matches=[
-                        Match(start=1, end=3, match=1, content="a\nb\nc"),
-                        Match(start=1, end=3, match=3),
-                    ],
+                    GrepLine(number=1, start=1, end=3, content="a\nb\nc"),
+                    GrepLine(number=3, start=1, end=3, content=""),
                 ),
             ],
         )
         assert str(result) == "/a.py:1:a\n/a.py-2-b\n/a.py:3:c"
 
     def test_row_level_projection_switches_to_table(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/a.py", size_bytes=10, matches=[Match(start=1, end=1, match=1)])],
+            rows=[grep_hit("/a.py", GrepLine(number=1, start=1, end=1, content=""), size_bytes=10)],
         )
         out = result.to_str(projection=("path", "size_bytes"))
         assert out.startswith("| path")
 
     def test_path_only_projection_is_one_line_per_file(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs("/b.py", matches=[Match(start=1, end=1, match=1), Match(start=5, end=5, match=5)]),
-                obs("/a.py"),
+                grep_hit(
+                    "/b.py",
+                    GrepLine(number=1, start=1, end=1, content=""),
+                    GrepLine(number=5, start=5, end=5, content=""),
+                ),
+                grep_hit("/a.py"),
             ],
         )
         assert result.to_str(projection=("path",)) == "/a.py\n/b.py"
 
     def test_empty_region_text_falls_back_to_full_content(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs("/a.py", content="l1\nl2\nl3", matches=[Match(start=2, end=2, match=2, content="")]),
+                grep_hit("/a.py", GrepLine(number=2, start=2, end=2, content=""), content="l1\nl2\nl3"),
             ],
         )
         assert str(result) == "/a.py:2:l2"
 
     def test_empty_region_text_without_fallback_renders_empty_lines(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=2, end=2, match=2, content="")])],
+            rows=[grep_hit("/a.py", GrepLine(number=2, start=2, end=2, content=""))],
         )
         assert str(result) == "/a.py:2:"
 
     def test_nonempty_region_text_wins_over_empty_duplicate(self) -> None:
-        result = Rows[Observation](
+        result = Rows[GrepHit](
             ops=("grep",),
             rows=[
-                obs(
+                grep_hit(
                     "/a.py",
-                    matches=[
-                        Match(start=2, end=2, match=2, content=""),
-                        Match(start=2, end=2, match=2, content="real"),
-                    ],
+                    GrepLine(number=2, start=2, end=2, content=""),
+                    GrepLine(number=2, start=2, end=2, content="real"),
                 ),
             ],
         )
         assert str(result) == "/a.py:2:real"
 
     def test_whole_region_without_text_renders_full_span(self) -> None:
-        result = Rows[Observation](
-            ops=("grep",),
-            rows=[obs("/a.py", matches=[Match(start=1, end=3), Match(start=1, end=3, match=2)])],
-        )
-        assert str(result) == "/a.py:1\n/a.py:2\n/a.py:3"
+        # Every line of the span matched and none carries text: each prints with its empty text.
+        whole = [GrepLine(number=number, start=1, end=3, content="") for number in (1, 2, 3)]
+        result = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.py", *whole)])
+        assert str(result) == "/a.py:1:\n/a.py:2:\n/a.py:3:"
 
 
 # ---------------------------------------------------------------------------
@@ -430,12 +435,12 @@ class TestGrepRendering:
 # ---------------------------------------------------------------------------
 
 
-def _search_hit(path: str, score: float, *regions: Match) -> Observation:
-    return obs(path, score=score, matches=list(regions), populated=frozenset({"path", "score", "matches"}))
+def _search_hit(path: str, score: float, *regions: SearchRegion) -> SearchHit:
+    return SearchHit(path=Path(path), score=score, regions=regions, populated=frozenset({"path", "score", "regions"}))
 
 
 class TestSearchRendering:
-    HIT = Match(
+    HIT = SearchRegion(
         start=10,
         end=30,
         content="raw chunk text\nneedle here\nmore\n",
@@ -447,64 +452,66 @@ class TestSearchRendering:
 
     def test_default_projection_prints_rank_order_with_locators_and_quoted_previews(self) -> None:
         # /z ranks first: a ranked result never renders path-sorted.
-        result = Rows[Observation](
-            ops=("search",), rows=[_search_hit("/z.md", 0.9, self.HIT), _search_hit("/a.md", 0.4)]
-        )
+        result = Ranking(ops=("search",), rows=[_search_hit("/z.md", 0.9, self.HIT), _search_hit("/a.md", 0.4)])
         assert str(result) == "/z.md  #1\n/z.md:10-30\n> **needle** here\n> more\n/a.md  #2"
 
     def test_path_only_projection_keeps_rank_order(self) -> None:
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/z.md", 0.9), _search_hit("/a.md", 0.4)])
+        result = Ranking(ops=("search",), rows=[_search_hit("/z.md", 0.9), _search_hit("/a.md", 0.4)])
         assert result.to_str(projection=("path",)) == "/z.md\n/a.md"
 
     def test_path_and_score_projection_prints_headers_only(self) -> None:
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/z.md", 0.9, self.HIT)])
+        result = Ranking(ops=("search",), rows=[_search_hit("/z.md", 0.9, self.HIT)])
         assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
 
     def test_a_blank_preview_line_renders_as_a_bare_quote_marker(self) -> None:
-        region = Match(start=1, end=3, preview="one\n\nthree", preview_start=1, preview_end=3)
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/a.md", 1.0, region)])
-        assert result.to_str(projection=("matches",)) == "/a.md\n/a.md:1-3\n> one\n>\n> three"
+        region = SearchRegion(start=1, end=3, score=1.0, preview="one\n\nthree", preview_start=1, preview_end=3)
+        result = Ranking(ops=("search",), rows=[_search_hit("/a.md", 1.0, region)])
+        assert result.to_str(projection=("regions",)) == "/a.md\n/a.md:1-3\n> one\n>\n> three"
 
     def test_a_region_without_a_preview_shows_the_head_of_its_text(self) -> None:
-        region = Match(start=5, end=9, content="a\nb\nc\nd\ne\n")
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/a.md", 1.0, region)])
-        assert result.to_str(projection=("path", "matches")) == "/a.md\n/a.md:5-9\n> a\n> b\n> c\n> d"
+        region = SearchRegion(start=5, end=9, score=1.0, content="a\nb\nc\nd\ne\n")
+        result = Ranking(ops=("search",), rows=[_search_hit("/a.md", 1.0, region)])
+        assert result.to_str(projection=("path", "regions")) == "/a.md\n/a.md:5-9\n> a\n> b\n> c\n> d"
 
     def test_a_region_with_neither_shows_the_locator_alone(self) -> None:
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/a.md", 1.0, Match(start=1, end=1))])
-        assert result.to_str(projection=("path", "matches")) == "/a.md\n/a.md:1-1"
+        region = SearchRegion(start=1, end=1, score=1.0)
+        result = Ranking(ops=("search",), rows=[_search_hit("/a.md", 1.0, region)])
+        assert result.to_str(projection=("path", "regions")) == "/a.md\n/a.md:1-1"
 
     def test_row_level_fields_switch_to_a_rank_ordered_table(self) -> None:
         rows = [
-            obs(
-                "/z.md",
+            SearchHit(
+                path=Path("/z.md"),
                 score=0.9,
                 size_bytes=7,
-                matches=[self.HIT],
-                populated=frozenset({"path", "score", "size_bytes", "matches"}),
+                regions=(self.HIT,),
+                populated=frozenset({"path", "score", "size_bytes", "regions"}),
             ),
-            obs("/a.md", score=0.4, size_bytes=3, populated=frozenset({"path", "score", "size_bytes"})),
+            SearchHit(
+                path=Path("/a.md"), score=0.4, size_bytes=3, populated=frozenset({"path", "score", "size_bytes"})
+            ),
         ]
-        out = Rows[Observation](ops=("search",), rows=rows).to_str(
-            projection=("path", "score", "size_bytes", "matches")
-        )
+        out = Ranking(ops=("search",), rows=rows).to_str(projection=("path", "score", "size_bytes", "regions"))
         lines = out.split("\n")
         assert lines[0].startswith("| path") and lines[2].startswith("| /z.md") and lines[3].startswith("| /a.md")
         assert "10-30" in lines[2]
 
     def test_default_hits_read_as_ranks_and_never_as_a_zero_score(self) -> None:
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/z.md", 1.0), _search_hit("/a.md", 0.0)])
+        result = Ranking(ops=("search",), rows=[_search_hit("/z.md", 1.0), _search_hit("/a.md", 0.0)])
         assert str(result) == "/z.md  #1\n/a.md  #2"
         assert "0.0000" not in str(result)
 
     def test_the_scaled_score_prints_only_when_projected(self) -> None:
-        result = Rows[Observation](ops=("search",), rows=[_search_hit("/z.md", 0.9)])
+        result = Ranking(ops=("search",), rows=[_search_hit("/z.md", 0.9)])
         assert result.to_str(projection=("path", "score")) == "/z.md  score=0.9000"
         assert result.to_str(projection=("default", "score")) == "/z.md  #1  score=0.9000"
 
     def test_rank_in_a_table_and_on_an_unranked_op(self) -> None:
-        hits = [obs("/z.md", size_bytes=7), obs("/a.md", size_bytes=3)]
-        table = Rows[Observation](ops=("search",), rows=hits).to_str(projection=("path", "rank", "size_bytes"))
+        hits = [
+            SearchHit(path=Path("/z.md"), score=0.9, size_bytes=7),
+            SearchHit(path=Path("/a.md"), score=0.4, size_bytes=3),
+        ]
+        table = Ranking(ops=("search",), rows=hits).to_str(projection=("path", "rank", "size_bytes"))
         assert table.split("\n")[1:] == [
             "| ----- | ---: | ---------: |",
             "| /z.md |   #1 |          7 |",
@@ -516,7 +523,7 @@ class TestSearchRendering:
         )
 
     def test_an_empty_result_says_no_matches(self) -> None:
-        assert Rows[Observation](ops=("search",), rows=[]).to_str() == "(no matches)"
+        assert Ranking(ops=("search",), rows=[]).to_str() == "(no matches)"
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +550,7 @@ class TestEmptyMarkers:
         assert out.startswith("(no matches)\n\nWARNING: slow")
         failed = refused("grep", ResultError(kind=ErrorKind.not_found, message="gone"))
         assert failed.to_str().startswith("ERROR: gone") and "(no " not in failed.to_str()
-        rows = Rows[Observation](ops=("grep",), rows=[obs("/a.md")]).to_str(projection=("path", "content"))
+        rows = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md")]).to_str(projection=("path", "content"))
         assert rows == "/a.md\n\nNOTE: content not populated for any observations."
 
 
@@ -621,15 +628,18 @@ class TestDirectorySlash:
         assert Rows[EntryRow](ops=("tree",), rows=tree).to_str() == "├── docs\n│   └── sub/\n│       └── a.md\n└── x"
 
     def test_other_ops_print_paths_bare(self) -> None:
-        row = obs("/d", kind="directory", matches=[Match(start=1, end=1)], score=1.0)
+        found = grep_hit("/d", GrepLine(number=1, start=1, end=1, content=""), kind="directory")
+        ranked = SearchHit(
+            path=Path("/d"), kind="directory", score=1.0, regions=(SearchRegion(start=1, end=1, score=1.0),)
+        )
         stat = Rows[EntryRow](ops=("stat",), rows=[entry("/d", kind="directory")])
         assert stat.to_str(projection=("path",)) == "/d"
-        assert Rows[Observation](ops=("grep",), rows=[row]).to_str(projection=("path", "kind")).split("\n")[2] == (
+        assert Rows[GrepHit](ops=("grep",), rows=[found]).to_str(projection=("path", "kind")).split("\n")[2] == (
             "| /d   | directory |"
         )
-        assert Rows[Observation](ops=("search",), rows=[row]).to_str(projection=("path",)) == "/d"
+        assert Ranking(ops=("search",), rows=[ranked]).to_str(projection=("path",)) == "/d"
         for op in ("exec", "zzz"):
-            assert Rows[Observation](ops=(op,), rows=[row]).to_str() == "/d"
+            assert Rows[Observation](ops=(op,), rows=[obs("/d", kind="directory")]).to_str() == "/d"
 
 
 # ---------------------------------------------------------------------------

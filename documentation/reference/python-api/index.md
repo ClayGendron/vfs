@@ -19,8 +19,11 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`Change`](results.md#vfs.Change): an entry a verb changed, and what the change was.
 - [`ChangeStatus`](results.md#vfs.ChangeStatus): what a changing verb did to an entry.
 - [`EdgeChange`](results.md#vfs.EdgeChange): an edge a verb made or removed.
-- [`Observation`](entry.md#vfs.Observation): what a `grep`, `search` or `traverse` returns about one entry.
-- [`Match`](entry.md#vfs.Match): one region of an entry that a search found.
+- [`GrepHit`](results.md#vfs.GrepHit): what a `grep` returns about one entry it matched.
+- [`GrepLine`](results.md#vfs.GrepLine): one line a `grep` matched, with the lines of context around it.
+- [`SearchHit`](results.md#vfs.SearchHit): what a `search` returns about one entry it ranked.
+- [`SearchRegion`](results.md#vfs.SearchRegion): one ranked region of an entry that a `search` found.
+- [`Observation`](entry.md#vfs.Observation): what a `traverse` returns about one entry.
 - [`Edge`](entry.md#vfs.Edge): a typed link from one entry to another.
 - [`ObjectKind`](entry.md#vfs.ObjectKind): what an entry is, a file or a directory.
 - [`Source`](entry.md#vfs.Source): what an entry's body was written as, text or bytes.
@@ -42,6 +45,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`Outcome`](results.md#vfs.Outcome): the envelope every answer shares.
 - [`Rows`](results.md#vfs.Rows): an answer of rows.
+- [`Ranking`](results.md#vfs.Ranking): the answer of a `search`, its hits best first.
 - [`Row`](results.md#vfs.Row): what every row of an answer holds.
 - [`ResultError`](results.md#vfs.ResultError): one failure carried on an answer.
 - [`Run`](results.md#vfs.Run): what a line of the shell, or the thing at a path, printed and exited with.

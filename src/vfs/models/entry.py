@@ -17,10 +17,12 @@ The central pair:
 - :class:`EntryRow` — the frozen, possibly-partial row an operation returns
   about an entry: mirror fields held in type-lockstep with their owning
   model by a drift test (most mirror ``Entry``; ``version`` mirrors
-  ``Version.number``). :class:`Change` adds what a changing verb did, and
-  :class:`Observation` adds what a search or a walk found (``score``,
-  ``matches``, ``depth``, and the ``edge_*`` trio that mirrors ``Edge``).
-  :class:`EdgeChange` is the row of an edge a verb made or removed.
+  ``Version.number``). :class:`Change` adds what a changing verb did,
+  :class:`GrepHit` the lines ``grep`` matched or their count,
+  :class:`SearchHit` the score and the regions ``search`` ranked, and
+  :class:`Observation` what a walk found (``depth``, and the ``edge_*``
+  trio that mirrors ``Edge``). :class:`EdgeChange` is the row of an edge
+  a verb made or removed.
 
 Persistence is a separate artifact entirely. The row definitions — columns,
 lengths, indexes, the id backbone — live beside the repository, the only
@@ -30,6 +32,7 @@ field to a column. Database identifiers never appear on these models.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal, Self
 
@@ -289,24 +292,17 @@ class Entry(BaseModel):
     # Projection
     # -----------------------------------------------------------------------
 
-    def to_observation(
-        self,
-        *,
-        score: float | None = None,
-        matches: list[Match] | None = None,
-    ) -> Observation:
+    def to_observation(self) -> Observation:
         """Project this entry to a frozen :class:`Observation`.
 
         Every Entry-owned mirror is projected, ``content`` included — an Entry
         is the whole truth, so its projection is a complete observation, and
         the mask says so: every Entry-owned mirror is populated (a null mirror
-        is a true absence on the entry), plus whichever query fields the
-        producing operation supplied. Mirrors owned by other models
+        is a true absence on the entry). Mirrors owned by other models
         (``version``, the ``edge_*`` trio) stay unpopulated. Rows that
         should not carry content (listings, search hits) are built from
         column-projected reads, not from entries.
         """
-        supplied = {name for name, value in (("score", score), ("matches", matches)) if value is not None}
         return Observation(
             path=self.path,
             kind=self.kind,
@@ -321,9 +317,7 @@ class Entry(BaseModel):
             created_at=self.created_at,
             updated_at=self.updated_at,
             deleted_at=self.deleted_at,
-            score=score,
-            matches=matches,
-            populated=ENTRY_OWNED_MIRRORS | supplied,
+            populated=ENTRY_OWNED_MIRRORS,
         )
 
     # -----------------------------------------------------------------------
@@ -423,41 +417,62 @@ class Row(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class Match(BaseModel):
-    """One matched region of an entry — a grep region or an indexed-chunk hit.
+class GrepLine(BaseModel):
+    """One line ``grep`` matched, with the lines of context around it.
 
-    Files are not indexed directly; chunks are. So grep/search surface
-    *regions*: ``start`` / ``end`` are 1-indexed line bounds, ``match`` is
-    grep's hit line (``None`` when the whole region matched, as in a search
-    chunk hit), and ``content`` is the region's own text. ``Observation.content``
-    stays the entry's full content — rendering a match never requires
-    fetching the file. ``score`` is the region's own relevance (search); the
-    row-level ``Observation.score`` is the aggregate (max) across regions.
-    A grep entry's regions never overlap and each holds one hit line: a
-    region's context starts after the previous region and stops before the
-    next hit line, so a line shared by two windows appears once.
+    ``number`` is the matching line, 1-indexed. ``start`` and ``end`` are
+    the 1-indexed bounds of the line with its context, and ``content`` is
+    the text of those lines, so rendering a line never requires fetching
+    the file. The lines of one entry never overlap and each holds one
+    matching line: a line's context starts after the line before it and
+    stops before the next matching line, so a line two windows share
+    appears once.
+    """
 
-    ``preview`` is search's query-biased excerpt of the region — a few
-    lines, query terms bolded in Markdown, hard-capped — with its own
-    absolute 1-indexed bounds ``preview_start`` / ``preview_end``, a
-    sub-range of ``start..end``. Two fields, two contracts: ``content``
-    stays the raw region text a caller slices by line number; grep never
-    fills the preview. The three preview fields travel together.
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    start: int
+    end: int
+    content: str
+
+
+class SearchRegion(BaseModel):
+    """One ranked region of an entry ``search`` found: an indexed chunk, or the whole body.
+
+    Files are not indexed directly; chunks are. ``start`` and ``end`` are
+    the region's 1-indexed line bounds and ``score`` is its own relevance
+    on the scale of its entry's score, whose best region carries the
+    entry's score; a ``null`` score from a wire reads as not-a-number.
+    ``content`` is a chunk's own text, and is ``None`` for a region that
+    is the whole body, since a file is not a chunk.
+
+    ``preview`` is the query-biased excerpt of the region — a few lines,
+    query terms bolded in Markdown, hard-capped — with its own absolute
+    1-indexed bounds ``preview_start`` / ``preview_end``, a sub-range of
+    ``start..end``. Two fields, two contracts: ``content`` stays the raw
+    region text a caller slices by line number. The three preview fields
+    travel together.
     """
 
     model_config = ConfigDict(frozen=True)
 
     start: int
     end: int
-    match: int | None = None
+    score: float
     content: str | None = None
-    score: float | None = None
     preview: str | None = None
     preview_start: int | None = None
     preview_end: int | None = None
 
+    @field_validator("score", mode="before")
+    @classmethod
+    def _null_is_not_a_number(cls, value: Any) -> Any:
+        """JSON carries no non-finite number and sends ``null`` in its place, which reads back as not-a-number."""
+        return math.nan if value is None else value
+
     @model_validator(mode="after")
-    def _preview_travels_with_its_bounds(self) -> Match:
+    def _preview_travels_with_its_bounds(self) -> SearchRegion:
         fields = (self.preview, self.preview_start, self.preview_end)
         if any(field is None for field in fields) and any(field is not None for field in fields):
             msg = "preview and its bounds must be set together"
@@ -626,12 +641,49 @@ class Change(EntryRow):
     status: ChangeStatus | None = None
 
 
-class Observation(EntryRow):
-    """One entry with what a search or a walk found in it.
+class GrepHit(EntryRow):
+    """One entry ``grep`` matched: an entry row with the lines it found, or their count.
 
-    The row ``grep``, ``search`` and ``traverse`` answer with. ``score``
-    and ``matches`` are what a search found, ``depth`` is a walk's hops
-    from its nearest start, and the ``edge_*`` fields, which mirror
+    The row ``grep`` answers with. In the mode ``lines`` a hit holds
+    ``lines``, one :class:`GrepLine` per matching line; in the mode
+    ``count`` it holds ``count``, how many lines matched, up to the cap
+    the call gave; in the mode ``files`` it holds neither, since the
+    row's being there is the answer. A count is a count and never a
+    score: a hit has no ``score``.
+    """
+
+    lines: tuple[GrepLine, ...] | None = None
+    count: int | None = None
+
+
+class SearchHit(EntryRow):
+    """One entry ``search`` ranked: an entry row with its score and the regions that earned it.
+
+    The row ``search`` answers with. ``score`` is the entry's relevance to
+    the query, higher is better, on the scale of the one answer it came
+    in; ``regions`` are its best regions, best first, each a
+    :class:`SearchRegion` with a preview. A hit has no ``lines``: what
+    ``grep`` finds in an entry is a line, and what ``search`` finds is a
+    region. A score that is not a finite number crosses a wire as
+    ``null``, since JSON has no word for it, and reads back as
+    not-a-number, so the hit keeps its place in the answer.
+    """
+
+    score: float
+    regions: tuple[SearchRegion, ...] = ()
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _null_is_not_a_number(cls, value: Any) -> Any:
+        """A ``null`` score, which is how JSON sends a non-finite one, reads back as not-a-number."""
+        return math.nan if value is None else value
+
+
+class Observation(EntryRow):
+    """One entry with what a walk found of it.
+
+    The row ``traverse`` answers with. ``depth`` is a walk's hops from
+    its nearest start, and the ``edge_*`` fields, which mirror
     :class:`~vfs.models.edge.Edge` (see ``OBSERVATION_MIRROR_OWNERS``),
     make the row an edge of a walk whose ``path`` is the edge's source.
     None of them is persisted.
@@ -646,8 +698,6 @@ class Observation(EntryRow):
 
     # --- Query-relative ------------------------------------------------------
 
-    score: float | None = None
-    matches: list[Match] | None = None
     in_degree: int | None = None
     out_degree: int | None = None
     depth: int | None = None
@@ -727,8 +777,6 @@ class EdgeChange(Row):
 OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
     {
         "vid",
-        "score",
-        "matches",
         "in_degree",
         "out_degree",
         "depth",

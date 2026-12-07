@@ -45,7 +45,7 @@ applies.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from sqlalchemy import and_, bindparam, column, or_, select, true, values
 
@@ -63,12 +63,15 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.models import Observation
+    from vfs.models import Row
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
 
     # The judgment a caller passes on a deleted row it would reach: whether it is admitted to the row.
     Admits = Callable[[Mapping[Any, Any]], bool]
+
+# The row of the verb whose rows are reported: a grep hit or a search hit.
+R = TypeVar("R", bound="Row")
 
 LIKE_ESCAPE: Final = "\\"
 
@@ -465,7 +468,7 @@ def reported_path(mapping: RowMapping) -> str:
     return mapping["path"] if mapping.get("deleted_at") is None else trash_path_of(mapping["path"])
 
 
-def reported_rows(rows: list[Observation], *, trashed: bool) -> list[Observation]:
+def reported_rows(rows: list[R], *, trashed: bool) -> list[R]:
     """*rows* of one side as reported: a trash-view row at its trash path, a live row as it is."""
     if not trashed:
         return rows

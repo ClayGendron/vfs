@@ -7,8 +7,8 @@ columns the caller will see. Two sentinels expand at resolve time —
 ``default`` (the function's default projection) and ``all`` (every field
 populated on at least one row):
 
-    resolve_projection(("default", "score"), "grep", rows)
-    # → ("path", "matches", "score")
+    resolve_projection(("default", "count"), "grep", rows)
+    # → ("path", "lines", "count")
 
 The function vocabulary lives here too: ``KNOWN_FUNCTIONS`` is the registry
 of every operation name the renderer and projection table understand. An
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vfs.models import Change, EdgeChange, EntryRow, Observation, Row
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation, Row, SearchHit
 from vfs.ops import GRANT_OPS, MUTATING_OPS
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 # Field and function vocabularies
 # ---------------------------------------------------------------------------
 
-ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, Observation, EdgeChange)
+ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, GrepHit, SearchHit, Observation, EdgeChange)
 """Every row an answer holds. A projection names a field of any of them, and a row without it reads empty."""
 # Each field once, in the order ``all`` shows them. The mask is about the row and is no column.
 _FIELD_ORDER: tuple[str, ...] = tuple(
@@ -58,11 +58,11 @@ FALLBACK_PROJECTION: tuple[str, ...] = ("path",)
 """Default projection for an op this client does not recognize."""
 
 # Per-op default projection, overridden by the ``projection=`` kwarg on ``to_str``. Grep and
-# search default to ``matches``, so the file is never fetched; search's ``rank`` is render-only.
+# search default to what they found, so the file is never fetched; search's ``rank`` is render-only.
 _DEFAULT_PROJECTION: dict[str, tuple[str, ...]] = {
-    "grep": ("path", "matches"),
+    "grep": ("path", "lines"),
     "glob": ("path",),
-    "search": ("path", "rank", "matches"),
+    "search": ("path", "rank", "regions"),
     "ls": ("path",),
     "tree": ("path",),
     "read": ("content",),

@@ -30,9 +30,9 @@ from vfs.storage.ranking import REFINE_GUIDANCE, SCORE_DECIMALS, min_max
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from vfs.models import Match, Observation
+    from vfs.models import SearchHit
     from vfs.paths import Path
-    from vfs.results import Rows
+    from vfs.results import Ranking
 
 # What a caller writing a reranker needs. The rest serves the file system's own merge.
 __all__ = ["BM25Rerank", "Candidate", "Reranker", "Statistics"]
@@ -76,7 +76,7 @@ class Candidate(NamedTuple):
     ``source`` is the answering mount's position in dispatch order and
     ``rank`` the row's position in that mount's own answer; together they
     are the row's identity through the stages and the order law's key.
-    ``score`` and ``chunk_scores`` (one per ``Match`` row) start as the
+    ``score`` and ``chunk_scores`` (one per region of the row) start as the
     mount's own values and are rewritten by each stage; ``stats`` is the
     union's shared :class:`Statistics`.
     """
@@ -84,7 +84,7 @@ class Candidate(NamedTuple):
     source: int
     mount: Path
     rank: int
-    row: Observation
+    row: SearchHit
     score: float
     chunk_scores: tuple[float, ...]
     stats: Statistics
@@ -106,7 +106,7 @@ class Reranker(Protocol):
 class RankedMerge(NamedTuple):
     """The merge's answer: ordered rows, the records it minted, and its explanation."""
 
-    observations: list[Observation]
+    observations: list[SearchHit]
     records: list[ResultError]
     legs: dict[str, Any]
 
@@ -119,7 +119,7 @@ class RankedMerge(NamedTuple):
 class BM25Rerank:
     """The union rerank: the lexical index's BM25 over each row's chunk texts.
 
-    Every ``Match`` region is tokenized with the index's own tokenizer and
+    Every region of a row is tokenized with the index's own tokenizer and
     scored with the index's formula against the union's corpus-wide
     statistics; the entry takes its best chunk. A region without text
     (an overlay row answers with its preview alone) is scored on the
@@ -146,9 +146,9 @@ class BM25Rerank:
         return "BM25Rerank()"
 
 
-def region_texts(row: Observation) -> list[str]:
-    """The text each ``Match`` region is scored on: its content, else its preview."""
-    return [match.content if match.content is not None else (match.preview or "") for match in row.matches or ()]
+def region_texts(row: SearchHit) -> list[str]:
+    """The text each region of *row* is scored on: its content, else its preview."""
+    return [region.content if region.content is not None else (region.preview or "") for region in row.regions]
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +200,7 @@ def order_law(candidates: Iterable[Candidate]) -> list[Candidate]:
 
 async def merge_ranked(
     query: str,
-    answers: Sequence[tuple[Path, Rows[Observation]]],
+    answers: Sequence[tuple[Path, Ranking]],
     *,
     limit: int,
     depth: int,
@@ -246,7 +246,7 @@ async def merge_ranked(
             "candidates": len(candidates),
             "duplicates": duplicates,
         },
-        "mounts": {str(mount): _extra(result, "legs") for mount, result in answering},
+        "mounts": {str(mount): result.legs for mount, result in answering},
     }
     return RankedMerge(rows, records, legs)
 
@@ -256,20 +256,15 @@ async def merge_ranked(
 # ---------------------------------------------------------------------------
 
 
-def _sole_answer(answering: Sequence[tuple[Path, Rows[Observation]]], limit: int) -> RankedMerge:
+def _sole_answer(answering: Sequence[tuple[Path, Ranking]], limit: int) -> RankedMerge:
     """Zero or one answering mount: its rows and explanation stand, trimmed to *limit*."""
     if not answering:
         return RankedMerge([], [], {})
     _mount, result = answering[0]
-    legs = _extra(result, "legs")
-    return RankedMerge(list(result.rows[:limit]), [], legs if isinstance(legs, dict) else {})
+    return RankedMerge(list(result.rows[:limit]), [], result.legs or {})
 
 
-def _extra(result: Rows[Observation], name: str) -> Any:
-    return (result.model_extra or {}).get(name)
-
-
-def _union(answering: Sequence[tuple[Path, Rows[Observation]]]) -> tuple[list[Candidate], int, Statistics]:
+def _union(answering: Sequence[tuple[Path, Ranking]]) -> tuple[list[Candidate], int, Statistics]:
     """The deduplicated union as candidates carrying the mounts' scores, plus the summed statistics."""
     stats = _statistics(answering)
     seen_hashes: set[str] = set()
@@ -282,23 +277,23 @@ def _union(answering: Sequence[tuple[Path, Rows[Observation]]]) -> tuple[list[Ca
                     duplicates += 1
                     continue
                 seen_hashes.add(row.content_hash)
-            chunk_scores = tuple(match.score or 0.0 for match in row.matches or ())
-            candidates.append(Candidate(source, mount, rank, row, row.score or 0.0, chunk_scores, stats))
+            chunk_scores = tuple(region.score for region in row.regions)
+            candidates.append(Candidate(source, mount, rank, row, row.score, chunk_scores, stats))
     if not stats.exported:
         stats = _union_statistics(candidates)
         candidates = [candidate._replace(stats=stats) for candidate in candidates]
     return candidates, duplicates, stats
 
 
-def _statistics(answering: Sequence[tuple[Path, Rows[Observation]]]) -> Statistics:
+def _statistics(answering: Sequence[tuple[Path, Ranking]]) -> Statistics:
     """Sum the mounts' exported statistics: document counts, length-weighted ``avg_dl``, per-term ``df``."""
     n_docs = 0
     total_length = 0.0
     df: dict[str, int] = {}
     exported = 0
     for _mount, result in answering:
-        export = _extra(result, "lexical_stats")
-        if not isinstance(export, dict) or not export.get("n_docs"):
+        export = result.lexical_stats
+        if export is None or not export.get("n_docs"):
             continue
         exported += 1
         n_docs += export["n_docs"]
@@ -343,17 +338,17 @@ def _checked(stage: Reranker, given: Sequence[Candidate], returned: Sequence[Can
     return list(returned)
 
 
-def _scaled_rows(ordered: Sequence[Candidate]) -> list[Observation]:
+def _scaled_rows(ordered: Sequence[Candidate]) -> list[SearchHit]:
     """Rows in merge order on the unit scale, each entry's best chunk carrying its score."""
     scaled = min_max({index: candidate.score for index, candidate in enumerate(ordered)})
-    rows: list[Observation] = []
+    rows: list[SearchHit] = []
     for index, candidate in enumerate(ordered):
         score = round(scaled[index], SCORE_DECIMALS)
         best = max(candidate.chunk_scores, default=0.0)
         ratio = score / best if best else 0.0
-        matches: list[Match] = [
-            match.model_copy(update={"score": round(chunk * ratio, SCORE_DECIMALS)})
-            for match, chunk in zip(candidate.row.matches or (), candidate.chunk_scores, strict=True)
-        ]
-        rows.append(candidate.row.model_copy(update={"score": score, "matches": matches or None}))
+        regions = tuple(
+            region.model_copy(update={"score": round(chunk * ratio, SCORE_DECIMALS)})
+            for region, chunk in zip(candidate.row.regions, candidate.chunk_scores, strict=True)
+        )
+        rows.append(candidate.row.model_copy(update={"score": score, "regions": regions}))
     return rows

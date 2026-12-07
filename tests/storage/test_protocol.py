@@ -45,8 +45,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
 
 if TYPE_CHECKING:
-    from vfs.models import Change, EdgeChange, EntryRow
-    from vfs.results import Run
+    from vfs.models import Change, EdgeChange, EntryRow, GrepHit
+    from vfs.results import Ranking, Run
 
 SRC = FilePath(vfs.__file__).parent
 ATOMIC_UNIT_SENTENCE = "One mutation call on one mount commits whole or not at all"
@@ -72,12 +72,12 @@ class PatternSearcher(ReadOnly):
     async def glob(self, **kwargs: Any) -> Rows[EntryRow]:
         return answer_of("glob")
 
-    async def grep(self, **kwargs: Any) -> Rows[Observation]:
+    async def grep(self, **kwargs: Any) -> Rows[GrepHit]:
         return answer_of("grep")
 
 
 class Everything(PatternSearcher):
-    async def search(self, **kwargs: Any) -> Rows[Observation]:
+    async def search(self, **kwargs: Any) -> Ranking:
         return answer_of("search")
 
     async def write(self, **kwargs: Any) -> Rows[Change]:
@@ -239,7 +239,7 @@ def test_graph_family_is_traversal_only() -> None:
 def test_search_families_are_independent() -> None:
     # glob/grep without search is the normal partial backend, and vice versa.
     class SearchOnly(ReadOnly):
-        async def search(self, **kwargs: Any) -> Rows[Observation]:
+        async def search(self, **kwargs: Any) -> Ranking:
             return answer_of("search")
 
     assert isinstance(PatternSearcher(), SupportsPatternSearch)

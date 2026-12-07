@@ -3,7 +3,8 @@
 ``envelope`` defines ``Outcome``, the envelope every answer shares, with
 ``Rows``, an answer of rows, and ``ResultError``; ``kinds`` is the error
 vocabulary; ``render`` and ``projection`` shape answers for output;
-``execution`` defines ``Run``, what ``cli`` and ``exec`` return.
+``execution`` defines ``Run``, what ``cli`` and ``exec`` return, and
+``ranking`` defines ``Ranking``, what ``search`` returns.
 
 :data:`ANSWERS` names the type each verb answers with, and :func:`refused`
 builds a verb's refusal as an empty answer of that type:
@@ -13,7 +14,7 @@ builds a verb's refusal as an empty answer of that type:
 
 from typing import Any, Final, Literal, TypeVar, overload
 
-from vfs.models import Change, EdgeChange, EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
 from vfs.results.envelope import (
     Outcome,
     ResultError,
@@ -33,6 +34,7 @@ from vfs.results.kinds import (
     Severity,
     kind_family,
 )
+from vfs.results.ranking import Ranking
 
 __all__ = [
     "ANSWERS",
@@ -40,6 +42,7 @@ __all__ = [
     "ErrorKind",
     "KindContract",
     "Outcome",
+    "Ranking",
     "ResultError",
     "RetryClass",
     "Rows",
@@ -63,8 +66,8 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "ls": Rows[EntryRow],
     "tree": Rows[EntryRow],
     "glob": Rows[EntryRow],
-    "grep": Rows[Observation],
-    "search": Rows[Observation],
+    "grep": Rows[GrepHit],
+    "search": Ranking,
     "traverse": Rows[Observation],
     "write": Rows[Change],
     "edit": Rows[Change],
@@ -118,6 +121,14 @@ def refused(
 
 @overload
 def refused(op: Literal["mkedge", "rmedge"], *errors: ResultError) -> Rows[EdgeChange]: ...
+
+
+@overload
+def refused(op: Literal["grep"], *errors: ResultError) -> Rows[GrepHit]: ...
+
+
+@overload
+def refused(op: Literal["search"], *errors: ResultError) -> Ranking: ...
 
 
 @overload

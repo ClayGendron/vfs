@@ -32,10 +32,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Change, EdgeChange, EntryRow, Observation
+    from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Outcome, ResultError, Rows
+    from vfs.results import Outcome, Ranking, ResultError, Rows
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -126,11 +126,11 @@ class Router(Protocol):
         output_mode: GrepOutputMode,
         allow_scan: bool,
         authority: Authority | None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[GrepHit]: ...
 
     async def search(
         self, query: str, /, *, limit: int, paths: tuple[str, ...], authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Ranking: ...
 
     async def traverse(
         self,

@@ -27,11 +27,11 @@ from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, EntryRow, Match, Observation
+from vfs.models import Entry, EntryRow, SearchHit, SearchRegion
 from vfs.mounts import Kernel
 from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
-from vfs.results import ANSWERS, ErrorKind, Rows
+from vfs.results import ANSWERS, ErrorKind, Ranking, Rows
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -81,12 +81,12 @@ NOTICE = FOREIGN_LOOP_WARNING.split("{op}")[1]
 STATS = {"n_docs": 50, "avg_dl": 3.0, "terms": {"lease": {"df": 5, "idf": 0.0}}}
 
 
-def _row(path: str, score: float, text: str) -> Observation:
-    return Observation(path=Path(path), score=score, matches=[Match(start=1, end=1, content=text, score=score)])
+def _row(path: str, score: float, text: str) -> SearchHit:
+    return SearchHit(path=Path(path), score=score, regions=(SearchRegion(start=1, end=1, content=text, score=score),))
 
 
-def _mount(rows: list[Observation]) -> CannedStorage:
-    return CannedStorage({"search": Rows[Observation](ops=("search",), rows=rows, lexical_stats=STATS, legs={"m": 1})})
+def _mount(rows: list[SearchHit]) -> CannedStorage:
+    return CannedStorage({"search": Ranking(ops=("search",), rows=rows, lexical_stats=STATS, legs={"m": 1})})
 
 
 def _loop_threads() -> list[threading.Thread]:

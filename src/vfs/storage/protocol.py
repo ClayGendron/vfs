@@ -80,11 +80,11 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import URL
 
     from vfs.authority import Authority
-    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Rows, Run
+    from vfs.results import Ranking, Rows, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -441,7 +441,7 @@ class SupportsPatternSearch(Protocol):
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[GrepHit]: ...
 
 
 @runtime_checkable
@@ -469,7 +469,7 @@ class SupportsRankedSearch(Protocol):
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Ranking: ...
 
 
 @runtime_checkable

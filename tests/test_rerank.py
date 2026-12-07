@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from vfs.models import Match, Observation
+from vfs.models import SearchHit, SearchRegion
 from vfs.models.lexical import idf, term_weight, tokenize
 from vfs.paths import Path
 from vfs.rerank import (
@@ -22,16 +22,16 @@ from vfs.rerank import (
     order_law,
     region_texts,
 )
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Ranking
 
 
-def _row(path: str, score: float, *texts: str, content_hash: str | None = None) -> Observation:
-    matches = [Match(start=1, end=1, content=text, score=score) for text in texts]
-    return Observation(path=Path(path), score=score, matches=matches or None, content_hash=content_hash)
+def _row(path: str, score: float, *texts: str, content_hash: str | None = None) -> SearchHit:
+    regions = tuple(SearchRegion(start=1, end=1, content=text, score=score) for text in texts)
+    return SearchHit(path=Path(path), score=score, regions=regions, content_hash=content_hash)
 
 
-def _answer(mount: str, rows: list[Observation], **extras: Any) -> tuple[Path, Rows[Observation]]:
-    return Path(mount), Rows[Observation](ops=("search",), rows=rows, **extras).with_mount(mount)
+def _answer(mount: str, rows: list[SearchHit], **facts: Any) -> tuple[Path, Ranking]:
+    return Path(mount), Ranking(ops=("search",), rows=rows, **facts).with_mount(mount)
 
 
 def _stats(n_docs: int, avg_dl: float, **df: int) -> dict[str, object]:
@@ -63,16 +63,19 @@ class TestPieces:
         assert isotonic_nonincreasing([]) == []
 
     def test_region_texts_fall_back_to_the_preview(self) -> None:
-        row = Observation(
+        row = SearchHit(
             path=Path("/a"),
-            matches=[
-                Match(start=1, end=2, content="the body"),
-                Match(start=1, end=2, content=None, preview="an excerpt", preview_start=1, preview_end=1),
-                Match(start=1, end=1),
-            ],
+            score=0.0,
+            regions=(
+                SearchRegion(start=1, end=2, score=0.0, content="the body"),
+                SearchRegion(
+                    start=1, end=2, score=0.0, content=None, preview="an excerpt", preview_start=1, preview_end=1
+                ),
+                SearchRegion(start=1, end=1, score=0.0),
+            ),
         )
         assert region_texts(row) == ["the body", "an excerpt", ""]
-        assert region_texts(Observation(path=Path("/a"))) == []
+        assert region_texts(SearchHit(path=Path("/a"), score=0.0)) == []
 
     async def test_the_stage_scores_each_region_with_the_index_formula(self) -> None:
         stats = Statistics(n_docs=100, avg_dl=4.0, df={"lease": 10}, exported=2)
@@ -165,7 +168,7 @@ class TestMergeRanked:
         # Zero-scored rows tie: dispatch order, then the mount's own rank.
         assert [str(o.path) for o in merged.observations] == ["/b/hit", "/a/near", "/a/far"]
         assert merged.observations[0].score == 1.0
-        assert merged.observations[0].matches is not None and merged.observations[0].matches[0].score == 1.0
+        assert merged.observations[0].regions[0].score == 1.0
         assert merged.legs["merge"] == {
             "mounts": ["/a", "/b"],
             "depth": 9,
@@ -258,8 +261,8 @@ class TestMergeRanked:
         merged = await merge_ranked("lease", answers, limit=5, depth=15, rerankers=(BM25Rerank(),))
         top = merged.observations[0]
         assert str(top.path) == "/a/x" and top.score == 1.0
-        assert top.matches is not None and top.matches[0].score == 1.0
-        assert all(m.score is not None and 0.0 <= m.score <= 1.0 for m in top.matches)
+        assert top.regions[0].score == 1.0
+        assert all(0.0 <= region.score <= 1.0 for region in top.regions)
         last = merged.observations[-1]
-        assert last.score == 0.0 and last.matches is None
-        assert all(not math.isnan(o.score or 0.0) for o in merged.observations)
+        assert last.score == 0.0 and last.regions == ()
+        assert all(not math.isnan(o.score) for o in merged.observations)

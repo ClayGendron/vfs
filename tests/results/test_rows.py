@@ -6,7 +6,21 @@ from typing import Any
 
 import pytest
 
-from vfs import AsyncVirtualFileSystem, Change, EdgeChange, EntryRow, InMemoryStorage, Observation, Path, Rows
+from vfs import (
+    AsyncVirtualFileSystem,
+    Change,
+    EdgeChange,
+    EntryRow,
+    GrepHit,
+    GrepLine,
+    InMemoryStorage,
+    Observation,
+    Path,
+    Ranking,
+    Rows,
+    SearchHit,
+    SearchRegion,
+)
 from vfs.results import ANSWERS
 
 # What each row adds to the row it is built on.
@@ -32,14 +46,14 @@ _ENTRY_FACTS = frozenset(
         "populated",
     }
 )
-_FOUND = frozenset(
-    {"score", "matches", "depth", "in_degree", "out_degree", "edge_type", "edge_target", "edge_weight", "edge_distance"}
-)
+_WALKED = frozenset({"depth", "in_degree", "out_degree", "edge_type", "edge_target", "edge_weight", "edge_distance"})
 
 # The row each verb of rows answers with.
 _ROW_OF: dict[str, type] = {
     **dict.fromkeys(("read", "stat", "ls", "tree", "glob"), EntryRow),
-    **dict.fromkeys(("grep", "search", "traverse"), Observation),
+    "grep": GrepHit,
+    "search": SearchHit,
+    "traverse": Observation,
     **dict.fromkeys(("write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"), Change),
     **dict.fromkeys(("mkedge", "rmedge"), EdgeChange),
 }
@@ -65,9 +79,12 @@ def test_each_row_holds_its_own_facts_and_no_other() -> None:
     """Breaks if an entry row carries what a verb found or did, or a change carries more than its status."""
     assert set(EntryRow.model_fields) == _ENTRY_FACTS
     assert set(Change.model_fields) == _ENTRY_FACTS | {"status"}
-    assert set(Observation.model_fields) == _ENTRY_FACTS | _FOUND
+    assert set(GrepHit.model_fields) == _ENTRY_FACTS | {"lines", "count"}
+    assert set(SearchHit.model_fields) == _ENTRY_FACTS | {"score", "regions"}
+    assert set(Observation.model_fields) == _ENTRY_FACTS | _WALKED
     assert set(EdgeChange.model_fields) == {"path", "source", "type", "target", "weight", "distance", "status"}
-    assert issubclass(Change, EntryRow) and issubclass(Observation, EntryRow)
+    for row in (Change, GrepHit, SearchHit, Observation):
+        assert issubclass(row, EntryRow), row
     assert not issubclass(EdgeChange, EntryRow)
 
 
@@ -75,6 +92,8 @@ def test_the_table_names_the_row_of_every_verb_of_rows() -> None:
     """Breaks if a verb's answer names another verb's row."""
     answer_of: dict[type, type] = {
         EntryRow: Rows[EntryRow],
+        GrepHit: Rows[GrepHit],
+        SearchHit: Ranking,
         Observation: Rows[Observation],
         Change: Rows[Change],
         EdgeChange: Rows[EdgeChange],
@@ -116,6 +135,71 @@ async def test_each_verb_answers_with_rows_of_its_own_type() -> None:
         assert {type(row) for row in answer.rows} == {_ROW_OF[op]}, op
     assert [row.status for row in answers["write"].rows] == ["created"]
     assert [row.status for row in answers["destroy"].rows] == ["destroyed"]
+
+
+async def test_grep_lines_and_search_regions_are_different_fields() -> None:
+    """Breaks if a line ``grep`` found and a region ``search`` ranked share a field again, or a hit a score."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/d/a.md", content="one\nalpha two\nthree\nalpha four\n", parents=True)).success
+    found = await fs.grep("alpha", after_context=1)
+    assert type(found) is Rows[GrepHit]
+    hit = found.one()
+    assert hit.lines == (
+        GrepLine(number=2, start=2, end=3, content="alpha two\nthree"),
+        GrepLine(number=4, start=4, end=4, content="alpha four"),
+    )
+    assert hit.count is None
+    assert {"lines"} <= hit.populated and not {"count", "score", "matches", "regions"} & hit.populated
+    assert not hasattr(hit, "score") and not hasattr(hit, "matches") and not hasattr(hit, "regions")
+    ranked = await fs.search("alpha")
+    assert type(ranked) is Ranking
+    top = ranked.one()
+    assert type(top) is SearchHit and top.score > 0.0
+    assert [type(region) for region in top.regions] == [SearchRegion]
+    region = top.regions[0]
+    assert (region.start, region.end, region.score) == (1, 4, top.score)
+    assert region.preview is not None and "alpha" in region.preview
+    assert {"score", "regions"} <= top.populated and not {"lines", "count", "matches"} & top.populated
+    assert not hasattr(top, "lines") and not hasattr(top, "count") and not hasattr(top, "matches")
+
+
+async def test_a_count_is_a_count_and_never_a_score() -> None:
+    """Breaks if ``grep`` in the mode ``count`` reports its count as a score, or as anything but an ``int``."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/a.md", content="alpha\nbeta\nalpha\n")).success
+    counted = (await fs.grep("alpha", output_mode="count")).one()
+    assert (counted.count, type(counted.count), counted.lines) == (2, int, None)
+    assert "count" in counted.populated and "lines" not in counted.populated
+    assert "score" not in type(counted).model_fields
+    again = await fs.grep("alpha", output_mode="count")
+    assert "score" not in again.to_payload()["rows"][0]
+    # A count prints as the whole number it is, in a table as in the shell.
+    assert again.to_str(projection=("path", "count")).splitlines()[-1].split("|")[1:3] == [" /a.md ", "     2 "]
+
+
+async def test_a_grep_in_the_mode_files_fills_neither_lines_nor_count() -> None:
+    """Breaks if the files mode carries a line or a count: the row's being there is its answer."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/a.md", content="alpha\n")).success
+    named = (await fs.grep("alpha", output_mode="files")).one()
+    assert (named.lines, named.count) == (None, None)
+    assert not {"lines", "count"} & named.populated
+
+
+def test_two_rows_of_one_path_merge_by_the_mask_and_keep_the_first_hit() -> None:
+    """Breaks if a merge of two hits of one path mixes their lines, or lets the second replace the first's."""
+    first = GrepHit(path=Path("/a.md"), lines=(GrepLine(number=1, start=1, end=1, content="alpha"),))
+    second = GrepHit(path=Path("/a.md"), kind="file", lines=(GrepLine(number=9, start=9, end=9, content="omega"),))
+    merged = (
+        Rows[GrepHit]
+        .merge([Rows[GrepHit](ops=("grep",), rows=(first,)), Rows[GrepHit](ops=("grep",), rows=(second,))])
+        .one()
+    )
+    assert (merged.lines, merged.kind) == (first.lines, "file")
+    best = SearchHit(path=Path("/a.md"), score=0.9, regions=(SearchRegion(start=1, end=2, score=0.9),))
+    other = SearchHit(path=Path("/a.md"), score=0.1, size_bytes=7, regions=(SearchRegion(start=5, end=6, score=0.1),))
+    joined = (Rows[SearchHit](ops=("search",), rows=(best,)) | Rows[SearchHit](ops=("search",), rows=(other,))).one()
+    assert (joined.score, joined.regions, joined.size_bytes) == (0.9, best.regions, 7)
 
 
 def test_an_edge_change_is_addressed_by_its_source() -> None:
@@ -225,8 +309,9 @@ def test_the_algebra_joins_one_row_type_and_raises_between_two() -> None:
     assert all(type(answer) is Rows[EntryRow] for answer in (listed & found, listed | found, listed - found))
     assert (listed & found).one().size_bytes == 3
     deleted = Rows[Change](ops=("delete",), rows=(Change(path=Path("/b.md"), status="deleted"),))
-    hits = Rows[Observation](ops=("grep",), rows=(Observation(path=Path("/b.md"), score=1.0),))
-    for other in (deleted, hits):
+    hits = Rows[GrepHit](ops=("grep",), rows=(GrepHit(path=Path("/b.md"), count=1),))
+    walked = Rows[Observation](ops=("traverse",), rows=(Observation(path=Path("/b.md"), depth=1),))
+    for other in (deleted, hits, walked):
         with pytest.raises(TypeError, match="two row types"):
             _ = listed & other  # ty: ignore[unsupported-operator]
         with pytest.raises(TypeError, match="two row types"):
@@ -237,6 +322,17 @@ def test_the_algebra_joins_one_row_type_and_raises_between_two() -> None:
     left = listed - deleted
     assert (type(left), left.rows, left.ops) == (Rows[EntryRow], (listed.rows[0],), ("ls",))
     assert (deleted - listed).rows == ()
+    # ``glob - grep`` answers, a line and a region never join, and a ranking joins plain rows of its own hit.
+    assert (found - hits).paths == (Path("/c.md"),)
+    ranked = Ranking(ops=("search",), rows=(SearchHit(path=Path("/b.md"), score=0.5),), legs={"lexical": {"hits": 1}})
+    plain = Rows[SearchHit](ops=("search",), rows=(SearchHit(path=Path("/c.md"), score=0.2),))
+    for sign in ("&", "|"):
+        with pytest.raises(TypeError, match="SearchHit and GrepHit"):
+            _ = ranked & hits if sign == "&" else ranked | hits  # ty: ignore[unsupported-operator]
+    joined = ranked | plain
+    assert (type(joined), joined.paths) == (Rows[SearchHit], (Path("/b.md"), Path("/c.md")))
+    assert type(plain & ranked) is Rows[SearchHit] and type(ranked - plain) is Rows[SearchHit]
+    assert not hasattr(joined, "legs")
 
 
 def test_a_payload_round_trips_for_every_row_type() -> None:
@@ -244,7 +340,26 @@ def test_a_payload_round_trips_for_every_row_type() -> None:
     answers: list[Rows[Any]] = [
         Rows[EntryRow](ops=("stat",), rows=(_entry("/a.md", kind="file", size_bytes=3),)),
         Rows[Change](ops=("write",), rows=(Change(path=Path("/a.md"), kind="file", status="updated"),)),
-        Rows[Observation](ops=("grep",), rows=(Observation(path=Path("/a.md"), score=0.5),)),
+        Rows[GrepHit](
+            ops=("grep",),
+            rows=(
+                GrepHit(path=Path("/a.md"), lines=(GrepLine(number=2, start=1, end=3, content="a\nb\nc"),)),
+                GrepHit(path=Path("/b.md"), count=4),
+            ),
+        ),
+        Ranking(
+            ops=("search",),
+            rows=(
+                SearchHit(
+                    path=Path("/a.md"),
+                    score=0.5,
+                    regions=(SearchRegion(start=1, end=9, score=0.5, preview="**a**", preview_start=2, preview_end=2),),
+                ),
+            ),
+            legs={"lexical": {"hits": 1}},
+            lexical_stats={"n_docs": 1, "avg_dl": 3.0, "terms": {}},
+        ),
+        Rows[Observation](ops=("traverse",), rows=(Observation(path=Path("/a.md"), depth=1),)),
         Rows[EdgeChange](
             ops=("rmedge",),
             rows=(EdgeChange(source=Path("/a.md"), type="ref", target=Path("/b.md"), status="deleted"),),

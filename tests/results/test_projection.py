@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from vfs.models import EntryRow, Observation
+from vfs.models import EntryRow, SearchHit
 from vfs.paths import Path
 from vfs.results import ANSWERS, Rows
 from vfs.results.projection import (
@@ -22,8 +22,8 @@ from vfs.results.projection import (
 )
 
 
-def obs(path: str, **kwargs: Any) -> Observation:
-    return Observation(path=Path(path), **kwargs)
+def hit(path: str, score: float, **kwargs: Any) -> SearchHit:
+    return SearchHit(path=Path(path), score=score, **kwargs)
 
 
 def entry(path: str, **kwargs: Any) -> EntryRow:
@@ -56,10 +56,10 @@ class TestVocabulary:
 
 class TestDefaultProjection:
     def test_search_defaults_to_rank(self) -> None:
-        assert default_projection("search") == ("path", "rank", "matches")
+        assert default_projection("search") == ("path", "rank", "regions")
 
-    def test_grep_default_is_matches_not_content(self) -> None:
-        assert default_projection("grep") == ("path", "matches")
+    def test_grep_default_is_lines_not_content(self) -> None:
+        assert default_projection("grep") == ("path", "lines")
 
     def test_unknown_function_falls_back(self) -> None:
         assert default_projection("future_op") == FALLBACK_PROJECTION
@@ -84,8 +84,8 @@ class TestValidateProjection:
             validate_projection("path")  # ty: ignore[invalid-argument-type]
 
     def test_unknown_field_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="unknown field 'lines'"):
-            validate_projection(("path", "lines"))
+        with pytest.raises(ValueError, match="unknown field 'matches'"):
+            validate_projection(("path", "matches"))
 
     def test_empty_projection_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="must not be empty"):
@@ -113,10 +113,10 @@ class TestResolveProjection:
         assert resolve_projection(None, "stat", []) == ("path", "kind", "size_bytes", "executable", "updated_at")
 
     def test_default_sentinel_expands_in_place(self) -> None:
-        assert resolve_projection(("default", "score"), "grep", []) == ("path", "matches", "score")
+        assert resolve_projection(("default", "count"), "grep", []) == ("path", "lines", "count")
 
     def test_all_sentinel_expands_to_populated_fields(self) -> None:
-        rows = [obs("/a.md", kind="file"), obs("/b.md", score=0.5)]
+        rows = [hit("/a.md", 0.2, kind="file"), hit("/b.md", 0.5)]
         resolved = resolve_projection(("all",), "search", rows)
         assert set(resolved) == {"path", "kind", "score"}
 
@@ -131,8 +131,8 @@ class TestResolveProjection:
         assert resolve_projection(("all",), "glob", rows) == ("path",)
 
     def test_duplicates_drop_first_win(self) -> None:
-        assert resolve_projection(("score", "default"), "search", []) == ("score", "path", "rank", "matches")
+        assert resolve_projection(("score", "default"), "search", []) == ("score", "path", "rank", "regions")
 
     def test_all_never_expands_to_rank(self) -> None:
-        row = Observation(path=Path("/a.md"), score=0.5, populated=frozenset({"path", "score"}))
+        row = SearchHit(path=Path("/a.md"), score=0.5, populated=frozenset({"path", "score"}))
         assert "rank" not in resolve_projection(("all",), "search", [row])

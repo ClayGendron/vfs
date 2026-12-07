@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 import pytest
 
 from vfs.authority import Authority
-from vfs.models import Change, Edge, Entry, EntryRow, Observation
+from vfs.models import Change, Edge, Entry, EntryRow, GrepHit, Observation
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind, Outcome, Rows
+from vfs.results import ErrorKind, Outcome, Ranking, Rows
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -44,8 +44,8 @@ ANON = Authority.anonymous()
 A = TypeVar("A", bound=Outcome)
 """The answer a helper awaits and gives back as the type it came."""
 
-EntryAnswer = Rows[EntryRow] | Rows[Change] | Rows[Observation]
-"""An answer of any verb whose rows are entries: a read's, a change's, or a search's."""
+EntryAnswer = Rows[EntryRow] | Rows[Change] | Rows[GrepHit] | Ranking | Rows[Observation]
+"""An answer of any verb whose rows are entries: a read's, a change's, a grep's, a search's or a traversal's."""
 
 
 class VidBackend(

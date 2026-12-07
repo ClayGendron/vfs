@@ -10,7 +10,7 @@ import pytest
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
-from vfs.models import Observation
+from vfs.models import GrepHit
 from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from vfs.models import EntryRow
-    from vfs.results import ResultError
+    from vfs.results import Ranking, ResultError
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -578,7 +578,7 @@ async def test_a_served_grep_leaves_out_a_file_the_caller_may_list_but_not_read(
 def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.MonkeyPatch) -> None:
     original: Callable[..., Any] = getattr(fs, verb)
 
-    async def truncated(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
+    async def truncated(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[GrepHit]:
         answer = await original(*args, **kwargs)
         cut = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
         return answer.model_copy(update={"rows": answer.rows[:1], "errors": [*answer.errors, cut]})
@@ -996,16 +996,16 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
     ok(await fs.write(path="/l", content="/d\n", authority=SYSTEM))
     real = fs.grep
 
-    async def refused(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def refused(*args: Any, **kwargs: Any) -> Rows[GrepHit]:
         stale = classified(ErrorKind.unavailable, detail="the index is stale")
-        return Rows[Observation](ops=("grep",), errors=[stale])
+        return Rows[GrepHit](ops=("grep",), errors=[stale])
 
-    async def cut(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def cut(*args: Any, **kwargs: Any) -> Rows[GrepHit]:
         answer = await real(*args, **kwargs)
         short = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
         return answer.model_copy(update={"rows": answer.rows[:2], "errors": [short]})
 
-    async def noted(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def noted(*args: Any, **kwargs: Any) -> Rows[GrepHit]:
         answer = await real(*args, **kwargs)
         note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
         return answer.model_copy(update={"errors": [note]})
@@ -1072,11 +1072,11 @@ async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
     said = f"{verb}: the answer is incomplete: {words}\n"
     real = getattr(fs, verb)
 
-    async def some(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
+    async def some(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Ranking:
         answer = await real(*args, **kwargs)
         return answer.model_copy(update={"rows": answer.rows[:1], "errors": [cut]})
 
-    async def nothing(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
+    async def nothing(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Ranking:
         return refused(verb, cut)
 
     with monkeypatch.context() as patched:
@@ -1100,7 +1100,7 @@ async def test_a_search_at_a_recall_budget_says_so_and_exits_by_what_it_printed(
     real = fs.search
     said = "search: the answer is incomplete: at the overlay budget; scope with paths\n"
 
-    async def lagging(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def lagging(*args: Any, **kwargs: Any) -> Ranking:
         answer = await real(*args, **kwargs)
         return answer.model_copy(update={"errors": [BUDGET]})
 
@@ -1176,7 +1176,7 @@ async def test_a_note_that_is_not_a_warning_is_not_printed(monkeypatch: pytest.M
     fs = await _steps()
     real = fs.search
 
-    async def noted(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def noted(*args: Any, **kwargs: Any) -> Ranking:
         answer = await real(*args, **kwargs)
         note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
         return answer.model_copy(update={"errors": [note]})

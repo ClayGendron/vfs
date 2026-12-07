@@ -61,7 +61,7 @@ from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
-from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit, Observation
 from vfs.mounts import (
     EdgeLocation,
     Kernel,
@@ -116,7 +116,7 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ANSWERS, ErrorKind, ResultError, Rows, Run, classified, refused, validation_message
+from vfs.results import ANSWERS, ErrorKind, Ranking, ResultError, Rows, Run, classified, refused, validation_message
 from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
@@ -1681,7 +1681,7 @@ class AsyncVirtualFileSystem(Kernel):
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[GrepHit]:
         """Search the content of files for ``pattern``. A call with no ``paths`` reaches every :term:`mount`.
 
         ``pattern`` is a regular expression, or plain text when ``fixed_strings`` is true. It is matched
@@ -1767,7 +1767,7 @@ class AsyncVirtualFileSystem(Kernel):
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Ranking:
         """Search for ``query`` and return one ranked list of entries.
 
         The caller does not pick how the search is done. Each storage ranks by the signals it keeps,
@@ -1785,7 +1785,7 @@ class AsyncVirtualFileSystem(Kernel):
         To rank only what an earlier answer found, pass its ``paths`` as ``paths``. Each is a root, as
         it is for :meth:`glob`, and an empty ``paths`` names no root, so the call reaches every mount.
 
-        The call returns a :class:`Rows`. After a merge, its ``legs`` extra says how the merge was
+        The call returns a :class:`Ranking`. After a merge, its ``legs`` field says how the merge was
         made. A root that is not there is an error for that root, beside the rows of the roots that are.
         A pattern in ``globs`` or ``globs_not`` that cannot be parsed is refused with ``invalid``.
         """
@@ -1802,13 +1802,13 @@ class AsyncVirtualFileSystem(Kernel):
             authority=authority,
         )
         if refusal is not None:
-            return refusal
+            return cast("Ranking", refusal)
         try:
             globs = expand_channel("globs", globs, verb="search")
             globs_not = expand_channel("globs_not", globs_not)
         except PatternError as exc:
-            return self._error(ErrorKind.invalid, op="search", detail=str(exc))
-        return await self._route_fanout(
+            return cast("Ranking", self._error(ErrorKind.invalid, op="search", detail=str(exc)))
+        answer = await self._route_fanout(
             "search",
             paths=paths,
             ranked=_Ranked(query, limit, fanout_depth(limit)),
@@ -1818,6 +1818,7 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
             authority=authority,
         )
+        return cast("Ranking", answer)
 
     async def traverse(
         self,
@@ -2335,7 +2336,8 @@ class AsyncVirtualFileSystem(Kernel):
             named = named if settle is None else await settle(named, branch_results)
             merged = self._merge_fanout(named, branch_results, frozenset(plan.scoped), op)
             if ranked is not None:
-                return self._with_skips(await self._rank_fanout(ranked, branch_results, merged), skips)
+                legs = cast("list[tuple[Path, Ranking]]", branch_results)
+                return self._with_skips(await self._rank_fanout(ranked, legs, cast("Ranking", merged)), skips)
             merged = self._cap_rows(merged, op, row_cap) if cursor is None else cursor.page(merged)
             return self._with_skips(merged, skips)
         finally:
@@ -3277,16 +3279,14 @@ class AsyncVirtualFileSystem(Kernel):
             return result
         return result.model_copy(update={"errors": [*result.errors, *skips]})
 
-    async def _rank_fanout(
-        self, ranked: _Ranked, answers: list[tuple[Path, Rows[Observation]]], merged: Rows[Observation]
-    ) -> Rows[Observation]:
+    async def _rank_fanout(self, ranked: _Ranked, answers: list[tuple[Path, Ranking]], merged: Ranking) -> Ranking:
         """Order the rows of a ``search``, and return the result that carries them.
 
         If one :term:`mount` answered, its order is kept. If several did, their rows are merged, and
         the order each mount gave its own rows is never changed. ``answers`` pairs the path of each
         mount with its result, in the order the mounts were called. ``merged`` is the result that
         holds them all. The merged rows replace its rows, the records of the merge are added to its
-        errors, and what the merge did is carried as the ``legs`` extra.
+        errors, and what the merge did is carried in the answer's ``legs`` field.
         """
         ranking = await merge_ranked(
             ranked.query, answers, limit=ranked.limit, depth=ranked.depth, rerankers=self._rerankers

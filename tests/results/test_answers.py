@@ -10,9 +10,9 @@ import pytest
 from tests.base.test_authority import CALLS
 from vfs import AsyncSession, AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, Session, VirtualFileSystem
 from vfs.authority import Authority
-from vfs.models import Change, EdgeChange, EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation, SearchHit
 from vfs.ops import ALL_OPS, FRONT_METHODS
-from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Run, classified, refused
+from vfs.results import ANSWERS, ErrorKind, Outcome, Ranking, Rows, Run, classified, refused
 from vfs.storage import protocol
 
 if TYPE_CHECKING:
@@ -26,9 +26,12 @@ _NAMES: dict[str, Any] = {
     "Outcome": Outcome,
     "Rows": Rows,
     "Run": Run,
+    "Ranking": Ranking,
     "EntryRow": EntryRow,
     "Change": Change,
     "EdgeChange": EdgeChange,
+    "GrepHit": GrepHit,
+    "SearchHit": SearchHit,
     "Observation": Observation,
 }
 
@@ -46,9 +49,12 @@ def test_every_verb_has_one_answer_type() -> None:
         Rows[EntryRow]: {"read", "stat", "ls", "tree", "glob"},
         Rows[Change]: {"write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"},
         Rows[EdgeChange]: {"mkedge", "rmedge"},
+        Rows[GrepHit]: {"grep"},
+        Ranking: {"search"},
     }
     for answer, ops in by_row.items():
         assert {op for op, named in ANSWERS.items() if named is answer} == ops
+    assert issubclass(Ranking, Rows[SearchHit]) and Ranking._row_type() is SearchHit
     rest = {op for op, answer in ANSWERS.items() if answer is Rows[Observation]}
     assert rest == set(ANSWERS) - {"cli", "exec"} - set().union(*by_row.values())
     # No verb answers with an unparametrized Rows: read by it, a row is its path alone.

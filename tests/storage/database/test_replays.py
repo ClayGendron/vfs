@@ -50,11 +50,23 @@ from tests.support.replay_contract import (
 from tests.support.server_schemas import DRIVER_LEGS, server_storage, sibling
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Match, Observation, Row
+from vfs.models import (
+    Change,
+    Edge,
+    EdgeChange,
+    Entry,
+    EntryRow,
+    GrepHit,
+    GrepLine,
+    Observation,
+    Row,
+    SearchHit,
+    SearchRegion,
+)
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import KEYED_OPS
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, Rows, Severity, classified
+from vfs.results import ANSWERS, ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, classified
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -544,23 +556,28 @@ async def _lawful_answers() -> list[tuple[str, KeyedAnswer]]:
     return answers
 
 
-def _built_answers() -> list[tuple[str, Rows[Observation]]]:
+def _built_answers() -> list[tuple[str, Ranking | Rows[GrepHit]]]:
     """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain.
 
-    Each is an answer of ``search``, the verb whose row holds a score and its matches.
+    Each but the last two is an answer of ``search``, the verb whose row holds a score and its regions;
+    the last two are a ranking with how it was made, and an answer of ``grep`` with its lines and a count.
     """
     when = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
-    nan_row = Observation(path=Path("/a"), score=math.nan, matches=[Match(start=1, end=2, score=math.nan)])
+    nan_row = SearchHit(path=Path("/a"), score=math.nan, regions=(SearchRegion(start=1, end=2, score=math.nan),))
     warning = classified(ErrorKind.not_found, severity=Severity.warning, data={"x": math.inf, "y": -0.0})
     subclasses = {"level": Level.READ, "path": Path("/p"), "name": Name("n"), "kind": Kind.ONE}
+    region = SearchRegion(
+        start=3, end=4, score=0.5, content="needle", preview="**needle**", preview_start=3, preview_end=4
+    )
+    line = GrepLine(number=2, start=1, end=3, content="one\nneedle\nthree")
     return [
-        ("nan score", Rows[Observation](ops=("search",), rows=[nan_row])),
-        ("free-form floats", Rows[Observation](ops=("search",), floats=[math.inf, -math.inf, math.nan, -0.0])),
-        ("error data float", Rows[Observation](ops=("search",), errors=[warning])),
-        ("datetime in a list", Rows[Observation](ops=("search",), times=[{"at": [when, "x"]}])),
+        ("nan score", Ranking(ops=("search",), rows=[nan_row])),
+        ("free-form floats", Ranking(ops=("search",), floats=[math.inf, -math.inf, math.nan, -0.0])),
+        ("error data float", Ranking(ops=("search",), errors=[warning])),
+        ("datetime in a list", Ranking(ops=("search",), times=[{"at": [when, "x"]}])),
         (
             "datetime in an extra and in error data",
-            Rows[Observation](
+            Ranking(
                 ops=("search",),
                 stamp=when,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data={"at": [when]})],
@@ -568,10 +585,26 @@ def _built_answers() -> list[tuple[str, Rows[Observation]]]:
         ),
         (
             "subclasses",
-            Rows[Observation](
+            Ranking(
                 ops=("search",),
                 kept=subclasses,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data=subclasses)],
+            ),
+        ),
+        (
+            "legs and statistics",
+            Ranking(
+                ops=("search",),
+                rows=[SearchHit(path=Path("/b"), score=1.5, regions=(region,))],
+                legs={"lexical": {"hits": 1, "bound": math.inf}, "at": when},
+                lexical_stats={"n_docs": 2, "avg_dl": 3.5, "terms": {"needle": {"df": 1, "idf": -0.0}}},
+            ),
+        ),
+        (
+            "grep lines and a count",
+            Rows[GrepHit](
+                ops=("grep",),
+                rows=[GrepHit(path=Path("/c"), lines=(line,)), GrepHit(path=Path("/d"), count=2)],
             ),
         ),
     ]
@@ -724,18 +757,17 @@ _ENTRY_ROW_RULES = {
     "range_length": "integer",
     "populated": "text list",
 }
-# The rule of every field of each row a verb answers with, by the row's name.
+# The rule of every field of each row a plain answer of rows holds, by the row's name.
 _ROW_RULES = {
     "EntryRow": _ENTRY_ROW_RULES,
     "Change": _ENTRY_ROW_RULES | {"status": "text"},
+    "GrepHit": _ENTRY_ROW_RULES | {"lines": "GrepLine list", "count": "integer"},
     "Observation": _ENTRY_ROW_RULES
     | {
         "edge_type": "text",
         "edge_target": "text",
         "edge_weight": "float",
         "edge_distance": "float",
-        "score": "float",
-        "matches": "Match list",
         "in_degree": "integer",
         "out_degree": "integer",
         "depth": "integer",
@@ -752,6 +784,9 @@ _ROW_RULES = {
 }
 # The rule of every field of an answer of rows but its rows, which are a list of its row.
 _ROWS_RULES = {"ops": "text list", "errors": "ResultError list", "next_after": "text", "(extras)": "free-form"}
+# The rule of every field of a search's answer, which names its own fields, and of the hit it holds.
+_RANKING_RULES = _ROWS_RULES | {"rows": "SearchHit list", "legs": "free-form", "lexical_stats": "free-form"}
+_SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list"}
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.
 _RULES = {
@@ -761,6 +796,8 @@ _RULES = {
         for name, rule in (_ROWS_RULES | {"rows": f"{row} list"}).items()
     },
     **{(row, name): rule for row, fields in _ROW_RULES.items() for name, rule in fields.items()},
+    **{("Ranking", name): rule for name, rule in _RANKING_RULES.items()},
+    **{("SearchHit", name): rule for name, rule in _SEARCH_HIT_RULES.items()},
     ("Run", "ops"): "text list",
     ("Run", "errors"): "ResultError list",
     ("Run", "stdout"): "text",
@@ -777,14 +814,17 @@ _RULES = {
     ("ResultError", "data"): "free-form",
     ("ResultError", "retryable"): "boolean",
     ("ResultError", "(extras)"): "free-form",
-    ("Match", "start"): "integer",
-    ("Match", "end"): "integer",
-    ("Match", "match"): "integer",
-    ("Match", "content"): "text",
-    ("Match", "score"): "float",
-    ("Match", "preview"): "text",
-    ("Match", "preview_start"): "integer",
-    ("Match", "preview_end"): "integer",
+    ("GrepLine", "number"): "integer",
+    ("GrepLine", "start"): "integer",
+    ("GrepLine", "end"): "integer",
+    ("GrepLine", "content"): "text",
+    ("SearchRegion", "start"): "integer",
+    ("SearchRegion", "end"): "integer",
+    ("SearchRegion", "score"): "float",
+    ("SearchRegion", "content"): "text",
+    ("SearchRegion", "preview"): "text",
+    ("SearchRegion", "preview_start"): "integer",
+    ("SearchRegion", "preview_end"): "integer",
 }
 
 

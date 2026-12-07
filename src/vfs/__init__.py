@@ -19,10 +19,13 @@ from vfs.models import (
     EdgeChange,
     Entry,
     EntryRow,
-    Match,
+    GrepHit,
+    GrepLine,
     Observation,
     RenderStatus,
     Row,
+    SearchHit,
+    SearchRegion,
     Source,
 )
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
@@ -30,7 +33,7 @@ from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperat
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import PermissionMap, PermissionsPayload
-from vfs.results import ErrorKind, Outcome, ResultError, RetryClass, Rows, Run, Severity
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, RetryClass, Rows, Run, Severity
 from vfs.session import AsyncSession
 from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
 from vfs.storage.backends.database.backend import DatabaseStorage
@@ -64,10 +67,11 @@ __all__ = [
     "EntryRow",
     "ErrorKind",
     "GrantLevel",
+    "GrepHit",
+    "GrepLine",
     "GrepOutputMode",
     "InMemoryStorage",
     "Location",
-    "Match",
     "Mount",
     "MountError",
     "MountPayload",
@@ -85,6 +89,7 @@ __all__ = [
     "Principal",
     "PrincipalKind",
     "Provenance",
+    "Ranking",
     "RecordPlace",
     "RenderStatus",
     "ResolvedPair",
@@ -96,6 +101,8 @@ __all__ = [
     "Rung",
     "SQLiteStorage",
     "ScopeChannel",
+    "SearchHit",
+    "SearchRegion",
     "Session",
     "Severity",
     "Source",

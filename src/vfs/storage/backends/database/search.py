@@ -64,7 +64,7 @@ and is normalised to the unit interval by its own law — cosine by its
 theoretical range, BM25 by min-max over the candidate union — then the
 mount's :class:`~vfs.storage.ranking.Fusion` combines the legs; the
 fused scores are min-max scaled, rounded, ordered ``score DESC, path
-ASC``; each entry's top chunks from either leg ride as ``Match`` rows
+ASC``; each entry's top chunks from either leg ride as its ``regions``
 with their line bounds and text.
 """
 
@@ -77,7 +77,7 @@ from sqlalchemy import LargeBinary, cast, select, text
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
-from vfs.models import Match, Observation
+from vfs.models import SearchHit, SearchRegion
 from vfs.models.lexical import (
     BLOCK_SIZE,
     ScoreBlock,
@@ -92,7 +92,7 @@ from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_tr
 from vfs.paths import Path
 from vfs.pattern_matching import PatternError, compile_gates
 from vfs.pattern_matching.grep import split_lines
-from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.results import ErrorKind, Ranking, ResultError, Severity, classified, refused
 from vfs.results.preview import select_preview
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
@@ -100,8 +100,8 @@ from vfs.storage.backends.database.distance import cosine_distance
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
     ChunkId,
+    ChunkRanking,
     Lexicon,
-    Ranking,
     TermStatistics,
     chunk_ids_for,
     chunk_ranking,
@@ -215,7 +215,7 @@ class _Hit(NamedTuple):
 
 
 class _Sources(NamedTuple):
-    """The text a ``Match`` row is cut from: chunk rows by id, overlay bodies by entry, the query's terms."""
+    """The text a region is cut from: chunk rows by id, overlay bodies by entry, the query's terms."""
 
     chunks: dict[ChunkId, RowMapping]
     bodies: dict[EntryId, str]
@@ -259,7 +259,7 @@ async def search_rows(
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Ranking:
     """One row per entry, best first: the legs fused, the index side unioned with the overlay.
 
     Scoping arrives in grep's one shape: the ``globs`` channels
@@ -466,7 +466,7 @@ async def search_rows(
     # An overlay body that did not come back was purged between the count and
     # the preview read: absent, as grep leaves a body that did not come back.
     ordered = [(entry_id, score) for entry_id, score in ordered if entry_id not in overlay or entry_id in bodies]
-    mask = frozenset(fetched | {"score", "matches"})
+    mask = frozenset(fetched | {"score", "regions"})
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     sources = _Sources(texts, bodies, terms)
     carried = ranker.aggregate.chunks_per_entry
@@ -497,14 +497,14 @@ async def search_rows(
         "signals": signals.explain,
     }
     observed = reported_rows(observed, trashed=trashed)
-    return Rows[Observation](ops=("search",), rows=observed, errors=errors, lexical_stats=export, legs=legs)
+    return Ranking(ops=("search",), rows=observed, errors=errors, lexical_stats=export, legs=legs)
 
 
 async def _entries_for_chunks(
     session: AsyncSession,
     tables: VFSTables,
     live: Sequence[int],
-    ranking: Ranking,
+    ranking: ChunkRanking,
     fetched: frozenset[str],
     scope: _Gates,
     profile: DialectProfile,
@@ -925,8 +925,8 @@ def _observe(
     projected: tuple[str, ...],
     mask: frozenset[str],
     mint: VidMint,
-) -> Observation:
-    """One entry row with its best chunks as ``Match`` rows, chunk scores on the entry's scale.
+) -> SearchHit:
+    """One entry row with its best chunks as its ``regions``, chunk scores on the entry's scale.
 
     Every region carries its preview, cut from text already in hand: a
     chunk's own row, or a live body as a bounded read returned it. An
@@ -938,7 +938,7 @@ def _observe(
     values["path"] = Path._brand(mapping["path"])
     # Chunks ride on the entry's scale: the best chunk carries the entry's score.
     ratio = score / hit.score if hit.score else 0.0
-    matches: list[Match] = []
+    regions: list[SearchRegion] = []
     for chunk_id, chunk_score in hit.chunks:
         chunk_scaled = round(chunk_score * ratio, SCORE_DECIMALS)
         if chunk_id < 0:
@@ -949,24 +949,23 @@ def _observe(
             chunk = sources.chunks[chunk_id]
             start, end, content = chunk["line_start"], chunk["line_end"], chunk["content"]
             excerpt = select_preview(content, start, sources.terms)
-        matches.append(
-            Match(
+        regions.append(
+            SearchRegion(
                 start=start,
                 end=end,
-                match=None,
-                content=content,
                 score=chunk_scaled,
+                content=content,
                 preview=excerpt.text,
                 preview_start=excerpt.start,
                 preview_end=excerpt.end,
             )
         )
     values["score"] = score
-    values["matches"] = matches
+    values["regions"] = tuple(regions)
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask
-    return Observation.model_validate(values)
+    return SearchHit.model_validate(values)
 
 
 # ---------------------------------------------------------------------------

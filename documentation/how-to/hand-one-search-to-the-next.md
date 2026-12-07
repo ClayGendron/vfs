@@ -91,8 +91,8 @@ hits = fs.search(
 )
 lines = fs.grep("30 days", paths=hits.paths, authority=scout)
 for row in lines.rows:
-    for match in row.matches or []:
-        print(f"{row.path}:{match.match}:{match.content}")
+    for line in row.lines or ():
+        print(f"{row.path}:{line.number}:{line.content}")
 ```
 
 ```text

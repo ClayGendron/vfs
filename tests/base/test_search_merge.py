@@ -11,10 +11,10 @@ import pytest_asyncio
 
 from tests.support.base_doubles import CannedStorage, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Match, Observation
+from vfs.models import Entry, SearchHit, SearchRegion
 from vfs.paths import Path
 from vfs.rerank import FANOUT_CAP, BM25Rerank, Candidate
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Ranking
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -23,13 +23,13 @@ if TYPE_CHECKING:
 STATS = {"n_docs": 50, "avg_dl": 3.0, "terms": {"lease": {"df": 5, "idf": 0.0}}}
 
 
-def _row(path: str, score: float, text: str | None = None) -> Observation:
-    matches = None if text is None else [Match(start=1, end=1, content=text, score=score)]
-    return Observation(path=Path(path), score=score, matches=matches)
+def _row(path: str, score: float, text: str | None = None) -> SearchHit:
+    regions = () if text is None else (SearchRegion(start=1, end=1, content=text, score=score),)
+    return SearchHit(path=Path(path), score=score, regions=regions)
 
 
-def _mount(rows: list[Observation], **extras: Any) -> CannedStorage:
-    return CannedStorage({"search": Rows[Observation](ops=("search",), rows=rows, **extras)})
+def _mount(rows: list[SearchHit], **facts: Any) -> CannedStorage:
+    return CannedStorage({"search": Ranking(ops=("search",), rows=rows, **facts)})
 
 
 def _limits(storage: RecorderStorage) -> list[int]:
@@ -46,12 +46,12 @@ def _members(storage: RecorderStorage) -> list[tuple[str, ...]]:
     return [kwargs["globs"] for op, kwargs in storage.calls if op == "search"]
 
 
-def _legs(result: Rows[Observation]) -> dict[str, Any]:
-    assert result.model_extra is not None
-    return result.model_extra["legs"]
+def _legs(result: Ranking) -> dict[str, Any]:
+    assert result.legs is not None
+    return result.legs
 
 
-def _paths(result: Rows[Observation]) -> list[str]:
+def _paths(result: Ranking) -> list[str]:
     return [str(path) for path in result.paths]
 
 
@@ -139,8 +139,8 @@ async def test_a_mount_at_the_cap_leaves_a_truncation_warning() -> None:
 async def test_a_dead_mount_among_answering_ones_is_loss_on_record() -> None:
     root = AsyncVirtualFileSystem()
     live = _mount([_row("/a", 0.5, "lease")])
-    dead = CannedStorage({"search": Rows[Observation](ops=("search",), errors=[])})
-    dead.answers["search"] = Rows[Observation].model_validate(
+    dead = CannedStorage({"search": Ranking(ops=("search",), errors=[])})
+    dead.answers["search"] = Ranking.model_validate(
         {"ops": ["search"], "errors": [{"kind": "vfs.unavailable", "message": "down", "severity": "error"}]}
     )
     await root.add_mount(live, "/live")

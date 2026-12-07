@@ -36,7 +36,7 @@ from re import _constants as sre_constants  # ty: ignore[unresolved-import]
 from re import _parser as sre_parse  # ty: ignore[unresolved-import]
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
-from vfs.models import Match
+from vfs.models import GrepLine
 from vfs.native import extension
 from vfs.pattern_matching.glob import PatternError, folds
 
@@ -90,16 +90,17 @@ class ContentMatcher(Protocol):
     def gram_plan(self) -> list[list[int]] | None: ...
 
 
-class GrepHit(NamedTuple):
+class FileMatch(NamedTuple):
     """One matched file: the mode-shaped match facts for its text.
 
-    ``lines`` mode carries ``matches`` regions; ``count`` carries the
-    (capped) hit count on ``score``; ``files`` carries neither.
+    ``lines`` mode carries ``lines``, one per matching line; ``count``
+    carries the (capped) number of matching lines on ``count``;
+    ``files`` carries neither.
     """
 
     path: Path
-    matches: list[Match] | None
-    score: float | None
+    lines: list[GrepLine] | None
+    count: int | None
 
 
 # Characters both regex languages treat as meta — the fixed-string escape
@@ -187,23 +188,23 @@ def verify(
     after: int,
     mode: GrepOutputMode,
     cap: int | None,
-) -> tuple[list[Match] | None, float | None] | None:
-    """One body's verdict: ``None`` drops the row, else (matches, score).
+) -> tuple[list[GrepLine] | None, int | None] | None:
+    """One body's verdict: ``None`` drops the row, else (lines, count).
 
     ``files`` short-circuits at the first verified hit and carries
-    neither matches nor score; ``count`` reports the (capped) hit count
-    on score; ``lines`` renders one region per hit line, its context clamped
-    to the file and clipped at its neighbours, so regions never overlap.
+    neither lines nor a count; ``count`` reports the (capped) number of
+    matching lines; ``lines`` renders one line per hit, its context clamped
+    to the file and clipped at its neighbours, so lines never overlap.
     """
     if mode in ("files", "count"):
         counts, _ = verifier.count_lines([text], cap=1 if mode == "files" else cap, invert=invert, budget=None)
         if not counts[0]:
             return None
-        return (None, None) if mode == "files" else (None, float(counts[0]))
+        return (None, None) if mode == "files" else (None, counts[0])
     rows, _ = verifier.hit_lines([text], before=before, after=after, cap=cap, invert=invert, budget=None)
     if not rows[0]:
         return None
-    return [Match(start=s, end=e, match=m, content=c) for s, e, m, c in rows[0]], None
+    return [GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in rows[0]], None
 
 
 def match_texts(
@@ -216,7 +217,7 @@ def match_texts(
     mode: GrepOutputMode,
     cap: int | None,
     budget: float | None = None,
-) -> tuple[list[GrepHit | None], bool]:
+) -> tuple[list[FileMatch | None], bool]:
     """Verify each ``(path, text)`` pair; aligned with *texts*, ``None`` per miss.
 
     The batch form of :func:`verify` for callers holding content rather
@@ -227,7 +228,7 @@ def match_texts(
     started past it; the flag says whether every body was verified.
     """
     bodies = [text for _, text in texts]
-    results: list[GrepHit | None] = []
+    results: list[FileMatch | None] = []
     if mode in ("files", "count"):
         counts, completed = verifier.count_lines(
             bodies, cap=1 if mode == "files" else cap, invert=invert, budget=budget
@@ -236,14 +237,15 @@ def match_texts(
             if not count:
                 results.append(None)
             else:
-                results.append(GrepHit(path, None, float(count) if mode == "count" else None))
+                results.append(FileMatch(path, None, count if mode == "count" else None))
         return results, completed
     rows, completed = verifier.hit_lines(bodies, before=before, after=after, cap=cap, invert=invert, budget=budget)
     for (path, _), spans in zip(texts, rows, strict=True):
         if not spans:
             results.append(None)
         else:
-            results.append(GrepHit(path, [Match(start=s, end=e, match=m, content=c) for s, e, m, c in spans], None))
+            lines = [GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in spans]
+            results.append(FileMatch(path, lines, None))
     return results, completed
 
 

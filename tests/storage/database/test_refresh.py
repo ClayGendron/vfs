@@ -558,7 +558,7 @@ class TestRefusals:
         await _written(storage, {"/two.txt": "heron two words"})
         found = await storage.search(query="heron")
         assert found.success is True and sorted(str(o.path) for o in found.rows) == ["/one.txt", "/two.txt"]
-        assert all(o.score is not None and math.isfinite(o.score) for o in found.rows)
+        assert all(math.isfinite(o.score) for o in found.rows)
         assert (await storage.rebuild()).success is True
         stats = storage._host.tables.lex_stats
         async with storage._host.engine.connect() as conn:
@@ -582,7 +582,7 @@ class TestRefusals:
         assert (await storage.refresh()).success is True
         found = await storage.search(query="heron")
         assert found.success is True and [str(o.path) for o in found.rows] == ["/one.txt"], found.errors
-        assert all(o.score is not None and math.isfinite(o.score) for o in found.rows)
+        assert all(math.isfinite(o.score) for o in found.rows)
         await storage.close()
 
     async def test_no_base_and_drift_refuse_naming_rebuild(self, tmp_path, monkeypatch) -> None:

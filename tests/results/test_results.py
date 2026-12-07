@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,14 +16,22 @@ import vfs.result_errors
 import vfs.results.envelope
 import vfs.results.kinds
 from tests.support.vids import vid_in
-from vfs.models import Change, Entry, EntryRow, Match, Observation, Row
+from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Observation, Row, SearchHit, SearchRegion
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
+from vfs.results import ErrorKind, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
 
 
 def obs(path: str, **kwargs: Any) -> Observation:
     return Observation(path=Path(path), **kwargs)
+
+
+def grep_hit(path: str, **kwargs: Any) -> GrepHit:
+    return GrepHit(path=Path(path), **kwargs)
+
+
+def search_hit(path: str, score: float, **kwargs: Any) -> SearchHit:
+    return SearchHit(path=Path(path), score=score, **kwargs)
 
 
 def entry(path: str, **kwargs: Any) -> EntryRow:
@@ -157,8 +166,9 @@ class TestSetAlgebra:
         assert (a & b).paths == ("/b.md",)
 
     def test_union_left_wins_and_fills_nulls(self) -> None:
-        a = Rows[Observation](ops=("search",), rows=[obs("/a.md", score=0.9)])
-        b = Rows[Observation](ops=("grep",), rows=[obs("/a.md", score=0.1, size_bytes=42)])
+        # Both sides are one verb's rows: a join of two row types is refused.
+        a = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.9)])
+        b = Ranking(ops=("search",), rows=[search_hit("/a.md", 0.1, size_bytes=42)])
         merged = (a | b).one()
         assert merged.score == 0.9  # left wins
         assert merged.size_bytes == 42  # right fills the null
@@ -174,7 +184,7 @@ class TestSetAlgebra:
 
     def test_difference(self) -> None:
         a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
-        b = Rows[Observation](ops=("grep",), rows=[obs("/b.md")])
+        b = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/b.md")])
         diff = a - b
         assert diff.paths == ("/a.md",)
         assert diff.op == "glob"
@@ -188,8 +198,8 @@ class TestSetAlgebra:
         assert combined.errors == [err]
 
     def test_union_with_empty_preserves_duplicate_paths(self) -> None:
-        dup = Rows[Observation](ops=("grep",), rows=[obs("/a.md", score=0.9), obs("/a.md", score=0.1)])
-        empty = Rows[Observation](ops=("grep",))
+        dup = Rows[GrepHit](ops=("grep",), rows=[grep_hit("/a.md", count=9), grep_hit("/a.md", count=1)])
+        empty = Rows[GrepHit](ops=("grep",))
         assert (dup | empty).rows == dup.rows
         assert (empty | dup).rows == dup.rows
 
@@ -199,13 +209,14 @@ class TestSetAlgebra:
         b = Rows[Observation](errors=[err], rows=[obs("/a.md")])
         assert ((a | b) & b).errors == [err]
 
-    def test_merge_does_not_alias_the_right_rows_matches_list(self) -> None:
-        right_row = obs("/a.md", matches=[Match(start=1, end=2)])
-        left = Rows[Observation](rows=[obs("/a.md")])
-        right = Rows[Observation](rows=[right_row])
+    def test_merge_fills_the_right_rows_lines_as_a_tuple(self) -> None:
+        right_row = grep_hit("/a.md", lines=[GrepLine(number=1, start=1, end=2, content="")])
+        left = Rows[GrepHit](rows=[grep_hit("/a.md")])
+        right = Rows[GrepHit](rows=[right_row])
         merged = (left | right).one()
-        assert merged.matches == right_row.matches
-        assert merged.matches is not right_row.matches
+        assert merged.lines == right_row.lines
+        # The lines are a tuple, so the two frozen rows share nothing that can be changed.
+        assert isinstance(merged.lines, tuple) and isinstance(right_row.lines, tuple)
 
 
 # ---------------------------------------------------------------------------
@@ -223,9 +234,9 @@ class TestEnrichment:
 
     def test_chains_preserve_envelope(self) -> None:
         err = ResultError(kind=ErrorKind.unavailable, message="one mount down")
-        result = Rows[Observation](
+        result = Ranking(
             ops=("search",),
-            rows=[obs("/a.md", score=0.5)],
+            rows=[search_hit("/a.md", 0.5)],
             errors=[err],
         )
         chained = result.filter(lambda o: True).filter(lambda o: True)
@@ -370,22 +381,27 @@ class TestRebaseOverflowMeasuresBytes:
 # ---------------------------------------------------------------------------
 
 
-def rich_result() -> Rows[Observation]:
-    return Rows[Observation](
+def rich_result() -> Rows[GrepHit]:
+    return Rows[GrepHit](
         ops=("grep",),
         rows=[
-            obs(
+            grep_hit(
                 "/src/auth.py",
                 kind="file",
                 size_bytes=120,
                 updated_at=datetime(2026, 6, 1, 12, 30, tzinfo=UTC),
-                score=0.75,
-                matches=[Match(start=3, end=5, match=4, content="a\nb\nc", score=0.9)],
+                lines=[GrepLine(number=4, start=3, end=5, content="a\nb\nc")],
             ),
-            obs("/src/db.py"),
+            grep_hit("/src/db.py"),
         ],
         errors=[ResultError(kind=ErrorKind.permission_denied, message="read-only mount", path=Path("/ro/x.md"))],
     )
+
+
+def ranked_result() -> Ranking:
+    """The scored half of what a grep row once carried: a hit's score and its region's."""
+    region = SearchRegion(start=3, end=5, score=0.9, content="a\nb\nc")
+    return Ranking(ops=("search",), rows=[search_hit("/src/auth.py", 0.75, kind="file", regions=[region])])
 
 
 PNG = b"\x89PNG\r\n\x1a\nxyz"
@@ -406,13 +422,17 @@ def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
 class TestWireContract:
     def test_payload_round_trip_is_lossless(self) -> None:
         result = rich_result()
-        assert Rows[Observation].from_payload(result.to_payload()) == result
+        assert Rows[GrepHit].from_payload(result.to_payload()) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(ranked.to_payload()) == ranked
         changed = Rows[Change](ops=("write",), rows=[Change(path=Path("/src/db.py"), status="updated")])
         assert Rows[Change].from_payload(changed.to_payload()) == changed
 
     def test_payload_round_trip_without_exclude_none(self) -> None:
         result = rich_result()
-        assert Rows[Observation].from_payload(result.to_payload(exclude_none=False)) == result
+        assert Rows[GrepHit].from_payload(result.to_payload(exclude_none=False)) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(ranked.to_payload(exclude_none=False)) == ranked
 
     def test_payload_is_json_safe(self) -> None:
         payload = rich_result().to_payload()
@@ -424,33 +444,40 @@ class TestWireContract:
     def test_payload_paths_revalidate_through_the_gate(self) -> None:
         payload = rich_result().to_payload()
         payload["rows"][0]["path"] = "/a/../b.md"
-        restored = Rows[Observation].from_payload(payload)
+        restored = Rows[GrepHit].from_payload(payload)
         assert restored.rows[0].path == "/b.md"
 
     def test_exclude_none_drops_unpopulated_fields(self) -> None:
-        payload = Rows[Observation](rows=[obs("/a.md")]).to_payload()
-        assert "score" not in payload["rows"][0]
+        payload = Rows[GrepHit](rows=[grep_hit("/a.md")]).to_payload()
+        assert "count" not in payload["rows"][0] and "lines" not in payload["rows"][0]
 
     def test_to_json_matches_payload(self) -> None:
         result = rich_result()
         assert json.loads(result.to_json()) == result.to_payload()
 
-    def test_non_finite_scores_are_json_safe_and_restore_as_none(self) -> None:
-        result = Rows[Observation](
+    def test_non_finite_scores_are_json_safe_and_restore_as_not_a_number(self) -> None:
+        """Breaks if a hit whose score JSON cannot carry is dropped at the wire, or restores as a finite score."""
+        region = SearchRegion(start=1, end=2, score=float("-inf"))
+        result = Ranking(
             ops=("search",),
-            rows=[obs("/a.md", score=float("nan")), obs("/b.md", score=float("inf"))],
+            rows=[search_hit("/a.md", float("nan")), search_hit("/b.md", float("inf"), regions=(region,))],
         )
         payload = result.to_payload()
         json.dumps(payload, allow_nan=False)  # strict JSON must not raise
         assert json.loads(result.to_json()) == payload
-        restored = Rows[Observation].from_payload(payload)
-        assert restored.rows[0].score is None
-        assert restored.rows[1].score is None
+        for restored in (Ranking.from_payload(payload), Ranking.from_payload(result.to_payload(exclude_none=False))):
+            assert restored.errors == []
+            assert restored.paths == result.paths
+            assert all(math.isnan(row.score) for row in restored.rows)
+            assert math.isnan(restored.rows[1].regions[0].score)
+            assert all("score" in row.populated for row in restored.rows)
 
     def test_payload_survives_an_actual_json_wire(self) -> None:
         result = rich_result()
         wire = json.loads(json.dumps(result.to_payload(), allow_nan=False))
-        assert Rows[Observation].from_payload(wire) == result
+        assert Rows[GrepHit].from_payload(wire) == result
+        ranked = ranked_result()
+        assert Ranking.from_payload(json.loads(json.dumps(ranked.to_payload(), allow_nan=False))) == ranked
 
     def test_a_payload_of_the_old_shape_is_refused_by_name(self) -> None:
         old = {"ops": ["ls"], "observations": [{"path": "/a"}]}

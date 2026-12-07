@@ -287,10 +287,12 @@ class TestReadFamily:
         assert result.rows[0].populated == {"path", "kind", "version", "vid"}
 
     def test_entry_observation_fields_track_the_column_vocabulary(self) -> None:
-        # Drift pin: the servable set is exactly the Observation fields
+        # Drift pin: the servable set is exactly the entry row's fields
         # the entries table backs — a new mirrored column must land here.
         cols = {c.name for c in build_vfs_tables().entry.columns}
-        assert ROW_FIELDS & cols == ENTRY_OBSERVATION_FIELDS
+        assert set(EntryRow.model_fields) & cols == ENTRY_OBSERVATION_FIELDS
+        # A grep hit's lines share a name with the table's line count and are no column of it.
+        assert (ROW_FIELDS - set(EntryRow.model_fields)) & cols == {"lines"}
 
     async def test_glob_matches_names_and_full_paths(self, storage: DatabaseStorage) -> None:
         by_name = await storage.glob(patterns=("*.txt",))

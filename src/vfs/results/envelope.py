@@ -332,7 +332,7 @@ class Outcome(BaseModel):
         renders passes *include_bytes* or projects ``source``.
         One caveat: non-finite floats (``nan`` / ``inf``) serialize as
         ``null`` — JSON has no encoding for them — so a non-finite score
-        restores as ``None``. Built through ``model_dump_json`` so the
+        restores as not-a-number. Built through ``model_dump_json`` so the
         payload is strict-JSON-safe and always agrees with :meth:`to_json`.
 
         *max_errors* caps the boundary, never the algebra: when the error

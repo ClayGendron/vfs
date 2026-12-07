@@ -706,10 +706,10 @@ async def _encoded_kind_index_serves_the_overlay(env_var: str) -> None:
         entries = [Entry(path=Path(f"/src/f{i}.txt"), content=f"needle_{i} haystack") for i in range(3)]
         assert (await storage.write(entries=entries, parents=True)).success is True
         fresh = await storage.grep(pattern="haystack")
-        assert sum(len(o.matches or ()) for o in fresh.rows) == 3
+        assert sum(len(o.lines or ()) for o in fresh.rows) == 3
         assert (await storage.rebuild()).success is True
         encoded = await storage.grep(pattern="haystack")
-        assert sum(len(o.matches or ()) for o in encoded.rows) == 3
+        assert sum(len(o.lines or ()) for o in encoded.rows) == 3
         # Reflection runs inside the schema's lifetime, before teardown drops it.
         table = storage._host.tables.entry
         engine = create_async_engine(os.environ[env_var])

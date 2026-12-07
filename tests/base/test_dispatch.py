@@ -35,7 +35,7 @@ from vfs import offload as offload_module
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
-from vfs.models import MEASURE_OFFLOAD_BYTES, Change, Edge, Entry, EntryRow, Observation
+from vfs.models import MEASURE_OFFLOAD_BYTES, Change, Edge, Entry, EntryRow, GrepHit
 from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
@@ -1882,7 +1882,7 @@ async def test_merge_preserves_distinct_but_equal_errors_from_different_mounts()
 
 async def test_merge_still_dedups_the_same_error_object_in_a_diamond() -> None:
     err = ResultError(kind=ErrorKind.unavailable, message="down")
-    a = Rows[Observation](ops=("grep",), rows=[Observation(path=Path("/a"))], errors=[err])
+    a = Rows[GrepHit](ops=("grep",), rows=[GrepHit(path=Path("/a"))], errors=[err])
     b = refused("grep", err)
     diamond = (a | b) & b  # same err instance flows down both arms
     assert len(diamond.errors) == 1

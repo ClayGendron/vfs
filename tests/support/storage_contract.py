@@ -56,10 +56,20 @@ from tests.support.statements import recorded as recorded_statements
 from vfs import _native
 from vfs.authority import Authority, Principal
 from vfs.embedding import EmbeddingProvider
-from vfs.models import MEASURED_BODY, BodyMetrics, Edge, Entry, EntryRow, Observation, measure_bytes, measure_text
+from vfs.models import (
+    MEASURED_BODY,
+    BodyMetrics,
+    Edge,
+    Entry,
+    EntryRow,
+    GrepHit,
+    Observation,
+    measure_bytes,
+    measure_text,
+)
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
-from vfs.results import ErrorKind, Rows, Severity
+from vfs.results import ErrorKind, Ranking, Rows, Severity
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -366,7 +376,7 @@ def _skip_a_proven_engine(contract: StorageContract) -> None:
         pytest.skip(f"the engine is proven by {proven}; this leg re-runs the same SQL")
 
 
-def _scoped_paths(result: Rows[EntryRow] | Rows[Observation]) -> list[str]:
+def _scoped_paths(result: Rows[EntryRow] | Rows[GrepHit] | Ranking) -> list[str]:
     assert result.success is True, result.errors
     return [str(row.path) for row in result.rows]
 
@@ -1323,10 +1333,10 @@ class StorageContract:
         assert (await _rebuilder_of(storage).rebuild()).success is True
         live = await storage.grep(pattern="needle", globs=("/a.txt",), output_mode="lines")
         assert [str(o.path) for o in live.rows] == ["/a.txt"]
-        assert [match.content for match in live.rows[0].matches or []] == ["needle live"]
+        assert [match.content for match in live.rows[0].lines or []] == ["needle live"]
         trashed = await storage.grep(pattern="needle", globs=("/.vfs/trash/a.txt",), output_mode="lines")
         assert [str(o.path) for o in trashed.rows] == ["/.vfs/trash/a.txt"]
-        assert [match.content for match in trashed.rows[0].matches or []] == ["needle two"]
+        assert [match.content for match in trashed.rows[0].lines or []] == ["needle two"]
 
     @needs("write", "delete", "move", "mkdir", "restore", "read")
     async def test_a_move_leaves_deleted_rows_where_they_were_deleted(self, storage: ConformanceBackend) -> None:
@@ -2314,7 +2324,7 @@ class StorageContract:
     async def test_grep_invert_match_returns_non_matching_lines(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="keep\nmatch")])
         result = await storage.grep(pattern="match", invert_match=True)
-        matches = result.rows[0].matches
+        matches = result.rows[0].lines
         assert matches is not None
         assert len(matches) == 1
         assert matches[0].content == "keep"
@@ -2325,21 +2335,21 @@ class StorageContract:
         result = await storage.grep(pattern="needle", output_mode="files")
         row = result.rows[0]
         assert row.content is None
-        assert row.matches is None
+        assert row.lines is None
 
     @needs("write", "grep")
     async def test_grep_output_mode_count_reports_match_count(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle\nneedle\nneedle")])
         result = await storage.grep(pattern="needle", output_mode="count")
         row = result.rows[0]
-        assert row.score == 3.0
+        assert (row.count, type(row.count)) == (3, int)
         assert row.content is None
 
     @needs("write", "grep")
     async def test_grep_max_count_limits_matches_per_row(self, storage: ConformanceBackend) -> None:
         await storage.write(entries=[Entry(path=Path("/a.txt"), content="needle\nneedle\nneedle")])
         result = await storage.grep(pattern="needle", output_mode="count", max_count=1)
-        assert result.rows[0].score == 1.0
+        assert result.rows[0].count == 1
 
     @needs("grep")
     async def test_grep_rejects_an_uncompilable_pattern_as_invalid(self, storage: ConformanceBackend) -> None:
@@ -2577,7 +2587,7 @@ class StorageContract:
     @needs("write", "search")
     async def test_search_answers_entries_not_chunks_in_both_worlds(self, storage: ConformanceBackend) -> None:
         # A long body splits into several chunks at rebuild; the answer
-        # is still one row per entry, its best chunks riding as matches.
+        # is still one row per entry, its best chunks riding as regions.
         rebuilder = _rebuilder_of(storage)
         sections = "".join(f"## Section {i}\n\nlantern words in section {i}, plain prose.\n\n" for i in range(120))
         await storage.write(entries=[Entry(path=Path("/long.md"), content=sections)])
@@ -2588,7 +2598,7 @@ class StorageContract:
         indexed = await storage.search(query="lantern")
         assert sorted(str(o.path) for o in indexed.rows) == ["/long.md", "/short.md"]
         [long_row] = [o for o in indexed.rows if str(o.path) == "/long.md"]
-        bounds = [(m.start, m.end) for m in long_row.matches or []]
+        bounds = [(m.start, m.end) for m in long_row.regions]
         assert len(bounds) >= 2 and len(set(bounds)) == len(bounds)
 
     @needs("write", "search")
@@ -2650,7 +2660,7 @@ class StorageContract:
             assert text.index("/z.txt") < text.index("/a.txt")
             assert "> **beacon** **beacon** **beacon**" in text and "/z.txt:1-1" in text
             for row in result.rows:
-                for match in row.matches or []:
+                for match in row.regions:
                     assert match.preview is not None and "**beacon**" in match.preview
                     assert match.preview_start is not None and match.preview_end is not None
                     assert match.start <= match.preview_start <= match.preview_end <= match.end
@@ -4021,10 +4031,10 @@ class StorageContract:
             assert [str(row.path) for row in hits.rows] == [path]
             text = (await storage.read(path=Path(path))).rows[0].content
             assert text is not None and needle in text
-            matches = hits.rows[0].matches
-            assert matches is not None and matches[0].match is not None
+            matches = hits.rows[0].lines
+            assert matches is not None and matches[0].number is not None
             if marker is not None:
-                assert marker in text.splitlines()[: matches[0].match - 1]
+                assert marker in text.splitlines()[: matches[0].number - 1]
             assert (await storage.stat(path=Path(path))).rows[0].render_status == "ok"
 
     # ------------------------------------------------------------------

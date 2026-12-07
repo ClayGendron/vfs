@@ -75,7 +75,7 @@ from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
-from vfs.models import Match, Observation
+from vfs.models import GrepHit, GrepLine
 from vfs.models.code_grams import GramOr, gram_query
 from vfs.models.postings import PostingCorruptionError
 from vfs.native import extension
@@ -223,7 +223,7 @@ async def grep_rows(
     wall_seconds: float = WALL_TIME_BUDGET,
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
-) -> Rows[Observation]:
+) -> Rows[GrepHit]:
     """One row per matching entry, index side unioned with the scan side.
 
     Scoping arrives in one shape: the ``globs`` channels are entry-wide,
@@ -393,16 +393,16 @@ async def grep_rows(
         raise StaleSnapshot("the index generation moved mid-grep")
 
     ordered = [candidates[path] for path in sorted(candidates)]
-    rows: list[Observation] = []
+    rows: list[GrepHit] = []
     # The projection and populated mask are call-invariant: hoist them
     # out of the per-row assembly path.
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     carry_content = "content" in fetched and output_mode == "lines"
     row_mask = fetched if carry_content else fetched - {"content"}
     if output_mode == "lines":
-        row_mask = row_mask | {"matches"}
+        row_mask = row_mask | {"lines"}
     elif output_mode == "count":
-        row_mask = row_mask | {"score"}
+        row_mask = row_mask | {"count"}
     mask = frozenset(row_mask)
     # Verify leaves the loop: each batch call runs on the executor, the absolute
     # deadline crossing the hop. Batches stay sequential by law.
@@ -423,10 +423,10 @@ async def grep_rows(
             counts, completed = await verify.count_lines(texts, cap=cap, invert=invert_match, deadline=deadline)
             for (mapping, text), count in zip(paired, counts, strict=True):
                 if count:
-                    score = float(count) if output_mode == "count" else None
+                    counted = count if output_mode == "count" else None
                     rows.append(
                         _observe_hit(
-                            mapping, projected, mask, text, None, score, carry_content=carry_content, mint=mint
+                            mapping, projected, mask, text, None, counted, carry_content=carry_content, mint=mint
                         )
                     )
         else:
@@ -440,9 +440,9 @@ async def grep_rows(
             )
             for (mapping, text), row in zip(paired, spans, strict=True):
                 if row:
-                    matches = [Match(start=s, end=e, match=m, content=c) for s, e, m, c in row]
+                    lines = tuple(GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in row)
                     hit = _observe_hit(
-                        mapping, projected, mask, text, matches, None, carry_content=carry_content, mint=mint
+                        mapping, projected, mask, text, lines, None, carry_content=carry_content, mint=mint
                     )
                     rows.append(hit)
         if not completed:
@@ -459,7 +459,7 @@ async def grep_rows(
         else:
             detail = f"at the {reason}; {_REFINE_GUIDANCE}"
             errors.append(classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=took))
-    return Rows[Observation](ops=("grep",), rows=reported_rows(rows, trashed=trashed), errors=errors)
+    return Rows[GrepHit](ops=("grep",), rows=reported_rows(rows, trashed=trashed), errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -693,12 +693,12 @@ def _observe_hit(
     projected: tuple[str, ...],
     mask: frozenset[str],
     text: Body,
-    matches: list[Match] | None,
-    score: float | None,
+    lines: tuple[GrepLine, ...] | None,
+    count: int | None,
     *,
     carry_content: bool,
     mint: VidMint,
-) -> Observation:
+) -> GrepHit:
     """One result row; only ``lines`` mode may carry the body.
 
     ``files`` and ``count`` verdicts retain no content — the body was
@@ -712,11 +712,11 @@ def _observe_hit(
     values["path"] = Path._brand(mapping["path"])
     if carry_content:
         values["content"] = text if isinstance(text, str) else text.decode("utf-8", "surrogatepass")
-    if matches is not None:
-        values["matches"] = matches
-    if score is not None:
-        values["score"] = score
+    if lines is not None:
+        values["lines"] = lines
+    if count is not None:
+        values["count"] = count
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask
-    return Observation.model_validate(values)
+    return GrepHit.model_validate(values)

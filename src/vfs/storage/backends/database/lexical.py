@@ -77,7 +77,7 @@ HEAD_BLOCKS: Final = 8
 """Blocks per term fetched in round one — a term of ≤ 1,024 postings is complete there."""
 
 ChunkId = int
-Ranking = list[tuple[ChunkId, float]]
+ChunkRanking = list[tuple[ChunkId, float]]
 
 
 class TermStatistics(NamedTuple):
@@ -247,7 +247,7 @@ async def chunk_ranking(
     candidates: Sequence[ChunkId] | None,
     profile: DialectProfile,
     membership_budget: int,
-) -> Ranking:
+) -> ChunkRanking:
     """Top-``k`` ``(chunk_id, score)`` from the head fetch plus the selected blocks, every slot a term.
 
     A chunk's postings live in one live segment, so each (term, segment)

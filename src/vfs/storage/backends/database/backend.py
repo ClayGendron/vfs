@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.models import Change, EdgeChange, EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
@@ -38,7 +38,7 @@ from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
-from vfs.results import A, ErrorKind, Outcome, ResultError, Rows, Severity, classified, refused
+from vfs.results import A, ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
@@ -554,7 +554,7 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[GrepHit]:
         try:
             admitted = admit_scope(scope, "globs")
         except PatternError as exc:
@@ -592,7 +592,7 @@ class DatabaseStorage:
                 scope=admitted,
                 mint=host.mint,
             ),
-            Rows[Observation],
+            Rows[GrepHit],
             scoped=gate,
         )
 
@@ -612,7 +612,7 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Ranking:
         try:
             admitted = admit_scope(scope, "globs")
         except PatternError as exc:
@@ -650,7 +650,7 @@ class DatabaseStorage:
                 scope=admitted,
                 mint=self._host.mint,
             ),
-            Rows[Observation],
+            Ranking,
             scoped=gate,
         )
 

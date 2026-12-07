@@ -32,7 +32,7 @@ from vfs import chain as chain_module
 from vfs import fanout as fanout_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
-from vfs.models import Observation
+from vfs.models import GrepHit
 from vfs.offload import offload_pool
 from vfs.params import INT_CEILING
 from vfs.pattern_matching import glob as glob_module
@@ -282,8 +282,8 @@ async def test_wide_context_returns_each_line_once() -> None:
     await fs.write(path="/w.txt", content=body)
     result = await fs.grep("x", before_context=2_000, after_context=2_000, allow_scan=True)
     [row] = result.rows
-    assert row.matches is not None and len(row.matches) == 2_000
-    assert sum(len(m.content or "") for m in row.matches) <= len(body)
+    assert row.lines is not None and len(row.lines) == 2_000
+    assert sum(len(line.content) for line in row.lines) <= len(body)
     await fs.close()
 
 
@@ -446,7 +446,7 @@ async def test_both_prefilters_answer_alike(
     """Guards: any row, refusal or record that differs between prefiltering a scope
     with its root clauses and with its roots composed under its arms, or a side
     that takes the other plan than the limit names."""
-    answers: list[Rows[Observation]] = []
+    answers: list[Rows[GrepHit]] = []
     plans: list[set[bool]] = []
     real = reads_module.AdmittedScope.composed
     for limit in (0, 10**9):

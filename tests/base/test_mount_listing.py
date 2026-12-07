@@ -12,9 +12,9 @@ from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs import base as base_module
 from vfs import listing as listing_module
 from vfs.authority import Authority, Principal
-from vfs.models import Change, Entry, EntryRow, Observation
+from vfs.models import Change, Entry, EntryRow, GrepHit
 from vfs.paths import Path
-from vfs.results import ErrorKind, Outcome, ResultError, Rows, classified, refused
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, classified, refused
 from vfs.results.kinds import Severity
 from vfs.storage import TransportError
 
@@ -1464,10 +1464,10 @@ class Marked(BindableStorage):
     async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         return self._match("glob")
 
-    async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[GrepHit]:
         return self._match("grep")
 
-    async def search(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def search(self, *, authority: Authority | None = None, **kwargs: Any) -> Ranking:
         return self._match("search")
 
 

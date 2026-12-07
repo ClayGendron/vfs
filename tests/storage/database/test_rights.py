@@ -39,12 +39,12 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import Entry, EntryRow, Observation
+from vfs.models import Entry, EntryRow, GrepHit, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Outcome, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import addressing as addressing_module
@@ -1048,7 +1048,7 @@ async def leak_worlds(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator
 
 async def _ask_scoped(
     storage: DatabaseStorage, verb: str, scope: ScopeChannel, authority: Authority
-) -> Rows[EntryRow] | Rows[Observation]:
+) -> Rows[EntryRow] | Rows[GrepHit] | Ranking:
     """One scoped call of *verb* with no entry-wide pattern: glob bare, grep and search for ``needle``."""
     if verb == "glob":
         return await storage.glob(patterns=(), scope=scope, authority=authority)

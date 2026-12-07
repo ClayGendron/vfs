@@ -32,11 +32,11 @@ import warnings
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, EntryRow, Observation
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Observation
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
-from vfs.results import ErrorKind, Rows, classified, refused
+from vfs.results import ErrorKind, Ranking, Rows, classified, refused
 from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
@@ -649,10 +649,10 @@ class VirtualFileSystem(Kernel):
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[GrepHit]:
         return self._result(
             "grep",
-            Rows[Observation],
+            Rows[GrepHit],
             self._fs.grep,
             pattern,
             paths=paths,
@@ -685,10 +685,10 @@ class VirtualFileSystem(Kernel):
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Ranking:
         return self._result(
             "search",
-            Rows[Observation],
+            Ranking,
             self._fs.search,
             query,
             limit=limit,

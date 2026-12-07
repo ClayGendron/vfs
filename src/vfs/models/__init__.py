@@ -1,7 +1,8 @@
 """Domain models: what the VFS stores and observes.
 
 ``entry`` holds the namespace ``Entry`` plus the rows an answer holds
-(``EntryRow``, ``Change``, ``Observation`` with its ``Match``, ``EdgeChange``);
+(``EntryRow``, ``Change``, ``GrepHit`` with its ``GrepLine``, ``SearchHit``
+with its ``SearchRegion``, ``Observation``, ``EdgeChange``);
 ``chunk``, ``version``, and ``edge`` are the entry-scoped metadata models,
 one per table; ``rows``, ``vector``, ``versioning``, ``chunking``, and
 ``code_grams`` carry the supporting column, embedding, and content machinery.
@@ -22,9 +23,12 @@ from vfs.models.entry import (
     EdgeChange,
     Entry,
     EntryRow,
-    Match,
+    GrepHit,
+    GrepLine,
     Observation,
     Row,
+    SearchHit,
+    SearchRegion,
     encoded_at_creation,
 )
 from vfs.models.media import RENDER_STATUSES, RENDERED_STATUSES, SOURCES, RenderStatus, Source, sniff_mime
@@ -58,10 +62,13 @@ __all__ = [
     "EdgeChange",
     "Entry",
     "EntryRow",
-    "Match",
+    "GrepHit",
+    "GrepLine",
     "Observation",
     "RenderStatus",
     "Row",
+    "SearchHit",
+    "SearchRegion",
     "Source",
     "Version",
     "content_digest",
