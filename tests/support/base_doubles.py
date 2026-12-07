@@ -20,6 +20,8 @@ from vfs.results import ErrorKind, ExecResult, Result, ResultError
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
 
@@ -48,20 +50,25 @@ class RecorderStorage:
         description: str = "Recorder storage double",
         caps: frozenset[Op] | None = None,
         vid: bool = True,
+        replay: bool = False,
     ) -> None:
         self.name = name
         self.description = description
         self._caps = caps
         self._vid = vid
+        self._replay = replay
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
+        self.trait_reads = 0
 
     def capabilities(self) -> frozenset[Op]:
         return self._caps if self._caps is not None else storage_ops(self)
 
     def traits(self) -> dict[str, str]:
-        """The ``vid`` trait, unless *vid* was false: a double that issues no vid must refuse a required one."""
-        return {"vid": "entry_version"} if self._vid else {}
+        """The ``vid`` trait unless *vid* was false, and ``replay`` when *replay* is true; each read is counted."""
+        self.trait_reads += 1
+        declared = {"vid": "entry_version"} if self._vid else {}
+        return {**declared, "replay": "keyed"} if self._replay else declared
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Result:
         self.calls.append((op, kwargs))
@@ -185,6 +192,23 @@ class BindableStorage(RecorderStorage):
     async def ls(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
         self.calls.append(("ls", {"path": path, **kwargs}))
         return Result(ops=("ls",), observations=[])
+
+
+class StrictWriteStorage(BindableStorage):
+    """Bindable recorder whose ``write`` names its parameters and takes no other: a keyword it does not know raises."""
+
+    async def write(  # ty: ignore[invalid-method-override]
+        self,
+        *,
+        entries: list[Entry],
+        if_vids: Mapping[Path, str] | None = None,
+        if_absent: bool = False,
+        append: bool = False,
+        parents: bool = False,
+        authority: Authority | None = None,
+    ) -> Result:
+        kwargs = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
+        return self._answer("write", kwargs, authority)
 
 
 class CapCountingStorage(BindableStorage):

@@ -103,6 +103,9 @@ class VirtualFileSystem(Kernel):
     ``invalid`` row rather than waited on, because that wait never ends.
     A verb called on a thread whose own loop is running is served and,
     once per facade, warned about, because it blocks that loop meanwhile.
+    A verb that takes ``request_key`` is safe to send again where the
+    storage keeps answers, as :class:`~vfs.base.AsyncVirtualFileSystem`
+    says under "Sending a call twice".
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -347,6 +350,7 @@ class VirtualFileSystem(Kernel):
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -361,6 +365,7 @@ class VirtualFileSystem(Kernel):
             if_absent=if_absent,
             append=append,
             parents=parents,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -375,6 +380,7 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -388,6 +394,7 @@ class VirtualFileSystem(Kernel):
             replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -399,6 +406,7 @@ class VirtualFileSystem(Kernel):
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -409,6 +417,7 @@ class VirtualFileSystem(Kernel):
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -419,10 +428,18 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "restore", self._fs.restore, path, observations, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "restore",
+            self._fs.restore,
+            path,
+            observations,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Result:
@@ -434,9 +451,18 @@ class VirtualFileSystem(Kernel):
         *,
         parents: bool = False,
         exist_ok: bool = False,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("mkdir", self._fs.mkdir, path, parents=parents, exist_ok=exist_ok, authority=authority)
+        return self._result(
+            "mkdir",
+            self._fs.mkdir,
+            path,
+            parents=parents,
+            exist_ok=exist_ok,
+            request_key=request_key,
+            authority=authority,
+        )
 
     def mkedge(
         self,
@@ -446,6 +472,7 @@ class VirtualFileSystem(Kernel):
         target: str | None = None,
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
@@ -456,6 +483,7 @@ class VirtualFileSystem(Kernel):
             target=target,
             edge_type=edge_type,
             provenance=provenance,
+            request_key=request_key,
             authority=authority,
         )
 
@@ -466,10 +494,18 @@ class VirtualFileSystem(Kernel):
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "rmedge", self._fs.rmedge, edges, source=source, target=target, edge_type=edge_type, authority=authority
+            "rmedge",
+            self._fs.rmedge,
+            edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            request_key=request_key,
+            authority=authority,
         )
 
     def move(
@@ -480,10 +516,19 @@ class VirtualFileSystem(Kernel):
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
         return self._result(
-            "move", self._fs.move, src, dest, moves, if_vid=if_vid, if_vids=if_vids, authority=authority
+            "move",
+            self._fs.move,
+            src,
+            dest,
+            moves,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     def copy(
@@ -492,9 +537,10 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("copy", self._fs.copy, src, dest, copies, authority=authority)
+        return self._result("copy", self._fs.copy, src, dest, copies, request_key=request_key, authority=authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -674,12 +720,17 @@ class VirtualFileSystem(Kernel):
         principal: str,
         level: GrantLevel,
         *,
+        request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Result:
-        return self._result("grant", self._fs.grant, path, principal, level, authority=authority)
+        return self._result(
+            "grant", self._fs.grant, path, principal, level, request_key=request_key, authority=authority
+        )
 
-    def revoke(self, path: str, principal: str, *, authority: Authority | None = None) -> Result:
-        return self._result("revoke", self._fs.revoke, path, principal, authority=authority)
+    def revoke(
+        self, path: str, principal: str, *, request_key: str | None = None, authority: Authority | None = None
+    ) -> Result:
+        return self._result("revoke", self._fs.revoke, path, principal, request_key=request_key, authority=authority)
 
     def grants(self, path: str, *, authority: Authority | None = None) -> Result:
         return self._result("grants", self._fs.grants, path, authority=authority)

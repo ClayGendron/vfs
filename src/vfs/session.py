@@ -60,7 +60,8 @@ class AsyncSession:
     Nothing on a handle changes after it is made, so several calls may run through one handle at once.
     A handle stores no right. Every call is judged on the handle's authority at the time of the call,
     so a right taken away binds the next call through every handle. A handle compares by identity, and
-    pickling or copying one raises ``TypeError``.
+    pickling or copying one raises ``TypeError``. A handle's keyed verbs take ``request_key`` and send
+    it with the handle's authority.
     """
 
     __slots__ = ("_authority", "_fs", "_id")
@@ -151,6 +152,7 @@ class AsyncSession:
         if_absent: bool = False,
         append: bool = False,
         parents: bool = False,
+        request_key: str | None = None,
     ) -> Result:
         return await self._fs.write(
             entries,
@@ -160,6 +162,7 @@ class AsyncSession:
             if_absent=if_absent,
             append=append,
             parents=parents,
+            request_key=request_key,
             authority=self._authority,
         )
 
@@ -171,8 +174,12 @@ class AsyncSession:
         edits: list[EditOperation] | None = None,
         observations: list[Observation] | None = None,
         replace_all: bool = False,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return await self._fs.edit(path, old, new, edits, observations, replace_all, authority=self._authority)
+        return await self._fs.edit(
+            path, old, new, edits, observations, replace_all, request_key=request_key, authority=self._authority
+        )
 
     async def delete(
         self,
@@ -180,21 +187,30 @@ class AsyncSession:
         observations: list[Observation] | None = None,
         *,
         cascade: bool = True,
+        request_key: str | None = None,
     ) -> Result:
-        return await self._fs.delete(path, observations, cascade=cascade, authority=self._authority)
+        return await self._fs.delete(
+            path, observations, cascade=cascade, request_key=request_key, authority=self._authority
+        )
 
     async def restore(
         self,
         path: str | None = None,
         observations: list[Observation] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return await self._fs.restore(path, observations, authority=self._authority)
+        return await self._fs.restore(path, observations, request_key=request_key, authority=self._authority)
 
     async def destroy(self, path: str = "/.vfs/trash") -> Result:
         return await self._fs.destroy(path, authority=self._authority)
 
-    async def mkdir(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> Result:
-        return await self._fs.mkdir(path, parents=parents, exist_ok=exist_ok, authority=self._authority)
+    async def mkdir(
+        self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
+    ) -> Result:
+        return await self._fs.mkdir(
+            path, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=self._authority
+        )
 
     async def mkedge(
         self,
@@ -204,6 +220,7 @@ class AsyncSession:
         target: str | None = None,
         edge_type: str | None = None,
         provenance: Literal["user", "agent", "system"] = "system",
+        request_key: str | None = None,
     ) -> Result:
         return await self._fs.mkedge(
             edges,
@@ -211,6 +228,7 @@ class AsyncSession:
             target=target,
             edge_type=edge_type,
             provenance=provenance,
+            request_key=request_key,
             authority=self._authority,
         )
 
@@ -221,9 +239,15 @@ class AsyncSession:
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
+        request_key: str | None = None,
     ) -> Result:
         return await self._fs.rmedge(
-            edges, source=source, target=target, edge_type=edge_type, authority=self._authority
+            edges,
+            source=source,
+            target=target,
+            edge_type=edge_type,
+            request_key=request_key,
+            authority=self._authority,
         )
 
     async def move(
@@ -231,16 +255,20 @@ class AsyncSession:
         src: str | None = None,
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return await self._fs.move(src, dest, moves, authority=self._authority)
+        return await self._fs.move(src, dest, moves, request_key=request_key, authority=self._authority)
 
     async def copy(
         self,
         src: str | None = None,
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
+        *,
+        request_key: str | None = None,
     ) -> Result:
-        return await self._fs.copy(src, dest, copies, authority=self._authority)
+        return await self._fs.copy(src, dest, copies, request_key=request_key, authority=self._authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -394,11 +422,11 @@ class AsyncSession:
     # grants
     # -------------------------------------------------------------------
 
-    async def grant(self, path: str, principal: str, level: GrantLevel) -> Result:
-        return await self._fs.grant(path, principal, level, authority=self._authority)
+    async def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Result:
+        return await self._fs.grant(path, principal, level, request_key=request_key, authority=self._authority)
 
-    async def revoke(self, path: str, principal: str) -> Result:
-        return await self._fs.revoke(path, principal, authority=self._authority)
+    async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Result:
+        return await self._fs.revoke(path, principal, request_key=request_key, authority=self._authority)
 
     async def grants(self, path: str) -> Result:
         return await self._fs.grants(path, authority=self._authority)

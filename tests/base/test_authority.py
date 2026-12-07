@@ -201,6 +201,49 @@ async def test_the_authority_is_threaded_not_cached() -> None:
     assert seen(storage) == [("read", ALICE), ("read", bob)]
 
 
+_NEEDS_A_NAME = "write request_key needs a named caller: the anonymous caller is shared by everyone"
+
+
+async def test_a_keyed_call_needs_a_named_caller(caplog: pytest.LogCaptureFixture) -> None:
+    """Breaks if the anonymous test is dropped from the gate, or reads the default the way ``caller_for`` logs it."""
+    bare = RecorderStorage(replay=True)
+    over_alice = RecorderStorage(replay=True)
+    refusals = (
+        (bare, RecorderFS(bare).write(path="/f.txt", content="x", request_key="k")),
+        (
+            over_alice,
+            RecorderFS(over_alice, default_authority=ALICE).write(
+                path="/f.txt", content="x", request_key="k", authority=ANON
+            ),
+        ),
+        (bare, RecorderFS(bare).write([], request_key="k")),
+    )
+    for storage, call in refusals:
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="vfs.authority"):
+            result = await call
+        [error] = result.errors
+        assert (error.kind, error.path) == (ErrorKind.invalid, None)
+        assert error.message.endswith(f": {_NEEDS_A_NAME}")
+        assert storage.calls == []
+        assert caplog.records == []
+    for default, authority, expected in ((None, ALICE, ALICE), (ALICE, None, ALICE), (None, SYSTEM, SYSTEM)):
+        storage = RecorderStorage(replay=True)
+        result = await RecorderFS(storage, default_authority=default).write(
+            path="/f.txt", content="x", request_key="k", authority=authority
+        )
+        assert result.success is True
+        assert seen(storage) == [("write", expected)]
+    storage = RecorderStorage(replay=True)
+    fs = RecorderFS(storage)
+    assert (await fs.session(ALICE).write(path="/f.txt", content="x", request_key="k")).success is True
+    assert seen(storage) == [("write", ALICE)]
+    # Without a key, the anonymous calls run as they always have.
+    for unkeyed in (RecorderFS(storage).write(path="/f.txt", content="x"), RecorderFS(storage).write([])):
+        assert (await unkeyed).success is True
+    assert seen(storage)[1:] == [("write", ANON)]
+
+
 # ---------------------------------------------------------------------------
 # A declared owner
 # ---------------------------------------------------------------------------

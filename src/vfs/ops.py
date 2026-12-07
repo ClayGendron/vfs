@@ -109,6 +109,12 @@ GRANT_WRITE_OPS: Final[frozenset[Op]] = GRANT_OPS - {"grants"}
 WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 """Every op a read-only mount refuses: the mutations and the grant writes."""
 
+KEYED_OPS: Final[frozenset[Op]] = frozenset(
+    {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
+)
+"""The verbs a caller may send with a ``request_key``, so that the same call sent again gets its first answer back.
+Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
+
 DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})
 """Developer-plane ops: never registered on any agent-facing tool surface
 (MCP serve, CLI) — Python-API only. Destroy removes for good; agents only delete.

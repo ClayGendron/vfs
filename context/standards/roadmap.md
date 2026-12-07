@@ -123,7 +123,7 @@ Counts to keep in view, 2026-11-22: 38 active specs under `context/specification
 | `read(range=)` | missing |
 | `write(if_vid=, if_vids=, if_absent=, append=)` | built, 2026-11-20 (K2), with `if_vid` in place of `if_version` on 2026-11-24; probe 1 closed |
 | verify `content_hash` on read | missing (probe 2 live) |
-| replay table, `request_key` | missing (probe 3 live) |
+| replay table, `request_key` | `request_key` argument built, 2026-12-06 (K5 gate b): the eleven keyed verbs take it on all four faces, and the router refuses a bad key, an anonymous keyed caller and a mount whose storage lacks the `replay` trait; the stored answer is missing (probe 3 live) |
 | `move`/`copy(replace=)` | missing; the flag is `replace=` and the moved file keeps its identity (K1), by the design of the deletes spec |
 | `versions(path)`, `read(version=)` | missing |
 | `entry_id` on `stat`/`ls`, `OpGroup` | missing |
