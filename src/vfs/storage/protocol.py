@@ -669,9 +669,11 @@ class SupportsTraits(Protocol):
 
     ``replay``, declared as ``keyed``, promises that the backend takes a
     keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,
-    and that a call sent again with the same key, by the same caller, with
-    the same arguments, within the time the backend keeps answers, gets its
-    first answer back and changes nothing. A mount whose storage does not
+    and that a call that committed, sent again with the same key, by the
+    same caller, with the same arguments, within the time the backend keeps
+    answers, gets its first answer back and changes nothing. A call that was
+    refused keeps no answer, so sent again it runs again and is judged
+    afresh. A mount whose storage does not
     declare it refuses a keyed call with ``unsupported`` before the storage
     is called. A backend that declares it does so from construction, never
     only after its first touch as ``durability`` is, because the kernel

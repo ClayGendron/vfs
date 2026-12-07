@@ -95,6 +95,14 @@ def engine_error_data(profile: DialectProfile, exc: BaseException) -> dict[str, 
     return None if record is None else {ENGINE_ERROR_KEY: record.as_data()}
 
 
+def plain(value: str) -> str:
+    """*value* as an exact ``str``: a string a driver or a caller hands in never reaches a record as its subclass.
+
+    The one spelling of that rule, for a driver's code read here and for a caller's string an answer echoes.
+    """
+    return str.__str__(value) if isinstance(value, str) else value
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -110,4 +118,4 @@ def _attribute(origin: object, name: str) -> object:
 
 def _plain_text(value: object) -> str | None:
     """*value* as a plain ``str`` when it is a string, a driver's own subclass included, else ``None``."""
-    return str.__str__(value) if isinstance(value, str) else None
+    return plain(value) if isinstance(value, str) else None

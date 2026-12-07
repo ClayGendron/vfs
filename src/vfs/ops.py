@@ -112,7 +112,8 @@ WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 KEYED_OPS: Final[frozenset[Op]] = frozenset(
     {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
 )
-"""The verbs a caller may send with a ``request_key``, so that the same call sent again gets its first answer back.
+"""The verbs a caller may send with a ``request_key``, so that the same call sent again after it committed gets its
+first answer back.
 Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
 
 DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})

@@ -182,7 +182,7 @@ _AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified author
 _REQUEST_KEY: Final = ParamSpec(
     "request_key",
     "request_key",
-    doc="a name for this call, so that the same call sent again gets its first answer back",
+    doc="a name for this call, so that the same call sent again after it committed gets its first answer back",
 )
 _EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge models")
 _EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")

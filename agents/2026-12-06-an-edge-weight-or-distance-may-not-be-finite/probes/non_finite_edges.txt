@@ -1,0 +1,11 @@
+inf    mkedge success=True answered=[(inf, -inf)] after_json=[(None, None)]
+nan    mkedge success=True answered=[(nan, None)] after_json=[(None, None)]
+finite mkedge success=True answered=[(0.5, 2.0)] after_json=[(0.5, 2.0)]
+inf    stored=[(inf, -inf)]
+nan    stored=[(None, None)]
+finite stored=[(0.5, 2.0)]
+inf    rmedge success=True echoed=[(inf, -inf)] records=[]
+nan    rmedge success=True echoed=[(nan, None)] records=[]
+finite rmedge success=True echoed=[(0.5, 2.0)] records=[]
+Edge(weight=inf).weight = inf
+a finiteness check in vfs/models/edge.py: False

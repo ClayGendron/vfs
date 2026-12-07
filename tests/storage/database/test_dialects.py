@@ -754,6 +754,13 @@ class TestMembershipChunking:
         await storage.close()
 
 
+def test_a_claim_waits_one_second_on_postgres() -> None:
+    """Breaks if the claim's bound leaves Postgres, or reaches SQLite, whose wait is the writer lock's."""
+    assert POSTGRESQL.claim_lock_wait_ms == 1_000
+    assert SQLITE.claim_lock_wait_ms is None
+    assert GENERIC.claim_lock_wait_ms is None
+
+
 class TestUpsertConstructor:
     """The one home of the dialect's ``ON CONFLICT`` insert, which the write path and the kernel's store share."""
 

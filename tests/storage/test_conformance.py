@@ -44,6 +44,7 @@ from tests.support.grants_contract import GrantsContract
 from tests.support.integrity_contract import IntegrityContract
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
 from tests.support.plan_store import PlanBackend
+from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
@@ -74,7 +75,7 @@ if TYPE_CHECKING:
 
 @pytest.mark.slow
 class TestMemoryConformance(
-    StorageContract, GrantsContract, CursorContract, VidContract, IntegrityContract, DerivedContract
+    StorageContract, GrantsContract, CursorContract, VidContract, IntegrityContract, DerivedContract, ReplayContract
 ):
     """The contract on the in-memory backend, in the slow tier.
 
@@ -113,7 +114,7 @@ def sqlite_template(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
 
 
 class TestSqliteConformance(
-    StorageContract, GrantsContract, CursorContract, VidContract, IntegrityContract, DerivedContract
+    StorageContract, GrantsContract, CursorContract, VidContract, IntegrityContract, DerivedContract, ReplayContract
 ):
     plan_backend = PlanBackend("sqlite")
 
@@ -194,7 +195,15 @@ async def _closing(storage: DatabaseStorage) -> AsyncIterator[DatabaseStorage]:
 
 
 # Every contract the Postgres legs compose: both driver legs take their bases from here, so neither can drift.
-POSTGRES_CONTRACTS = (StorageContract, GrantsContract, CursorContract, VidContract, IntegrityContract, DerivedContract)
+POSTGRES_CONTRACTS = (
+    StorageContract,
+    GrantsContract,
+    CursorContract,
+    VidContract,
+    IntegrityContract,
+    DerivedContract,
+    ReplayContract,
+)
 
 
 @pytest.mark.postgres

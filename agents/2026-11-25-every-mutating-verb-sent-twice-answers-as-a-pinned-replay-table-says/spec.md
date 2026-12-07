@@ -270,7 +270,7 @@ Reason: an earlier text of 177-2's Scope named "the replay table's last column" 
 `REPLAY` describes a keyless call. 177-3's decision 2 says "The absence of a key bypasses key validation, hashing, answer storage and lookup", so every row holds before and after 177-3 and 177-4 are built, and neither unit adds, changes or removes a row or a form. A keyed resend is answered in one of two ways, and neither is a form of this table:
 
 - **A live stored answer.** Within its window, at the same storage, by the same authority, with the same effective arguments, the resend returns the stored first answer and one `vfs.replayed` information record (177-3's decisions 6 and 9), for every verb of `KEYED_OPS` (177-4's decision 1).
-- **No live stored answer.** The window of 177-3's decision 10 has lapsed, or the first send was refused or rolled back and so stored nothing (its decision 7). The verb runs, and it answers as its keyless row here says.
+- **No live stored answer.** The window of 177-3's decision 10 has lapsed, or the first send was refused or rolled back and so stored nothing (its decision 8). The verb runs, and it answers as its keyless row here says.
 
 A key changes no shape. `Replay.shape` and `IDEMPOTENT_OPS` are computed from keyless answers alone.
 

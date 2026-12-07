@@ -273,16 +273,16 @@ class AsyncVirtualFileSystem(Kernel):
 
     Sending a call twice. A request key is the caller's name for one call, 1 to 255 characters from ``!`` to
     ``~``, passed as ``request_key``. A mount whose storage declares the ``replay`` trait keeps the answer to a
-    keyed call, and the same call sent again with the same key, by the same caller, to the same storage, within
-    the time that storage keeps answers, gets the first answer back instead of running again. A mount whose
-    storage does not declare it refuses a keyed call with ``unsupported`` at the mount's path before any storage
-    is called, and the call without the key runs as usual. The anonymous caller cannot send a key. A call over
-    several mounts sends each mount its own part under the same key, so a resend after one mount committed and
-    another failed gets the first mount's answer back and runs the other's part once. Where two mounts keep their
-    answers in the same tables, the two parts of one keyed call share its key: where the two parts are the same in
-    the storage's own paths, the second gets the first's answer back, which names the same rows, and where they
-    differ, the first to claim the key runs and the other is refused ``invalid``. Such a call is sent as one keyed
-    call for each mount.
+    keyed call that committed, and the same call sent again with the same key, by the same caller, to the same
+    storage, within the time that storage keeps answers, gets the first answer back instead of running again. A
+    call that was refused keeps no answer, so sent again it runs again and is judged afresh. A mount whose storage
+    does not declare it refuses a keyed call with ``unsupported`` at the mount's path before any storage is called,
+    and the call without the key runs as usual. The anonymous caller cannot send a key. A call over several mounts
+    sends each mount its own part under the same key, so a resend after one mount committed and another failed gets
+    the first mount's answer back and runs the other's part once. Where two mounts keep their answers in the same
+    tables, the two parts of one keyed call share its key: where the two parts are the same in the storage's own
+    paths, the second gets the first's answer back, which names the same rows, and where they differ, the first to
+    claim the key runs and the other is refused ``invalid``. Such a call is sent as one keyed call for each mount.
     """
 
     def __init__(
