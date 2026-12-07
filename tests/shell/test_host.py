@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy.exc import DBAPIError
 
+from tests.support.base_doubles import RunnerStorage
 from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
 from vfs.native import extension
-from vfs.results import ErrorKind, Result
+from vfs.results import ErrorKind, Result, Run
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
@@ -1009,15 +1010,15 @@ async def test_a_verb_refused_inside_a_line_is_a_warning_and_the_line_runs() -> 
     assert result.success is True
     assert result.stdout == "0\n"
     assert result.exit_code == 0
-    assert result.statuses == [[1, 0]]
+    assert result.statuses == ((1, 0),)
     assert [(e.kind, e.severity) for e in result.errors] == [(ErrorKind.not_found, Severity.warning)]
 
 
 async def test_each_top_level_pipeline_that_ran_is_one_entry_of_statuses() -> None:
     fs = AsyncVirtualFileSystem()
-    assert (await fs.cli("false; true | false; false && true", authority=ADA)).statuses == [[1], [0, 1], [1]]
+    assert (await fs.cli("false; true | false; false && true", authority=ADA)).statuses == ((1,), (0, 1), (1,))
     looped = await fs.cli("for i in {1..1000}; do false | true; done", authority=ADA)
-    assert looped.statuses == [[1, 0]]
+    assert looped.statuses == ((1, 0),)
 
 
 async def test_a_line_a_wall_stopped_keeps_the_statuses_before_it() -> None:
@@ -1025,13 +1026,13 @@ async def test_a_line_a_wall_stopped_keeps_the_statuses_before_it() -> None:
     stopped = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"loop_iterations": 1 << 40}, fuel=FUEL)
     assert stopped.success is False
     assert stopped.errors[-1].data == {"limit": "fuel"} or "fuel" in (stopped.errors[-1].message or "")
-    assert stopped.statuses == [[0, 1]]
+    assert stopped.statuses == ((0, 1),)
 
 
 async def test_a_program_vfs_refuses_is_a_warning_and_its_own_exit_is_none() -> None:
     result = await AsyncVirtualFileSystem().cli("curl http://x; echo y | grep -q x; false", authority=ADA)
     assert result.success is True
-    assert result.statuses == [[126], [0, 1], [1]]
+    assert result.statuses == ((126,), (0, 1), (1,))
     assert [(e.kind, e.severity) for e in result.errors] == [(ErrorKind.unsupported, Severity.warning)]
 
 
@@ -1067,10 +1068,22 @@ async def test_every_line_result_names_its_call() -> None:
 
 async def test_a_line_result_crosses_the_wire_whole() -> None:
     result = await AsyncVirtualFileSystem().cli("echo out; echo err >&2; cat /nope; false | true", authority=ADA)
-    back = host_module.LineResult.from_payload(result.to_payload(), strict=True)
-    assert isinstance(back, host_module.LineResult)
+    back = Run.from_payload(result.to_payload(), strict=True)
+    assert type(back) is Run
     assert back == result
-    assert back.statuses == [[0], [0], [1], [1, 0]]
+    assert back.statuses == ((0,), (0,), (1,), (1, 0))
+
+
+async def test_cli_and_exec_answer_with_one_type() -> None:
+    """Breaks if either front answers with a type of its own, or ``exec`` fills what only a line has."""
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(RunnerStorage(answer=Run(ops=("exec",), stdout="ran\n", exit_code=3)), "/tools")
+    line = await fs.cli("false | true; echo hi", authority=ADA)
+    thing = await fs.exec("/tools/x", authority=ADA)
+    assert type(line) is type(thing) is Run
+    assert (line.ops, line.stdout, line.exit_code, line.statuses) == (("cli",), "hi\n", 0, ((1, 0), (0,)))
+    assert line.fuel_used > 0
+    assert (thing.ops, thing.stdout, thing.exit_code, thing.statuses, thing.fuel_used) == (("exec",), "ran\n", 3, (), 0)
 
 
 async def test_a_line_result_rolled_up_at_the_wire_keeps_what_the_line_printed() -> None:

@@ -121,8 +121,8 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ErrorKind, ExecResult, Result, ResultError, classified, validation_message
-from vfs.results.execution import exec_result
+from vfs.results import ErrorKind, Result, ResultError, Run, classified, validation_message
+from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
@@ -151,7 +151,6 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind, ResolvedPath
-    from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -1962,7 +1961,7 @@ class AsyncVirtualFileSystem(Kernel):
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
         authority: Authority | None = None,
-    ) -> LineResult:
+    ) -> Run:
         """Run a line of bash as the caller, every file it reads, lists or writes a call of a public verb.
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
@@ -1984,7 +1983,7 @@ class AsyncVirtualFileSystem(Kernel):
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         """Run the thing at ``path`` with words and input, and return what it printed and how it exited.
 
         ``path`` is a full path, made absolute from the root as every verb's path is, and it is never
@@ -2003,7 +2002,7 @@ class AsyncVirtualFileSystem(Kernel):
         where no storage serves the path, the answer is ``unsupported``, exit status 126. A call is
         sent to the storage once, and a call sent twice runs twice: the verb takes no request key.
 
-        Every answer is an :class:`ExecResult`, refusals included. ``success``
+        Every answer is a :class:`~vfs.results.Run`, refusals included. ``success``
         says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
         error's kind and the kind's dotted parents:
 
@@ -2023,12 +2022,12 @@ class AsyncVirtualFileSystem(Kernel):
         asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
         refusal = self._gate_params("exec", path=path, authority=authority, **asked)
         if refusal is not None:
-            return exec_result(refusal)
+            return run_of(refusal)
         directory = resolve_path(cwd, verb="exec")
         if directory.path is None:
-            return exec_result(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
+            return run_of(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
         asked["cwd"] = directory.path
-        return exec_result(await self._route_single("exec", path, None, authority=authority, **asked))
+        return run_of(await self._route_single("exec", path, None, authority=authority, **asked))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -3350,7 +3349,8 @@ class AsyncVirtualFileSystem(Kernel):
                 case "exec":
                     if not isinstance(storage, SupportsExec):
                         return self._backend_unsupported(op)
-                    return await storage.exec(authority=authority, **kwargs)
+                    # A Run, which this hop carries untyped until each helper names its answer's type.
+                    return cast("Result", await storage.exec(authority=authority, **kwargs))
                 case "grant":
                     if not isinstance(storage, SupportsGrants):
                         return self._backend_unsupported(op)

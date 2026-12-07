@@ -1,4 +1,4 @@
-"""What a program returns: ``ExecResult``, its exit status for a refusal, and the lift of a plain result."""
+"""What a program returns: ``Run``, its exit status for a refusal, and the lift of another answer."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from pydantic import ValidationError
 
 from vfs.models import Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ExecResult, Result, ResultError, Severity
-from vfs.results.execution import exec_result, exit_status
-from vfs.shell import LineResult
+from vfs.results import ErrorKind, Result, ResultError, Run, Severity
+from vfs.results.execution import exit_status, run_of
+from vfs.results.render import render_errors
 
 # The status each member of the vocabulary maps to: the table the verb's docstring holds.
 _EXPECTED: dict[ErrorKind, int] = {
@@ -22,6 +22,14 @@ _EXPECTED: dict[ErrorKind, int] = {
     ErrorKind.truncated: 137,
     ErrorKind.authority_budget: 126,
 }
+
+
+class _Printed(Result):
+    """An answer of another type that declares a ``Run``'s streams, with a status no byte bounds."""
+
+    stdout: str = ""
+    stderr: str = ""
+    exit_code: int = 0
 
 
 def _rows() -> list[Observation]:
@@ -50,48 +58,52 @@ def test_exit_status_reads_the_kind_and_its_parents() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The rebase keeps a subclass
+# The rebase keeps a Run
 # ---------------------------------------------------------------------------
 
 
-def test_the_rebase_keeps_a_subclass_and_its_fields() -> None:
-    fields = {"ops": ("exec",), "observations": _rows(), "errors": _errors()}
-    printed = ExecResult(**fields, stdout="out\n", stderr="err\n", exit_code=3)
-    plain = Result(**fields)
+def test_the_rebase_keeps_a_run_and_its_fields() -> None:
+    printed = Run(ops=("exec",), errors=_errors(), stdout="out\n", stderr="err\n", exit_code=3, statuses=((1, 0),))
+    plain = Result(ops=("exec",), observations=_rows(), errors=_errors())
     for rebase in (
         lambda r: r.with_mount("/m"),
         lambda r: r.with_mount("/"),
         lambda r: r.with_mount("/m").without_mount("/m"),
     ):
         kept, today = rebase(printed), rebase(plain)
-        assert type(kept) is ExecResult
-        assert (kept.stdout, kept.stderr, kept.exit_code) == ("out\n", "err\n", 3)
-        assert (kept.observations, kept.errors, kept.next_after) == (today.observations, today.errors, today.next_after)
-    assert printed.observations[0].path == "/a.txt"
+        assert type(kept) is Run
+        assert (kept.stdout, kept.stderr, kept.exit_code, kept.statuses) == ("out\n", "err\n", 3, ((1, 0),))
+        assert kept.errors == today.errors
+    assert printed.with_mount("/m").errors[0].path == "/m/a.txt"
+    assert printed.errors[0].path == "/a.txt"
 
 
 # ---------------------------------------------------------------------------
-# The result itself
+# The answer itself
 # ---------------------------------------------------------------------------
 
 
-def test_an_exec_result_prints_its_streams_then_its_facts() -> None:
-    assert ExecResult(stdout="out\n", stderr="err\n").to_str() == "out\nerr\n"
+def test_a_run_prints_its_streams_then_its_facts() -> None:
+    assert Run(stdout="out\n", stderr="err\n").to_str() == "out\nerr\n"
     fact = [ResultError(kind=ErrorKind.permission_denied, message="no")]
-    as_a_line = LineResult(stdout="out\n", stderr="err\n", errors=fact).to_str()
-    assert ExecResult(stdout="out\n", stderr="err\n", errors=fact).to_str() == as_a_line
+    assert Run(stdout="out\n", stderr="err\n", errors=fact).to_str() == f"out\nerr\n\n{render_errors(fact)}"
+    with pytest.raises(ValueError, match="unknown field 'nope'"):
+        Run(stdout="out\n").to_str(projection=["nope"])
 
 
-def test_an_exec_result_survives_the_payload() -> None:
-    printed = ExecResult(stdout="é\n", stderr="warn\n", exit_code=1, observations=_rows(), errors=_errors())
-    assert ExecResult.from_payload(printed.to_payload()) == printed
+def test_a_run_survives_the_payload() -> None:
+    printed = Run(ops=("cli",), stdout="é\n", stderr="warn\n", exit_code=1, statuses=((0,), (1, 0)), errors=_errors())
+    back = Run.from_payload(printed.to_payload(), strict=True)
+    assert type(back) is Run
+    assert back == printed
+    assert back.statuses == ((0,), (1, 0))
 
 
 def test_an_exit_status_outside_a_byte_is_a_fault() -> None:
     for status in (256, -1):
         with pytest.raises(ValidationError):
-            ExecResult(exit_code=status)
-    assert ExecResult(exit_code=255).exit_code == 255
+            Run(exit_code=status)
+    assert Run(exit_code=255).exit_code == 255
 
 
 # ---------------------------------------------------------------------------
@@ -99,34 +111,43 @@ def test_an_exit_status_outside_a_byte_is_a_fault() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_lift_keeps_an_exec_result_and_mends_a_failed_status_zero() -> None:
-    printed = ExecResult(stdout="x", exit_code=1)
-    assert exec_result(printed) is printed
-    failed = exec_result(ExecResult(errors=[ResultError(kind=ErrorKind.not_found, message="gone")]))
+def test_the_lift_keeps_a_run_and_mends_a_failed_status_zero() -> None:
+    printed = Run(stdout="x", exit_code=1)
+    assert run_of(printed) is printed
+    failed = run_of(Run(errors=[ResultError(kind=ErrorKind.not_found, message="gone")]))
     assert failed.exit_code == 127
-    kept = ExecResult(errors=[ResultError(kind=ErrorKind.not_found, message="gone")], exit_code=9)
-    assert exec_result(kept).exit_code == 9
+    kept = Run(errors=[ResultError(kind=ErrorKind.not_found, message="gone")], exit_code=9)
+    assert run_of(kept).exit_code == 9
 
 
-def test_the_lift_carries_a_plain_result_and_drops_extras_named_like_its_fields() -> None:
-    plain = Result(ops=("exec",), observations=_rows(), errors=_errors(), stdout="lost", exit_code=999, grants=["kept"])
-    lifted = exec_result(plain)
-    assert type(lifted) is ExecResult
-    assert (lifted.stdout, lifted.stderr, lifted.exit_code) == ("", "", 0)
-    assert (lifted.ops, lifted.observations, lifted.errors) == (plain.ops, plain.observations, plain.errors)
+def test_the_lift_carries_a_plain_answer_without_its_rows_and_drops_extras_named_like_its_fields() -> None:
+    plain = Result(
+        ops=("exec",),
+        observations=_rows(),
+        errors=_errors(),
+        stdout="lost",
+        exit_code=999,
+        fuel_used=7,
+        grants=["kept"],
+    )
+    lifted = run_of(plain)
+    assert type(lifted) is Run
+    assert (lifted.stdout, lifted.stderr, lifted.exit_code, lifted.statuses, lifted.fuel_used) == ("", "", 0, (), 0)
+    assert (lifted.ops, lifted.errors) == (plain.ops, plain.errors)
     assert lifted.model_extra == {"grants": ["kept"]}
-    refused = exec_result(Result(ops=("exec",), errors=[ResultError(kind=ErrorKind.invalid, message="no")]))
+    assert "observations" not in lifted.model_dump()
+    refused = run_of(Result(ops=("exec",), errors=[ResultError(kind=ErrorKind.invalid, message="no")]))
     assert (refused.success, refused.exit_code) == (False, 2)
 
 
-def test_the_lift_keeps_the_streams_and_status_of_a_subclass_that_holds_them() -> None:
-    line = LineResult(stdout="line out\n", stderr="line err\n", exit_code=4, observations=_rows())
-    lifted = exec_result(line)
-    assert type(lifted) is ExecResult
-    assert (lifted.stdout, lifted.stderr, lifted.exit_code) == ("line out\n", "line err\n", 4)
-    assert (lifted.ops, lifted.observations) == (("cli",), line.observations)
-    assert "statuses" not in (lifted.model_extra or {})
-    failed = LineResult(stdout="half\n", errors=[ResultError(kind=ErrorKind.timeout, message="late")])
-    assert (exec_result(failed).stdout, exec_result(failed).exit_code) == ("half\n", 124)
+def test_the_lift_keeps_the_streams_and_status_of_a_type_that_declares_them() -> None:
+    answer = _Printed(ops=("exec",), stdout="its out\n", stderr="its err\n", exit_code=4, observations=_rows())
+    lifted = run_of(answer)
+    assert type(lifted) is Run
+    assert (lifted.stdout, lifted.stderr, lifted.exit_code) == ("its out\n", "its err\n", 4)
+    assert lifted.ops == ("exec",)
+    assert not lifted.model_extra
+    failed = _Printed(stdout="half\n", errors=[ResultError(kind=ErrorKind.timeout, message="late")])
+    assert (run_of(failed).stdout, run_of(failed).exit_code) == ("half\n", 124)
     with pytest.raises(ValidationError):
-        exec_result(LineResult(exit_code=300))
+        run_of(_Printed(exit_code=300))

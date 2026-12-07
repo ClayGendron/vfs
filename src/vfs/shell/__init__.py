@@ -6,12 +6,12 @@ request. :func:`run_line` is its host here. Each request becomes one call of a
 public verb of the router, with the caller's authority, so every effect of the
 line passes the same gate as the caller's own call would.
 
-    result = await fs.cli("grep -rn TODO /docs | head -3", authority=alice)
-    print(result.stdout)
+    answer = await fs.cli("grep -rn TODO /docs | head -3", authority=alice)
+    print(answer.stdout)
 """
 
 from __future__ import annotations
 
-from vfs.shell.host import LineResult, refused_line, run_line
+from vfs.shell.host import refused_line, run_line
 
-__all__ = ["LineResult", "refused_line", "run_line"]
+__all__ = ["refused_line", "run_line"]

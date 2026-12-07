@@ -802,7 +802,8 @@ class TestDestroy:
     async def test_destroy_purges_expired_roots_with_their_sets_and_family_rows(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
         await _tree(storage)
-        assert await storage.mkedge(edges=[Edge(source=Path("/keep.txt"), target=Path("/d/a.txt"), edge_type="ref")])
+        edge = Edge(source=Path("/keep.txt"), target=Path("/d/a.txt"), edge_type="ref")
+        assert (await storage.mkedge(edges=[edge])).success is True
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
         counts = {name: await _count(storage, name) for name in ("content", "segments", "edges")}

@@ -975,7 +975,8 @@ class GrantsContract:
         # No row names dave; what he holds is what every row's everyone level says.
         await _world(storage)
         assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM)).success is True
-        assert await storage.write(entries=[Entry(path=Path("/d/n.md"), content="x")], parents=True, authority=DAVE)
+        made = await storage.write(entries=[Entry(path=Path("/d/n.md"), content="x")], parents=True, authority=DAVE)
+        assert made.success is True
         assert (await storage.read(path=Path("/d/n.md"), authority=DAVE)).success is True
         walked = _paths(await storage.tree(path=Path("/"), authority=DAVE))
         assert {"/eng/spec.md", "/hr/case.md", "/d/n.md"} <= walked

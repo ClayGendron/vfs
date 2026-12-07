@@ -82,7 +82,7 @@ A revision is *not* stored history. The stamp tells you *that* the Entry changed
 
 VFS is designed for agent callers. "Agent-first" is not branding; it is four testable contract invariants. A PR that violates any of them fails review.
 
-1. **One envelope.** Every public operation MUST return `VFSResult` (`src/vfs/results.py:250`). Success, failure, and data share one shape. Errors MUST belong to a closed taxonomy: `NotFound | PermissionDenied | UnsupportedCapability | Conflict | CrossMount | BackendUnavailable | Invalid`. Raw transport or driver errors MUST be mapped into this taxonomy before crossing the public boundary.
+1. **One envelope.** Every public operation MUST return an `Outcome` or a subclass of it (`src/vfs/results/envelope.py`). Success and failure share one envelope, the `ops` that produced the answer and its classified `errors`, and the data is the verb's own type on that envelope: a program's answer is a `Run`, an answer of rows holds its rows. An answer has no truth of its own: `bool()` of one raises, `success` says whether the call failed, and `len()` of an answer of rows says what it found. Errors MUST belong to a closed taxonomy: `NotFound | PermissionDenied | UnsupportedCapability | Conflict | CrossMount | BackendUnavailable | Invalid`. Raw transport or driver errors MUST be mapped into this taxonomy before crossing the public boundary.
 
 2. **Declared capabilities.** A filesystem MUST be able to answer whether it supports a given operation on a given path *without executing the operation*. Agents MUST NOT be required to probe via trial-and-error.
 

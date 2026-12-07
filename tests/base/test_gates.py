@@ -34,7 +34,7 @@ from vfs.models import Edge, Entry, Observation
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.results import ErrorKind, Result, ResultError, Run, Severity
 from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
@@ -188,13 +188,15 @@ async def test_exec_on_default_root_is_unsupported() -> None:
 
 async def test_exec_routes_to_child_and_rebases() -> None:
     root = AsyncVirtualFileSystem()
-    catalog = RunnerStorage()
+    slow = ResultError(kind=ErrorKind.unavailable, message="slow", path=Path("/clone-repo"), severity=Severity.warning)
+    catalog = RunnerStorage(answer=Run(ops=("exec",), stdout="cloned\n", errors=[slow]))
     await root.add_mount(catalog, "/nonvfs")
     r = await root.exec("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
     handed = {"args": (), "arguments": {"repo": "org/proj"}, "stdin": None, "cwd": "/", "env": None}
     assert catalog.calls == [("exec", {"path": "/clone-repo", **handed})]
-    assert r.success is True
-    assert r.paths == ("/nonvfs/clone-repo",)
+    assert (r.success, r.stdout) == (True, "cloned\n")
+    # A Run holds no rows, so the rebase is seen on the path of its fact.
+    assert [error.path for error in r.errors] == ["/nonvfs/clone-repo"]
 
 
 async def test_capabilities_gate_blocks_unsupported_op() -> None:

@@ -342,7 +342,7 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
-        assert returns in {"Result", "LineResult", "ExecResult", "Authority", "str"}, name
+        assert returns in {"Result", "Run", "Authority", "str"}, name
     lifecycle = {"close", "closed", "__enter__", "__exit__", "__aenter__", "__aexit__"}
     assert lifecycle.isdisjoint(dir(face))
 

@@ -95,10 +95,9 @@ class TestResultError:
 
 class TestRowAccess:
     def test_empty_result(self) -> None:
-        # Truthiness is success alone: a successful glob with zero matches
-        # is truthy — emptiness is len()'s fact, not __bool__'s.
+        # An answer has no truth: success says the call did not fail, len() what it found.
         result = Result()
-        assert result
+        assert result.success is True
         assert len(result) == 0
         assert result.first() is None
         assert result.paths == ()
@@ -106,7 +105,7 @@ class TestRowAccess:
 
     def test_sequence_protocol(self) -> None:
         result = Result(ops=("ls",), observations=[obs("/a.md"), obs("/b.md")])
-        assert bool(result)
+        assert result.success is True
         assert len(result) == 2
         first, last = result[0], result[-1]
         # An int index always yields a single row; narrow the getitem union.
@@ -130,13 +129,15 @@ class TestRowAccess:
         with pytest.raises(ValueError, match="got 2"):
             Result(observations=[obs("/a.md"), obs("/b.md")]).one()
 
-    def test_failed_result_is_falsy_even_with_rows(self) -> None:
+    def test_a_failed_result_with_rows_has_failed_and_has_a_length(self) -> None:
         result = Result(
             observations=[obs("/a.md")],
             errors=[ResultError(kind=ErrorKind.unavailable, message="partial")],
         )
-        assert not result
+        assert (result.success, len(result)) == (False, 1)
         assert result.error_message == "partial"
+        with pytest.raises(TypeError, match="ambiguous"):
+            bool(result)
 
 
 # ---------------------------------------------------------------------------

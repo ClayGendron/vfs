@@ -23,7 +23,7 @@ from vfs.ops import (
 )
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ExecResult
+from vfs.results import ErrorKind, Run
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
@@ -495,7 +495,7 @@ async def test_exec_refusals_carry_exit_status_2() -> None:
         await fs.exec("/t", ["a\x00b"]),
         await fs.exec("/t", cwd="/a\x00b"),
     ]
-    assert [type(result) for result in refused] == [ExecResult] * 3
+    assert [type(result) for result in refused] == [Run] * 3
     assert [(result.exit_code, result.errors[0].kind) for result in refused] == [(2, ErrorKind.invalid)] * 3
     assert refused[2].errors[0].message == "Invalid: exec cwd: Path contains null bytes"
     assert fs.calls == []

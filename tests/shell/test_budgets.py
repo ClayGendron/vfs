@@ -18,7 +18,7 @@ from vfs.shell import run_line
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.shell.host import LineResult
+    from vfs.results import Run
 
 ADA = Authority.of(Principal("ada"))
 
@@ -42,7 +42,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
-def spent(result: LineResult) -> None:
+def spent(result: Run) -> None:
     """``result`` is a line the verb budget ended, as every other spent budget ends one."""
     assert result.success is False
     assert result.exit_code == 137
@@ -51,7 +51,7 @@ def spent(result: LineResult) -> None:
     assert "verb_calls" in (result.errors[-1].message or "")
 
 
-def refused_as_invalid(result: LineResult, *names: str) -> None:
+def refused_as_invalid(result: Run, *names: str) -> None:
     assert result.success is False
     assert result.exit_code == 2
     assert [error.kind for error in result.errors] == [ErrorKind.invalid]
@@ -203,9 +203,7 @@ async def test_a_lowered_fuel_takes_effect(sent: list[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _every_face_holds(
-    cli: Callable[[str, dict[str, int] | None], Awaitable[LineResult]], sent: list[str]
-) -> None:
+async def _every_face_holds(cli: Callable[[str, dict[str, int] | None], Awaitable[Run]], sent: list[str]) -> None:
     spent(await cli(touches(100), {"verb_calls": 2}))
     assert len(sent) == 2
     refused_as_invalid(await cli(touches(1), {"verb_calls": 9}), "verb_calls")
@@ -224,7 +222,7 @@ async def test_the_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) 
     await _every_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
-def _sync_face_holds(cli: Callable[[str, dict[str, int] | None], LineResult], sent: list[str]) -> None:
+def _sync_face_holds(cli: Callable[[str, dict[str, int] | None], Run], sent: list[str]) -> None:
     spent(cli(touches(100), {"verb_calls": 2}))
     assert len(sent) == 2
     refused_as_invalid(cli(touches(1), {"verb_calls": 9}), "verb_calls")

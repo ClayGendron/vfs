@@ -16,7 +16,7 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry, Observation
 from vfs.paths import ObjectKind, Path
-from vfs.results import ErrorKind, ExecResult, Result, ResultError
+from vfs.results import ErrorKind, Outcome, Result, ResultError, Run
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
@@ -132,7 +132,7 @@ class RecorderStorage:
     async def rmedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("rmedge", kwargs, authority)
 
-    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("exec", kwargs, authority)
 
     async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
@@ -403,10 +403,10 @@ class RunnerStorage(RecorderStorage):
     The generic-MCP-mount shape — declared capabilities pin the honest set
     (reads + exec) unless *caps* narrows it further. ``exec`` records the six
     keywords it is handed beside the authority, and answers *answer* when one
-    is given, as it is, else an :class:`ExecResult` holding one row at the path.
+    is given, as it is, else an empty :class:`Run` of status 0.
     """
 
-    def __init__(self, *, caps: frozenset[Op] | None = None, answer: Result | None = None, **kwargs: Any) -> None:
+    def __init__(self, *, caps: frozenset[Op] | None = None, answer: Outcome | None = None, **kwargs: Any) -> None:
         wanted: frozenset[Op] = caps if caps is not None else frozenset({"read", "stat", "ls", "tree", "exec"})
         super().__init__(name=kwargs.pop("name", "runner"), caps=wanted, **kwargs)
         self._exec_answer = answer
@@ -427,13 +427,13 @@ class RunnerStorage(RecorderStorage):
         env: dict[str, str] | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Result:
+    ) -> Outcome:
         assert path is not None
         handed = {"path": path, "args": args, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         self.calls.append(("exec", handed))
         if self._exec_answer is not None:
             return self._exec_answer
-        return ExecResult(observations=[Observation(path=path, kind="directory")])
+        return Run(ops=("exec",))
 
 
 class EchoStorage(RecorderStorage):

@@ -1,0 +1,105 @@
+"""The envelope every answer shares: ``Outcome``, and what an answer with no rows does not have."""
+
+from __future__ import annotations
+
+import pytest
+
+from vfs.models import Observation
+from vfs.paths import Path
+from vfs.results import ErrorKind, Outcome, Result, ResultError, Run, Severity
+
+_AMBIGUOUS = (
+    "the truth of an answer is ambiguous: use .success for whether the call failed, "
+    "or len() for whether it found anything"
+)
+
+
+def _fact(kind: ErrorKind, severity: Severity = Severity.error, path: str | None = None) -> ResultError:
+    return ResultError(kind=kind, message=str(kind), severity=severity, path=Path(path) if path else None)
+
+
+# ---------------------------------------------------------------------------
+# The truth of an answer
+# ---------------------------------------------------------------------------
+
+
+def test_bool_of_an_answer_raises_and_names_success_and_len() -> None:
+    """Breaks if any answer is given a truth: an empty success and a failure would then read alike."""
+    answers = [
+        Outcome(),
+        Outcome(errors=[_fact(ErrorKind.not_found)]),
+        Result(),
+        Result(observations=[Observation(path=Path("/a"), kind="file")]),
+        Run(stdout="out\n"),
+    ]
+    for answer in answers:
+        with pytest.raises(TypeError) as raised:
+            bool(answer)
+        assert str(raised.value) == _AMBIGUOUS, type(answer).__name__
+        with pytest.raises(TypeError):
+            _ = "yes" if answer else "no"
+    assert [answer.success for answer in answers] == [True, False, True, True, True]
+
+
+# ---------------------------------------------------------------------------
+# An answer with no rows
+# ---------------------------------------------------------------------------
+
+
+def test_run_has_no_length_and_no_rows() -> None:
+    """Breaks if a program's answer is given rows: what it found is in what it printed."""
+    run = Run(ops=("exec",), stdout="out\n")
+    with pytest.raises(TypeError):
+        len(run)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError):
+        run[0]  # ty: ignore[not-subscriptable]
+    for name in ("observations", "next_after", "paths", "sort", "top", "filter", "kinds"):
+        assert not hasattr(run, name), name
+    assert set(Run.model_fields) == {"ops", "errors", "stdout", "stderr", "exit_code", "statuses", "fuel_used"}
+    assert set(Outcome.model_fields) == {"ops", "errors"}
+
+
+# ---------------------------------------------------------------------------
+# What the envelope derives and keeps
+# ---------------------------------------------------------------------------
+
+
+def test_the_envelope_derives_its_verdict_from_its_errors() -> None:
+    clean = Outcome(ops=("ls", "grep"))
+    assert (clean.success, clean.op, clean.failures, clean.warnings, clean.error_message) == (True, None, [], [], "")
+    warned = Outcome(ops=("ls",), errors=[_fact(ErrorKind.unavailable, Severity.warning)])
+    assert (warned.success, warned.op, len(warned.warnings), warned.failures) == (True, "ls", 1, [])
+    failed = Outcome(ops=("ls",), errors=[_fact(ErrorKind.not_found), _fact(ErrorKind.unavailable, Severity.warning)])
+    assert (failed.success, len(failed.failures), len(failed.warnings)) == (False, 1, 1)
+    assert failed.error_message != ""
+    # A stored verdict is never trusted: the errors decide.
+    assert (
+        Outcome.model_validate({"success": True, "errors": [_fact(ErrorKind.not_found).model_dump()]}).success is False
+    )
+
+
+def test_the_envelope_merges_ops_and_errors_and_keeps_its_type() -> None:
+    first = Run(ops=("exec",), errors=[_fact(ErrorKind.unavailable, Severity.warning, "/a")])
+    second = Run(ops=("exec",), errors=[_fact(ErrorKind.not_found, path="/b")])
+    merged = Outcome.merge([first, second])
+    assert type(merged) is Outcome
+    assert merged.ops == ("exec",)
+    assert [error.kind for error in merged.errors] == [ErrorKind.unavailable, ErrorKind.not_found]
+    assert Outcome.merge([], op="ls").ops == ("ls",)
+    # A branch that failed and produced nothing is demoted beside one that succeeded.
+    survived = Outcome.merge_branches([first, second])
+    assert survived.success is True
+    assert [error.severity for error in survived.errors] == [Severity.warning, Severity.warning]
+
+
+def test_the_envelope_rebases_its_errors_and_survives_the_payload() -> None:
+    answer = Outcome(ops=("ls",), errors=[_fact(ErrorKind.not_found, path="/a")], note="kept")
+    mounted = answer.with_mount("/m")
+    assert type(mounted) is Outcome
+    assert [(error.path, error.source) for error in mounted.errors] == [("/m/a", "/m")]
+    assert mounted.without_mount("/m").errors[0].path == "/a"
+    back = Outcome.from_payload(answer.to_payload(), strict=True)
+    assert back == answer
+    assert back.model_extra == {"note": "kept"}
+    assert Outcome.from_payload("no payload").success is False
+    assert str(answer) == answer.to_str()

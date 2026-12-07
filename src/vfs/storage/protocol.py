@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import ExecResult, Result
+    from vfs.results import Result, Run
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -529,7 +529,7 @@ class SupportsExec(Protocol):
         cwd: Path,
         env: dict[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult: ...
+    ) -> Run: ...
 
 
 @runtime_checkable

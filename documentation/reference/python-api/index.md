@@ -36,10 +36,10 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 ## Results
 
-- [`Result`](results.md#vfs.Result): what every call returns.
-- [`ResultError`](results.md#vfs.ResultError): one failure carried on a result.
-- [`LineResult`](results.md#vfs.LineResult): what a line of the shell printed and exited with.
-- [`ExecResult`](results.md#vfs.ExecResult): what the thing at a path printed and exited with.
+- [`Outcome`](results.md#vfs.Outcome): the envelope every answer shares.
+- [`Result`](results.md#vfs.Result): an answer of rows.
+- [`ResultError`](results.md#vfs.ResultError): one failure carried on an answer.
+- [`Run`](results.md#vfs.Run): what a line of the shell, or the thing at a path, printed and exited with.
 - [`ErrorKind`](results.md#vfs.ErrorKind): what went wrong.
 - [`Severity`](results.md#vfs.Severity): how much to trust the rest of the result.
 - [`RetryClass`](results.md#vfs.RetryClass): whether trying again can help.

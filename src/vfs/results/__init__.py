@@ -1,11 +1,13 @@
-"""The result envelope: what comes back from every VFS operation.
+"""The answers: what comes back from every VFS operation.
 
-``envelope`` defines ``Result``/``ResultError``; ``kinds`` is the error
-vocabulary; ``render`` and ``projection`` shape results for output;
-``execution`` defines ``ExecResult``, what ``exec`` returns.
+``envelope`` defines ``Outcome``, the envelope every answer shares, with
+``Result``, an answer of rows, and ``ResultError``; ``kinds`` is the error
+vocabulary; ``render`` and ``projection`` shape answers for output;
+``execution`` defines ``Run``, what ``cli`` and ``exec`` return.
 """
 
 from vfs.results.envelope import (
+    Outcome,
     Result,
     ResultError,
     already_exists,
@@ -14,7 +16,7 @@ from vfs.results.envelope import (
     validation_message,
     wrong_kind,
 )
-from vfs.results.execution import ExecResult
+from vfs.results.execution import Run
 from vfs.results.kinds import (
     KIND_CONTRACTS,
     ErrorKind,
@@ -27,11 +29,12 @@ from vfs.results.kinds import (
 __all__ = [
     "KIND_CONTRACTS",
     "ErrorKind",
-    "ExecResult",
     "KindContract",
+    "Outcome",
     "Result",
     "ResultError",
     "RetryClass",
+    "Run",
     "Severity",
     "already_exists",
     "classified",

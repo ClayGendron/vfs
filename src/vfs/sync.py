@@ -36,7 +36,7 @@ from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Result, classified
-from vfs.results.execution import exec_result
+from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
 
@@ -52,8 +52,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
-    from vfs.results import ExecResult
-    from vfs.shell import LineResult
+    from vfs.results import Run
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -712,10 +711,10 @@ class VirtualFileSystem(Kernel):
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> ExecResult:
+    ) -> Run:
         """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
-        return exec_result(self._result("exec", self._fs.exec, path, args, **asked))
+        return self._run(self._fs.exec, path, args, **asked)
 
     def cli(
         self,
@@ -725,7 +724,7 @@ class VirtualFileSystem(Kernel):
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
         authority: Authority | None = None,
-    ) -> LineResult:
+    ) -> Run:
         return self._line(self._fs.cli, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
 
     # -------------------------------------------------------------------
@@ -835,7 +834,7 @@ class VirtualFileSystem(Kernel):
         self._warn_if_blocking_a_foreign_loop(op)
         return self._submit(functools.partial(call, *args, **kwargs))
 
-    def _line(self, call: Callable[..., Coroutine[Any, Any, LineResult]], *args: Any, **kwargs: Any) -> LineResult:
+    def _line(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
         """The shell's hop: refuse as a classified line, as a verb refuses, else run it on the loop and wait."""
         if self._closed:
             return refused_line(classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL))
@@ -843,6 +842,17 @@ class VirtualFileSystem(Kernel):
             return refused_line(classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL))
         self._warn_if_blocking_a_foreign_loop("cli")
         return self._submit(functools.partial(call, *args, **kwargs))
+
+    def _run(self, call: Callable[..., Coroutine[Any, Any, Run]], *args: Any, **kwargs: Any) -> Run:
+        """The hop of ``exec``: this face's refusal lifted to the status of its kind, else the call on the loop."""
+        if self._closed:
+            fact = classified(ErrorKind.backend_unavailable, detail=CLOSED_DETAIL)
+        elif threading.get_ident() == self._thread.ident:
+            fact = classified(ErrorKind.invalid, detail=LOOP_THREAD_DETAIL)
+        else:
+            self._warn_if_blocking_a_foreign_loop("exec")
+            return self._submit(functools.partial(call, *args, **kwargs))
+        return run_of(Result(ops=("exec",), errors=[fact]))
 
     def _await(self, name: str, call: Callable[..., Coroutine[Any, Any, Any]], *args: Any, **kwargs: Any) -> Any:
         """The management hop: refuse by raising, else run the coroutine on the loop and wait."""

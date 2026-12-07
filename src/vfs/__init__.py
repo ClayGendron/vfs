@@ -17,9 +17,8 @@ from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperat
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import PermissionMap, PermissionsPayload
-from vfs.results import ErrorKind, ExecResult, Result, ResultError, RetryClass, Severity
+from vfs.results import ErrorKind, Outcome, Result, ResultError, RetryClass, Run, Severity
 from vfs.session import AsyncSession
-from vfs.shell import LineResult
 from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -47,11 +46,9 @@ __all__ = [
     "EditOperation",
     "Entry",
     "ErrorKind",
-    "ExecResult",
     "GrantLevel",
     "GrepOutputMode",
     "InMemoryStorage",
-    "LineResult",
     "Location",
     "Match",
     "Mount",
@@ -62,6 +59,7 @@ __all__ = [
     "ObjectKind",
     "Observation",
     "Op",
+    "Outcome",
     "Path",
     "PermissionMap",
     "PermissionsPayload",
@@ -76,6 +74,7 @@ __all__ = [
     "Result",
     "ResultError",
     "RetryClass",
+    "Run",
     "Rung",
     "SQLiteStorage",
     "ScopeChannel",

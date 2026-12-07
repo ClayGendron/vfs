@@ -2,7 +2,7 @@
 
 A storage that declares ``exec`` is handed the words, the object, the input,
 the directory and the environment, and its streams and status reach the
-caller through its mount. Every answer of every face is an ``ExecResult``,
+caller through its mount. Every answer of every face is a ``Run``,
 refusals included, so a caller reads ``exit_code`` without asking.
 """
 
@@ -17,7 +17,7 @@ from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ExecResult, Result, ResultError
+from vfs.results import ErrorKind, Outcome, Result, ResultError, Run, Severity
 from vfs.sync import VirtualFileSystem
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ ALICE = Authority.of(Principal("alice"))
 _NO_EXEC: frozenset[Op] = frozenset({"read", "stat", "ls", "tree"})
 
 
-async def _mounted(answer: Result | None = None) -> tuple[AsyncVirtualFileSystem, RunnerStorage]:
+async def _mounted(answer: Outcome | None = None) -> tuple[AsyncVirtualFileSystem, RunnerStorage]:
     """A default file system with a runner mounted at ``/tools``."""
     fs = AsyncVirtualFileSystem()
     runner = RunnerStorage(answer=answer)
@@ -104,30 +104,31 @@ async def test_arguments_reach_the_storage_as_given_and_no_words_are_made() -> N
 
 
 async def test_the_storage_streams_and_status_reach_the_caller_through_a_mount() -> None:
-    printed = ExecResult(
-        stdout="out\n", stderr="err\n", exit_code=3, observations=[Observation(path=Path("/x"), kind="file")]
-    )
+    slow = ResultError(kind=ErrorKind.unavailable, message="slow", path=Path("/x"), severity=Severity.warning)
+    printed = Run(ops=("exec",), stdout="out\n", stderr="err\n", exit_code=3, errors=[slow])
     fs, _runner = await _mounted(printed)
     answer = await fs.exec("/tools/x")
-    assert type(answer) is ExecResult
+    assert type(answer) is Run
     assert (answer.stdout, answer.stderr, answer.exit_code, answer.success) == ("out\n", "err\n", 3, True)
-    assert answer.paths == ("/tools/x",)
+    assert [(error.path, error.source) for error in answer.errors] == [("/tools/x", "/tools")]
 
 
 async def test_a_plain_result_from_a_storage_is_lifted() -> None:
     plain = Result(ops=("exec",), observations=[Observation(path=Path("/x"), kind="file")])
     fs, _runner = await _mounted(plain)
     ran = await fs.exec("/tools/x")
-    assert type(ran) is ExecResult
-    assert (ran.exit_code, ran.stdout, ran.stderr, ran.paths) == (0, "", "", ("/tools/x",))
+    assert type(ran) is Run
+    assert (ran.ops, ran.exit_code, ran.stdout, ran.stderr) == (("exec",), 0, "", "")
+    # A Run holds no rows: the row a plain answer held is not carried, as a field or as an extra.
+    assert "observations" not in ran.model_dump() and not ran.model_extra
     fs, _runner = await _mounted(Result(ops=("exec",), errors=[_fact(ErrorKind.not_found)]))
     missing = await fs.exec("/tools/x")
-    assert type(missing) is ExecResult
+    assert type(missing) is Run
     assert (missing.success, missing.exit_code) == (False, 127)
 
 
 async def test_a_failed_storage_answer_never_reports_status_zero() -> None:
-    fs, _runner = await _mounted(ExecResult(errors=[_fact(ErrorKind.permission_denied)]))
+    fs, _runner = await _mounted(Run(errors=[_fact(ErrorKind.permission_denied)]))
     answer = await fs.exec("/tools/x")
     assert (answer.success, answer.exit_code) == (False, 126)
 
@@ -136,7 +137,7 @@ async def test_exec_where_nothing_serves_the_path_is_unsupported_with_status_126
     fs = AsyncVirtualFileSystem()
     for path in ("/tool", "tool", "/.vfs/bin/paint"):
         answer = await fs.exec(path)
-        assert type(answer) is ExecResult, path
+        assert type(answer) is Run, path
         assert [error.kind for error in answer.errors] == [ErrorKind.unsupported], path
         assert (answer.exit_code, answer.stdout, answer.stderr) == (126, "", ""), path
 
@@ -149,11 +150,11 @@ async def test_a_call_sent_twice_runs_twice() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Every face answers an ExecResult
+# Every face answers a Run
 # ---------------------------------------------------------------------------
 
 
-async def test_every_face_answers_exec_with_an_exec_result() -> None:
+async def test_every_face_answers_exec_with_a_run() -> None:
     """Four faces, served and unserved and closed, the facade's loop refusal, and a session over a closed face."""
     statuses: dict[str, int] = {}
 
@@ -194,7 +195,7 @@ def _the_sync_faces(statuses: dict[str, int]) -> None:
     fs = VirtualFileSystem(storage=RecorderStorage())
     statuses["facade served"] = _status(fs.exec("/tool"))
 
-    async def from_the_loop() -> ExecResult:
+    async def from_the_loop() -> Run:
         return fs.exec("/tool")
 
     statuses["facade on its own loop"] = _status(asyncio.run_coroutine_threadsafe(from_the_loop(), fs._loop).result(60))
@@ -206,5 +207,5 @@ def _the_sync_faces(statuses: dict[str, int]) -> None:
 
 
 def _status(answer: object) -> int:
-    """The exit status of an answer that must be an ExecResult, or -1 when it is not one."""
-    return answer.exit_code if isinstance(answer, ExecResult) else -1
+    """The exit status of an answer that must be a Run, or -1 when it is not one."""
+    return answer.exit_code if isinstance(answer, Run) else -1

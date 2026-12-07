@@ -11,7 +11,7 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.offload import wall_truncation
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Result, Run, classified
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
@@ -537,9 +537,9 @@ async def test_each_program_resolved_by_the_host_is_listed_for_the_machine() -> 
     assert not set(programs_module.PROGRAMS) & set(host_module.library_programs())
 
 
-async def test_the_line_result_of_a_served_program_is_a_result() -> None:
+async def test_the_answer_of_a_line_with_a_served_program_is_a_run() -> None:
     fs = await _world()
-    result: Result = await run_line(fs, "grep -rl alpha docs", AGENT, cwd="/work", env=ENVIRONMENT)
+    result: Run = await run_line(fs, "grep -rl alpha docs", AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert result.success is True
 

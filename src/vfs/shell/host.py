@@ -38,15 +38,11 @@ from collections.abc import Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from pydantic import Field
-
 from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
-from vfs.results import ErrorKind, Result, ResultError, Severity, classified
-from vfs.results.projection import validate_projection
-from vfs.results.render import render_errors
+from vfs.results import ErrorKind, Result, ResultError, Run, Severity, classified
 from vfs.shell import invocation
 from vfs.shell.invocation import Invocation, Ran, Reads
 from vfs.shell.programs import PROGRAMS
@@ -162,46 +158,8 @@ _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
 # ---------------------------------------------------------------------------
 
 
-class LineResult(Result):
-    """What ``cli`` returns: a :class:`Result` with what the line printed and how its commands fared.
-
-    ``success`` says whether the line ran to its end as written, and ``exit_code`` and ``statuses``
-    say how its commands fared, as ``subprocess.run`` keeps a program's exit apart from its own
-    failure. A command that exits non-zero, or a verb vfs refused inside the line, leaves
-    ``success`` true: ``cat f 2>/dev/null || touch f`` is a line working as written. The call fails
-    when the line did not parse, holds a refused construct, or a budget, the deadline or a cancel
-    ended it. ``stdout`` and ``stderr`` are the bytes bash would print, decoded as UTF-8 with
-    invalid bytes replaced. The errors are the classified facts: why a line did not run to its
-    end, and, as warnings, each distinct thing vfs refused inside it.
-    """
-
-    ops: tuple[str, ...] = ("cli",)
-    """Always ``("cli",)``: the call that made the result, which is no routed op."""
-    stdout: str = ""
-    """What the line wrote to standard output."""
-    stderr: str = ""
-    """What the line wrote to standard error."""
-    exit_code: int = 0
-    """``$?`` of the line: the last command's status, or 2 when the line could not run as written,
-    124 when its deadline passed, 130 when it was cancelled and 137 when a budget ended it."""
-    statuses: list[list[int]] = Field(default_factory=list)
-    """``PIPESTATUS`` after each pipeline of the line's top level that set it, in order: ``[[1, 0]]`` for
-    ``cat /nope | wc -l``. A pipeline inside a loop, a function or a compound command adds no entry
-    of its own, so the list is bounded by the line's text. A pipeline that did not run, a function
-    definition and a compound command that ran no pipeline set none and add no entry."""
-    fuel_used: int = 0
-    """The instructions the line executed inside the machine's module, a function of the line and its replies."""
-
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
-        """The line's standard output, then its standard error, then its facts after a blank line.
-
-        A line prints what bash prints: no word for an empty answer and no
-        mark on a directory. A bad *projection* raises, as on any result.
-        """
-        validate_projection(projection)
-        facts = render_errors(self.errors)
-        printed = self.stdout + self.stderr
-        return f"{printed}\n{facts}" if facts else printed
+LINE_OPS: Final = ("cli",)
+"""The ``ops`` of a line's answer: the call that made it, which is no routed op."""
 
 
 def library_programs() -> list[str]:
@@ -209,9 +167,9 @@ def library_programs() -> list[str]:
     return [name for name in extension().SHELL_PROGRAMS if name not in PROGRAMS]
 
 
-def refused_line(fact: ResultError) -> LineResult:
-    """The result of a line that never started, for the one fact that stopped it."""
-    return LineResult(errors=[fact], exit_code=2)
+def refused_line(fact: ResultError) -> Run:
+    """The answer of a line that never started, for the one fact that stopped it."""
+    return Run(ops=LINE_OPS, errors=[fact], exit_code=2)
 
 
 async def run_line(
@@ -225,7 +183,7 @@ async def run_line(
     limits: Mapping[str, int] | None = None,
     fuel: int | None = None,
     deadline: Deadline | None = None,
-) -> LineResult:
+) -> Run:
     """Run ``line`` as ``authority`` and return its output, its exit status and its evidence.
 
     The result carries ``stdout`` and ``stderr`` as text and ``exit_code`` as an int. It fails
@@ -273,21 +231,20 @@ async def run_line(
             detail=message,
             data={"line": line_number, "column": column},
         )
-        return LineResult(
-            errors=[fact], stdout="", stderr=f"{SHELL_NAME}: line {line_number}: {message}\n", exit_code=2
-        )
+        printed = f"{SHELL_NAME}: line {line_number}: {message}\n"
+        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
     verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
     host = _Host(fs, authority, verb_calls)
     stdout = bytearray()
     stderr = bytearray()
-    statuses: list[list[int]] = []
+    statuses: list[tuple[int, ...]] = []
     replies: list[tuple[str, str, object]] = []
     try:
         while True:
             output, requests, (state, status, reason), ended = await call_offloaded(
                 offload_pool(), partial(machine.step, replies)
             )
-            statuses.extend(ended)
+            statuses.extend(tuple(pipeline) for pipeline in ended)
             for stream, chunk in output:
                 (stdout if stream == 1 else stderr).extend(chunk)
             replies = [(key, *await host.answer(op, {**args, "key": key})) for key, op, args in requests]
@@ -302,12 +259,13 @@ async def run_line(
     errors = list(host.evidence)
     if state == "ended":
         errors.append(_ended(reason or ""))
-    return LineResult(
+    return Run(
+        ops=LINE_OPS,
         errors=errors,
         stdout=stdout.decode(errors="replace"),
         stderr=stderr.decode(errors="replace"),
         exit_code=status,
-        statuses=statuses,
+        statuses=tuple(statuses),
         fuel_used=machine.fuel_used,
     )
 
@@ -339,7 +297,7 @@ async def run_cli(
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
     stdin: bytes = b"",
-) -> LineResult:
+) -> Run:
     """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
 
     ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, a value

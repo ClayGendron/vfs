@@ -2463,7 +2463,8 @@ class TestDeletedNames:
             folder = tmp_path / str(crowd)
             folder.mkdir()
             storage = DatabaseStorage(url=_url(folder))
-            assert await storage.write(entries=[Entry(path=Path("/d/log.txt"), content="one\n")], parents=True)
+            made = await storage.write(entries=[Entry(path=Path("/d/log.txt"), content="one\n")], parents=True)
+            assert made.success is True
             await _deleted_twins(storage, "/d/log.txt", crowd)
             # A write commits, so the statistics take the twins in before the append is counted.
             assert (await storage.write(entries=[Entry(path=Path("/d/other.txt"), content="x")])).success is True

@@ -1,34 +1,28 @@
 # Results
 
-Every call returns a `Result`. A failure is carried on it as a `ResultError`.
+Every call returns an `Outcome` or a subclass of it. The `Outcome` is the envelope every answer shares: the `ops` that produced it and its `errors`, each a `ResultError`. What the verb found is on the subclass: a `Result` holds rows, and a `Run` holds what a program printed.
+
+An answer has no truth of its own. `bool()` of one raises `TypeError`, so `if answer:` cannot be written by mistake: `answer.success` says whether the call failed, and `len(answer)` says what an answer of rows found.
 
 ```python
-from vfs import Result, ResultError
+from vfs import Outcome, Result, ResultError
 ```
+
+::: vfs.Outcome
 
 ::: vfs.Result
 
 ::: vfs.ResultError
 
-## What a Line Returns
-
-`cli` returns a `LineResult`: a `Result` that also carries what the line printed and how its commands fared. Its `success` says whether the line ran to its end; `exit_code` and `statuses` say how its commands exited. [The Shell](../shell.md) says how a line runs.
-
-```python
-from vfs import LineResult
-```
-
-::: vfs.LineResult
-
 ## What a Program Returns
 
-`exec` returns an `ExecResult`: a `Result` that also carries what the thing at the path printed and its exit status. Its `success` says whether the thing was run, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`.
+`cli` and `exec` return a `Run`: what was printed and how it exited. Its `success` says whether the line or the thing was run as written, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`. A `Run` holds no rows and has no length. `statuses` and `fuel_used` are a line's, and `exec` leaves them empty and 0. [The Shell](../shell.md) says how a line runs.
 
 ```python
-from vfs import ExecResult
+from vfs import Run
 ```
 
-::: vfs.ExecResult
+::: vfs.Run
 
 ## What an Error Says
 
