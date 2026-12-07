@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from vfs.models import Edge, Entry, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Result
+    from vfs.results import ExecResult, Result
     from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -377,8 +377,18 @@ class AsyncSession:
     ) -> LineResult:
         return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
 
-    async def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
-        return await self._fs.run(path, arguments=arguments, authority=self._authority)
+    async def exec(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        return await self._fs.exec(path, args, authority=self._authority, **asked)
 
     # -------------------------------------------------------------------
     # grants

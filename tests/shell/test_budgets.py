@@ -282,15 +282,24 @@ async def _seeded(budgets: dict[str, int]) -> AsyncVirtualFileSystem:
     return fs
 
 
-@pytest.mark.parametrize("program", ["find OPERANDS -name zz", "grep -r zz OPERANDS"])
 async def test_a_host_program_makes_no_verb_call_past_the_line_budget(
-    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]], program: str
+    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]],
 ) -> None:
     fs = await _seeded({"verb_calls": 10})
     seen = verb_calls(fs)
-    result = await fs.cli(operands(program, 2_000), authority=ADA)
+    result = await fs.cli(operands("find OPERANDS -name zz", 2_000), authority=ADA)
     spent(result)
     assert len(seen) == 9, "the start of the program counts one, its verb calls the other nine"
+
+
+async def test_a_grep_of_many_operands_is_two_verb_calls_and_stays_under_the_budget(
+    verb_calls: Callable[[AsyncVirtualFileSystem], list[str]],
+) -> None:
+    fs = await _seeded({"verb_calls": 10})
+    seen = verb_calls(fs)
+    result = await fs.cli(operands("grep -r zz OPERANDS", 2_000), authority=ADA)
+    assert (result.success, result.stdout) == (True, "done\n")
+    assert seen == ["stat", "grep"]
 
 
 async def test_a_host_program_under_the_budget_answers_as_before(

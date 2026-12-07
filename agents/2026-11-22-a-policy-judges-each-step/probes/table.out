@@ -1,0 +1,33 @@
+verbs 25 rows 152 rules 30 value rules 10
+all ops 25 write gated 15 exec ['run']
+write gated: ['add_member', 'copy', 'delete', 'destroy', 'edit', 'grant', 'mkdir', 'mkedge', 'move', 'remove_member', 'restore', 'revoke', 'rmedge', 'set_posture', 'write']
+  add_member: group:str, member:str, path:path
+  copy: src:path, dest:path, copies:pairs
+  delete: path:path, observations:observations, cascade:bool, if_vid:vid, if_vids:vids
+  destroy: path:path
+  edit: path:path, old:str, new:str, edits:edits, observations:observations, replace_all:bool, if_vid:vid, if_vids:vids
+  glob: pattern:str, paths:str_seq, observations:observations, ext:str_seq, ext_not:str_seq, globs_not:str_seq, case_mode:str, kind:str, max_count:int, after:path, limit:int, columns:str_set
+  grant: path:path, principal:str, level:str
+  grants: path:path
+  grep: pattern:str, paths:str_seq, observations:observations, ext:str_seq, ext_not:str_seq, globs:str_seq, globs_not:str_seq, case_mode:str, fixed_strings:bool, word_regexp:bool, invert_match:bool, before_context:int, after_context:int, output_mode:str, max_count:int, allow_scan:bool, columns:str_set
+  ls: path:path, observations:observations, after:path, limit:int, columns:str_set
+  mkdir: path:path, parents:bool, exist_ok:bool
+  mkedge: edges:edges, source:path, target:path, edge_type:str, provenance:str
+  move: src:path, dest:path, moves:pairs, if_vid:vid, if_vids:vids
+  read: path:path, observations:observations, columns:str_set, range:range
+  remove_member: group:str, member:str, path:path
+  restore: path:path, observations:observations, if_vid:vid, if_vids:vids
+  revoke: path:path, principal:str
+  rmedge: edges:edges, source:path, target:path, edge_type:str
+  run: path:path, arguments:dict
+  search: query:str, limit:int, paths:str_seq, observations:observations, ext:str_seq, ext_not:str_seq, globs:str_seq, globs_not:str_seq, columns:str_set
+  set_posture: path:path, posture:str
+  stat: path:path, observations:observations, columns:str_set
+  traverse: method:str, path:path, observations:observations, depth:int, edge_types:str_seq, edge_types_not:str_seq, minimal:bool, limit:int, columns:str_set
+  tree: path:path, max_depth:int, after:path, limit:int, columns:str_set
+  write: entries:entries, path:path, content:str, data:bytes, if_vid:vid, if_vids:vids, if_absent:bool, append:bool, parents:bool
+verbs with a paths parameter: ['glob', 'grep', 'search']
+Entry: assignment accepted
+Edge: assignment accepted
+Observation: assignment refused with ValidationError
+EditOperation: assignment refused with FrozenInstanceError

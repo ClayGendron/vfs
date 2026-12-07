@@ -36,6 +36,6 @@ Neither attribute can be assigned. A handle compares by identity, and pickling o
 
 ## Verbs
 
-The session defines every verb the filesystem defines: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `destroy`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `run`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`, and `cli`.
+The session defines every verb the filesystem defines: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `destroy`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`, and `cli`.
 
 Each session verb has the filesystem verb's signature with the `authority` parameter removed: the same parameter names, kinds, defaults, and order. Each delegates to the filesystem verb with `authority=self.authority`. A session call and the direct call with the same authority return equal results and reach storage with the same authority. On a closed filesystem a session verb answers as the filesystem's own verb does.

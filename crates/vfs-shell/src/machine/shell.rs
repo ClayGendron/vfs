@@ -303,6 +303,12 @@ pub struct Shell {
     pub loop_depth: u32,
     /// Inside an `if` or `while` condition, a `!`, or the left of `&&` and `||`.
     pub in_condition: bool,
+    /// A pipeline gave this shell's next command its input: set for a stage after the first,
+    /// and taken by that command as it starts, so nothing the command runs inherits it.
+    pub stage_input: bool,
+    /// The simple command now dispatching has a directly connected input, for a start to say.
+    /// A caller that starts a program for another command, as xargs will, sets this false around the start.
+    pub piped: bool,
     pub subshell: u32,
     /// The function call stack: name, and the line it was called from.
     pub frames: Vec<(String, u32)>,

@@ -16,7 +16,7 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry, Observation
 from vfs.paths import ObjectKind, Path
-from vfs.results import ErrorKind, Result, ResultError
+from vfs.results import ErrorKind, ExecResult, Result, ResultError
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
@@ -122,8 +122,8 @@ class RecorderStorage:
     async def rmedge(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("rmedge", kwargs, authority)
 
-    async def run(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
-        return self._answer("run", kwargs, authority)
+    async def exec(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
+        return self._answer("exec", kwargs, authority)
 
     async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Result:
         return self._answer("grant", kwargs, authority)
@@ -371,32 +371,42 @@ class SuspendingStorageFS(AsyncVirtualFileSystem):
 
 
 class RunnerStorage(RecorderStorage):
-    """Tool-catalog double: the read family plus ``run``, recording calls.
+    """Tool-catalog double: the read family plus ``exec``, recording calls.
 
     The generic-MCP-mount shape — declared capabilities pin the honest set
-    (reads + run) unless *caps* narrows it further.
+    (reads + exec) unless *caps* narrows it further. ``exec`` records the six
+    keywords it is handed beside the authority, and answers *answer* when one
+    is given, as it is, else an :class:`ExecResult` holding one row at the path.
     """
 
-    def __init__(self, *, caps: frozenset[Op] | None = None, **kwargs: Any) -> None:
-        wanted: frozenset[Op] = caps if caps is not None else frozenset({"read", "stat", "ls", "tree", "run"})
+    def __init__(self, *, caps: frozenset[Op] | None = None, answer: Result | None = None, **kwargs: Any) -> None:
+        wanted: frozenset[Op] = caps if caps is not None else frozenset({"read", "stat", "ls", "tree", "exec"})
         super().__init__(name=kwargs.pop("name", "runner"), caps=wanted, **kwargs)
+        self._exec_answer = answer
 
     async def read(self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any) -> Result:
         self.calls.append(("read", {"path": path, **kwargs}))
         target = path if path is not None else Path("/")
         return Result(ops=("read",), observations=[Observation(path=target, kind="directory")])
 
-    async def run(
+    async def exec(
         self,
         *,
         path: Path | None = None,
+        args: tuple[str, ...] = (),
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
     ) -> Result:
         assert path is not None
-        self.calls.append(("run", {"path": path, "arguments": arguments}))
-        return Result(ops=("run",), observations=[Observation(path=path, kind="directory")])
+        handed = {"path": path, "args": args, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        self.calls.append(("exec", handed))
+        if self._exec_answer is not None:
+            return self._exec_answer
+        return ExecResult(observations=[Observation(path=path, kind="directory")])
 
 
 class EchoStorage(RecorderStorage):

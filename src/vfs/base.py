@@ -46,7 +46,7 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import replace
 from functools import partial
@@ -120,7 +120,8 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ErrorKind, Result, ResultError, classified, validation_message
+from vfs.results import ErrorKind, ExecResult, Result, ResultError, classified, validation_message
+from vfs.results.execution import exec_result
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
@@ -129,12 +130,12 @@ from vfs.storage import (
     ResolvedPair,
     StorageBackend,
     SupportsClose,
+    SupportsExec,
     SupportsGrants,
     SupportsInstallExtensions,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
-    SupportsRun,
     SupportsTraversal,
     TransportError,
 )
@@ -143,7 +144,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Sequence
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
@@ -1819,24 +1820,61 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="cli")
         return await run_cli(self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin)
 
-    async def run(
+    async def exec(
         self,
         path: str,
+        args: tuple[str, ...] | list[str] = (),
         *,
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result:
-        """Run the tool at ``path`` with ``arguments``.
+    ) -> ExecResult:
+        """Run the thing at ``path`` with words and input, and return what it printed and how it exited.
 
-        ``read``, ``stat`` and ``ls`` show what a tool is, and ``run`` is the only verb that runs it. It
-        does not change the file tree, so the permission maps are not asked.
+        ``path`` is a full path, made absolute from the root as every verb's path is, and it is never
+        searched for: ``exec("tool")`` runs ``/tool``. ``args`` are the words handed to the thing,
+        without its own name, as a shell hands ``argv``. ``arguments`` is an object for a thing with a
+        schema, and is the same call as the words ``--json`` and the object as JSON; words and an
+        object are not sent together. ``stdin`` is the input: ``None`` leaves it unconnected and
+        ``b""`` connects it empty. ``cwd`` is the directory the thing runs in, a path of the whole
+        file system; it never joins ``path``, and whether it exists is the storage's to know. ``env``
+        is the thing's environment, names to values, and ``None`` hands none. A word, a name or a
+        value that holds a NUL character, a name that is empty or holds ``=``, and a ``cwd`` the path
+        check refuses are each ``invalid`` before any storage is called.
 
-        The call returns a :class:`Result`.
+        A storage that declares ``exec`` runs the thing, and it judges the caller's rights at the path
+        itself, so the permission maps are not asked. Nothing else runs anything in this release:
+        where no storage serves the path, the answer is ``unsupported``, exit status 126. A call is
+        sent to the storage once, and a call sent twice runs twice: the verb takes no request key.
+
+        Every answer is an :class:`ExecResult`, refusals included. ``success``
+        says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
+        error's kind and the kind's dotted parents:
+
+        | Kind | Status |
+        |---|---|
+        | ``invalid`` and its children | 2 |
+        | ``not_found`` | 127 |
+        | ``timeout`` | 124 |
+        | ``cancelled`` | 130 |
+        | ``budget_exhausted.authority`` | 126 |
+        | ``budget_exhausted`` and its other children | 137 |
+        | every other kind | 126 |
         """
-        refusal = self._gate_params("run", path=path, arguments=arguments, authority=authority)
+        # The words and the environment are read once, so the storage is handed exactly what the gate judged.
+        words = tuple(args) if isinstance(args, (tuple, list)) else args
+        environment = dict(env) if isinstance(env, Mapping) else env
+        asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
+        refusal = self._gate_params("exec", path=path, authority=authority, **asked)
         if refusal is not None:
-            return refusal
-        return await self._route_single("run", path, None, arguments=arguments, authority=authority)
+            return exec_result(refusal)
+        directory = resolve_path(cwd, verb="exec")
+        if directory.path is None:
+            return exec_result(self._error(ErrorKind.invalid, op="exec", detail=f"exec cwd: {directory.error}"))
+        asked["cwd"] = directory.path
+        return exec_result(await self._route_single("exec", path, None, authority=authority, **asked))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -3095,10 +3133,10 @@ class AsyncVirtualFileSystem(Kernel):
                     if not isinstance(storage, SupportsMutation):
                         return self._backend_unsupported(op)
                     return await storage.rmedge(authority=authority, **kwargs)
-                case "run":
-                    if not isinstance(storage, SupportsRun):
+                case "exec":
+                    if not isinstance(storage, SupportsExec):
                         return self._backend_unsupported(op)
-                    return await storage.run(authority=authority, **kwargs)
+                    return await storage.exec(authority=authority, **kwargs)
                 case "grant":
                     if not isinstance(storage, SupportsGrants):
                         return self._backend_unsupported(op)
