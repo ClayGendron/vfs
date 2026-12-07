@@ -332,7 +332,6 @@ GARBAGE = [
     ("grep-null-context", lambda fs: fs.grep("x", before_context=None)),
     ("grep-null-case-mode", lambda fs: fs.grep("x", case_mode=None)),
     ("glob-null-case-mode", lambda fs: fs.glob("x", case_mode=None)),
-    ("grep-null-paths", lambda fs: fs.grep("x", paths=None)),
     ("delete-null-cascade", lambda fs: fs.delete("/f.txt", cascade=None)),
     ("search-null-limit", lambda fs: fs.search("q", limit=None)),
     ("search-non-str-query", lambda fs: fs.search(123)),

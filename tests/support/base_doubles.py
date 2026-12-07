@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 _MEMBER_OPS = frozenset({"add_member", "remove_member"})
 
 
-def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Rows[Any]:
+def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Any:
     """A backend-composed failure — doubles have no router ``_error`` helper."""
     return refused(op, ResultError(kind=kind, message=message, path=path))
 

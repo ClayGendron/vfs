@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypedDict
 
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
+from vfs.models import Change, EntryRow
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
 from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.permissions import check_writable_composed
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
-    from vfs.results import Outcome
+    from vfs.results import A, Outcome
     from vfs.storage.grants import Posture
 
 # The check of a mount point runs as the system actor, not as any caller.
@@ -367,11 +368,12 @@ def require_gate_allows(
     owner = mount_point_owner(mounts, mount_path)
     above = [layer for layer in layers if layer.mount_prefix != mount_path]
     for op in ops:
-        refusal = check_writable_composed(above, op)
+        denied = check_writable_composed(above, op)
         if op not in owner.caps:
             detail = f"operation {op!r} is not declared by the storage that holds the mount point"
-            refusal = refused(op, classified(ErrorKind.unsupported, owner.path, detail=detail))
-        if refusal is not None:
+            denied = classified(ErrorKind.unsupported, owner.path, detail=detail)
+        if denied is not None:
+            refusal = refused(op, denied, answer=Rows[Change])
             msg = f"Cannot {change} {mount_path}: {refusal.error_message}"
             raise MountError(msg, result=refusal)
 
@@ -446,11 +448,12 @@ class AskStorage(Protocol):
     """The kernel's call on the storage of one :term:`mount`, whose result carries the storage's own paths."""
 
     def __call__(
-        self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Coroutine[Any, Any, Rows[Any]]:
+        self, mount: Mount, op: Op, answer: type[A], *, authority: Authority | None = None, **kwargs: Any
+    ) -> Coroutine[Any, Any, A]:
         """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it.
 
-        The answer is of the type ``op`` answers with, which a call by the verb's name cannot state.
+        ``answer`` is the type ``op`` answers with. The verb is held as a value here, which names
+        no type, so the caller states the type and the call returns it.
         """
         ...
 
@@ -469,7 +472,7 @@ async def mount_site_refusal(ask: AskStorage, owner: Mount | None, mount_path: P
         return "filesystem is closed"
     rel = mount_path.without_mount(owner.path)
     advice = f"no directory stored at the mount point (mkdir it, or add_mount(..., parents=True)): {mount_path}"
-    stat = await ask(owner, "stat", path=rel, authority=_SYSTEM_AUTHORITY)
+    stat = await ask(owner, "stat", Rows[EntryRow], path=rel, authority=_SYSTEM_AUTHORITY)
     if not stat.success:
         blocker = next((f for f in stat.failures if kind_family(f.kind) is not ErrorKind.not_found), None)
         if blocker is None:
@@ -480,7 +483,7 @@ async def mount_site_refusal(ask: AskStorage, owner: Mount | None, mount_path: P
         return advice
     if row.kind != "directory":
         return f"the mount point is stored as {row.kind!r}, not a directory: {mount_path}"
-    listed = await ask(owner, "ls", path=rel, authority=_SYSTEM_AUTHORITY)
+    listed = await ask(owner, "ls", Rows[EntryRow], path=rel, authority=_SYSTEM_AUTHORITY)
     if not listed.success:
         return listed.error_message or f"could not list the mount point: {mount_path}"
     if any(o.path != rel for o in listed.rows):
@@ -558,11 +561,11 @@ async def set_mount_posture(
     as it is.
     """
     if "grants" in mount.declared_caps:
-        held = await ask(mount, "grants", path=ROOT, authority=authority)
+        held = await ask(mount, "grants", Grants, path=ROOT, authority=authority)
         if everyone_holds(held, posture):
             return
     check()
-    answer = await ask(mount, "set_posture", path=ROOT, posture=posture, authority=authority)
+    answer = await ask(mount, "set_posture", Grants, path=ROOT, posture=posture, authority=authority)
     if answer.success:
         return
     refusal = answer.with_mount(mount.path)

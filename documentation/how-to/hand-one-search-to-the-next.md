@@ -172,28 +172,30 @@ True 2
 
 ## When the Step Before Found Nothing
 
-**Test the answer before you hand it to `glob`, `grep` or `search`.** For these three, `paths` names the places to look beneath, and an empty `paths` names no place, so the call looks everywhere. A step that found nothing then hands on nothing, and the next step searches the whole store.
+**A step that is handed no paths finds nothing.** A step that found nothing hands on an empty `paths`. The next step then looks nowhere: it answers no row and no error, and it asks no storage.
 
 ```python
 found = fs.glob("*.nothing", authority=scout)
-wide = fs.grep("refund", paths=found.paths, authority=scout)
-print(len(found), len(wide))
+narrow = fs.grep("refund", paths=found.paths, authority=scout)
+print(len(found), len(narrow), narrow.success)
 ```
 
 ```text
-0 3
+0 0 True
 ```
 
-Write the test.
+This holds for every verb that takes `paths`. `glob`, `grep` and `search` take them as the places to look beneath. `read`, `stat`, `ls`, `edit`, `delete`, `restore`, `chmod` and `traverse` take them as the entries to act on. In both cases no paths is nothing to do, so a chain of steps never widens because one of them came back empty.
+
+To look everywhere, leave `paths` out, or pass `None`.
 
 ```python
-if len(found):
-    wide = fs.grep(
-        "refund", paths=found.paths, authority=scout,
-    )
+wide = fs.grep("refund", authority=scout)
+print(len(wide))
 ```
 
-The other verbs need no test. `read`, `stat`, `ls`, `edit`, `delete`, `restore`, `chmod` and `traverse` take `paths` as the entries to act on, and no entries is nothing to do: the answer is empty and has no error.
+```text
+3
+```
 
 Do not write `if found:`. The truth of an answer raises `TypeError`, because an answer with no rows and an answer that failed are different things. Write `found.success` to ask whether the call worked and `len(found)` to ask whether it found anything.
 

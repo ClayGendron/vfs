@@ -27,8 +27,6 @@ from tests.support.base_doubles import (
     StrictWriteStorage,
     TransportFailStorage,
     _fan,
-    answer_of,
-    row_of,
 )
 from tests.support.vids import vid_in
 from vfs import offload as offload_module
@@ -40,7 +38,7 @@ from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
-from vfs.results import ErrorKind, ResultError, RetryClass, Rows, Severity, refused
+from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
@@ -764,7 +762,7 @@ async def test_glob_scoped_composition_equals_the_absolute_idiom() -> None:
     # glob("src/*.py", paths=("/data",)) and glob("/data/src/*.py")
     # dispatch the same entry-local pattern; the scoped form additionally
     # probes its root for the existence assertion.
-    for scope_paths in (("/data",), ()):
+    for scope_paths in (("/data",), None):
         root = AsyncVirtualFileSystem()
         data = RecorderStorage()
         await root.add_mount(data, "/data")
@@ -1725,7 +1723,7 @@ async def test_every_guarded_funnel_arm_backstops_a_missing_family(op: str) -> N
 
     fs = AsyncVirtualFileSystem(storage=OverclaimingStorage())
     mount = fs._mounts[Path("/")]
-    result = await fs._call_storage(mount, op)  # ty: ignore[invalid-argument-type]
+    result = await fs._call_storage(mount, op, ANSWERS[op])  # ty: ignore[invalid-argument-type]
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.unsupported
     assert result.op == op
@@ -1745,7 +1743,20 @@ async def test_funnel_fails_loud_on_an_unknown_op() -> None:
     fs = AsyncVirtualFileSystem()
     mount = fs._mounts[Path("/")]
     with pytest.raises(AssertionError):
-        await fs._call_storage(mount, "bogus")  # ty: ignore[invalid-argument-type]
+        await fs._call_storage(mount, "bogus", Outcome)  # ty: ignore[invalid-argument-type]
+
+
+async def test_a_storage_that_answers_a_verb_with_another_type_is_at_fault() -> None:
+    # An answer is held to its verb's type where the router receives it, so
+    # rows of another verb never reach a caller under the wrong annotation.
+    class Mistyped(RecorderStorage):
+        async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+            return Rows[EntryRow](ops=("grep",))
+
+    root = AsyncVirtualFileSystem()
+    await root.add_mount(Mistyped(), "/data")
+    with pytest.raises(TypeError, match=r"expected an answer of Rows\[GrepHit\], and got one of Rows\[EntryRow\]"):
+        await root.grep("x")
 
 
 async def test_route_single_requires_exactly_one_input() -> None:
@@ -2077,21 +2088,22 @@ async def test_closed_filesystem_fails_every_verb_as_backend_unavailable(verb: s
 # ----------------------------------------------------------------------
 
 
-def _live(op: str, path: str) -> Rows[Any]:
-    return answer_of(op, [row_of(op, Path(path), kind="file")])
+def _live(path: str) -> Rows[GrepHit]:
+    return Rows[GrepHit](ops=("grep",), rows=[GrepHit(path=Path(path), kind="file")])
 
 
-def _dead(op: str) -> Rows[Any]:
-    return refused(op, ResultError(kind=ErrorKind.backend_unavailable, message="dead peer"))
+def _dead() -> Rows[GrepHit]:
+    return refused("grep", ResultError(kind=ErrorKind.backend_unavailable, message="dead peer"))
 
 
 def test_merge_fanout_pinned_failure_stays_fatal() -> None:
     # A branch the caller also named merges plain — no demotion pool.
     merged = AsyncVirtualFileSystem._merge_fanout(
         [],
-        [(Path("/dead"), _dead("grep")), (Path("/live"), _live("grep", "/live/a.txt"))],
+        [(Path("/dead"), _dead()), (Path("/live"), _live("/live/a.txt"))],
         frozenset({Path("/dead")}),
         "grep",
+        Rows[GrepHit],
     )
     assert merged.success is False
     [fatal] = merged.failures
@@ -2101,9 +2113,10 @@ def test_merge_fanout_pinned_failure_stays_fatal() -> None:
 def test_merge_fanout_unpinned_failure_demotes_beside_live_branches() -> None:
     merged = AsyncVirtualFileSystem._merge_fanout(
         [],
-        [(Path("/dead"), _dead("grep")), (Path("/live"), _live("grep", "/live/a.txt"))],
+        [(Path("/dead"), _dead()), (Path("/live"), _live("/live/a.txt"))],
         frozenset(),
         "grep",
+        Rows[GrepHit],
     )
     assert merged.success is True
     [warning] = [e for e in merged.errors if e.severity is Severity.warning]
@@ -2113,15 +2126,17 @@ def test_merge_fanout_unpinned_failure_demotes_beside_live_branches() -> None:
 def test_merge_fanout_all_dead_unpinned_stays_loud() -> None:
     merged = AsyncVirtualFileSystem._merge_fanout(
         [],
-        [(Path("/d1"), _dead("grep")), (Path("/d2"), _dead("grep"))],
+        [(Path("/d1"), _dead()), (Path("/d2"), _dead())],
         frozenset(),
         "grep",
+        Rows[GrepHit],
     )
     assert merged.success is False
 
 
 def test_merge_fanout_named_results_merge_plain() -> None:
-    merged = AsyncVirtualFileSystem._merge_fanout([_dead("grep")], [], frozenset(), "grep")
+    merged = AsyncVirtualFileSystem._merge_fanout([_dead()], [], frozenset(), "grep", Rows[GrepHit])
+    assert type(merged) is Rows[GrepHit]
     assert merged.success is False
 
 
@@ -2162,7 +2177,7 @@ async def test_classify_invalid_path_refuses_with_empty_plan() -> None:
     root = AsyncVirtualFileSystem()
     plan = root._classify_fanout_scopes("glob", ("/" + "x" * (MAX_PATH_LENGTH + 1),), root._listing)
     assert plan.refusal is not None
-    assert plan.refusal.errors[0].kind is ErrorKind.invalid
+    assert plan.refusal.kind is ErrorKind.invalid
     assert plan.scoped == {} and plan.unscoped == {} and plan.skips == []
 
 
@@ -2171,7 +2186,7 @@ async def test_classify_scoped_incapable_refuses_with_empty_plan() -> None:
     await root.add_mount(ReadFamilyStorage(), "/thin")
     plan = root._classify_fanout_scopes("glob", ("/thin/sub",), root._listing)
     assert plan.refusal is not None
-    assert plan.refusal.errors[0].kind is ErrorKind.unsupported
+    assert plan.refusal.kind is ErrorKind.unsupported
     assert plan.scoped == {} and plan.unscoped == {} and plan.skips == []
 
 
@@ -2188,7 +2203,7 @@ async def test_hop_grant_exhaustion_refuses_without_token() -> None:
     grant = fs._enter_hop(op="glob")
     assert grant.token is None
     assert grant.refusal is not None
-    assert grant.refusal.errors[0].kind is ErrorKind.budget_exhausted
+    assert grant.refusal.kind is ErrorKind.budget_exhausted
 
 
 async def test_hop_grant_exit_restores_the_callers_budget() -> None:

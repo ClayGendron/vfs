@@ -10,7 +10,7 @@ import pytest
 
 from tests.support.base_doubles import answer_of, row_of
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, SearchRegion
+from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, Row, SearchHit, SearchRegion
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
 from vfs.results import ANSWERS, ErrorKind, Grants, Graph, Ranking, ResultError, Rows, Severity, refused, render
@@ -948,3 +948,28 @@ class TestBinaryPlaceholder:
         assert render_placeholder(bare) == "[binary /x ? ?B v?]"
         assert not is_bytes_sourced(text_row) and not is_bytes_sourced(bare)
         assert is_bytes_sourced(png()) and is_bytes_sourced(entry("/e.bin", data=b""))
+
+
+class TestRowsOfAnotherType:
+    """An answer whose rows are not its verb's own prints by the general arrangement, and never raises."""
+
+    @pytest.mark.parametrize("op", ["grep", "search", "tree", "read", "stat", "write", "ls"])
+    @pytest.mark.parametrize("row", [Row, EntryRow])
+    def test_a_row_the_verb_does_not_answer_with_prints_its_path(self, op: str, row: type[Row]) -> None:
+        # A payload read as an unparametrized Rows knows a row only as a path.
+        answer = Rows(ops=(op,), rows=[row(path=Path("/a/b.txt"))])
+        assert "b.txt" in answer.to_str(projection=("path",))
+        assert isinstance(answer.to_str(), str)
+
+    def test_a_grep_of_rows_that_are_no_hits_is_a_path_list_with_its_note(self) -> None:
+        answer = Rows[EntryRow](ops=("grep",), rows=[entry("/b.txt"), entry("/a.txt")])
+        assert answer.to_str(projection=("path",)) == "/a.txt\n/b.txt"
+        assert answer.to_str(projection=("path", "lines")).endswith("NOTE: lines not populated for any observations.")
+
+    def test_a_write_of_rows_that_are_no_changes_names_the_path(self) -> None:
+        assert Rows[EntryRow](ops=("write",), rows=[entry("/a.txt", kind="file")]).to_str() == "Wrote /a.txt"
+
+    def test_the_verbs_own_rows_keep_the_verbs_arrangement(self) -> None:
+        hit = GrepHit(path=Path("/a.txt"), lines=(GrepLine(number=3, start=3, end=3, content="needle"),))
+        assert Rows[GrepHit](ops=("grep",), rows=[hit]).to_str() == "/a.txt:3:needle"
+        assert Rows[Change](ops=("write",)).to_str() == "write: nothing to do"

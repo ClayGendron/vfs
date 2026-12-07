@@ -192,7 +192,7 @@ _EDGE_TYPE: Final = ParamSpec("edge_type", "str", doc="sugar form: edge label, o
 _COLUMNS: Final = ParamSpec("columns", "str_set", doc="row fields to fetch and render")
 _PATHS: Final = ParamSpec("paths", "path_seq", doc="batch form: the entries addressed, each by its path")
 _SCOPE_PATHS: Final = ParamSpec(
-    "paths", "str_seq", nullable=False, default=(), doc="scope paths; empty means every entry"
+    "paths", "str_seq", doc="the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
 )
 _AFTER: Final = ParamSpec("after", "path", doc="resume after this row's path: the previous page's next_after")
 _LIMIT: Final = ParamSpec(
@@ -885,8 +885,8 @@ def _environment_violation(op: Op, param: str, env: object) -> str | None:
 def _present(spec: ParamSpec, params: Mapping[str, object]) -> bool:
     """Whether a parameter was meaningfully supplied.
 
-    ``None`` is absent everywhere; an empty scope sequence is absent too —
-    fan-out's ``paths=()`` default means "every entry," not a scope.
+    ``None`` is absent everywhere, and an empty sequence of text is absent
+    too: no filter, and no root. A finding verb handed no root finds nothing.
     """
     value = params.get(spec.name)
     if value is None:

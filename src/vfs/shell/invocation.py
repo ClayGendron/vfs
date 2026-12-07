@@ -107,7 +107,7 @@ class Router(Protocol):
         pattern: str,
         /,
         *,
-        paths: tuple[str, ...],
+        paths: Sequence[str] | None,
         kind: ObjectKind | None,
         max_count: int | None,
         authority: Authority | None,
@@ -118,7 +118,7 @@ class Router(Protocol):
         pattern: str,
         /,
         *,
-        paths: tuple[str, ...],
+        paths: Sequence[str] | None,
         globs: tuple[str, ...],
         globs_not: tuple[str, ...],
         case_mode: CaseMode,
@@ -129,7 +129,7 @@ class Router(Protocol):
     ) -> Rows[GrepHit]: ...
 
     async def search(
-        self, query: str, /, *, limit: int, paths: tuple[str, ...], authority: Authority | None
+        self, query: str, /, *, limit: int, paths: Sequence[str] | None, authority: Authority | None
     ) -> Ranking: ...
 
     async def traverse(

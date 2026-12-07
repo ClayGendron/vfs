@@ -74,6 +74,10 @@ __all__ = [
 A = TypeVar("A", bound=Outcome)
 """The answer a helper that serves several verbs is handed as a type and returns."""
 
+# ---------------------------------------------------------------------------
+# The type each verb answers with
+# ---------------------------------------------------------------------------
+
 ANSWERS: Final[dict[str, type[Outcome]]] = {
     "read": Rows[EntryRow],
     "stat": Rows[EntryRow],
@@ -169,15 +173,32 @@ def refused(op: str, *errors: ResultError, answer: type[A]) -> A: ...
 
 
 @overload
-def refused(op: str, *errors: ResultError) -> Rows[Any]: ...
+def refused(op: str, *errors: ResultError) -> Outcome: ...
 
 
 def refused(op: str, *errors: ResultError, answer: type[Outcome] | None = None) -> Outcome:
     """An empty answer of the type *op* answers with, holding *errors*: the refusal of a verb.
 
-    The type is ``ANSWERS[op]``, so an *op* the table does not name raises
-    ``KeyError``. A helper that serves several verbs passes the type it
-    was handed as *answer*, and the refusal is built as that type.
+    A call that names its verb in the source is typed by that name, and
+    its type is ``ANSWERS[op]``. A helper that serves several verbs holds
+    its verb as a value, which names no type: it passes the type it was
+    handed as *answer*, and the refusal is built as that type. A call that
+    does neither is typed as the envelope alone, though the answer it
+    builds is still ``ANSWERS[op]``.
     """
     made = answer if answer is not None else ANSWERS[op]
     return made(ops=(op,), errors=list(errors))
+
+
+def as_answer(result: Outcome, answer: type[A]) -> A:
+    """Return *result*, which must be an answer of the type *answer*; ``TypeError`` names the two types otherwise.
+
+    A helper that holds its verb as a value is handed the verb's type
+    beside it, and no annotation ties the two. Where such a helper takes
+    an answer from a call typed by the verb's name alone, this is the
+    check that the answer is of the type it was handed.
+    """
+    if not isinstance(result, answer):
+        msg = f"expected an answer of {answer.__name__}, and got one of {type(result).__name__}"
+        raise TypeError(msg)
+    return result

@@ -111,7 +111,7 @@ async def glob(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not isinstance(roots, _Roots):
         return roots
     result = await caller.fs.glob(
-        operands[0], paths=tuple(roots.named), kind=kind, max_count=count, authority=caller.authority
+        operands[0], paths=tuple(roots.named) or None, kind=kind, max_count=count, authority=caller.authority
     )
     trouble = report(caller, out, "glob", result, roots.named)
     rows = sorted(str(row.path) for row in result.rows)
@@ -136,7 +136,10 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not isinstance(roots, _Roots):
         return roots
     result = await caller.fs.search(
-        operands[0], limit=10 if limit is None else limit, paths=tuple(roots.named), authority=caller.authority
+        operands[0],
+        limit=10 if limit is None else limit,
+        paths=tuple(roots.named) or None,
+        authority=caller.authority,
     )
     # A ranking is cut at its recall budgets as a matter of course; only its time budget is trouble.
     trouble = report(caller, out, "search", result, roots.named, cuts="wall")
@@ -459,8 +462,8 @@ async def _roots(
     """The paths a finding program looks at: its typed operands, then the paths of its list.
 
     A pipe the line handed the program and did not tell it to read is refused. A line that named
-    paths and is left with none ends here, status 1 for an empty list and 2 for refused paths:
-    the verbs read no path as every mount, so the program never passes none for some.
+    paths and is left with none ends here, status 1 for an empty list and 2 for refused paths, and
+    calls no verb. A line that named none has no root, and its program asks the verb for every mount.
     """
     name = out.name
     given = options.get(FILES_FROM, [])

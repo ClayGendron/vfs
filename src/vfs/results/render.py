@@ -20,9 +20,9 @@ top-level MCP tool). Inter-mount hops travel as structured payloads only.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 
-from vfs.models import EntryRow, GrepLine, SearchRegion
+from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
 from vfs.results.preview import select_preview
@@ -37,11 +37,16 @@ from vfs.results.projection import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.models import Change, EdgeRow, GrepHit, Row, SearchHit
+    from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
     from vfs.results.grants import Grants
     from vfs.results.graph import Graph
 
+
+R = TypeVar("R", bound=Row)
+"""The row of the answer being rendered, which is any row: the verb's name alone says which arrangement reads it."""
+S = TypeVar("S", bound=Row)
+"""The row an arrangement reads, which :func:`_holds` finds an answer's rows to be."""
 
 _EMPTY_WORDS: dict[str, str] = {
     "ls": "(no entries)",
@@ -62,7 +67,7 @@ _SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS
 # ---------------------------------------------------------------------------
 
 
-def render_result(result: Rows[Any], *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+def render_result(result: Rows[R], *, projection: tuple[str, ...] | list[str] | None = None) -> str:
     """Render *result* to text. *projection* selects the columns of a row to show.
 
     - ``None`` → the op's default projection.
@@ -83,10 +88,14 @@ def render_result(result: Rows[Any], *, projection: tuple[str, ...] | list[str] 
     A bad projection raises on every path — including write and error
     results that ignore it for the body — so a typo fails the same way
     regardless of what result it lands on.
+
+    A verb's own arrangement reads the verb's own rows. An answer that
+    names a verb and holds rows of another type, as one read back without
+    its row type does, prints by the general arrangement.
     """
     proj = validate_projection(projection)
 
-    if result.op == "write":
+    if result.op == "write" and _holds(result, Change):
         return _render_write(result)
 
     if not result.success and not result.rows:
@@ -245,7 +254,7 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
 _PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree"}) | ACTION_FUNCTIONS
 
 
-def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str, ...] | None) -> str:
+def _render_unpopulated_projection_note(result: Rows[R], projection: tuple[str, ...] | None) -> str:
     """Return a note for explicitly projected fields that render nothing.
 
     Only fields the caller named outright are considered (``default`` / ``all``
@@ -276,19 +285,21 @@ def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str
     return f"NOTE: {fields} not populated for any observations."
 
 
-def _field_unpopulated(function: str | None, field: str, observations: Sequence[Any]) -> bool:
+def _field_unpopulated(function: str | None, field: str, observations: Sequence[Row]) -> bool:
     """Whether *field* has no rendered data on any row, accounting for its source.
 
     ``grep`` renders ``path`` / ``lines`` / ``content`` from the matched
     lines, so those fields read from ``lines`` (with the row's own column
-    as a fallback for ``content``) rather than the column alone.
+    as a fallback for ``content``) rather than the column alone. Rows that
+    are no hits hold no lines, and are read by their own columns.
     """
-    if function == "grep" and field in _GREP_LINE_LEVEL_FIELDS:
+    hits = [o for o in observations if isinstance(o, GrepHit)]
+    if function == "grep" and field in _GREP_LINE_LEVEL_FIELDS and len(hits) == len(observations):
         if field == "path":
             return False
         if field == "lines":
-            return all(not o.lines for o in observations)
-        return all(o.content is None and not any(line.content for line in (o.lines or ())) for o in observations)
+            return all(not o.lines for o in hits)
+        return all(o.content is None and not any(line.content for line in (o.lines or ())) for o in hits)
     if field == "data":
         return not any(is_bytes_sourced(o) for o in observations)
     if field == "rank":
@@ -296,19 +307,20 @@ def _field_unpopulated(function: str | None, field: str, observations: Sequence[
     return all(getattr(o, field, None) is None for o in observations)
 
 
-def _render_body(result: Rows[Any], projection: tuple[str, ...]) -> str:
+def _render_body(result: Rows[R], projection: tuple[str, ...]) -> str:
     """Dispatch to the op-specific arrangement helper.
 
     Unknown ops — and ``None``, a cross-op merge — fall through to the
     path-list/table renderer: the forward-compatible fallback for an op
-    name this client predates.
+    name this client predates. So does an answer of ``grep``, ``search``
+    or ``tree`` whose rows are not the rows that verb answers with.
     """
     fn = result.op
-    if fn == "grep":
+    if fn == "grep" and _holds(result, GrepHit):
         return _render_grep(result, projection)
-    if fn == "search":
+    if fn == "search" and _holds(result, SearchHit):
         return _render_search(result, projection)
-    if fn == "tree":
+    if fn == "tree" and _holds(result, EntryRow):
         return _render_tree(result)
     if fn == "read":
         return _render_read(result, projection)
@@ -317,6 +329,11 @@ def _render_body(result: Rows[Any], projection: tuple[str, ...]) -> str:
     if fn in ACTION_FUNCTIONS:
         return _render_action(result)
     return _render_path_list(result, projection)
+
+
+def _holds(result: Rows[R], row: type[S]) -> TypeGuard[Rows[S]]:
+    """Whether every row of *result* is a *row*, so the arrangement that reads that row can read them all."""
+    return all(isinstance(held, row) for held in result.rows)
 
 
 def _format_field(name: str, value: Any) -> str:
@@ -362,7 +379,7 @@ def _marked_path(observation: Row) -> str:
     return f"{path}/" if directory and path != "/" else path
 
 
-def _render_path_list(result: Rows[Any], projection: tuple[str, ...]) -> str:
+def _render_path_list(result: Rows[R], projection: tuple[str, ...]) -> str:
     """One path per line for a path-only projection; a Markdown table otherwise.
 
     Markdown is the one textual format agents and chat UIs both parse
@@ -435,7 +452,7 @@ def _escape_table_cell(value: str) -> str:
     return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
-def _render_block(result: Rows[EntryRow], projection: tuple[str, ...]) -> str:
+def _render_block(result: Rows[R], projection: tuple[str, ...]) -> str:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
@@ -464,10 +481,10 @@ def _format_block_field(field: str, rendered: str) -> str:
     return "\n".join([head, *(f"    {line}" for line in rest)])
 
 
-def _render_read(result: Rows[EntryRow], projection: tuple[str, ...]) -> str:
+def _render_read(result: Rows[R], projection: tuple[str, ...]) -> str:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers."""
-    if projection != ("content",):
-        # If the caller asks for more than content, fall back to block format.
+    if projection != ("content",) or not _holds(result, EntryRow):
+        # More than content was asked for, or the rows hold no content to dump: the block format.
         return _render_block(result, projection)
     if len(result.rows) == 1:
         return _read_body(result.one())
@@ -739,7 +756,7 @@ def _render_grants_table(grants: Grants) -> str:
     return "No changes"
 
 
-def _render_action(result: Rows[Any]) -> str:
+def _render_action(result: Rows[R]) -> str:
     """Action one-liner — ``{Verb} {path}`` or ``{Verb} {N} paths``."""
     count = len(result.rows)
     verb = _verb_for(result.op)

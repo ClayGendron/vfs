@@ -9,16 +9,16 @@ import pytest
 
 from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
 from vfs.models import GrepHit
-from vfs.ops import ALL_OPS
+from vfs.ops import ALL_OPS, Op
 from vfs.params import PARAMS
-from vfs.results import ErrorKind
+from vfs.results import ANSWERS, ErrorKind
 from vfs.storage import protocol
 
 _FACES = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session)
 # The verbs that take more than one entry by ``paths``, beside the one they take by ``path``.
 _BATCHED = frozenset({"read", "stat", "ls", "edit", "delete", "restore", "chmod", "traverse"})
 # The verbs whose ``paths`` are roots to look beneath.
-_ROOTED = frozenset({"glob", "grep", "search"})
+_ROOTED: frozenset[Op] = frozenset({"glob", "grep", "search"})
 
 
 class Counting(InMemoryStorage):
@@ -28,9 +28,17 @@ class Counting(InMemoryStorage):
         super().__init__()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
+    async def glob(self, **kwargs: Any) -> Any:
+        self.calls.append(("glob", kwargs))
+        return await super().glob(**kwargs)
+
     async def grep(self, **kwargs: Any) -> Any:
         self.calls.append(("grep", kwargs))
         return await super().grep(**kwargs)
+
+    async def search(self, **kwargs: Any) -> Any:
+        self.calls.append(("search", kwargs))
+        return await super().search(**kwargs)
 
     async def read(self, **kwargs: Any) -> Any:
         self.calls.append(("read", kwargs))
@@ -175,3 +183,66 @@ async def test_a_hand_off_is_one_call_and_changes_no_row() -> None:
     assert [e.kind for e in unindexed.errors] == [ErrorKind.unindexable_pattern]
     scanned = await fs.grep(r"\w+", paths=hits.paths, allow_scan=True)
     assert (scanned.success, sorted(map(str, scanned.paths))) == (True, ["/docs/a.md", "/docs/b.md"])
+
+
+@pytest.mark.parametrize("none", [(), []], ids=["tuple", "list"])
+async def test_a_hand_off_of_no_paths_finds_nothing(none: Any) -> None:
+    """Breaks if a finding verb handed an empty ``paths`` looks anywhere, errs, or asks a storage."""
+    storage = Counting()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    for name in ("a.md", "b.md"):
+        assert (await fs.write(path=f"/docs/{name}", content="refund within 30 days\n", parents=True)).success
+    assert (await storage.rebuild()).success
+    found = await fs.glob("*.nothing")
+    assert (found.success, found.paths) == (True, ())
+    storage.calls.clear()
+    answers = {
+        "glob": await fs.glob("*.md", paths=none or found.paths),
+        "grep": await fs.grep("30 days", paths=none or found.paths),
+        "search": await fs.search("30 days", paths=none or found.paths),
+        "glob page": await fs.glob("*.md", paths=none, limit=1),
+    }
+    for asked, answer in answers.items():
+        op = asked.split()[0]
+        assert type(answer) is ANSWERS[op], asked
+        assert (answer.success, answer.rows, answer.errors, answer.ops) == (True, (), [], (op,)), asked
+    assert answers["glob page"].next_after is None
+    assert storage.calls == []
+
+
+async def test_no_paths_given_reaches_every_mount() -> None:
+    """Breaks if a finding verb with ``paths`` left out, or given as ``None``, stops reaching every mount."""
+    fs = await _two_mounts()
+    everything = ["/d/a.txt", "/d/b.txt", "/m/e/c.txt", "/m/e/f.txt"]
+    left_out = [await fs.glob("*.txt"), await fs.grep("body of"), await fs.search("body")]
+    as_none = [
+        await fs.glob("*.txt", paths=None),
+        await fs.grep("body of", paths=None),
+        await fs.search("body", paths=None),
+    ]
+    for answer in (*left_out, *as_none):
+        assert sorted(map(str, answer.paths)) == everything, answer.op
+
+
+def test_the_roots_of_a_finding_verb_default_to_none() -> None:
+    """Breaks if a face or the table gives ``paths`` a default an empty hand-off cannot be told from."""
+    for face in _FACES:
+        for op in sorted(_ROOTED):
+            assert inspect.signature(getattr(face, op)).parameters["paths"].default is None, (face.__name__, op)
+    for op in sorted(_ROOTED):
+        [spec] = [spec for spec in PARAMS[op] if spec.name == "paths"]
+        assert (spec.kind, spec.nullable, spec.default) == ("str_seq", True, None), op
+
+
+async def test_an_empty_hand_off_is_still_checked_as_any_call_is() -> None:
+    """Breaks if an empty ``paths`` hides a wrong argument, a pattern that cannot be parsed, or a closed kernel."""
+    fs = await _two_mounts()
+    [wrong] = (await fs.grep("body", paths=(), max_count=0)).errors
+    assert wrong.kind is ErrorKind.invalid
+    [unparsed] = (await fs.glob("{a,b", paths=())).errors
+    assert unparsed.kind is ErrorKind.invalid
+    [not_text] = (await fs.search("body", paths=[3])).errors  # ty: ignore[invalid-argument-type]
+    assert not_text.kind is ErrorKind.invalid
+    await fs.close()
+    for answer in (await fs.glob("*", paths=()), await fs.grep("body", paths=()), await fs.search("body", paths=())):
+        assert [error.kind for error in answer.errors] == [ErrorKind.backend_unavailable]

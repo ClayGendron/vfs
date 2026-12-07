@@ -478,6 +478,9 @@ class Outcome(BaseModel):
 R = TypeVar("R", bound=Row)
 """The row an answer of rows holds: :class:`~vfs.models.Row` or a subclass of it."""
 
+S = TypeVar("S", bound=Row)
+"""The row of a right side that ``-`` takes: any row, since its path alone is read."""
+
 
 class Rows(Outcome, Generic[R]):
     """An answer of rows: the envelope, the rows a verb found, and where its listing stopped.
@@ -609,7 +612,7 @@ class Rows(Outcome, Generic[R]):
         merged += [row for row in other.rows if row.path not in left_paths]
         return self._plain(self._merged_ops(other), tuple(merged), self._combined_errors(other))
 
-    def __sub__(self, other: Rows[Any]) -> Rows[R]:
+    def __sub__(self, other: Rows[S]) -> Rows[R]:
         """Difference — rows in left whose path is not in right.
 
         Only the right side's *paths* are consumed; its errors do not
@@ -621,7 +624,7 @@ class Rows(Outcome, Generic[R]):
         remaining = tuple(row for row in self.rows if row.path not in right_paths)
         return self._plain(self.ops, remaining, self.errors)
 
-    def _one_row_type(self, other: Rows[Any], sign: str) -> None:
+    def _one_row_type(self, other: Rows[R], sign: str) -> None:
         """Raise ``TypeError`` unless *other* is an answer of this answer's row.
 
         Two rows of one path are joined field by field, and a row of

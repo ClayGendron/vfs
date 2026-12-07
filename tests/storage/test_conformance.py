@@ -44,8 +44,8 @@ from tests.support.derived_contract import DerivedContract
 from tests.support.grants_contract import GrantsContract
 from tests.support.integrity_contract import IntegrityContract
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
-from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.mode_contract import ModeContract
+from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import server_storage

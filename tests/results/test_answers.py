@@ -22,6 +22,7 @@ from vfs.results import (
     Ranking,
     Rows,
     Run,
+    as_answer,
     classified,
     refused,
 )
@@ -145,6 +146,20 @@ def test_a_refusal_built_by_hand_is_the_tables_type_or_the_one_it_is_handed() ->
     # A helper that serves several verbs hands on the type it was given, and the refusal is that type.
     handed = refused("read", missing, answer=Outcome)
     assert type(handed) is Outcome and handed.errors == [missing]
+
+
+def test_an_answer_is_held_to_the_type_it_was_asked_for() -> None:
+    """Breaks if ``as_answer`` hands on an answer of another type, or refuses one of the type it was asked for."""
+    listed = Rows[EntryRow](ops=("ls",))
+    assert as_answer(listed, Rows[EntryRow]) is listed
+    assert as_answer(listed, Outcome) is listed
+    for other in (Rows[GrepHit], Ranking, Run):
+        with pytest.raises(TypeError) as wrong:
+            as_answer(listed, other)
+        assert str(wrong.value) == f"expected an answer of {other.__name__}, and got one of Rows[EntryRow]"
+    with pytest.raises(TypeError) as wrong:
+        as_answer(Outcome(ops=("ls",)), Rows[EntryRow])
+    assert str(wrong.value) == "expected an answer of Rows[EntryRow], and got one of Outcome"
 
 
 # ---------------------------------------------------------------------------

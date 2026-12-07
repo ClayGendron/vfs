@@ -19,7 +19,7 @@ import bisect
 import heapq
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
@@ -39,9 +39,6 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.pattern_matching import GlobGates
     from vfs.results import A
-
-# The answer of rows a helper passes on as the storage gave it, whatever its row.
-RA = TypeVar("RA", bound="Rows[Any]")
 
 # The fields of a bare row, which says only that a directory is there.
 BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
@@ -216,22 +213,39 @@ class MountListing:
         return [self.mounts[key] for key in sorted(keys, key=self.rank.__getitem__)]
 
     async def called(
-        self, ask: AskStorage, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Any]:
+        self,
+        ask: AskStorage,
+        mount: Mount,
+        op: Op,
+        answer: type[A],
+        *,
+        authority: Authority | None = None,
+        **kwargs: Any,
+    ) -> A:
         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
+
+        ``answer`` is the type ``op`` answers with, and the result is of that type.
 
         The mount's path is put in front of every path the answer holds, once: a row's, a node's,
         both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount are dropped,
         and so are a walk's nodes there and the edges that leave them. They belong to that mount's
         storage whatever the storage above holds there, and they can be left by a crash or written
-        by another client of a shared storage. For ``glob``, the row at a deeper mount's own path is
-        dropped too, because it is the stored directory beneath the mount. A deleted row at that
-        path is kept, as a trash view lists it.
+        by another client of a shared storage.
         """
-        result = self._without_hidden(
-            (await ask(mount, op, authority=authority, **kwargs)).with_mount(mount.path), mount
+        return self._without_hidden(
+            (await ask(mount, op, answer, authority=authority, **kwargs)).with_mount(mount.path), mount
         )
-        return self._uncovered(result, mount) if op == "glob" else result
+
+    async def globbed(
+        self, ask: AskStorage, mount: Mount, *, authority: Authority | None = None, **kwargs: Any
+    ) -> Rows[EntryRow]:
+        """Call ``glob`` on the storage of ``mount`` as :meth:`called` does, without what a deeper mount covers.
+
+        The row at a deeper mount's own path is the stored directory beneath the mount, and the
+        mounted root answers for that path. A deleted row at that path is kept, as a trash view lists it.
+        """
+        found = await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs)
+        return self._uncovered(found, mount)
 
     async def listed(
         self,
@@ -264,7 +278,7 @@ class MountListing:
         special = dict.fromkeys(target for target in targets if target in held)
         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
-            answer = await self.called(ask, mount, op, columns=columns, authority=authority, **target)
+            answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
             roads = [held[rel] for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
@@ -274,7 +288,7 @@ class MountListing:
             self._directory(ask, mount, rel, held[rel], columns, authority) for rel in special
         ]
         if plain:
-            calls.append(self.called(ask, mount, op, paths=plain, columns=columns, authority=authority))
+            calls.append(self.called(ask, mount, op, Rows[EntryRow], paths=plain, columns=columns, authority=authority))
         answers = await gather_settled(calls)
         answered = dict(zip(special, answers, strict=False))
         rest = answers[len(special) :]
@@ -316,10 +330,28 @@ class MountListing:
         asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
         own, heads, *trees = await gather_settled(
             [
-                self.called(ask, mount, "tree", path=rel, max_depth=max_depth, columns=columns, authority=authority),
+                self.called(
+                    ask,
+                    mount,
+                    "tree",
+                    Rows[EntryRow],
+                    path=rel,
+                    max_depth=max_depth,
+                    columns=columns,
+                    authority=authority,
+                ),
                 self._heads(ask, [deeper for deeper, _left in reached], columns, authority),
                 *(
-                    self.called(ask, deeper, "tree", path=ROOT, max_depth=left, columns=columns, authority=authority)
+                    self.called(
+                        ask,
+                        deeper,
+                        "tree",
+                        Rows[EntryRow],
+                        path=ROOT,
+                        max_depth=left,
+                        columns=columns,
+                        authority=authority,
+                    )
                     for deeper, left in asked
                 ),
             ]
@@ -440,7 +472,7 @@ class MountListing:
         reported in ``note``, for that directory as for any path, by the test ``stat`` applies.
         """
         full = rel.with_mount(mount.path)
-        stat = await self.called(ask, mount, "stat", path=rel, authority=authority)
+        stat = await self.called(ask, mount, "stat", Rows[EntryRow], path=rel, authority=authority)
         if full in self.above:
             stat = _with_roads(stat, [full], mount.path, True)
         refusal = _refusal(stat)
@@ -561,7 +593,8 @@ class MountListing:
         """
         asked = [mount for mount in mounts if "stat" in mount.caps]
         stats = await gather_settled(
-            self.called(ask, mount, "stat", path=ROOT, columns=columns, authority=authority) for mount in asked
+            self.called(ask, mount, "stat", Rows[EntryRow], path=ROOT, columns=columns, authority=authority)
+            for mount in asked
         )
         answers = {mount.path: answer for mount, answer in zip(asked, stats, strict=True)}
         rows: list[EntryRow] = []
@@ -600,7 +633,7 @@ class MountListing:
         """
         own, heads = await gather_settled(
             [
-                self.called(ask, mount, "ls", path=rel, columns=columns, authority=authority),
+                self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
                 self._heads(ask, self.inside.get(full, ()), columns, authority),
             ]
         )
@@ -621,7 +654,9 @@ class MountListing:
         if mount.path not in self.above:
             return result
         if isinstance(result, Rows):
-            return self._rows_shown(result, mount)
+            # The rows pass as the storage gave them, whatever their type: only their paths are read.
+            kept = tuple(row for row, path in zip(result.rows, result.paths, strict=True) if self._shown(path, mount))
+            return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": kept})
         if isinstance(result, Graph):
             nodes = tuple(node for node in result.nodes if self._shown(node.path, mount))
             edges = tuple(edge for edge in result.edges if self._shown(edge.source, mount))
@@ -629,16 +664,11 @@ class MountListing:
             return result if whole else result.model_copy(update={"nodes": nodes, "edges": edges})
         return result
 
-    def _rows_shown(self, result: RA, mount: Mount) -> RA:
-        """Return ``result``, an answer of rows that ``mount`` gave, without the rows beneath a deeper mount."""
-        kept = [row for row in result.rows if self._shown(row.path, mount)]
-        return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
-
     def _shown(self, path: Path, mount: Mount) -> bool:
         """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
         return path == mount.path or self._owner(_parent(path), mount.path) == mount.path
 
-    def _uncovered(self, result: RA, mount: Mount) -> RA:
+    def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
         """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.
 
         That directory is covered by the mount. A deleted row at the same path is kept.

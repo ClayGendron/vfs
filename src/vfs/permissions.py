@@ -92,13 +92,13 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from vfs.ops import WRITE_GATED_OPS
 from vfs.paths import ROOT, Path, normalize_path
-from vfs.results import ErrorKind, classified, refused
+from vfs.results import ErrorKind, classified
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from vfs.ops import Op
-    from vfs.results import Rows
+    from vfs.results import ResultError
 
 # What a caller setting a mount's permissions needs. The rest serves the kernel's gate.
 __all__ = ["Permission", "PermissionMap", "PermissionsPayload", "read_only", "read_write"]
@@ -261,13 +261,15 @@ class PermissionLayer(NamedTuple):
     mount_prefix: Path
 
 
-def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False) -> Rows[Any] | None:
+def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False) -> ResultError | None:
     """Gate *op* against every entry layer from ``/`` to the terminal.
 
     The most restrictive layer wins: the first denial (walking outermost
     to terminal) is returned, so the reported rule is the shallowest one
     that forbids the write.  ``None`` when every layer allows. With
     *subtree*, each layer also refuses a read rule beneath its path.
+    The denial is the error alone: the verb that asked builds its own
+    answer around it.
     """
     for layer in layers:
         denied = check_writable(layer.permission_map, op, layer.rel, mount_prefix=layer.mount_prefix, subtree=subtree)
@@ -295,8 +297,8 @@ def check_writable(
     *,
     mount_prefix: Path = ROOT,
     subtree: bool = False,
-) -> Rows[Any] | None:
-    """Return a classified error result if *op* mutates a read-only path.
+) -> ResultError | None:
+    """Return the classified error if *op* mutates a read-only path.
 
     *rel* is the gated path in this map's mount-relative coordinates;
     *mount_prefix* is the router-side prefix of the entry the map sits on
@@ -307,15 +309,15 @@ def check_writable(
 
     Returns ``None`` when the operation is allowed: it is not
     write-gated, or the resolved permission is ``"read_write"`` and,
-    with *subtree*, no ``read`` override lies beneath; a failure
-    :class:`Rows` when the operation would mutate a read-only path.
+    with *subtree*, no ``read`` override lies beneath; the error when
+    the operation would mutate a read-only path.
 
     With *subtree* — a verb whose effect reaches every path beneath
     *rel* — a path that resolves writable is still refused when a
     ``read`` override lies strictly beneath it.
 
-    The error carries ``kind=read_only`` and reports *op* on the failed
-    result's ``ops``; :func:`~vfs.exceptions.exception_for_kind`
+    The error carries ``kind=read_only``, and the caller builds the
+    answer of its own verb around it; :func:`~vfs.exceptions.exception_for_kind`
     maps the kind to :class:`~vfs.exceptions.WriteConflictError` when a
     boundary caller applies ``raise_if_failed``.
     """
@@ -327,18 +329,13 @@ def check_writable(
         beneath = _read_rule_beneath(permission_map, normalize_path(rel)) if subtree else None
         if beneath is None:
             return None
-        return refused(
-            op, classified(ErrorKind.read_only, full, detail="by a mount rule beneath", data={"rule_prefix": beneath})
-        )
+        return classified(ErrorKind.read_only, full, detail="by a mount rule beneath", data={"rule_prefix": beneath})
     by_rule = resolved.rule_prefix is not None
-    return refused(
-        op,
-        classified(
-            ErrorKind.read_only,
-            full,
-            detail="by a mount rule" if by_rule else "by the mount default",
-            data={"rule_prefix": resolved.rule_prefix} if by_rule else None,
-        ),
+    return classified(
+        ErrorKind.read_only,
+        full,
+        detail="by a mount rule" if by_rule else "by the mount default",
+        data={"rule_prefix": resolved.rule_prefix} if by_rule else None,
     )
 
 

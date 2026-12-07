@@ -1332,9 +1332,11 @@ class HeldGlob(BindableStorage):
         return Rows[EntryRow](ops=("glob",))
 
 
-@pytest.mark.parametrize("roots", [(), ("/",)], ids=["whole", "named"])
+@pytest.mark.parametrize("roots", [None, ("/",)], ids=["whole", "named"])
 @pytest.mark.parametrize("cap", [None, 1], ids=["no limit", "a limit"])
-async def test_a_glob_that_finds_the_kernel_closed_asks_no_storage(cap: int | None, roots: tuple[str, ...]) -> None:
+async def test_a_glob_that_finds_the_kernel_closed_asks_no_storage(
+    cap: int | None, roots: tuple[str, ...] | None
+) -> None:
     parent, child = HeldGlob(), BindableStorage()
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(child, "/m")

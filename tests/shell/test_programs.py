@@ -12,7 +12,7 @@ from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.models import GrepHit
 from vfs.offload import wall_truncation
-from vfs.results import ErrorKind, Rows, Run, classified, refused
+from vfs.results import ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
@@ -1076,7 +1076,7 @@ async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
         answer = await real(*args, **kwargs)
         return answer.model_copy(update={"rows": answer.rows[:1], "errors": [cut]})
 
-    async def nothing(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Ranking:
+    async def nothing(*args: Any, **kwargs: Any) -> Outcome:
         return refused(verb, cut)
 
     with monkeypatch.context() as patched:

@@ -34,7 +34,7 @@ from vfs.models import Change, Edge, Entry, EntryRow
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, ResultError, Rows, Run, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified, refused
 from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
@@ -63,8 +63,7 @@ def test_exception_for_kind_new_kinds_fall_back_to_base(kind: ErrorKind) -> None
 
 
 def test_error_returns_failed_result_by_default() -> None:
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.not_found, op="read", path=Path("/x"))
+    r = refused("read", classified(ErrorKind.not_found, Path("/x")))
     assert r.success is False
     assert r.errors[0].kind is ErrorKind.not_found
     assert r.errors[0].path == "/x"
@@ -72,8 +71,7 @@ def test_error_returns_failed_result_by_default() -> None:
 
 
 def test_error_attaches_structured_data() -> None:
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.conflict, op="edit", detail="stale", data={"expected": 1})
+    r = refused("edit", classified(ErrorKind.conflict, detail="stale", data={"expected": 1}))
     assert r.errors[0].data == {"expected": 1}
     assert r.errors[0].message == "Conflict: stale"
 
@@ -81,16 +79,14 @@ def test_error_attaches_structured_data() -> None:
 def test_error_never_raises_and_carries_the_op() -> None:
     # The router has one failure channel: a returned answer. The op rides
     # the envelope so a wire consumer can tell which verb failed.
-    fs = AsyncVirtualFileSystem()
-    r = fs._error(ErrorKind.not_found, op="read")
+    r = refused("read", classified(ErrorKind.not_found))
     assert r.success is False
     assert r.op == "read"
 
 
 def test_error_severity_defaults_to_error_and_accepts_tiers() -> None:
-    fs = AsyncVirtualFileSystem()
-    fatal = fs._error(ErrorKind.not_found, op="read")
-    advisory = fs._error(ErrorKind.unsupported, op="grep", severity=Severity.info)
+    fatal = refused("read", classified(ErrorKind.not_found))
+    advisory = refused("grep", classified(ErrorKind.unsupported, severity=Severity.info))
     assert fatal.errors[0].severity is Severity.error
     assert advisory.success is True
     assert advisory.errors[0].severity is Severity.info
@@ -102,7 +98,7 @@ def test_raise_if_failed_passes_success_through() -> None:
 
 
 def test_raise_if_failed_maps_single_error_to_kind_exception() -> None:
-    failed = AsyncVirtualFileSystem()._error(ErrorKind.not_found, op="read")
+    failed = refused("read", classified(ErrorKind.not_found))
     with pytest.raises(NotFoundError) as exc:
         raise_if_failed(failed)
     # the raised exception still carries the full failed result
