@@ -123,7 +123,21 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+Answered on 2026-12-07 by an amendment of the spec; every new figure was run on a model of the amended rules over `dev`'s rendered text, `probes/budget_model.py`.
+
+- H1: fixed: decision 5 states one newline rule for every arrangement and `render_output` (a block keeps its final `\n` only where the drawn text has one; a one-line block is kept whole or not at all; a partial block keeps a proper prefix of its lines without the `\n` after the last), decision 6 states what sits between the kept text and the marker (one `\n` unless the kept text already ends in one) with a worked `Rows` example and a worked `Run` example, decision 11 defines `Block.text` to match, decision 18 makes a `Run`'s blocks join to `output` exactly, and Terms says a final `\n` starts no empty line; three `test_cut.py` nodes and `test_execution.py::test_the_marker_of_a_run_starts_its_own_line` pin it.
+- M1: fixed: decision 4 now makes a cut only when it shortens the text, names the three bodies that are returned whole (no block, only an empty answer's word, a short body beside a tail that does not fit), and states the bound once as "never longer than the unbudgeted text, and at most `budget` whenever the marker and the parts that are never cut fit"; decision 12 notes the empty word; `TestRenderBudget::test_a_cut_that_would_lengthen_the_text_is_not_made` is added, and the hint node cuts its action answer with a 300-character path under 200.
+- M2: fixed: the tree node is rewritten over `/t/a`, `/t/a/b.md` and a hundred `/t/a-cNN.md` files under `budget=150` (146 to 162 keep exactly three lines; run), the run node is moved to `test_cut.py::test_a_last_line_without_its_newline_is_a_row` with a `Run` node of 200 lines and `end` under 300 (R 83; run), and every other node that names a budget now names the budget and the count the model gives: 1,530 and 1,505 for 100 kept rows, 120 for none, 1,000 for the layout node (22 rows kept), 2,000 for the read (1,992 characters), 400 for the hint fixtures, 500 for the line (497 characters, 964 rows remaining), and half the length for the reconcile node with the reservation bound that makes it cut.
+- L1: fixed: decision 11 says `paths` holds `str(row.path)`, never the drawn text and never `address_of(path).stored`.
+- L2: fixed: decision 18 cites ruling 46 for `LINE_HINT`'s words and decision 25 cites ruling 74; choices 1 and 3 are removed, the false sentence about a ruling still owed is gone, and "Earlier decisions this reverses" keeps its line on the source's decision 18.
+- L3: fixed: the choice (now 3) says the other side raises, which keeps the keyword `ty` requires.
+- L4: fixed: decision 28 says the seam serves one saved file of the joined streams, that a file per stream needs where the cut fell, which is not exposed, and what the clipped-output spec would add for it.
+- L5: fixed: `LINE_HINT` is `narrow the command or redirect it to a file`, the second half of the clipped-output spec's decision 6 word for word; decision 28 says "not saved" is that spec's to add through the same hint argument.
+- L6: fixed: decision 2 takes the fix text; opt-in rests on roadmap F1 criterion 3's keyword form.
+- L7: fixed: `TestRenderBudget::test_every_renderer_checks_its_budget` is added.
+- L8: fixed: the `TestText` heading says four new nodes in the existing class at `test_next_after.py:107`.
+- L9: fixed: the outcome and decision 4 word the condition alike, "whenever the marker and the parts that are never cut fit inside it".
+- Found while amending: a one-path action line now counts as one row (decision 11, choice 5), so the cut action of the hint node reports `1 row remaining`, as the wire adapter counts a named single action.
 
 ## Verdict
 
