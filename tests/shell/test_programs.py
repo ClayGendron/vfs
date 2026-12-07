@@ -1,6 +1,6 @@
-"""The programs vfs runs itself: ``grep -r`` and ``find`` print what the shell's library prints for the
+"""The builtins vfs runs itself: ``grep -r`` and ``find`` print what the shell's library prints for the
 same line at one indexed verb call, a form the verbs cannot serve exactly is the library's, and each
-verb with no Unix name is a program that is one call of its verb as the caller."""
+verb with no Unix name is a builtin that is one call of its verb as the caller."""
 
 from __future__ import annotations
 
@@ -222,11 +222,11 @@ async def test_a_recursive_grep_over_two_hundred_files_is_one_grep_call(monkeypa
     assert result.stdout.count("\n") == 29
 
 
-async def test_grep_and_find_are_programs_to_type_on_the_vfs_host() -> None:
+async def test_grep_and_find_are_builtins_to_type_on_the_vfs_host() -> None:
     fs = await _world()
     result = await run_line(fs, "type grep find search; command -v glob", AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
-    assert result.stdout == ("grep is /usr/bin/grep\nfind is /usr/bin/find\nsearch is /usr/bin/search\n/usr/bin/glob\n")
+    assert result.stdout == ("grep is a shell builtin\nfind is a shell builtin\nsearch is a shell builtin\nglob\n")
 
 
 def _grep_and_find_cases() -> list[tuple[str, str, dict[str, Any], bool, bool]]:

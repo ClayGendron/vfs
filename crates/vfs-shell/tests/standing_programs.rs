@@ -238,10 +238,10 @@ fn printenv_prints_exported_variables_only() {
 }
 
 #[test]
-fn which_names_the_programs_of_the_table() {
-    assert_eq!(stdout("which ls sed"), "/usr/bin/ls\n/usr/bin/sed\n");
-    let (stdout, _, status) = out("which nosuch ls");
-    assert_eq!((stdout.as_str(), status), ("/usr/bin/ls\n", 1));
+fn which_names_no_file_for_a_builtin() {
+    assert_eq!(out("which ls sed"), (String::new(), String::new(), 1));
+    assert_eq!(out("which nosuch ls"), (String::new(), String::new(), 1));
+    assert_eq!(out("which"), (String::new(), String::new(), 0));
 }
 
 // ---------------------------------------------------------------------------

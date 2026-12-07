@@ -1,4 +1,7 @@
-"""The programs vfs runs itself inside a line, each a call or two of public verbs as the caller.
+"""The builtins vfs runs itself inside a line, each a call or two of public verbs as the caller.
+
+Each is a builtin of the shell, at no path: ``type grep`` prints ``grep is a shell builtin``,
+``command -v grep`` prints ``grep``, and ``which grep`` prints nothing and exits 1.
 
 Two families share one table, :data:`PROGRAMS`. ``grep`` and ``find`` keep GNU's names and
 GNU's output. The host serves a form from the indexed verbs when the verbs' answer is the one
@@ -19,7 +22,7 @@ without a word, and counted 0 by ``-c``, where GNU prints ``Permission denied`` 
 body stored as bytes is never matched, where GNU matches its raw bytes and prints ``Binary file
 ... matches``.
 
-The verbs with no Unix name are programs in the shape of a GNU tool: ``glob``, ``search``,
+The verbs with no Unix name are builtins in the shape of a GNU tool: ``glob``, ``search``,
 ``traverse``, ``grant``, ``revoke``, ``grants``, ``edit``, ``mkedge`` and ``rmedge``. Each takes
 its options as getopt takes them, prints ``--help``, answers a misuse with its reason, a usage
 line and status 2, prints a refusal as ``name: path: reason`` with status 1, and is one call of
