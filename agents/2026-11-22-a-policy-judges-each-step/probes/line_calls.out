@@ -1,0 +1,3 @@
+'cat /a; echo x > /b; rm /c': exit 0, calls ['stat', 'read', 'stat', 'stat', 'write', 'stat', 'delete'], warnings 0
+'echo hi': exit 0, calls [], warnings 0
+'cat /missing || echo fallback': exit 0, calls ['stat', 'read'], warnings 1

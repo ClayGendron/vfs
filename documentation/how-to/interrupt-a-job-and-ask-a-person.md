@@ -14,7 +14,7 @@ Two things can interrupt a job: a *policy* you write, which looks at each step b
 
 You need Python 3.11 or later with `vfs-py` installed, and you should have finished [Control Who Can Access Files](../tutorials/control-who-can-access-files.md), because a policy works on top of the access rules that tutorial sets up.
 
-The examples use one contract, an agent named Scout, and a person named Ada who approves Scout's work. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`, which is the one a notebook uses. The policies and tools you write are `async` functions either way, for the reason given in [Why Policies and Tools Are Async](#why-policies-and-tools-are-async).
+The examples use one contract, an agent named Scout, and Ada, the person Scout works for, who approves its work. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`, which is the one a notebook uses. The policies and tools you write are `async` functions either way, for the reason given in [Why Policies and Tools Are Async](#why-policies-and-tools-are-async).
 
 ## Step 1: Write a Policy
 
@@ -40,7 +40,7 @@ Every step carries the same core attributes, and each type adds the arguments of
 
 | Attribute | What it holds |
 |---|---|
-| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"run"` for a tool, or `"rewind"` for a rewind that puts files back |
+| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"exec"` for a tool, or `"rewind"` for a rewind that puts files back |
 | `step.paths` | Every path the step names |
 | `step.authority` | Who is making the call |
 | `step.subtree` | `True` when the step acts on everything beneath its paths, as a delete of a directory does |
@@ -82,10 +82,15 @@ The `system` authority stands for your own application code. No policy is applie
 
 ## Step 3: Make a Call That Is Interrupted
 
-Ask for a session for Scout, and have Scout read the contract and change it. Scout reads first because a session refuses to change a file its agent has not read, as [Keep a Session for Each Conversation](keep-a-session-for-each-conversation.md) explains.
+Scout works for Ada, so its authority names Ada as the person its calls are made for and Scout as the one doing the work. Ask for a session with that authority, and have Scout read the contract and change it. Scout reads first because a session refuses to change a file its agent has not read, as [Keep a Session for Each Conversation](keep-a-session-for-each-conversation.md) explains.
 
 ```python
-scout = fs.session(Authority.of(Principal("scout")), "conv_123")
+ada_is = Principal("ada", name="Ada Lovelace")
+scout_for_ada = Authority.on_behalf_of(
+    {ada_is}, actor=Principal("scout", kind="service")
+)
+
+scout = fs.session(scout_for_ada, "conv_123")
 scout.read("/contracts/acme.md")
 
 result = scout.edit(
@@ -170,7 +175,7 @@ waiting.schema
 Your application now asks the person: a button in a chat window, a message, an approval queue, whatever suits it. When Ada says yes, resume the job with her answer.
 
 ```python
-ada = Authority.of(Principal("ada", name="Ada Lovelace"))
+ada = Authority.of(ada_is)
 
 fs.resume(job.id, True, authority=ada)
 ```
@@ -189,7 +194,7 @@ The answer must fit the interrupt's schema. One that does not is refused with th
 
 Resuming does not make a new call. **It carries out the step that was saved, exactly as it was when Ada saw it.** Four rules keep that safe.
 
-- **It runs as Scout.** Ada's answer lets Scout's step through. It does not lend Scout any of Ada's access, and if Scout lost access to the contract while the job waited, the step is refused.
+- **It runs as the call that was saved.** Ada's answer lets the step through and adds no access. If the call lost access to the contract while the job waited, the step is refused.
 - **It changes the file Ada saw.** If the contract changed between the preview and the resume, the step is refused as a conflict and nothing is written.
 - **Your policies are asked again.** Each policy runs again with the answers the job has been given, so `require_approval` returns Ada's decision rather than interrupting a second time. A policy that now denies the step still denies it. So write a policy to reach the same point when it is asked twice about the same step.
 - **One resume wins.** If two processes resume the same job at once, one carries it on and the other is refused with the job's state. Resuming a job that has already finished returns its result again, and records nothing. A result larger than 1 MiB comes back as its verdict and its errors, without its rows.
@@ -346,7 +351,7 @@ result.success, note
 
 The line carried on where it stopped: the contract was replaced and the draft was removed. **Nothing ran twice.** The note was written once. VFS saved the line's text and every reply the line had been given up to the stop, and it resumed the line by running it again against those saved replies, without repeating any of the steps they stood for. VFS does not copy the files the line read: it keeps a pointer to the version of each. A resume is refused with a conflict, and nothing more is run, in three cases: the shell is another build than the one that stopped the line, the line no longer asks for what it asked for, or a file the line read has since been deleted for good or moved by someone else.
 
-Had Ada said no, the `cp` command would have failed as a command fails in bash, printing that Ada Lovelace denied it and her reason, and the line would have carried on. A line handles a denial as it handles any failed command, so `cmd || fallback` works. Had Ada cancelled the job, the line would have stopped there, and `rm /drafts/acme.md` would never have run. A cancelled line returns no output.
+Had Ada said no, the `cp` command would have failed as a command fails in bash, printing that Ada Lovelace denied it and her reason, and the line would have carried on. A line handles a denial as it handles any failed command, so `cmd || fallback` works. Had Ada cancelled the job, the line would have stopped there, and `rm /drafts/acme.md` would never have run. A cancelled line returns what it had printed before it stopped, so the agent can see which commands ran.
 
 **A line can stop more than once.** If a later step also needs a person, the resumed line stops again before it, and `resume` returns an interrupted result for the same job. When two commands in a pipeline each need a person, the job stops for the first one, and for the second after it is resumed. The loop that handles every case is short.
 
@@ -438,13 +443,13 @@ async def publish(path: str, *, files: AsyncSession) -> str:
 fs.add_tool(publish)
 ```
 
-Every run of `publish` interrupts its job with an `Approval` before the function is called, and the function runs once, after the answer. A policy can ask for the same approval without a change to the tool: a run of a tool reaches your policies as a `RunStep`, whose `step.tool` is the tool's name and whose `step.arguments` are the arguments it was given.
+Every run of `publish` interrupts its job with an `Approval` before the function is called, and the function runs once, after the answer. A policy can ask for the same approval without a change to the tool: a call of `exec` reaches your policies as an `ExecStep`, whose `step.tool` is the tool's name and whose `step.arguments` are the arguments it was given.
 
 ```python
-from vfs import RunStep
+from vfs import ExecStep
 
 @policy
-async def review_publishing(step: RunStep) -> Decision:
+async def review_publishing(step: ExecStep) -> Decision:
     if step.tool == "publish":
         return await require_approval(
             f"Publish {step.arguments['path']}?"
@@ -477,7 +482,7 @@ A session can carry policies of its own, which is how one application runs a car
 
 ```python
 careful = fs.session(
-    Authority.of(Principal("scout")),
+    scout_for_ada,
     "conv_124",
     policies=[policies.review(paths=["/"])],
 )
@@ -487,7 +492,7 @@ A session's policies are added to the file system's, and asked after them. A pol
 
 ## The System Authority Is Never Interrupted
 
-The `system` authority stands for your own application, so no policy is applied to its steps, and a job it starts can never be interrupted. When something would interrupt a system job anyway, such as a tool that awaits `interrupt` or a tool marked `approval=True` run directly with `run`, the step fails with an error that names this rule, and the job ends there. A shell line never runs as the system authority, so this happens only when your own code runs a tool that asks.
+The `system` authority stands for your own application, so no policy is applied to its steps, and a job it starts can never be interrupted. When something would interrupt a system job anyway, such as a tool that awaits `interrupt` or a tool marked `approval=True` run directly with `exec`, the step fails with an error that names this rule, and the job ends there. A shell line never runs as the system authority, so this happens only when your own code runs a tool that asks.
 
 To run such a tool from your own code, run it with the authority of the person or agent the work is for. The job can then be interrupted and resumed like any other.
 
@@ -511,9 +516,11 @@ A file system whose root storage is in memory keeps its jobs in memory too, even
 
 ## Who May Resume, and for How Long
 
-A person may resume a job interrupted before a change when they have `read_write` access to every path the step names. A person may resume a job a tool interrupted when they may run that tool. Anyone else is refused, and nothing is recorded. The `system` authority may resume any job.
+**A question belongs to the people the call was made for.** Scout works for Ada, so Ada may resume Scout's job, as herself or through an application that passes her answer on. When an agent works for several people at once, any one of them may answer, and the first answer decides. A person who makes a call as themselves answers their own question. Nobody else may answer: not the agent, which does the work and is not a person, and not a person outside the call, whatever access they hold. Anyone else is refused, and nothing is recorded. The `system` authority, which is your own application code, may answer or cancel any job, and its answer is reported as the system's and not as a person's.
 
-A job that waits lapses 24 hours after it stopped. Change the time when you create the file system, with `VirtualFileSystem(job_lifetime=timedelta(hours=72))`. To give up on a job before then, resume it with `Cancel`, as [Cancel a Job](#cancel-a-job) shows; your application can do that as the `system` authority when nobody is going to answer. The agent then reads "Cancelled by the system". Give the system principal a name, with `Authority.system(name="Nightly cleanup")`, and it reads "Cancelled by Nightly cleanup". A lapsed or cancelled job cannot be resumed, and nothing it was waiting to do is done.
+An interrupt puts a person in the loop, so a call made for no person has nobody to ask. When a service acts for itself, or the caller has no name, a step that needs a person is refused at once, and no job is saved.
+
+A job that waits lapses 7 days after it stopped, so a question asked before a weekend is still there after it. Change the time when you create the file system, with `VirtualFileSystem(job_lifetime=timedelta(days=30))`. To give up on a job before then, resume it with `Cancel`, as [Cancel a Job](#cancel-a-job) shows; your application can do that as the `system` authority when nobody is going to answer. The agent then reads "Cancelled by the system". Give the system principal a name, with `Authority.system(name="Nightly cleanup")`, and it reads "Cancelled by Nightly cleanup". A lapsed or cancelled job cannot be resumed, and nothing it was waiting to do is done.
 
 ## Use It Inside a LangGraph Application
 

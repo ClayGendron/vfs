@@ -72,7 +72,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
-from vfs.ops import GRANT_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Result
+    from vfs.results import ExecResult, Result
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -106,6 +106,7 @@ TraitKey = Literal[
     "read_check",
     "read_range",
     "atomic_unit",
+    "replay",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -122,6 +123,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
+    "replay": frozenset({"keyed"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -139,6 +141,7 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "destroy": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
+    "chmod": "whole_batch",
     "grant": "whole_batch",
     "revoke": "whole_batch",
     "add_member": "whole_batch",
@@ -257,11 +260,13 @@ class SupportsRead(Protocol):
 
 @runtime_checkable
 class SupportsMutation(Protocol):
-    """The mutation family: exactly the write-gated ops (``MUTATING_OPS``).
+    """The mutation family: the write-gated ops on files, edges and the trash (``MUTATING_OPS`` less ``MODE_OPS``).
 
     ``mkedge`` and ``rmedge`` live here, not in the traversal family — they
     write the edge projection, and the family boundary follows the
-    write gate.
+    write gate. ``chmod`` is not here: it is :class:`SupportsModes`, so a
+    storage that writes files and keeps no executable bit is still a whole
+    mutating storage.
     """
 
     async def write(
@@ -347,6 +352,30 @@ class SupportsMutation(Protocol):
         self,
         *,
         edges: list[Edge],
+        authority: Authority | None = None,
+    ) -> Result: ...
+
+
+@runtime_checkable
+class SupportsModes(Protocol):
+    """The mode family: a storage that keeps each file's executable bit (``MODE_OPS``).
+
+    The bit is a mark that a file is meant to be run by naming it, never a
+    right: who may read or write a file is a grant. A storage that does not
+    satisfy this family declares no ``chmod``; the router then refuses
+    ``chmod`` there, and refuses a write that states the bit, with
+    ``unsupported``, and its rows carry no ``executable`` at all.
+
+    ``chmod`` sets or clears the bit on every file the call names, at the
+    rung of an edit, and commits whole or not at all.
+    """
+
+    async def chmod(
+        self,
+        *,
+        executable: bool,
+        path: Path | None = None,
+        observations: list[Observation] | None = None,
         authority: Authority | None = None,
     ) -> Result: ...
 
@@ -466,16 +495,41 @@ class SupportsTraversal(Protocol):
 
 
 @runtime_checkable
-class SupportsRun(Protocol):
-    """The execution family: run the tool at a path."""
+class SupportsExec(Protocol):
+    """The execution family: run the thing at a path, with words, input, a directory and an environment.
 
-    async def run(
+    The kernel passes every keyword on every call. ``path`` is the
+    storage's own, as every routed path is; ``args`` is a new tuple of the
+    caller's words; ``arguments`` is the caller's own object as given, never
+    turned into words, and a storage reads it and does not change it;
+    ``stdin`` is passed as given, so ``None`` (no input connected) and
+    ``b""`` (input connected and empty) stay apart; ``cwd``
+    is the kernel's full path, not the storage's, since a relative word
+    names a path of the caller's namespace; ``env`` is a new ``dict`` of
+    the caller's mapping, or ``None``.
+
+    A storage that declares ``exec`` holds four obligations. (a) An object
+    in ``arguments`` is the same call as the words ``("--json", <the object
+    as JSON>)``: a storage that binds words to a schema answers both alike,
+    and one with no schema for the thing answers ``invalid`` and runs
+    nothing. (b) A thing that takes no input answers connected input with
+    ``invalid`` and exit status 2 and runs nothing; unconnected input is
+    never refused. (c) It judges the caller's rights at the path itself:
+    the kernel asks no permission map for ``exec``. (d) It runs the thing
+    once for each call it is sent; the verb takes no request key.
+    """
+
+    async def exec(
         self,
         *,
         path: Path,
+        args: tuple[str, ...] = (),
         arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: Path,
+        env: dict[str, str] | None = None,
         authority: Authority | None = None,
-    ) -> Result: ...
+    ) -> ExecResult: ...
 
 
 @runtime_checkable
@@ -639,6 +693,18 @@ class SupportsTraits(Protocol):
     that serves a whole body with a recorded hash checks it, and refuses
     one that fails as ``integrity`` once a second read agrees. A backend
     that does not declare it serves its bodies unchecked.
+
+    ``replay``, declared as ``keyed``, promises that the backend takes a
+    keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,
+    and that a call that committed, sent again with the same key, by the
+    same caller, with the same arguments, within the time the backend keeps
+    answers, gets its first answer back and changes nothing. A call that was
+    refused keeps no answer, so sent again it runs again and is judged
+    afresh. A mount whose storage does not
+    declare it refuses a keyed call with ``unsupported`` before the storage
+    is called. A backend that declares it does so from construction, never
+    only after its first touch as ``durability`` is, because the kernel
+    reads it before the backend is first called.
     """
 
     def traits(self) -> Mapping[str, str]: ...
@@ -785,9 +851,10 @@ _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsRead, frozenset({"read", "stat", "ls", "tree"})),
     (SupportsPatternSearch, frozenset({"glob", "grep"})),
     (SupportsRankedSearch, frozenset({"search"})),
-    (SupportsMutation, MUTATING_OPS),
+    (SupportsMutation, MUTATING_OPS - MODE_OPS),
+    (SupportsModes, MODE_OPS),
     (SupportsTraversal, frozenset({"traverse"})),
-    (SupportsRun, frozenset({"run"})),
+    (SupportsExec, frozenset({"exec"})),
     (SupportsGrants, GRANT_OPS),
 )
 

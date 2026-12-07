@@ -1,0 +1,5 @@
+{
+  "status": 0,
+  "stdout": "status=1\nunset\n",
+  "stderr": "chmod: option '-R' is not supported\n"
+}

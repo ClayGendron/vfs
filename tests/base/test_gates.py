@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.base.test_authority import ALICE
 from tests.support.base_doubles import (
     BindableStorage,
     ReadFamilyStorage,
@@ -29,11 +30,12 @@ from vfs.exceptions import (
     exception_for_kind,
     raise_if_failed,
 )
-from vfs.models import Entry, Observation
+from vfs.models import Edge, Entry, Observation
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
 from vfs.results import ErrorKind, Result, ResultError, Severity
+from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
 # _error and kind-based exception dispatch
@@ -170,26 +172,27 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
 
 
 # ----------------------------------------------------------------------
-# capabilities gate + run verb
+# capabilities gate + exec verb
 # ----------------------------------------------------------------------
 
 
-async def test_run_on_default_root_is_unsupported() -> None:
-    # The default backend (InMemoryStorage) never declares run — every path
+async def test_exec_on_default_root_is_unsupported() -> None:
+    # The default backend (InMemoryStorage) never declares exec — every path
     # answers unsupported at the gate, not not_found: the root entry always
     # resolves, it just cannot execute anything.
     root = AsyncVirtualFileSystem()
-    r = await root.run("/nope/tool")
+    r = await root.exec("/nope/tool")
     assert r.success is False
     assert r.errors[0].kind is ErrorKind.unsupported
 
 
-async def test_run_routes_to_child_and_rebases() -> None:
+async def test_exec_routes_to_child_and_rebases() -> None:
     root = AsyncVirtualFileSystem()
     catalog = RunnerStorage()
     await root.add_mount(catalog, "/nonvfs")
-    r = await root.run("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
-    assert catalog.calls == [("run", {"path": "/clone-repo", "arguments": {"repo": "org/proj"}})]
+    r = await root.exec("/nonvfs/clone-repo", arguments={"repo": "org/proj"})
+    handed = {"args": (), "arguments": {"repo": "org/proj"}, "stdin": None, "cwd": "/", "env": None}
+    assert catalog.calls == [("exec", {"path": "/clone-repo", **handed})]
     assert r.success is True
     assert r.paths == ("/nonvfs/clone-repo",)
 
@@ -198,7 +201,7 @@ async def test_capabilities_gate_blocks_unsupported_op() -> None:
     root = AsyncVirtualFileSystem()
     catalog = RunnerStorage(caps=frozenset({"read"}))
     await root.add_mount(catalog, "/nonvfs")
-    blocked = await root.run("/nonvfs/clone-repo")
+    blocked = await root.exec("/nonvfs/clone-repo")
     assert blocked.success is False
     assert blocked.errors[0].kind is ErrorKind.unsupported
     assert catalog.calls == []  # never dispatched
@@ -321,8 +324,7 @@ ADA = Authority.of(Principal("ada"))
 
 
 async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
-    async with fs.open_session(ADA) as session:
-        return await session.write(path="/mine/../course/x.md", content="x")
+    return await fs.session(ADA).write(path="/mine/../course/x.md", content="x")
 
 
 @pytest.mark.parametrize(
@@ -512,15 +514,16 @@ async def test_the_meta_root_refusal_is_the_same_for_every_caller() -> None:
     assert statements == []
 
 
-async def test_run_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
+async def test_exec_beneath_the_meta_root_is_not_judged_by_the_grammar() -> None:
     root = AsyncVirtualFileSystem()
     for path in ("/.vfs/bin/paint", "/.vfs", "/.vfs/trash/x"):
-        result = await root.run(path)
+        result = await root.exec(path)
         assert [e.kind for e in result.errors] == [ErrorKind.unsupported], path
     catalog = RunnerStorage()
     await root.add_mount(catalog, "/legacy")
-    assert (await root.run("/legacy/.vfs/bin/paint")).success is True
-    assert catalog.calls == [("run", {"path": "/.vfs/bin/paint", "arguments": None})]
+    assert (await root.exec("/legacy/.vfs/bin/paint")).success is True
+    handed = {"args": (), "arguments": None, "stdin": None, "cwd": "/", "env": None}
+    assert catalog.calls == [("exec", {"path": "/.vfs/bin/paint", **handed})]
 
 
 # ----------------------------------------------------------------------
@@ -767,3 +770,136 @@ async def test_a_trash_path_is_gated_as_the_stored_path() -> None:
         assert _CountedRestores.restores == 0, mount
         read = await fs.read(f"{prefix}/.vfs/trash/ro/f.txt", authority=BOB)
         assert read.one().content == "body", mount
+
+
+# ----------------------------------------------------------------------
+# a keyed call: the replay trait is read once per mount, before dispatch
+# ----------------------------------------------------------------------
+
+_KEEPS_NO_ANSWERS = "the storage mounted here keeps no answers, so a call there cannot carry a request_key"
+
+
+async def _replaying_root_and(
+    child: RecorderStorage | None = None, **mount: Any
+) -> tuple[AsyncVirtualFileSystem, RecorderStorage, RecorderStorage]:
+    """A replaying double at ``/`` and, at ``/b``, *child* (by default a double without the trait), both reset."""
+    root = BindableStorage(replay=True)
+    child = child if child is not None else BindableStorage()
+    fs = AsyncVirtualFileSystem(storage=root)
+    await fs.add_mount(child, "/b", **mount)
+    for storage in (root, child):
+        storage.calls.clear()
+        storage.trait_reads = 0
+    return fs, root, child
+
+
+# Each shape with /b's item last, and the mounts it reaches as (/, /b).
+_MISSING_TRAIT_SHAPES: list[tuple[str, tuple[int, int], Any]] = [
+    (
+        "write-batch",
+        (1, 1),
+        lambda fs, **kw: fs.write(
+            [Entry(path=Path("/f.txt"), content="x"), Entry(path=Path("/b/f.txt"), content="y")], **kw
+        ),
+    ),
+    (
+        "delete-observations",
+        (1, 1),
+        lambda fs, **kw: fs.delete(
+            observations=[Observation(path=Path("/f.txt")), Observation(path=Path("/b/f.txt"))], **kw
+        ),
+    ),
+    ("move-batch", (1, 1), lambda fs, **kw: fs.move(moves=[("/a", "/c"), ("/b/a", "/b/c")], **kw)),
+    (
+        "mkedge-batch",
+        (1, 1),
+        lambda fs, **kw: fs.mkedge(
+            [
+                Edge(source=Path("/x.py"), target=Path("/y.py"), edge_type="ref"),
+                Edge(source=Path("/b/x.py"), target=Path("/b/y.py"), edge_type="ref"),
+            ],
+            **kw,
+        ),
+    ),
+    ("grant", (0, 1), lambda fs, **kw: fs.grant("/b/d", "bob", "read", **kw)),
+    ("mkdir", (0, 1), lambda fs, **kw: fs.mkdir("/b/d", **kw)),
+]
+
+
+@pytest.mark.parametrize(
+    ("label", "reached", "call"), _MISSING_TRAIT_SHAPES, ids=[label for label, _, _ in _MISSING_TRAIT_SHAPES]
+)
+async def test_a_missing_replay_trait_refuses_the_whole_keyed_call(
+    label: str, reached: tuple[int, int], call: Any
+) -> None:
+    """Breaks if the replay check moves into dispatch, after the first mount is called, or reads per entry."""
+    fs, root, child = await _replaying_root_and()
+    result = await call(fs, request_key="K-1", authority=ALICE)
+    [error] = result.errors
+    assert (error.kind, error.path, error.data) == (ErrorKind.unsupported, "/b", None), label
+    assert error.message.endswith(f": {_KEEPS_NO_ANSWERS}"), label
+    assert root.calls == [] and child.calls == [], label
+    assert (root.trait_reads, child.trait_reads) == reached, label
+    keyless = await call(fs, authority=ALICE)
+    assert keyless.success is True, label
+    assert (len(root.calls), len(child.calls)) == reached, label
+    assert (root.trait_reads, child.trait_reads) == reached, label
+
+
+async def test_a_keyed_call_meets_its_new_refusals_where_decision_7_places_them() -> None:
+    """Breaks if the key's checks move behind a route's own, or the replay check moves ahead of an item's checks."""
+    fs, root, child = await _replaying_root_and()
+    bad_key = await fs.delete("/b", request_key="", authority=ALICE)
+    assert bad_key.errors[0].kind is ErrorKind.invalid and "request_key" in bad_key.errors[0].message
+    await fs.close()
+    closed_bad = await fs.write(path="/f.txt", content="x", request_key=7, authority=ALICE)  # ty: ignore[invalid-argument-type]
+    assert closed_bad.errors[0].kind is ErrorKind.invalid and "request_key must be" in closed_bad.errors[0].message
+    closed_anonymous = await fs.write(path="/f.txt", content="x", request_key="k")
+    assert closed_anonymous.errors[0].kind is ErrorKind.invalid
+    assert "needs a named caller" in closed_anonymous.errors[0].message
+    assert root.calls == [] and child.calls == []
+
+    keyed = {"request_key": "K-1", "authority": ALICE}
+    plain = await _replaying_root_and()
+    cases: list[tuple[str, tuple[AsyncVirtualFileSystem, RecorderStorage, RecorderStorage], Any, ErrorKind, int]] = [
+        ("busy", plain, lambda fs: fs.delete("/b", **keyed), ErrorKind.busy, 0),
+        ("move-across", plain, lambda fs: fs.move("/a", "/b/a", **keyed), ErrorKind.cross_mount, 0),
+        ("copy-across", plain, lambda fs: fs.copy("/a", "/b/a", **keyed), ErrorKind.cross_mount, 0),
+        (
+            "masked",
+            await _replaying_root_and(deny_ops=("write",)),
+            lambda fs: fs.write(path="/b/f.txt", content="x", **keyed),
+            ErrorKind.unsupported,
+            0,
+        ),
+        (
+            "read-only",
+            await _replaying_root_and(permissions="read"),
+            lambda fs: fs.write(path="/b/f.txt", content="x", **keyed),
+            ErrorKind.read_only,
+            0,
+        ),
+        (
+            "if-vid",
+            await _replaying_root_and(BindableStorage(vid=False)),
+            lambda fs: fs.write(path="/b/f.txt", content="x", if_vid=ABSENT, **keyed),
+            ErrorKind.unsupported,
+            1,
+        ),
+        (
+            "bad-last-path",
+            plain,
+            lambda fs: fs.write(
+                [Entry(path=Path("/f.txt"), content="x"), Entry(path=Path("/b/.vfs/f.txt"), content="y")], **keyed
+            ),
+            ErrorKind.invalid,
+            0,
+        ),
+    ]
+    for label, (fs, root, child), call, kind, vid_reads in cases:
+        result = await call(fs)
+        [error] = result.errors
+        assert error.kind is kind, (label, error)
+        assert _KEEPS_NO_ANSWERS not in error.message, label
+        assert root.calls == [] and child.calls == [], label
+        assert (root.trait_reads, child.trait_reads) == (0, vid_reads), label

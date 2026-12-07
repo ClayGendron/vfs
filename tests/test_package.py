@@ -10,6 +10,7 @@ from pathlib import Path
 
 import vfs
 import vfs.models
+import vfs.session
 import vfs.storage.backends
 from vfs import (
     AsyncSession,
@@ -20,6 +21,7 @@ from vfs import (
     Session,
     VirtualFileSystem,
 )
+from vfs.result_errors import KIND_CONTRACTS, ErrorKind
 
 ROOT = Path(__file__).resolve().parents[1]
 # A fence that reaches past the package face for a name the face carries.
@@ -52,6 +54,16 @@ def _fresh_interpreter_prints(probe: str) -> str:
 def test_write_takes_any_iterable_of_entries() -> None:
     for face in WRITE_FACES:
         assert inspect.signature(face.write).parameters["entries"].annotation == "Iterable[Entry] | None", face
+
+
+def test_the_session_lifecycle_is_gone() -> None:
+    """A session is asked for and never opened or closed, so nothing names the old lifecycle."""
+    faces = (AsyncVirtualFileSystem, VirtualFileSystem)
+    left: list[str] = [f"{face.__name__}.open_session" for face in faces if hasattr(face, "open_session")]
+    left += [name for name in ("CLOSED_SESSION_DETAIL", "closed_refusal") if hasattr(vfs.session, name)]
+    if "open a session" in KIND_CONTRACTS[ErrorKind.unauthenticated].hint:
+        left.append("the unauthenticated hint")
+    assert left == []
 
 
 def test_the_docs_import_the_etl_names_from_the_package() -> None:

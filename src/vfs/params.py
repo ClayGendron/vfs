@@ -4,9 +4,10 @@ One :class:`ParamSpec` row per public-verb parameter and one
 :class:`ShapeRule` set per op. Three consumers read the table: the router's
 ingress gate (``AsyncVirtualFileSystem._gate_params``), the signature drift test,
 and the wire dialect's schema projection. The module is a leaf — stdlib plus
-the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants`` and
-``vfs.storage.slicing`` value modules, and the one refusal text ``vfs.results.paging`` shares with
-the storage — so schema consumers never import the router.
+the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants``,
+``vfs.storage.request_keys`` and ``vfs.storage.slicing`` value modules, and the one
+refusal text ``vfs.results.paging`` shares with the storage — so schema consumers
+never import the router.
 
     param_violation("tree", {"max_depth": "2"})
     # → "tree max_depth must be an integer >= 1 and <= 2147483647, got '2'"
@@ -15,13 +16,15 @@ the storage — so schema consumers never import the router.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast, get_args
 
 from vfs.authority import Authority
+from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS, CaseMode, GrepOutputMode
 from vfs.paths import ObjectKind, validate_segment
 from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
+from vfs.storage.request_keys import request_key_violation
 from vfs.storage.slicing import one_body_violation, range_violation
 from vfs.vid import ABSENT, is_vid
 
@@ -45,6 +48,7 @@ ParamKind = Literal[
     "vids",  # mapping of a path to the vid required there, or to the mark ABSENT
     "str_seq",  # tuple or list of str; str/bytes/iterables rejected
     "str_set",  # frozenset/set/tuple/list of str
+    "str_map",  # mapping of str to str
     "observations",  # model kinds: declared for drift/schema, validated
     "entries",  # downstream where their classes live
     "edits",
@@ -52,6 +56,7 @@ ParamKind = Literal[
     "edges",
     "authority",  # the verified Authority value; never on the wire
     "range",  # a pair of integers (offset, length), each inside the int domain
+    "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
 ]
 
 _MODEL_KINDS: Final[frozenset[str]] = frozenset({"observations", "entries", "edits", "pairs", "edges"})
@@ -65,6 +70,8 @@ POSTURES: Final[frozenset[str]] = frozenset(get_args(Posture))
 # What a vid is, as a refusal describes it, and how much of a refused text a refusal shows.
 _VID_SHAPE: Final = "the 20 characters a result carries"
 _SHOWN_CHARACTERS: Final = 32
+# The one character no word and no environment entry of a process may hold.
+_NUL: Final = "\x00"
 
 # The shared ceiling on every int channel: the tightest integer all of
 # vfs's seams carry alike — 32-bit FFI paths, SQL INT columns, JSON.
@@ -153,10 +160,31 @@ class OneBody(NamedTuple):
     columns: str
 
 
-ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody
+class Words(NamedTuple):
+    """A sequence parameter of argument words: no item may hold a NUL character, as no word of a process can."""
+
+    param: str
+
+
+class Environment(NamedTuple):
+    """A mapping parameter that is a process's environment, with POSIX's rules for each entry.
+
+    A name is non-empty and holds no ``=`` and no NUL character, and a value
+    holds no NUL character, since no environment entry of any process can.
+    """
+
+    param: str
+
+
+ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
 
 
 _AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified authority behind the call; never on the wire")
+_REQUEST_KEY: Final = ParamSpec(
+    "request_key",
+    "request_key",
+    doc="a name for this call, so that the same call sent again after it committed gets its first answer back",
+)
 _EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge models")
 _EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")
 _EDGE_TARGET: Final = ParamSpec("target", "path", doc="sugar form: edge head endpoint")
@@ -217,6 +245,20 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("if_absent", "bool", nullable=False, default=False, doc="create only: refuse a path that is held"),
         ParamSpec("append", "bool", nullable=False, default=False, doc="single form: add the body to the file's end"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors, mkdir -p style"),
+        ParamSpec("executable", "bool", doc="single form: set or clear the file's executable bit; None keeps it"),
+        _REQUEST_KEY,
+        _AUTHORITY,
+    ),
+    "chmod": (
+        ParamSpec("path", "path", doc="the file whose executable bit is set or cleared"),
+        _OBSERVATIONS,
+        ParamSpec(
+            "executable",
+            "bool",
+            required=True,
+            nullable=False,
+            doc="True sets the file's executable bit, False clears it",
+        ),
         _AUTHORITY,
     ),
     "edit": (
@@ -228,6 +270,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("replace_all", "bool", nullable=False, default=False, doc="replace every match of old"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the file the edit changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "delete": (
@@ -236,6 +279,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("cascade", "bool", nullable=False, default=True, doc="delete the subtree beneath a directory"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the entry the delete changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "restore": (
@@ -243,6 +287,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _OBSERVATIONS,
         ParamSpec("if_vid", "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "destroy": (
@@ -259,6 +304,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("path", "path", required=True, doc="the directory to create"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors"),
         ParamSpec("exist_ok", "bool", nullable=False, default=False, doc="forgive an existing directory"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "mkedge": (
@@ -274,6 +320,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             choices=frozenset({"user", "agent", "system"}),
             doc="author class stamped on every edge in the call; 'extracted' is reserved to rebuild",
         ),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "rmedge": (
@@ -281,6 +328,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _EDGE_SOURCE,
         _EDGE_TARGET,
         _EDGE_TYPE,
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "move": (
@@ -289,12 +337,14 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("moves", "pairs", doc="batch form: (src, dest) pairs"),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the source the move changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source's path, or ABSENT"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "copy": (
         ParamSpec("src", "path", doc="single form: source path"),
         ParamSpec("dest", "path", doc="single form: destination path"),
         ParamSpec("copies", "pairs", doc="batch form: (src, dest) pairs"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "glob": (
@@ -414,20 +464,32 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _COLUMNS,
         _AUTHORITY,
     ),
-    "run": (
-        ParamSpec("path", "path", required=True, doc="the tool to execute"),
-        ParamSpec("arguments", "dict", doc="tool arguments; the tool's own schema governs values"),
+    "exec": (
+        ParamSpec("path", "path", required=True, doc="the thing to run, a full path that is never searched for"),
+        ParamSpec("args", "str_seq", nullable=False, default=(), doc="the words handed to it, without its own name"),
+        ParamSpec(
+            "arguments",
+            "dict",
+            doc="an object for a thing with a schema; the same call as the words --json and the object as JSON",
+        ),
+        ParamSpec("stdin", "bytes", doc="the input; None leaves it unconnected and b'' connects it empty"),
+        ParamSpec(
+            "cwd", "path", nullable=False, default="/", doc="the directory it runs in, a path of the whole file system"
+        ),
+        ParamSpec("env", "str_map", doc="its environment, names to values; None hands none"),
         _AUTHORITY,
     ),
     "grant": (
         ParamSpec("path", "path", required=True, doc="the prefix the grant covers, itself and below"),
         _PRINCIPAL,
         ParamSpec("level", "str", required=True, choices=GRANTABLE, doc="what the principal may do there"),
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "revoke": (
         ParamSpec("path", "path", required=True, doc="the prefix whose grant is removed"),
         _PRINCIPAL,
+        _REQUEST_KEY,
         _AUTHORITY,
     ),
     "grants": (
@@ -511,7 +573,13 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
         ),
         ShapeRule((("if_vid",), ("entries",)), exactly_one=False, msg_both=_VID_FORMS),
         ShapeRule((("if_vids",), ("path", "content", "data")), exactly_one=False, msg_both=_VID_FORMS),
+        ShapeRule(
+            (("executable",), ("entries",)),
+            exactly_one=False,
+            msg_both="write takes executable with path; an entry states its own",
+        ),
     ),
+    "chmod": (_ONE_TARGET,),
     "move": (
         ShapeRule(
             (("moves",), ("src", "dest")),
@@ -573,6 +641,13 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
             msg_missing="rmedge requires edges, or source, target, and edge_type",
         ),
     ),
+    "exec": (
+        ShapeRule(
+            (("args",), ("arguments",)),
+            exactly_one=False,
+            msg_both="exec takes words in args or an object in arguments, not both",
+        ),
+    ),
 }
 
 # A write that only creates requires no file, and a file that is not there has no vid.
@@ -593,7 +668,9 @@ VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
         OnlyWith("append", True, "entries", None, "write append=True takes one file: path with content or data"),
         NotBoth("append", "if_absent", _APPEND_CREATES),
         NotWith("append", True, "if_vid", ABSENT, _APPEND_CREATES),
+        OnlyWith("append", True, "executable", None, APPEND_STATES_NO_BIT),
     ),
+    "exec": (Words("args"), Environment("env")),
 }
 """Cross-parameter value rules, checked after the shape rules on typed values."""
 
@@ -670,6 +747,9 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
     if kind == "range":
         problem = range_violation(value, INT_CEILING)
         return None if problem is None else f"{op} {spec.name} {problem}"
+    if kind == "request_key":
+        problem = request_key_violation(value)
+        return None if problem is None else f"{op} {spec.name} {problem}"
     if kind == "bool":
         if not isinstance(value, bool):
             return f"{op} {spec.name} must be a boolean, got {type(value).__name__}"
@@ -686,6 +766,8 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
         if not isinstance(value, (tuple, list)):
             return f"{op} {spec.name} must be a tuple of strings, got {type(value).__name__}"
         return _check_items(op, spec, value)
+    if kind == "str_map":
+        return _check_str_map(op, spec, value)
     if not isinstance(value, (frozenset, set, tuple, list)):  # str_set
         return f"{op} {spec.name} must be a set of strings, got {type(value).__name__}"
     return _check_items(op, spec, value)
@@ -700,6 +782,18 @@ def _check_vids(op: Op, spec: ParamSpec, value: object) -> str | None:
             return f"{op} {spec.name} keys must be strings, got {type(key).__name__}"
         if not _vid_or_mark(vid):
             return f"{op} {spec.name} values must be vids, {_VID_SHAPE}, got {_shown(vid)}"
+    return None
+
+
+def _check_str_map(op: Op, spec: ParamSpec, value: object) -> str | None:
+    """A mapping whose keys and values are text; the refusal names the first type that is not."""
+    shape = f"{op} {spec.name} must be a mapping of strings to strings, got"
+    if not isinstance(value, Mapping):
+        return f"{shape} {type(value).__name__}"
+    for key, item in value.items():
+        for part in (key, item):
+            if not isinstance(part, str):
+                return f"{shape} {type(part).__name__}"
     return None
 
 
@@ -781,12 +875,33 @@ def _check_value_rule(op: Op, rule: ValueRule, params: Mapping[str, object]) -> 
         if isinstance(left, (tuple, list)) and isinstance(right, (tuple, list)) and set(left) & set(right):
             return rule.msg
         return None
+    if isinstance(rule, Words):
+        words = params.get(rule.param) or ()
+        held = isinstance(words, (tuple, list)) and any(_NUL in str(word) for word in words)
+        return f"{op} {rule.param} items must not hold a NUL character" if held else None
+    if isinstance(rule, Environment):
+        return _environment_violation(op, rule.param, params.get(rule.param))
     items = params.get(rule.param) or ()
     for item in items if isinstance(items, (tuple, list)) else ():
         try:
             validate_segment(str(item), f"{op} {rule.param} item")
         except ValueError as exc:
             return str(exc)
+    return None
+
+
+def _environment_violation(op: Op, param: str, env: object) -> str | None:
+    """The first entry of a typed environment that breaks POSIX's rules, as a refusal words it.
+
+    The kind check has already refused a key or a value that is no string, so each entry is text here.
+    """
+    if not isinstance(env, Mapping):
+        return None
+    for name, value in cast("Mapping[str, str]", env).items():
+        if not name or "=" in name or _NUL in name:
+            return f"{op} {param} names must be non-empty and hold no '=' or NUL character, got {_shown(name)}"
+        if _NUL in value:
+            return f"{op} {param} values must not hold a NUL character"
     return None
 
 

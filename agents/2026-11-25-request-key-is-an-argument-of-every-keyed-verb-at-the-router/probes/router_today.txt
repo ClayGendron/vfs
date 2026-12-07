@@ -1,0 +1,9 @@
+Run on 2026-12-06 at a8861e6e (src/ and tests/ equal to dev at 57c61c88), from the main checkout: uv run python probes/router_today.py
+
+signatures examined 44, with request_key 0; table rows 62, naming it 0
+write-gated verbs outside the eleven: ['add_member', 'destroy', 'remove_member', 'set_posture']
+routed ops 25; 'run' routed: True; 'exec' routed: False
+write(request_key=...) raises TypeError: AsyncVirtualFileSystem.write() got an unexpected keyword argument 'request_key'
+10,000-entry write to one mount with one if_vids key: success True, _gate_entry calls 10000, trait reads 1, storage calls 1
+the same write with no key: _gate_entry calls 10000, trait reads 0
+one-character strings 0..255: 94 accepted, 0 disagreements between two predicates

@@ -20,7 +20,7 @@ fn operands_or_stdin(operands: Vec<String>) -> Vec<String> {
 async fn read_operand(prog: &mut Prog<'_>, name: &str) -> Result<Result<Vec<u8>, HostError>, Flow> {
     if name != "-"
         && !name.starts_with("/dev/")
-        && let Some((EntryKind::Directory, _)) = prog.stat(name).await?
+        && let Some((EntryKind::Directory, _, _)) = prog.stat(name).await?
     {
         return Ok(Err(HostError::IsADirectory));
     }

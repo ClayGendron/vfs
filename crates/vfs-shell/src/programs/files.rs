@@ -98,15 +98,15 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 .await?;
                 status = 2;
             }
-            Some((EntryKind::Directory, _)) if !directory => dirs.push(operand.clone()),
-            Some((kind, _)) => files.push((operand.clone(), kind)),
+            Some((EntryKind::Directory, _, _)) if !directory => dirs.push(operand.clone()),
+            Some((kind, _, executable)) => files.push((operand.clone(), kind, executable)),
         }
     }
-    let decorate = |name: &str, kind: EntryKind| -> String {
-        let shown = if (classify || slash) && kind == EntryKind::Directory {
-            format!("{name}/")
-        } else {
-            name.to_owned()
+    let decorate = |name: &str, kind: EntryKind, executable: bool| -> String {
+        let shown = match kind {
+            EntryKind::Directory if classify || slash => format!("{name}/"),
+            EntryKind::File if classify && executable => format!("{name}*"),
+            _ => name.to_owned(),
         };
         if long {
             format!("{:<width$} {shown}", kind_word(kind), width = KIND_WIDTH)
@@ -119,8 +119,8 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     if reverse {
         files.reverse();
     }
-    for (name, kind) in &files {
-        out.push_str(&decorate(name, *kind));
+    for (name, kind, executable) in &files {
+        out.push_str(&decorate(name, *kind, *executable));
         out.push('\n');
     }
     dirs.sort();
@@ -145,14 +145,14 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 continue;
             }
         };
-        let mut names: Vec<(String, EntryKind)> = entries
+        let mut names: Vec<(String, EntryKind, bool)> = entries
             .into_iter()
             .filter(|e| all || almost || !e.name.starts_with('.'))
-            .map(|e| (e.name, e.kind))
+            .map(|e| (e.name, e.kind, e.executable))
             .collect();
         if all {
-            names.push((".".to_owned(), EntryKind::Directory));
-            names.push(("..".to_owned(), EntryKind::Directory));
+            names.push((".".to_owned(), EntryKind::Directory, false));
+            names.push(("..".to_owned(), EntryKind::Directory, false));
         }
         names.sort_by(|a, b| a.0.cmp(&b.0));
         if reverse {
@@ -166,8 +166,8 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
         first = false;
         let mut subdirs = Vec::new();
-        for (name, kind) in &names {
-            out.push_str(&decorate(name, *kind));
+        for (name, kind, executable) in &names {
+            out.push_str(&decorate(name, *kind, *executable));
             out.push('\n');
             if recursive && *kind == EntryKind::Directory && name != "." && name != ".." {
                 subdirs.push(join(&dir, name));
@@ -437,7 +437,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     };
     let mut status = 0;
     for start in starts {
-        let Some((kind, size)) = prog.stat(&start).await? else {
+        let Some((kind, size, _)) = prog.stat(&start).await? else {
             prog.err(&format!("‘{start}’: No such file or directory"))
                 .await?;
             status = 1;
@@ -484,7 +484,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 for entry in entries.into_iter().rev() {
                     let child = join(&shown, &entry.name);
                     let size = if entry.kind == EntryKind::File {
-                        prog.stat(&child).await?.map_or(0, |(_, s)| s)
+                        prog.stat(&child).await?.map_or(0, |(_, s, _)| s)
                     } else {
                         0
                     };
@@ -560,7 +560,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             (sources, destination)
         }
     };
-    let destination_kind = prog.stat(&destination).await?.map(|(kind, _)| kind);
+    let destination_kind = prog.stat(&destination).await?.map(|(kind, _, _)| kind);
     let into_dir = destination_kind == Some(EntryKind::Directory);
     if sources.len() > 1 && !into_dir {
         let message = match destination_kind {
@@ -572,7 +572,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
     }
     let mut status = 0;
     for source in sources {
-        let Some((kind, _)) = prog.stat(&source).await? else {
+        let Some((kind, _, _)) = prog.stat(&source).await? else {
             prog.err(&format!(
                 "cannot stat '{}': {}",
                 source,
@@ -756,7 +756,7 @@ pub async fn rm(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             status = 1;
             continue;
         }
-        let Some((kind, size)) = prog.stat(&operand).await? else {
+        let Some((kind, size, _)) = prog.stat(&operand).await? else {
             if !force {
                 prog.err(&format!(
                     "cannot remove '{}': {}",
@@ -881,7 +881,7 @@ fn walk<'a, 's: 'a>(
                 let walked = match entry.kind {
                     EntryKind::Directory => walk(prog, child, verbose).await?,
                     EntryKind::File => {
-                        let size = prog.stat(&child).await?.map_or(0, |(_, size)| size);
+                        let size = prog.stat(&child).await?.map_or(0, |(_, size, _)| size);
                         if confirm(prog, &prompt(&child, EntryKind::File, size)).await? {
                             remove(prog, &child, EntryKind::File, false, verbose).await?
                         } else {

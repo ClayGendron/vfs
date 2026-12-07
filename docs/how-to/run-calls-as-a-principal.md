@@ -28,24 +28,15 @@ result = await fs.write(path="/notes/alice.md", content="hi", authority=alice)
 result = await fs.read("/notes/alice.md", authority=alice)
 ```
 
-## Or open a session
+## Or ask for a session
 
-A session fills in `authority=` for you. Its verbs have the same signatures minus that parameter.
-
-```python
-async with fs.open_session(alice) as s:
-    await s.write(path="/notes/session.md", content="hi")
-    result = await s.read("/notes/session.md")
-```
-
-A closed session refuses every verb with the error kind `vfs.invalid`, and re-entering it raises `ValueError`. Open a new one instead.
+A session fills in `authority=` for you. Its verbs have the same signatures minus that parameter. Asking for one costs nothing and stores nothing, and there is nothing to close.
 
 ```python
-from vfs.results import ErrorKind
-
-assert s.closed
+s = fs.session(alice)
+await s.write(path="/notes/session.md", content="hi")
 result = await s.read("/notes/session.md")
-assert result.errors[0].kind is ErrorKind.invalid
+assert s.authority == alice
 ```
 
 ## Or set a filesystem default

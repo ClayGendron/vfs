@@ -48,13 +48,14 @@ Op = Literal[
     "rmedge",
     "move",
     "copy",
+    "chmod",
     "ls",
     "tree",
     "glob",
     "grep",
     "search",
     "traverse",
-    "run",
+    "exec",
     "grant",
     "revoke",
     "grants",
@@ -66,9 +67,12 @@ Op = Literal[
 plain strings."""
 
 MUTATING_OPS: Final[frozenset[Op]] = frozenset(
-    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy"},
+    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy", "chmod"},
 )
 """Ops that mutate the backing store — write-gated at every chokepoint."""
+
+MODE_OPS: Final[frozenset[Op]] = frozenset({"chmod"})
+"""The mutations a storage serves only if it keeps a file's executable bit. A subset of ``MUTATING_OPS``."""
 
 TWO_PATH_OPS: Final[frozenset[Op]] = frozenset({"move", "copy"})
 """Mutations addressing a source and a target, routed as a pair."""
@@ -97,7 +101,7 @@ READ_OPS: Final[frozenset[Op]] = frozenset(
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
-EXEC_OPS: Final[frozenset[Op]] = frozenset({"run"})
+EXEC_OPS: Final[frozenset[Op]] = frozenset({"exec"})
 """Ops that execute a capability — not a namespace mutation, not a read."""
 
 GRANT_OPS: Final[frozenset[Op]] = frozenset({"grant", "revoke", "grants", "set_posture", "add_member", "remove_member"})
@@ -108,6 +112,13 @@ GRANT_WRITE_OPS: Final[frozenset[Op]] = GRANT_OPS - {"grants"}
 
 WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 """Every op a read-only mount refuses: the mutations and the grant writes."""
+
+KEYED_OPS: Final[frozenset[Op]] = frozenset(
+    {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
+)
+"""The verbs a caller may send with a ``request_key``, so that the same call sent again after it committed gets its
+first answer back.
+Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
 
 DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})
 """Developer-plane ops: never registered on any agent-facing tool surface
@@ -170,6 +181,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "traverse": Needs("read", passing="list"),
     "write": Needs("contribute", create="add"),
     "edit": Needs("contribute"),
+    "chmod": Needs("contribute"),
     "mkdir": Needs("contribute", create="add"),
     "delete": Needs("read_write"),
     "restore": Needs("read_write"),
@@ -181,7 +193,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "revoke": Needs("read_write"),
     "set_posture": Needs("read_write"),
     "grants": Needs("read"),
-    "run": Needs("read"),
+    "exec": Needs("read"),
     "destroy": Needs("read_write"),
     "add_member": Needs("read_write"),
     "remove_member": Needs("read_write"),
@@ -194,8 +206,9 @@ the caller reads; a walk passes nodes at ``list`` and returns contents
 at ``read``. A mutation judges a fresh name at ``create`` and an
 occupied row at ``primary`` or by the owner floor; a name that holds
 only deleted rows is a fresh name. ``grants`` lists at ``read``; the
-developer-plane verbs sit at ``read_write``; ``run`` waits for its own
-axis.
+developer-plane verbs sit at ``read_write``. ``exec`` sits at ``read``,
+the floor every kind of thing that runs shares: a storage that serves
+``exec`` judges its caller itself, and a tool's rung is its server's.
 """
 
 ADDITIVE_WRITE: Final[Needs] = Needs("add", create="add")

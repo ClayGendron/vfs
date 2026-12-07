@@ -51,6 +51,17 @@ class PostgresStorage(DatabaseStorage):
     A ``url`` of another dialect raises a ``ValueError`` before any
     engine is built, and the error names both dialects.
 
+    When ``schema`` names a schema the database does not have, first
+    touch makes it in a transaction of its own and commits it before it
+    makes the tables, so a first touch refused at the tables leaves the
+    empty schema for the next one to use. A database role that may not
+    make the schema, or the tables in it, or may not use it, is answered
+    an ``unavailable`` error whose ``retryable`` is false, with
+    ``data["schema"]`` naming the schema and, where the missing right is
+    to create, ``data["privilege"]`` set to ``CREATE`` and a message that
+    names the grant. The engine's own code for the refusal follows them
+    under ``data["vfs.engine_error"]``.
+
     A file system whose root is this storage keeps the kernel's own
     records in the same database and schema, in tables whose names begin
     ``vfs_kernel_``, ``vfs_session`` or ``vfs_job``, on a second pool of
@@ -60,6 +71,9 @@ class PostgresStorage(DatabaseStorage):
     refused the records, with the grant it needs named, until a role that
     may has made them and granted it ``SELECT``, ``INSERT``, ``UPDATE``
     and ``DELETE`` on each.
+
+    It takes ``replay_hours`` and keeps the answers to keyed calls in its
+    own schema, as ``DatabaseStorage`` says under "Sending a call twice".
     """
 
     def __init__(
@@ -71,6 +85,7 @@ class PostgresStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
@@ -90,6 +105,7 @@ class PostgresStorage(DatabaseStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             search_wall_seconds=search_wall_seconds,
             glob_wall_seconds=glob_wall_seconds,

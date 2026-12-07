@@ -95,6 +95,10 @@ def _verbs(storage: DatabaseStorage) -> dict[str, tuple[str, Callable[[], Awaita
         "restore": ("restore:post-resolve", lambda: storage.restore(path=Path("/g/old.txt"), authority=BOB)),
         "move": ("transfer:post-collect", lambda: storage.move(operations=moved, authority=BOB)),
         "copy": ("transfer:post-collect", lambda: storage.copy(operations=copied, authority=BOB)),
+        "chmod": (
+            "chmod:before-update",
+            lambda: storage.chmod(path=Path("/g/d/f.txt"), executable=True, authority=BOB),
+        ),
         "destroy": ("purge:post-collect", lambda: storage.destroy(path=Path("/.vfs/trash/g/d"), authority=BOB)),
     }
 
@@ -106,6 +110,8 @@ async def _effect(storage: DatabaseStorage, verb: str) -> bool:
         return row is not None and row["deleted_at"] is None
     if verb == "edit":
         return row is not None and row["content"] == "beta\n"
+    if verb == "chmod":
+        return row is not None and row["executable"] is True and row["version"] == 2
     if verb in _EDGES_AFTER:
         return await _authored(storage) == _EDGES_AFTER[verb]
     if verb == "delete":
@@ -356,6 +362,7 @@ def _agreement_calls(storage: DatabaseStorage, case: str) -> tuple[list[Any], Ca
             lambda: s.write(entries=[Entry(path=f, content="back")], authority=EVE),
         ),
         "edit": ([], lambda: s.edit(edits=[EditOperation(old="eve", new="edited")], path=f, authority=EVE)),
+        "chmod-owners-file": ([], lambda: s.chmod(path=f, executable=True, authority=EVE)),
         "mkdir-parents": ([], lambda: s.mkdir(path=Path("/drop/e/m/n"), parents=True, authority=EVE)),
         "mkdir-exist-ok": ([], lambda: s.mkdir(path=sub, exist_ok=True, authority=EVE)),
         "mkedge-live-road": ([], lambda: s.mkedge(edges=[new], authority=EVE)),
@@ -414,6 +421,7 @@ _AGREEMENT_CASES = [
     "restore",
     "move-with-a-deleted-descendant",
     "copy-with-a-deleted-descendant",
+    "chmod-owners-file",
     "destroy-with-a-deleted-descendant",
 ]
 
@@ -595,10 +603,12 @@ class TestCost:
         database = storage._host.engine.url.database
         assert database is not None
         steps: dict[str, list[dict[str, int]]] = {"analysed": [], "none": []}
-        # Off the loop: the backend's own statistics pass may hold the file's writer, and must run to release it.
-        await asyncio.to_thread(_on_file, database, "ANALYZE")
         for _ in range(2):
+            # The storage's own statistics pass ends first: one landing between two counts mixes the two states.
+            await storage._host.settle_statistics()
+            await asyncio.to_thread(_on_file, database, "ANALYZE")
             probes = await _probes(storage)
+            await storage._host.settle_statistics()
             for state in ("analysed", "none"):
                 if state == "none":
                     await asyncio.to_thread(_on_file, database, "DROP TABLE IF EXISTS sqlite_stat1")
@@ -615,7 +625,6 @@ class TestCost:
                 steps[state].append(measured)
             more = [Entry(path=Path(f"/src/e{n % 10}/f{n}.txt"), content="f") for n in range(10_000)]
             assert (await storage.write(entries=more, parents=True, authority=SYSTEM)).success is True
-            await asyncio.to_thread(_on_file, database, "ANALYZE")
         assert steps["analysed"][0] == steps["analysed"][1]
         assert steps["none"][0] == steps["none"][1]
         await storage.close()

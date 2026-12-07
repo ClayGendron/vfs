@@ -171,7 +171,7 @@ This is the rule Postgres has in decision 5: the kernel's tables live in the roo
 - **A read still never waits.** A read's whole dealing with the store is `put_behind`, and a `query` reads beside the writer in WAL.
 - **A store write waits behind a mount write, and a mount write behind a store write.** A flush holds the writer for one batch of at most 1,024 rows, a `commit` for its statements, a sweep for one chunk. Each is a commit's length.
 - **During a batch on the mount, the store's writes stall.** A 10,000-entry write held the writer for about 28 seconds in the study. With the log in the mount's file, 12 of 19 flushes failed, the buffer grew to 2,360 rows, and claims timed out (`research.md:13`, `:89`). With a file of its own no flush failed. That measured difference is what this ruling gives up.
-- **The action log, when it is built, shares the same writer** and writes twice for each change. Its spec costs that against this decision.
+- **The action log, when it is built, shares the same writer.** As first written here it wrote twice for each change. Ruled on 2026-12-05, in [its spec](../2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md), decision 3: it writes every row behind and nothing with a change, so that price is not paid.
 
 **What was measured on 2026-11-23**, on a stand-in for this store beside today's code (`probes/output.md`, sections 1 to 5). The stand-in waits four tries and flushes as soon as it is free, as this store does. In every window no read waited and no read failed.
 
@@ -652,7 +652,7 @@ One call, with `limit` rows to spend:
 
 It returns the rows it removed in all. A parent is never removed before its dependents, and every statement binds the same few values at any size. A spec that lands later and keeps rows under the same parent adds its column to `dependents`.
 
-Who uses it: spec 7 sweeps `vfs_jobs` with `vfs_job_pages.job_id` as its dependent (its decision 36, "A waiting job lapses `job_lifetime` after it stopped, 24 hours by default, and the sweep removes it"). Spec 8 removes a line's pages by a sweeper of its own, one bounded statement registered before spec 7's, which also takes the pages of a job whose row is gone (its decision 9). Spec 7's decision 36 also names `vfs_job_replies.job_id` as a dependent. Both may stand: the pages are gone before the row either way, and the second to look finds nothing. Spec 2's sweep is not this shape. It is one sweeper of its own, `sessions` (its decision 22).
+Who uses it: spec 7 sweeps `vfs_jobs` with `vfs_job_pages.job_id` as its dependent (its decision 36, "A waiting job lapses `job_lifetime` after it stopped, 7 days by default, and the sweep removes it"). Spec 8 removes a line's pages by a sweeper of its own, one bounded statement registered before spec 7's, which also takes the pages of a job whose row is gone (its decision 9). Spec 7's decision 36 also names `vfs_job_replies.job_id` as a dependent. Both may stand: the pages are gone before the row either way, and the second to look finds nothing. Spec 2's sweep is not this shape. It is one sweeper of its own, `sessions` (its decision 22).
 
 A dependent row whose parent's row is already gone is not this sweeper's: it looks for expired parents. That case is spec 8's own statement.
 

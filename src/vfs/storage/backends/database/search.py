@@ -413,7 +413,7 @@ async def search_rows(
         for entry_id, mapping in vector_rows.items():
             rows.setdefault(entry_id, mapping)
 
-    if deadline.expired():
+    if walled := deadline.expired():
         _record_wall(truncations)
     skip_verified, pending = False, []
     if overlay_empty:
@@ -421,7 +421,7 @@ async def search_rows(
         if again.generation != snapshot.generation:
             raise StaleSnapshot("the index generation moved mid-search")
         skip_verified = again.overlay_empty
-    if not skip_verified and not deadline.expired():
+    if not skip_verified and not walled:
         nominees = await entries_for_scan(
             session,
             tables,
@@ -440,7 +440,8 @@ async def search_rows(
             view=view,
         )
         verdicts, completed = await gated.judge(executor, nominees.rows, deadline)
-        if not completed:
+        # The scan stops between statements at the wall and writes no record of its own.
+        if not completed or deadline.expired():
             _record_wall(truncations)
         admitted = [m for m in nominees.rows if gated.admits(m, verdicts[m["entry_id"]])]
         exact = completed and not nominees.overflow and not deadline.expired()

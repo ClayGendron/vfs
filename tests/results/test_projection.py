@@ -100,7 +100,7 @@ class TestValidateProjection:
 
 class TestResolveProjection:
     def test_none_resolves_to_function_default(self) -> None:
-        assert resolve_projection(None, "stat", []) == ("path", "kind", "size_bytes", "updated_at")
+        assert resolve_projection(None, "stat", []) == ("path", "kind", "size_bytes", "executable", "updated_at")
 
     def test_default_sentinel_expands_in_place(self) -> None:
         assert resolve_projection(("default", "score"), "grep", []) == ("path", "matches", "score")

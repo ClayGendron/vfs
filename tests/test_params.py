@@ -4,21 +4,35 @@ matrix (invalid, parameter named, zero dispatch), and the precedence pins."""
 from __future__ import annotations
 
 import inspect
-from typing import get_args
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 
+from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Observation
-from vfs.ops import ALL_OPS, RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.models import Entry, Observation
+from vfs.ops import (
+    ALL_OPS,
+    DEVELOPER_OPS,
+    KEYED_OPS,
+    RUNGS,
+    TRAVERSE_DEPTH_DEFAULT,
+    TRAVERSE_LIMIT_DEFAULT,
+    WRITE_GATED_OPS,
+)
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, ExecResult
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
 from vfs.vid import ABSENT
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from vfs.ops import Op
 
 # ----------------------------------------------------------------------
 # drift — the table and the public surface may never diverge
@@ -48,6 +62,47 @@ def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> N
             if verb is not None:
                 assert gone.isdisjoint(inspect.signature(verb).parameters), (face.__name__, op)
     assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
+
+
+_THE_ELEVEN = frozenset(
+    {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
+)
+_ROUTER_FACES = (AsyncVirtualFileSystem, VirtualFileSystem)
+_SESSION_FACES = (AsyncSession, Session)
+
+
+def test_request_key_matches_the_keyed_set_on_every_face() -> None:
+    """Breaks if one face, one verb or the table drops ``request_key`` or adds it where it does not belong."""
+    assert KEYED_OPS == _THE_ELEVEN
+    assert {"set_posture", "run", "exec"}.isdisjoint(KEYED_OPS)
+    assert KEYED_OPS <= WRITE_GATED_OPS
+    assert KEYED_OPS.isdisjoint(DEVELOPER_OPS)
+    with_key = without_key = 0
+    for face in (*_ROUTER_FACES, *_SESSION_FACES):
+        assert "request_key" not in inspect.signature(face.cli).parameters, face.__name__
+        for op in ALL_OPS:
+            names = list(inspect.signature(getattr(face, op)).parameters)
+            if op not in KEYED_OPS:
+                assert "request_key" not in names, (face.__name__, op)
+                without_key += 1
+                continue
+            with_key += 1
+            param = inspect.signature(getattr(face, op)).parameters["request_key"]
+            assert param.kind is inspect.Parameter.KEYWORD_ONLY, (face.__name__, op)
+            assert param.default is None and param.annotation == "str | None", (face.__name__, op)
+            follower = "authority" if face in _ROUTER_FACES else None
+            at = names.index("request_key")
+            assert (names[at + 1] if at + 1 < len(names) else None) == follower, (face.__name__, op)
+    assert with_key == 44
+    assert without_key == 4 * len(ALL_OPS) - 44 == 60
+    for op, specs in PARAMS.items():
+        names = [spec.name for spec in specs]
+        if op not in KEYED_OPS:
+            assert "request_key" not in names, op
+            continue
+        spec = specs[names.index("request_key")]
+        assert (spec.kind, spec.nullable, spec.required, spec.default) == ("request_key", True, False, None), op
+        assert names[names.index("request_key") + 1] == "authority", op
 
 
 def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:
@@ -99,7 +154,7 @@ def test_violation_messages_name_the_parameter() -> None:
     assert param_violation("grep", {"case_mode": "bogus", "pattern": "x"}) == (
         "grep case_mode must be one of ['insensitive', 'sensitive', 'smart'], got 'bogus'"
     )
-    assert param_violation("run", {"path": "/t", "arguments": 5}) == "run arguments must be a dict, got int"
+    assert param_violation("exec", {"path": "/t", "arguments": 5}) == "exec arguments must be a dict, got int"
     assert param_violation("write", {"path": "/f", "data": "x"}) == "write data must be bytes, got str"
     assert param_violation("write", {"path": "/f", "data": b"x"}) is None
     vid = "0123456789abcdef0123"
@@ -167,6 +222,31 @@ def test_violation_messages_name_the_parameter() -> None:
     assert param_violation("write", {"path": "/f", "content": "x", "append": True}) is None
     assert param_violation("write", {"path": "/f", "content": "x", "append": True, "if_vid": "0" * 20}) is None
     assert param_violation("write", {"path": "/f", "content": "x", "if_absent": True}) is None
+
+
+def test_chmod_requires_a_boolean_executable() -> None:
+    assert param_violation("chmod", {"path": "/f", "executable": True}) is None
+    assert param_violation("chmod", {"path": "/f", "executable": False}) is None
+    assert param_violation("chmod", {"path": "/f", "executable": None}) == "chmod executable is required"
+    assert param_violation("chmod", {"path": "/f", "executable": 1}) == "chmod executable must be a boolean, got int"
+    assert param_violation("chmod", {"executable": True}) == "Exactly one of path or observations must be provided"
+
+
+def test_write_refuses_executable_with_entries() -> None:
+    assert param_violation("write", {"path": "/f", "content": "x", "executable": True}) is None
+    assert param_violation("write", {"entries": [], "executable": False}) == (
+        "write takes executable with path; an entry states its own"
+    )
+    assert param_violation("write", {"path": "/f", "content": "x", "executable": "yes"}) == (
+        "write executable must be a boolean, got str"
+    )
+
+
+def test_write_refuses_executable_with_append() -> None:
+    words = "an append keeps the file's executable bit; chmod sets it"
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": True}) == words
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": False}) == words
+    assert param_violation("write", {"path": "/f", "content": "x", "append": True, "executable": None}) is None
 
 
 # ----------------------------------------------------------------------
@@ -273,7 +353,15 @@ GARBAGE = [
     ("traverse-bad-type-segment", lambda fs: fs.traverse("outbound", "/a.py", edge_types=("a/b",))),
     ("traverse-str-edge-types", lambda fs: fs.traverse("outbound", "/a.py", edge_types="imports")),
     ("traverse-truthy-minimal", lambda fs: fs.traverse("meet", "/a.py", minimal=1)),
-    ("run-non-dict-arguments", lambda fs: fs.run("/t", arguments=123)),
+    ("exec-non-dict-arguments", lambda fs: fs.exec("/t", arguments=123)),
+    ("exec-words-beside-an-object", lambda fs: fs.exec("/t", ["a"], arguments={"q": 1})),
+    ("exec-nul-in-a-word", lambda fs: fs.exec("/t", ["a\x00b"])),
+    ("exec-env-no-mapping", lambda fs: fs.exec("/t", env=[("K", "v")])),
+    ("exec-env-bad-name", lambda fs: fs.exec("/t", env={"K=V": "v"})),
+    ("exec-env-nul-in-a-value", lambda fs: fs.exec("/t", env={"K": "a\x00b"})),
+    ("exec-str-args", lambda fs: fs.exec("/t", "abc")),
+    ("exec-str-stdin", lambda fs: fs.exec("/t", stdin="x")),
+    ("exec-nul-in-cwd", lambda fs: fs.exec("/t", cwd="/a\x00b")),
 ]
 
 
@@ -305,6 +393,44 @@ async def test_param_gate_beats_busy() -> None:
     assert result.errors[0].kind is ErrorKind.invalid
 
 
+# Every value the key's rule refuses but None, which the router takes as a keyless call.
+_BAD_KEYS: tuple[object, ...] = ("", "!" * 256, "a b", "k\n", "\x7f", "é", b"k", 7, True)
+_KEY_TEXTS = (
+    "must be a string, got ",
+    "must be 1 to 255 characters, got ",
+    "must hold only the ASCII characters ! through ~",
+)
+
+
+def _raising_entries() -> Iterator[Entry]:
+    msg = "the entries were consumed"
+    raise AssertionError(msg)
+    yield  # pragma: no cover
+
+
+@pytest.mark.parametrize("op", sorted(KEYED_OPS))
+async def test_request_key_is_validated_before_routing(op: Op) -> None:
+    """Breaks if the params row is dropped from a keyed verb, or the verb stops handing the key to the gate."""
+    storage = RecorderStorage(replay=True)
+    fs = RecorderFS(storage)
+    for bad in _BAD_KEYS:
+        result = await getattr(fs, op)(**CALLS[op], request_key=bad, authority=ALICE)
+        assert result.success is False and len(result.errors) == 1, (op, bad)
+        error = result.errors[0]
+        assert error.kind is ErrorKind.invalid and error.path is None, (op, bad)
+        detail = error.message.split(": ", 1)[1]
+        assert detail.startswith(f"{op} request_key "), (op, bad)
+        assert any(detail.removeprefix(f"{op} request_key ").startswith(text) for text in _KEY_TEXTS), detail
+        assert storage.calls == [] and storage.trait_reads == 0, (op, bad)
+    generator = await fs.write(_raising_entries(), request_key="", authority=ALICE)
+    assert generator.errors[0].kind is ErrorKind.invalid
+    for good in ("!", "~", "!" * 255):
+        storage.calls.clear()
+        result = await fs.write(path="/f.txt", content="x", request_key=good, authority=ALICE)
+        assert result.success is True, good
+        assert [kwargs["request_key"] for _op, kwargs in storage.calls] == [good]
+
+
 # ----------------------------------------------------------------------
 # positive controls — well-typed calls pass the gate untouched
 # ----------------------------------------------------------------------
@@ -319,13 +445,69 @@ async def test_valid_grep_params_dispatch() -> None:
     assert kwargs["case_mode"] == "smart"
 
 
-async def test_run_arguments_dict_passes_through() -> None:
+async def test_exec_arguments_dict_passes_through() -> None:
     fs = RecorderFS()
-    result = await fs.run("/tool", arguments={"a": 1})
+    result = await fs.exec("/tool", arguments={"a": 1})
     assert result.success is True
     op, kwargs = fs.calls[0]
-    assert op == "run"
+    assert op == "exec"
     assert kwargs["arguments"] == {"a": 1}
+
+
+# ----------------------------------------------------------------------
+# exec — words, an object, input, a directory and an environment
+# ----------------------------------------------------------------------
+
+
+def test_exec_refuses_words_beside_an_object() -> None:
+    both = param_violation("exec", {"path": "/t", "args": ["a"], "arguments": {"q": 1}})
+    assert both == "exec takes words in args or an object in arguments, not both"
+    assert param_violation("exec", {"path": "/t", "args": (), "arguments": {}}) is None
+    assert param_violation("exec", {"path": "/t", "args": ["--q", "Paris"]}) is None
+
+
+def test_exec_refuses_a_nul_in_a_word() -> None:
+    assert param_violation("exec", {"path": "/t", "args": ["ok", "a\x00b"]}) == (
+        "exec args items must not hold a NUL character"
+    )
+
+
+def test_exec_refuses_a_bad_environment() -> None:
+    shape = "exec env must be a mapping of strings to strings, got"
+    assert param_violation("exec", {"path": "/t", "env": [("K", "v")]}) == f"{shape} list"
+    assert param_violation("exec", {"path": "/t", "env": {1: "v"}}) == f"{shape} int"
+    assert param_violation("exec", {"path": "/t", "env": {"K": b"v"}}) == f"{shape} bytes"
+    names = "exec env names must be non-empty and hold no '=' or NUL character, got"
+    assert param_violation("exec", {"path": "/t", "env": {"": "v"}}) == f"{names} ''"
+    assert param_violation("exec", {"path": "/t", "env": {"A=B": "v"}}) == f"{names} 'A=B'"
+    assert param_violation("exec", {"path": "/t", "env": {"A\x00": "v"}}) == f"{names} 'A\\x00'"
+    assert param_violation("exec", {"path": "/t", "env": {"=" * 40: "v"}}) == f"{names} {'=' * 32!r}"
+    assert param_violation("exec", {"path": "/t", "env": {"K": "a\x00b"}}) == (
+        "exec env values must not hold a NUL character"
+    )
+    assert param_violation("exec", {"path": "/t", "env": {"K": "a=b", "L": ""}}) is None
+
+
+async def test_exec_refusals_carry_exit_status_2() -> None:
+    fs = RecorderFS()
+    refused = [
+        await fs.exec("/t", ["a"], arguments={"q": 1}),
+        await fs.exec("/t", ["a\x00b"]),
+        await fs.exec("/t", cwd="/a\x00b"),
+    ]
+    assert [type(result) for result in refused] == [ExecResult] * 3
+    assert [(result.exit_code, result.errors[0].kind) for result in refused] == [(2, ErrorKind.invalid)] * 3
+    assert refused[2].errors[0].message == "Invalid: exec cwd: Path contains null bytes"
+    assert fs.calls == []
+
+
+async def test_a_refused_cwd_is_invalid_on_a_closed_kernel_and_where_nothing_serves() -> None:
+    unserved = AsyncVirtualFileSystem()
+    closed = AsyncVirtualFileSystem()
+    await closed.close()
+    answers = [await fs.exec("/tool", cwd="/a\x00b") for fs in (unserved, closed)]
+    assert [(answer.exit_code, answer.errors[0].kind) for answer in answers] == [(2, ErrorKind.invalid)] * 2
+    assert {answer.errors[0].message for answer in answers} == {"Invalid: exec cwd: Path contains null bytes"}
 
 
 @pytest.mark.parametrize(

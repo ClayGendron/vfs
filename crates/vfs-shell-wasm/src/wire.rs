@@ -195,6 +195,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             "stat" => Reply::Stat {
                 kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
                 size: item.u64_or("size", 0),
+                executable: matches!(item.get("executable"), Some(Json::Bool(true))),
             },
             "entries" => Reply::Entries(
                 item.get("entries")
@@ -205,6 +206,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                         Some(Entry {
                             name: e.get("name")?.text()?.to_owned(),
                             kind: kind_of(e.get("kind").and_then(Json::text).unwrap_or_default()),
+                            executable: matches!(e.get("executable"), Some(Json::Bool(true))),
                         })
                     })
                     .collect(),
@@ -216,7 +218,9 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .to_owned(),
             ),
             "library" => Reply::Library,
-            "started" => Reply::Started,
+            "started" => Reply::Started {
+                input: matches!(item.get("input"), Some(Json::Bool(true))),
+            },
             "output" => Reply::Output {
                 stdout: item.get("stdout").map(Json::bytes).unwrap_or_default(),
                 stderr: item.get("stderr").map(Json::bytes).unwrap_or_default(),
@@ -347,14 +351,23 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
                 quote(to)
             )
         }
+        Request::Chmod { path, executable } => format!(
+            "{{\"key\":{key},\"op\":\"chmod\",\"path\":{},\"executable\":{executable}}}",
+            quote(path)
+        ),
         Request::Value { name } => format!(
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
             quote(name)
         ),
-        Request::Start { name, args, cwd } => {
+        Request::Start {
+            name,
+            args,
+            cwd,
+            piped,
+        } => {
             let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
             format!(
-                "{{\"key\":{key},\"op\":\"start\",\"name\":{},\"args\":[{}],\"cwd\":{}}}",
+                "{{\"key\":{key},\"op\":\"start\",\"name\":{},\"args\":[{}],\"cwd\":{},\"piped\":{piped}}}",
                 quote(name),
                 args.join(","),
                 quote(cwd)
@@ -453,8 +466,12 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     base64_encode(bytes)
                 ),
                 Reply::Done => format!("{{\"key\":{key},\"reply\":\"done\"}}"),
-                Reply::Stat { kind, size } => format!(
-                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size}}}",
+                Reply::Stat {
+                    kind,
+                    size,
+                    executable,
+                } => format!(
+                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable}}}",
                     kind_name(*kind)
                 ),
                 Reply::Entries(entries) => {
@@ -462,9 +479,10 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                         .iter()
                         .map(|e| {
                             format!(
-                                "{{\"name\":{},\"kind\":\"{}\"}}",
+                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{}}}",
                                 quote(&e.name),
-                                kind_name(e.kind)
+                                kind_name(e.kind),
+                                e.executable
                             )
                         })
                         .collect();
@@ -482,7 +500,9 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     error_name(*error)
                 ),
                 Reply::Library => format!("{{\"key\":{key},\"reply\":\"library\"}}"),
-                Reply::Started => format!("{{\"key\":{key},\"reply\":\"started\"}}"),
+                Reply::Started { input } => {
+                    format!("{{\"key\":{key},\"reply\":\"started\",\"input\":{input}}}")
+                }
                 Reply::Output {
                     stdout,
                     stderr,
@@ -619,6 +639,10 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             from: text("from")?,
             to: text("to")?,
         },
+        "chmod" => Request::Chmod {
+            path: text("path")?,
+            executable: flag("executable"),
+        },
         "value" => Request::Value {
             name: text("name")?,
         },
@@ -632,6 +656,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
                 .filter_map(|a| a.text().map(str::to_owned))
                 .collect(),
             cwd: text("cwd")?,
+            piped: flag("piped"),
         },
         "feed" => Request::Feed {
             program: parse_key(&text("program")?)?,

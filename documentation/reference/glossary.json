@@ -20,6 +20,11 @@
     "types": ["Entry"]
   },
   {
+    "term": "Executable bit",
+    "summary": "The one mode bit a file stores: set, the file may be run by naming it; grants, not bits, decide who reads or writes it.",
+    "types": []
+  },
+  {
     "term": "Interrupt",
     "summary": "A question a stopped job needs a person to answer, with a message, the form of the answer, and a preview of the change.",
     "types": []
@@ -52,7 +57,7 @@
   {
     "term": "Session",
     "summary": "The record VFS keeps of one conversation with an agent, which remembers the files the agent has seen and where its shell is.",
-    "types": ["AsyncSession"]
+    "types": ["AsyncSession", "Session"]
   },
   {
     "term": "Stamp",

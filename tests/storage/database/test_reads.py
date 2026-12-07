@@ -804,7 +804,7 @@ class TestReadFailureHandling:
 class TestUnlandedVerbStubs:
     """The backend has no classified stubs; the derived surface is whole.
 
-    The capability pin is a drift alarm in both directions ("run" is the
+    The capability pin is a drift alarm in both directions ("exec" is the
     unlanded family, off the set by derivation).
     """
 
@@ -829,6 +829,7 @@ class TestUnlandedVerbStubs:
             "destroy",
             "move",
             "copy",
+            "chmod",
             "grant",
             "revoke",
             "grants",

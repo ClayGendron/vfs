@@ -5,7 +5,7 @@ request the machine asks becomes one call of a public verb of the router,
 with the authority the caller was admitted as. A verb's refusal becomes the
 error a Unix tool would see, so ``cat`` prints "No such file or directory"
 where the router says ``not_found``, and the refusal itself is kept on the
-result as a warning: a program's failure is evidence, not the call's failure.
+result as a warning: a builtin's failure is evidence, not the call's failure.
 The call fails only when the line could not run to its end as written.
 
 A line is parsed whole before anything runs, so a syntax error, a refused
@@ -16,10 +16,17 @@ at that moment, so a second ``cat`` of a file sees an edit or a revoke made in
 between. The body is held only while its open reads it, and every chunk of
 one open comes from the version that open saw.
 
-A program name the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is
-asked of the host at each start: ``grep -r`` and ``find`` are served from the
-indexed verbs where their answer is GNU's, and handed back to the shell's
-library otherwise; the verbs with no Unix name run as programs of their own.
+Every command word of the shell is a builtin, at no path: a builtin of bash,
+a builtin of the shell's library, or one the host resolves. ``type grep``
+prints ``grep is a shell builtin`` and ``which grep`` prints nothing.
+
+A builtin the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is asked
+of the host at each start: ``grep -r`` and ``find`` are served from the
+indexed verbs where their answer is GNU's (:mod:`vfs.shell.served`), and
+handed back to the shell's library otherwise; the verbs with no Unix name run
+as builtins of their own. Each is called as :mod:`vfs.shell.invocation` says.
+A builtin reads its standard input only when it asks to, and one that did not
+ask leaves that input for the line's next reader.
 """
 
 from __future__ import annotations
@@ -40,13 +47,15 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Result, ResultError, Severity, classified
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors
+from vfs.shell import invocation
+from vfs.shell.invocation import Invocation, Ran, Reads
 from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.authority import Authority
-    from vfs.shell.programs import Router
+    from vfs.shell.invocation import Caller, Router
 
 SHELL_NAME: Final = "bash"
 """``$0`` of every line, so its errors read as bash's do."""
@@ -81,7 +90,7 @@ LIMITS: Final = frozenset(
 BUDGETS: Final = LIMITS | {"fuel"}
 """The budgets a host sets for every line on its router, by name: :data:`LIMITS` and ``fuel``. One left
 unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
-request a line sends but a clock reading and a program's next output, and every verb a program the host
+request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
 runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
 
 LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
@@ -418,6 +427,14 @@ class _BudgetSpentError(Exception):
     """The line's verb calls, its programs' included, have reached its budget."""
 
 
+class _Reading(NamedTuple):
+    """A program that asked for its standard input: the program, its start, and the bytes fed so far."""
+
+    program: Callable[[Caller, Invocation], Awaitable[Ran | Reads | None]]
+    asked: Invocation
+    gathered: bytearray
+
+
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
@@ -431,6 +448,7 @@ class _Host:
         self._opens: dict[str, _Seen] = {}
         self._sharers: dict[_Seen, int] = {}
         self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
+        self._reading: dict[str, _Reading] = {}
         self._facts: dict[tuple[str, str | None, str], ResultError] = {}
         self._unkept = 0
 
@@ -546,7 +564,7 @@ class _Host:
             return refusal
         row = result.observations[0]
         kind = _KIND_OF.get(row.kind or "", "file")
-        return "stat", (kind, row.size_bytes or 0)
+        return "stat", (kind, row.size_bytes or 0, row.executable is True)
 
     async def _list(self, path: str) -> tuple[str, object]:
         result = await self._fs.ls(path, authority=self._authority)
@@ -554,7 +572,8 @@ class _Host:
         if refusal is not None:
             return refusal
         entries = [
-            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file")) for row in result.observations
+            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
+            for row in result.observations
         ]
         return "entries", entries
 
@@ -569,25 +588,41 @@ class _Host:
         program = PROGRAMS.get(name)
         if program is None:
             return "error", "not_found"
-        ran = await program(self, list(args["args"]), args["cwd"])
+        asked = Invocation(list(args["args"]), args["cwd"], bool(args["piped"]), None)
+        ran = await program(self, asked)
         if ran is None:
             return "library", None
-        replies: list[tuple[bytes, bytes, int | None]] = [
-            (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
-        ]
-        if replies:
-            replies[-1] = (*replies[-1][:2], ran.status)
-        else:
-            replies.append((b"", b"", ran.status))
-        self._running[args["key"]] = replies
-        return "started", None
+        if isinstance(ran, Reads):
+            # The program asked for its input: the machine feeds it, and the feeds are gathered.
+            self._reading[args["key"]] = _Reading(program, asked, bytearray())
+            return "started", True
+        self._running[args["key"]] = _replies(ran)
+        # A program that did not ask reads nothing: its input stays for the line's next reader.
+        return "started", False
 
     async def _feed(self, args: dict[str, Any]) -> tuple[str, object]:
-        """The next of a program's writes, in the order it made them, its status on the last."""
-        replies = self._running[args["program"]]
+        """The next of a program's writes, in the order it made them, its status on the last.
+
+        A program that asked for its input is fed first: each feed's bytes are gathered, up to the
+        bound of a list and one byte, and the program is called again with them at the input's end
+        or past the bound. Its first write then ends the feeding, so the machine reads no more.
+        """
+        key = args["program"]
+        reading = self._reading.get(key)
+        if reading is not None:
+            room = invocation.FILES_FROM_BYTES + 1 - len(reading.gathered)
+            reading.gathered.extend(args["data"][:room])
+            if not args["eof"] and len(reading.gathered) <= invocation.FILES_FROM_BYTES:
+                return "output", (b"", b"", None)
+            del self._reading[key]
+            ran = await reading.program(self, reading.asked._replace(stdin=bytes(reading.gathered)))
+            # A program handed its input has what it asked for, and answers with what it ran.
+            assert isinstance(ran, Ran)
+            self._running[key] = _replies(ran)
+        replies = self._running[key]
         reply = replies.pop(0)
         if not replies:
-            del self._running[args["program"]]
+            del self._running[key]
         return "output", reply
 
     async def _mutate(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
@@ -610,6 +645,16 @@ class _Host:
             result = await fs.copy(args["source"], args["target"], authority=who)
         elif op == "move":
             result = await fs.move(args["source"], args["target"], authority=who)
+        elif op == "chmod":
+            result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
+            # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.
+            first = result.failures[0] if result.failures else None
+            if (
+                first is not None
+                and first.kind == ErrorKind.wrong_kind
+                and (first.data or {}).get("kind") == "directory"
+            ):
+                return "done", None
         else:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
@@ -633,6 +678,18 @@ def _body(data: bytes) -> dict[str, Any]:
         return {"content": data.decode()}
     except UnicodeDecodeError:
         return {"data": data}
+
+
+def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
+    """A program's writes as the replies to its feeds, in order, its status on the last."""
+    replies: list[tuple[bytes, bytes, int | None]] = [
+        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
+    ]
+    if replies:
+        replies[-1] = (*replies[-1][:2], ran.status)
+    else:
+        replies.append((b"", b"", ran.status))
+    return replies
 
 
 def _value(name: str) -> tuple[str, object]:

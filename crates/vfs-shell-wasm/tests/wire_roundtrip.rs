@@ -52,6 +52,14 @@ fn every_request_reads_back_as_itself() {
             from: "/m".to_owned(),
             to: "/n".to_owned(),
         },
+        Request::Chmod {
+            path: "/s.sh".to_owned(),
+            executable: true,
+        },
+        Request::Chmod {
+            path: "/s.sh".to_owned(),
+            executable: false,
+        },
         Request::Value {
             name: "time".to_owned(),
         },
@@ -59,6 +67,13 @@ fn every_request_reads_back_as_itself() {
             name: "search".to_owned(),
             args: vec!["x y".to_owned(), String::new()],
             cwd: "/work".to_owned(),
+            piped: false,
+        },
+        Request::Start {
+            name: "search".to_owned(),
+            args: Vec::new(),
+            cwd: "/".to_owned(),
+            piped: true,
         },
         Request::Feed {
             program: key(4),
@@ -94,19 +109,37 @@ fn every_reply_reads_back_as_itself() {
             Reply::Stat {
                 kind: EntryKind::Directory,
                 size: 7,
+                executable: false,
             },
         ),
         (
             key(3),
-            Reply::Entries(vec![Entry {
-                name: "a".to_owned(),
+            Reply::Entries(vec![
+                Entry {
+                    name: "a".to_owned(),
+                    kind: EntryKind::File,
+                    executable: false,
+                },
+                Entry {
+                    name: "s.sh".to_owned(),
+                    kind: EntryKind::File,
+                    executable: true,
+                },
+            ]),
+        ),
+        (
+            key(11),
+            Reply::Stat {
                 kind: EntryKind::File,
-            }]),
+                size: 3,
+                executable: true,
+            },
         ),
         (key(4), Reply::Text("t".to_owned())),
         (key(5), Reply::Error(HostError::NotEmpty)),
         (key(6), Reply::Library),
-        (key(7), Reply::Started),
+        (key(7), Reply::Started { input: true }),
+        (key(11), Reply::Started { input: false }),
         (
             key(8),
             Reply::Output {
@@ -133,6 +166,35 @@ fn every_reply_reads_back_as_itself() {
     ];
     let text = wire::encode_replies(&replies);
     assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
+}
+
+#[test]
+fn a_reply_without_the_bit_reads_as_a_file_without_it() {
+    let text = concat!(
+        r#"[{"key":"0.2#0","reply":"stat","kind":"file","size":3},"#,
+        r#"{"key":"0.2#1","reply":"entries","entries":[{"name":"a","kind":"file"}]}]"#
+    );
+    assert_eq!(
+        wire::decode_replies(text).unwrap(),
+        vec![
+            (
+                key(0),
+                Reply::Stat {
+                    kind: EntryKind::File,
+                    size: 3,
+                    executable: false,
+                },
+            ),
+            (
+                key(1),
+                Reply::Entries(vec![Entry {
+                    name: "a".to_owned(),
+                    kind: EntryKind::File,
+                    executable: false,
+                }]),
+            ),
+        ]
+    );
 }
 
 #[test]

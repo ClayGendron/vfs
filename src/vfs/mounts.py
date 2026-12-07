@@ -25,9 +25,10 @@ from vfs.exceptions import MountError
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
 from vfs.paths import METADATA_ROOT, ROOT, Path, resolve_path
 from vfs.permissions import check_writable_composed
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, Result, ResultError, classified
 from vfs.results.kinds import kind_family
 from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
+from vfs.storage.request_keys import keeps_answers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
@@ -601,6 +602,24 @@ class EdgeLocation(NamedTuple):
     target: Location
     same_storage: bool
     reason: str | None
+
+
+# ---------------------------------------------------------------------------
+# A keyed call
+# ---------------------------------------------------------------------------
+
+
+def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
+    """The ``unsupported`` refusal at the first of ``mounts`` whose storage keeps no answers, or ``None``.
+
+    A call that carries a ``request_key`` asks this once for the mounts its parts go to, after every
+    part has passed its checks and before any storage is called, so the whole call is refused or none.
+    """
+    for mount in mounts:
+        if not keeps_answers(mount.storage):
+            detail = "the storage mounted here keeps no answers, so a call there cannot carry a request_key"
+            return classified(ErrorKind.unsupported, mount.path, detail=detail)
+    return None
 
 
 # ---------------------------------------------------------------------------

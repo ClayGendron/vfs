@@ -28,7 +28,7 @@ Each name is imported from `vfs`.
 | Sessions | `fs.session`, `fs.sessions`, `fs.remove_session`, `session.exists`, `SessionInfo`, `SessionPage`, and the argument `session_lifetime` |
 | Turns | `session.start_turn`, `session.turn`, `session.turns`, `session.rewind`, `session.fork`, `session.parent`, `Turn`, `Rewind` |
 | Policies | `policy`, `Policy`, `Decision`, `policies.review`, `fs.add_policy`, `fs.remove_policy`, `fs.policies`, and the argument `policies` |
-| Steps | `Step`, `Mutation`, `Line`, and 26 step classes such as `EditStep`, `DeleteStep`, `RunStep` and `RewindStep` |
+| Steps | `Step`, `Mutation`, `Line`, and 26 step classes such as `EditStep`, `DeleteStep`, `ExecStep` and `RewindStep` |
 | Jobs | `interrupt`, `require_approval`, `Approval`, `Choice`, `Cancel`, `fs.resume`, `fs.jobs`, `session.resume`, `session.jobs`, `Job`, `Interrupt`, `StepPreview`, `JobPage`, and the argument `job_lifetime` |
 | Principals | `Principal(..., name=)` and `Authority.system(name=)` |
 

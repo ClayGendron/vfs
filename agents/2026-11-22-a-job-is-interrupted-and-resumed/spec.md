@@ -587,7 +587,7 @@ A kind of decision 40 says which of the two it is, by its `again`.
 
 The lease is judged by `store.now()`, which is the one clock a test replaces.
 
-Reason: a claim with no lease leaves a job `running` for 24 hours after one crash. A claim that any resume may take at once is no claim. The four ledger systems studied either refuse a step whose start was recorded and whose end was not, and ask the host, or run it again (`research/tools-that-interrupt.md`, B1). A step guarded by a vid can be run again without harm, which a line and a tool call cannot, so VFS runs the first again and says when it cannot tell, and ends the second.
+Reason: a claim with no lease leaves a job `running` for its whole lifetime after one crash. A claim that any resume may take at once is no claim. The four ledger systems studied either refuse a step whose start was recorded and whose end was not, and ask the host, or run it again (`research/tools-that-interrupt.md`, B1). A step guarded by a vid can be run again without harm, which a line and a tool call cannot, so VFS runs the first again and says when it cannot tell, and ends the second.
 
 ### 24. A finished or cancelled job answers `resume` with its result again until it lapses, and the stored result is bounded
 
@@ -807,9 +807,9 @@ A job that is `running` at that moment is not touched, and finishes. If it stops
 
 Reason: ACP cancels every pending permission request when a session closes, and copies no live work into a fork (`wire-protocol-sessions.md`, sections 4 and 6). LangGraph's whole-thread copy carries a waiting interrupt into the copy, where two threads can then answer one question (`langgraph-threads.md`, lesson 8). A question was put to a person once, and a fork must not put it twice.
 
-### 36. A waiting job lapses `job_lifetime` after it stopped, 24 hours by default, and the sweep removes it
+### 36. A waiting job lapses `job_lifetime` after it stopped, 7 days by default, and the sweep removes it
 
-`job_lifetime` is an argument of `AsyncVirtualFileSystem` and `VirtualFileSystem`, a `timedelta`, `JOB_LIFETIME` (24 hours) when not given. A value that is not a `timedelta` greater than zero is a `ValueError` when the file system is made.
+`job_lifetime` is an argument of `AsyncVirtualFileSystem` and `VirtualFileSystem`, a `timedelta`, `JOB_LIFETIME` (7 days) when not given. The 7 days were ruled on 2026-12-05, against the 24 hours first taken: a question asked before a weekend is still waiting after it, and a late answer is safe, since decision 22 lands the step only on the vids the preview saw. A value that is not a `timedelta` greater than zero is a `ValueError` when the file system is made.
 
 `expires_at` is set to the moment plus `job_lifetime` each time a job stops, when it is claimed, and when it finishes or is cancelled. So a waiting job lapses that long after it last stopped, and a finished or cancelled job is kept that long for replays.
 
@@ -1128,7 +1128,7 @@ Roadmap domain B, read at `context/standards/roadmap.md:239-390` and `1220-1276`
 | H4, the durable run | Settles the record, the claim, whose authority a resume runs under, and the lifetime. Leaves the line to spec 8. Drops the `/.vfs/jobs` view (criterion 9) and `cancel(run_id)` (criterion 11), which is `resume` with `Cancel`. Replaces the in-doubt ask (criterion 7) with the lease and the guard of decision 23. |
 | H5, every tool kind | Leaves it, with the rules of decisions 38 and 41. |
 | D9 | Settled as leaned: VFS carries the stop and never asks. |
-| D10 | Amended. The kind is `vfs.interrupted`, with the retry class `never` and no new class `resume`. The record is in the kernel store. The lifetime is 24 hours. |
+| D10 | Amended. The kind is `vfs.interrupted`, with the retry class `never` and no new class `resume`. The record is in the kernel store. The lifetime is 7 days. |
 | D41, what a run records | Left to spec 8. |
 | D42, how a tool resumes | Amended for host tools by rules 1 and 2 of decision 38: no record of a tool's earlier calls is kept. Guests are left. |
 | D43, where the ledger lives | Settled: the kernel store. `RUN_LEDGER_BYTES` is not adopted; a saved part is paged and has no budget. |
@@ -1146,19 +1146,21 @@ The draft of 2026-11-21 is replaced. Its two kinds of interrupt become one with 
 
 Each is decided above, and the decision stands until it is ruled on.
 
-1. **The rung that lets a principal resume.** Taken: `read_write` on every path the step names. The guide's word is `write`, which is no rung.
-2. **May a caller answer its own job?** Taken: yes, when it holds the rung, since the guide states no exception. The other answer refuses an authority whose owner key is the job's.
+Ruled on 2026-12-05, against decision 17 as first taken, and bearing on choices 1, 2, 9 and 13 below: an approval is a person's, and it belongs to the authority the call came with. A job may be answered by any one subject of the authority that made the call whose kind is `user`, as itself (`Authority.of`) or with a service as its actor (`Authority.on_behalf_of`), and the first answer decides. No rung is asked of the answerer: the rights that matter are the call's own, judged again at the dispatch by decision 22. The job's actor is refused when it is not one of those people, so an agent never answers its own job, and a person who made the call as itself answers its own. Nobody outside the call's subjects may answer, whatever they hold on the paths; a policy that names other approvers is left for after 0.1.0, as an argument that adds and breaks nothing. The system authority sees every job and may answer any of them, an approval included, since a host's own code may do what it will; its answer is recorded as the system's, under the name `Authority.system(name=...)` gives it, and never as a person's. A call whose authority holds no subject of kind `user`, a service acting for itself and the anonymous caller among them, is never interrupted: a step of its that would interrupt fails, as decision 30 has it for the system authority, and no job is stored. A listing for a person is then read by subject, and not by a walk of every waiting job. The reason given with the ruling: an interrupt exists to put a human in the loop, so a question with no human to ask is an error, and the human in the loop of a call is the one it was made for. Decisions 7, 17, 18, 26, 30 and 31, the half of decision 17 left to tools, and the tests that name the rung are rewritten to this before the spec is reviewed; until then this paragraph wins where they differ.
+
+1. Overtaken by the ruling of 2026-12-05 above. **The rung that lets a principal resume.** Taken: `read_write` on every path the step names. The guide's word is `write`, which is no rung.
+2. Overtaken by the ruling of 2026-12-05 above. **May a caller answer its own job?** Taken: yes, when it holds the rung, since the guide states no exception. The other answer refuses an authority whose owner key is the job's.
 3. **A parent kind for the two under `vfs.interrupt.`.** Taken: none, since ruling 6 lists three kinds. The other answer adds a fourth member, `vfs.interrupt`, that nothing produces, so that a kind this build does not know degrades to it as every other child degrades to its parent.
 4. **The length of a job id.** Taken: 32 hexadecimal characters. The guide prints 8.
 5. **The lease.** Taken: 300 seconds, with no heartbeat. A longer step can be claimed twice, safely and with a result that may be marked in doubt.
 6. **What a lapsed job answers.** Taken: `vfs.not_found`, with a detail while the row is still there. The other answer keeps a record of a lapsed job so that it can say "lapsed" for longer.
 7. **A job judged by its session's policies is resumed only through its session.** Taken: `fs.resume` refuses it and leaves it waiting. The other answer, which spec 6 describes, lets `fs.resume` run and end the job with its step not run.
 8. **An answer that is no longer asked for ends the job.** Taken: yes, with `vfs.conflict` and nothing carried out. The other answer carries the step out when the policies now allow it, which can turn a person's "no" into a "yes".
-9. **A listing for an approver reads every waiting job.** Taken: yes, a page at a time, with no index by rights.
+9. Overtaken by the ruling of 2026-12-05 above. **A listing for an approver reads every waiting job.** Taken: yes, a page at a time, with no index by rights.
 10. **The words for a question.** Taken: the guide's, read to the letter: only "needs approval" changes, so a question still reads "Not approved" and "it has not been approved". Better words would be "it has not been answered".
 11. **The class name `StepPreview`.** Taken, because `Preview` is the excerpt of a ranked hit. The other answer renames that one.
 12. **A lapse is silent.** Taken: yes. The other answer has the sweep cancel a lapsed job as the system, so its caller reads why.
-13. **An anonymous caller's job.** Taken: it is stored under the one anonymous owner, and any anonymous caller sees it and joins it. Its preview was computed with rights every anonymous caller has. The other answer refuses a stopped step of a caller with no name.
+13. Overtaken by the ruling of 2026-12-05 above. **An anonymous caller's job.** Taken: it is stored under the one anonymous owner, and any anonymous caller sees it and joins it. Its preview was computed with rights every anonymous caller has. The other answer refuses a stopped step of a caller with no name.
 14. **A line claimed a second time is not walked again.** Taken, as spec 8's decision 29 has it: the job finishes with a result marked in doubt. The other answer needs a journal written while a line runs and not only when it stops.
 15. **The order of the rights and the policies at a resume.** Taken: the policies first, and the caller's rights at the dispatch. The other answer is spec 6's choice 9.
 

@@ -59,6 +59,9 @@ class InMemoryStorage(SQLiteStorage):
     A file system whose root is this storage keeps the kernel's own
     records in memory too, in a second database of their own with its own
     connection, and they end with the process.
+
+    It takes ``replay_hours`` and keeps the answers to keyed calls as
+    ``DatabaseStorage`` does, and those answers end with the storage.
     """
 
     def __init__(
@@ -67,6 +70,7 @@ class InMemoryStorage(SQLiteStorage):
         name: str = "memory",
         description: str = "In-memory storage",
         trash_days: int = 90,
+        replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
         embedder: EmbeddingProvider | None = None,
@@ -76,6 +80,7 @@ class InMemoryStorage(SQLiteStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             glob_wall_seconds=glob_wall_seconds,
             embedder=HashEmbeddingProvider() if embedder is None else embedder,

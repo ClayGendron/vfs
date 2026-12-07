@@ -1,0 +1,30 @@
+== The eleven verbs at the storage seam, InMemoryStorage, the system caller
+write create                 success=True  rows=1 errors=0 extras=[] json_bytes=658 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+write unchanged              success=True  rows=1 errors=0 extras=[] json_bytes=650 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+write append                 success=True  rows=1 errors=0 extras=[] json_bytes=658 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+edit                         success=True  rows=1 errors=0 extras=[] json_bytes=658 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+mkdir                        success=True  rows=1 errors=0 extras=[] json_bytes=572 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+mkdir exist_ok               success=True  rows=1 errors=0 extras=[] json_bytes=574 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+copy                         success=True  rows=1 errors=0 extras=[] json_bytes=660 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+move                         success=True  rows=1 errors=0 extras=[] json_bytes=660 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+mkedge                       success=True  rows=1 errors=0 extras=[] json_bytes=567 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+rmedge                       success=True  rows=1 errors=0 extras=[] json_bytes=567 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+rmedge missing (warning)     success=True  rows=0 errors=1 extras=[] json_bytes=263 equal_after_round_trip=True same_json_twice=True foreign_leaves=[]
+delete                       success=True  rows=1 errors=0 extras=[] json_bytes=623 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+restore                      success=True  rows=1 errors=0 extras=[] json_bytes=586 equal_after_round_trip=True same_json_twice=False foreign_leaves=[]
+grant                        success=True  rows=0 errors=0 extras=['grants'] json_bytes=219 equal_after_round_trip=False same_json_twice=True foreign_leaves=['extra.grants[0].granted_at: datetime']
+revoke                       success=True  rows=0 errors=0 extras=['grants'] json_bytes=134 equal_after_round_trip=True same_json_twice=True foreign_leaves=[]
+revoke missing (warning)     success=True  rows=0 errors=1 extras=[] json_bytes=233 equal_after_round_trip=True same_json_twice=True foreign_leaves=[]
+write refused (exists)       success=False rows=0 errors=1 extras=[] json_bytes=312 equal_after_round_trip=True same_json_twice=True foreign_leaves=[]
+   grant extra, first row: {'principal_id': 'alice', 'path_prefix': '/d', 'level': 'read', 'granted_by': 'system', 'granted_at': datetime.datetime(2026, 12, 6, 15, 12, 28, 678434, tzinfo=datetime.timezone.utc), 'revision': 4}
+== One 10,000-entry write at the storage seam: the answer's size, raw and compressed
+   rows=10000 json_bytes=6109064 zlib1_bytes=708306 ratio=8.6
+   equal_after_round_trip=True
+   single-run timings, informative only: dump 25.9 ms, zlib-1 21.5 ms, inflate+parse 300.4 ms
+   one row's fields set: ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']
+== The same write sent twice through the router: which fields of the storage's arguments differ
+   argument names: ['append', 'authority', 'entries', 'if_absent', 'parents']
+   arguments that differ: []; entry fields that differ: ['created_at', 'updated_at']
+   entry fields set by the router: {'path': 'Path', 'name': 'str', 'kind': 'str', 'content': 'str', 'source': 'str', 'content_hash': 'str', 'ext': 'str', 'lines': 'int', 'size_bytes': 'int', 'created_at': 'datetime', 'updated_at': 'datetime', 'parent_dir': 'Path'}
+== datetime check: True
+== json module default for datetime raises: TypeError

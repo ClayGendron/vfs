@@ -508,10 +508,10 @@ class TestEmptyMarkers:
 
     def test_no_successful_result_renders_the_empty_string(self) -> None:
         ops = [*sorted(ALL_OPS), "zzz"]
-        assert "run" in ops and len(ALL_OPS) == 25
+        assert "exec" in ops and len(ALL_OPS) == 26
         assert all(Result(ops=(op,)).to_str() for op in ops)
         assert Result(ops=("ls", "grep")).to_str() == "(no rows)"
-        for op in ("read", "stat", "run", "traverse", "zzz"):
+        for op in ("read", "stat", "exec", "traverse", "zzz"):
             assert Result(ops=(op,)).to_str() == "(no rows)"
 
     def test_the_word_follows_the_rows_and_not_the_drawing(self) -> None:
@@ -555,6 +555,13 @@ class TestReadStatTree:
         )
         assert str(result) == ("/a.md\n  kind: file\n  size_bytes: 12\n  updated_at: 2026-06-01 00:00:00+00:00")
 
+    def test_stat_shows_the_bit_by_default(self) -> None:
+        when = datetime(2026, 6, 1, tzinfo=UTC)
+        row = obs("/s.sh", kind="file", size_bytes=8, executable=True, updated_at=when)
+        assert str(Result(ops=("stat",), observations=[row])) == (
+            "/s.sh\n  kind: file\n  size_bytes: 8\n  executable: True\n  updated_at: 2026-06-01 00:00:00+00:00"
+        )
+
     def test_block_indents_multiline_field_value(self) -> None:
         result = Result(
             ops=("stat",),
@@ -597,7 +604,7 @@ class TestDirectorySlash:
             "| /d   | directory |"
         )
         assert Result(ops=("search",), observations=[row]).to_str(projection=("path",)) == "/d"
-        for op in ("run", "zzz"):
+        for op in ("exec", "zzz"):
             assert Result(ops=(op,), observations=[row]).to_str() == "/d"
 
 
@@ -688,6 +695,11 @@ class TestActionRendering:
         assert str(Result(ops=("rmedge",), observations=[obs("/a.md")])) == "Disconnected /a.md"
         assert str(Result(ops=("restore",), observations=[obs("/a.md")])) == "Restored /a.md"
         assert str(Result(ops=("destroy",), observations=[obs("/.vfs/trash/a.md")])) == "Destroyed /.vfs/trash/a.md"
+
+    def test_chmod_renders_as_a_change_of_mode(self) -> None:
+        assert str(Result(ops=("chmod",), observations=[obs("/work/s.sh")])) == "Changed the mode of /work/s.sh"
+        two = Result(ops=("chmod",), observations=[obs("/a.sh"), obs("/b.sh")])
+        assert str(two) == "Changed the mode of 2 paths"
 
     def test_verb_for_write_and_unmapped_fallback(self) -> None:
         # ``write`` is intercepted by the write formatter before _verb_for, and

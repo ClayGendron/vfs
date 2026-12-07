@@ -50,9 +50,9 @@ assert not any(t.name == "vfs-sync-loop" for t in threading.enumerate())
 
 ## Verbs
 
-Every verb of `AsyncVirtualFileSystem`, with the same parameters: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `sweep`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `run`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`. Each returns a `Result`.
+Every verb of `AsyncVirtualFileSystem`, with the same parameters: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `sweep`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`. Each returns a `Result`.
 
-Every management method, with the same parameters: `add_mount`, `remove_mount`, `update_mount`, `locate`, `locate_edge`. Each returns what the kernel's returns and raises what the kernel's raises. `mounts()` and `capabilities()` answer without a hop. `open_session(authority)` returns a `Session`.
+Every management method, with the same parameters: `add_mount`, `remove_mount`, `update_mount`, `locate`, `locate_edge`. Each returns what the kernel's returns and raises what the kernel's raises. `mounts()` and `capabilities()` answer without a hop. `session(authority, id)` returns a `Session` without a hop.
 
 ## Refusals
 
@@ -86,25 +86,19 @@ assert refused.errors[0].kind is ErrorKind.backend_unavailable
 
 ## Session
 
-`VirtualFileSystem.open_session(authority: Authority) -> Session`. The twin wraps an `AsyncSession` over the facade's kernel; `authority` and `closed` are the wrapped session's.
+`VirtualFileSystem.session(authority: Authority | None = None, id: str | None = None) -> Session`. The call makes no hop, issues no statement and stores nothing; its arguments, defaults and refusals are [AsyncSession](session.md#construction)'s. The twin wraps an `AsyncSession` over the facade's kernel; `authority` and `id` are the wrapped session's. There is nothing to close.
 
-| Call | Behavior |
-|---|---|
-| `with fs.open_session(a) as s` | enters; `close()` runs on exit |
-| `s.close()` | marks the session closed; idempotent; no hop |
-| `with s` after close | raises `ValueError("the session is closed and cannot reopen; open a new one")` |
-
-Every session verb, with `AsyncSession`'s parameters. A verb on a closed session returns the refusal [AsyncSession](session.md#refusal-on-a-closed-session) documents, before any hop.
+Every session verb, with `AsyncSession`'s parameters, goes through the facade's hop. On a closed facade a session verb answers as the facade's own verb does.
 
 ```python
 from vfs import Authority, Principal
 
 with VirtualFileSystem(storage=InMemoryStorage()) as owner_fs:
-    with owner_fs.open_session(Authority.of(Principal("alice"))) as s:
-        assert s.write(path="/a.txt", content="x").success is True
-        assert s.read("/a.txt").one().content == "x"
-    assert s.closed is True
-    assert s.read("/a.txt").errors[0].kind is ErrorKind.invalid
+    s = owner_fs.session(Authority.of(Principal("alice")), "conv_123")
+    assert s.id == "conv_123"
+    assert s.write(path="/a.txt", content="x").success is True
+    assert s.read("/a.txt").one().content == "x"
+assert s.read("/a.txt").errors[0].kind is ErrorKind.backend_unavailable
 ```
 
 ## Engines

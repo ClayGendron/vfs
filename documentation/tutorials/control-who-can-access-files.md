@@ -68,20 +68,20 @@ fs.read("/handbook/welcome.md")
 ```
 
 ```text
-ERROR /handbook/welcome.md: Unauthenticated — This mount's posture needs a name: open a session with an authority, or configure a default. (retry: never)
+ERROR /handbook/welcome.md: Unauthenticated — This mount's posture needs a name: pass an authority, or configure a default. (retry: never)
 ```
 
 The file system now refuses a caller it cannot name.
 
 ## Step 3: Create Two People
 
-Open a session for each of two people, Ada and Grace.
+Ask for a session for each of two people, Ada and Grace.
 
 ```python
 from vfs import Principal
 
-ada = fs.open_session(Authority.of(Principal("ada")))
-grace = fs.open_session(Authority.of(Principal("grace")))
+ada = fs.session(Authority.of(Principal("ada")))
+grace = fs.session(Authority.of(Principal("grace")))
 ```
 
 This cell prints nothing. A session is the file system as one person sees it. It has the same calls as `fs`, and every call it makes carries that person's name.
@@ -200,7 +200,7 @@ You closed a file system and opened it again for two people, one folder at a tim
 
 - `fs.set_posture` set what everyone gets by default. You set it to `none`.
 - `fs.grant` gave one person a level of access to one folder.
-- `fs.open_session` ran calls as a named person.
+- `fs.session` ran calls as a named person.
 
 **Access is decided on every call, by who is asking.** A person sees only what they were granted, and everything else does not exist for them.
 

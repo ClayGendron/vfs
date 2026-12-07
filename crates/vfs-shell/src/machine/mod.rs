@@ -94,7 +94,8 @@ pub enum ProgramKind {
     /// The crate's own implementation, run inside the machine over requests.
     Library,
     /// A program the host resolves at each start: it runs it, refuses it, or hands it back
-    /// to the library's program of that name. `type` and `command -v` name it as a program.
+    /// to the library's program of that name. `type` and `command -v` name it a builtin, at
+    /// no path.
     Host,
 }
 
@@ -210,16 +211,24 @@ pub enum Request {
         from: String,
         to: String,
     },
+    /// Set or clear a file's executable bit. A directory answers `Done` and changes nothing.
+    Chmod {
+        path: String,
+        executable: bool,
+    },
     /// A value that is not a function of the line: `time` (seconds since the epoch) or `random`.
     Value {
         name: String,
     },
     /// Run the program `name`, which is no builtin, function or mounted library program. The host
-    /// resolves it: its own program, the library's, a refusal, or not found.
+    /// resolves it: its own program, the library's, a refusal, or not found. `piped` says the
+    /// program's standard input is directly connected: the simple command that starts it is a
+    /// pipeline's stage after the first, or redirects its own input from something to read.
     Start {
         name: String,
         args: Vec<String>,
         cwd: String,
+        piped: bool,
     },
     /// Give a program the host runs the next bytes of its standard input, `eof` once they end,
     /// and take what it has written since. `program` is the key of its `Start`.
@@ -234,6 +243,8 @@ pub enum Request {
 pub struct Entry {
     pub name: String,
     pub kind: EntryKind,
+    /// Whether the file carries the executable bit; false for a directory and for a row shown bare.
+    pub executable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,14 +285,19 @@ pub enum Reply {
     Stat {
         kind: EntryKind,
         size: u64,
+        /// Whether the file carries the executable bit; false for a directory and for a bare row.
+        executable: bool,
     },
     Entries(Vec<Entry>),
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
     Library,
-    /// To a `Start`: the host runs the program; feed it.
-    Started,
+    /// To a `Start`: the host runs the program; feed it. `input` says the program reads its
+    /// standard input: without it the machine reads none, and each feed says the input ended.
+    Started {
+        input: bool,
+    },
     /// To a `Feed`: what the program wrote since, and its status once it has exited.
     Output {
         stdout: Vec<u8>,
