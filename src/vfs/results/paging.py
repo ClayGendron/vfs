@@ -113,6 +113,31 @@ def paged(
 
 
 # ---------------------------------------------------------------------------
+# The key of a page whose text was cut
+# ---------------------------------------------------------------------------
+
+
+def resume_key(paths: Iterable[str], shown: frozenset[str]) -> str | None:
+    """Return the key a cut page's text may print: the last path, in path order, before the first not shown.
+
+    *paths* holds the path of every row the page drew, in any order, and
+    *shown* the paths of the rows its text showed in full. The key is the
+    greatest path such that every drawn path at or before it was shown,
+    so a listing resumed after it never skips a row the text left out. It
+    may draw again a row the text showed, where the drawing order is not
+    the path order, as a tree's is. The answer is ``None`` when the first
+    path in path order was not shown, since no key then resumes without
+    a gap.
+    """
+    key: str | None = None
+    for path in sorted(paths):
+        if path not in shown:
+            return key
+        key = path
+    return key
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 

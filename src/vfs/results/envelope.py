@@ -59,6 +59,7 @@ from vfs.result_errors import (
     classified,
     kind_family,
 )
+from vfs.results.cut import checked_budget
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_errors, render_result
 
@@ -342,9 +343,7 @@ class Outcome(BaseModel):
         per group, so the derived verdict is invariant under rollup.
         In-process, nothing is ever dropped.
         """
-        target = self if include_bytes else self._without_bytes()
-        if max_errors is not None and len(self.errors) > max_errors:
-            target = target.model_copy(update={"errors": self._rolled_errors()})
+        target = (self if include_bytes else self._without_bytes())._errors_rolled_beyond(max_errors)
         payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
         payload.pop("success", None)
         return {"success": self.success} | payload
@@ -400,10 +399,27 @@ class Outcome(BaseModel):
         """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
         return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
 
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
-        """The answer as text: for the bare envelope, its errors alone. A bad *projection* raises."""
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
+        """Return the answer as text, which for the bare envelope is its errors section alone.
+
+        *budget* cuts nothing here, since the errors section is never cut.
+        It is still checked, so a *budget* that is not a positive ``int``
+        raises ``TypeError`` or ``ValueError``, as on every answer. The
+        section grows with the distinct failures. When *max_errors* is
+        given and the errors outnumber it, they print rolled up as
+        :meth:`to_payload` rolls them, at most two lines for each kind,
+        severity and retry flag. The answer's own errors are unchanged.
+        A bad *projection* raises.
+        """
         validate_projection(projection)
-        return render_errors(self.errors)
+        checked_budget(budget)
+        return render_errors(self._errors_rolled_beyond(max_errors).errors)
 
     def __str__(self) -> str:
         """Delegate to ``to_str()`` for default text rendering."""
@@ -416,6 +432,12 @@ class Outcome(BaseModel):
     def _without_bytes(self) -> Self:
         """A copy that carries no bytes; the bare envelope carries none."""
         return self
+
+    def _errors_rolled_beyond(self, max_errors: int | None) -> Self:
+        """``self`` when *max_errors* is ``None`` or not exceeded; else a shallow copy whose errors are rolled up."""
+        if max_errors is None or len(self.errors) <= max_errors:
+            return self
+        return self.model_copy(update={"errors": self._rolled_errors()})
 
     def _rolled_errors(self) -> list[ResultError]:
         """Group errors by (kind, severity, retryable); keep each head, roll each tail.
@@ -783,13 +805,30 @@ class Rows(Outcome, Generic[R]):
     # Serialization
     # -------------------------------------------------------------------
 
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
         """Render to text via :func:`vfs.results.render.render_result`.
 
         *projection* selects the columns of a row; ``None`` uses the
         function's default. Arrangement is function-specific.
+
+        *budget* cuts the body, the rows as drawn, at the end of a line,
+        and adds one marker line that names the characters removed, the
+        rows remaining and the arguments that narrow the call. The text is
+        never longer than the unbudgeted text, and it is at most *budget*
+        whenever the marker and the parts that are never cut fit. The
+        errors section is never cut, and it grows with the distinct
+        failures. When *max_errors* is given and the errors outnumber it,
+        they print rolled up as :meth:`to_payload` rolls them, at most two
+        lines for each kind, severity and retry flag. The rows, the errors
+        and the payload of the answer are unchanged.
         """
-        return render_result(self, projection=projection)
+        return render_result(self._errors_rolled_beyond(max_errors), projection=projection, budget=budget)
 
     # -------------------------------------------------------------------
     # Internal helpers

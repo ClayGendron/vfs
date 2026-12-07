@@ -272,6 +272,40 @@ from vfs import Run
 
 ::: vfs.Run
 
+## The Text of an Answer
+
+`str(answer)` is the whole text of an answer. It holds the rows as the verb arranges them, then a note naming a projected field that no row filled, then the `more: after=` line of a listing page that goes on, then the errors. Nothing bounds it. One `read` of a large file, or one `grep` across a tree, can print more than a context window holds.
+
+`answer.to_str(budget=N)` keeps the text within `N` characters. The text is cut at the end of a line, never inside one, and one line follows what was kept. That line is the marker. It says how many characters were left out, how many rows remain, and which arguments of the verb narrow the call. A row cut part way counts as a row that remains.
+
+```python
+from vfs import EntryRow, Path, Rows
+
+rows = [EntryRow(path=Path(f"/docs/file-{i:02d}.md"), kind="file") for i in range(20)]
+text = Rows[EntryRow](ops=("ls",), rows=rows).to_str(budget=200)
+assert len(text) <= 200
+```
+
+```text
+/docs/file-00.md
+/docs/file-01.md
+/docs/file-02.md
+/docs/file-03.md
+/docs/file-04.md
+/docs/file-05.md
+[output truncated: 238 characters removed, 14 rows remaining; set limit, or list a subdirectory]
+```
+
+The budget cuts only the rows. The note, the `more:` line and the errors are never cut, because an error left out would make a partial failure read as a success. So the text is within the budget whenever the marker and those parts fit inside it, and it is never longer than the whole text. A text within the budget is returned whole, with no marker.
+
+The errors grow with the distinct failures of the call, and no budget bounds them. `to_str(max_errors=M)` rolls them up as the wire rolls them when they number more than `M`. Each kind of failure then prints at most two lines: its first error, and one line that counts the rest. The answer's own errors are unchanged.
+
+A listing page cut by the budget prints a `more: after=` key that skips no row the text left out. Passed on as `after`, the key resumes the listing. It may show again a row the text already showed, as a tree can, but it never loses one. When not even the first row fits, the page prints no `more:` line, and the marker's hint says how to narrow the call.
+
+A `Run` is cut the same way, by the lines the program printed. It keeps the lines that fit, then the marker, then every fact. The marker of a `cli` line ends with "narrow the command or redirect it to a file".
+
+`RENDER_CHARACTER_BUDGET`, in `vfs.results.cut`, is the declared budget of 32,768 characters. A caller opts in by passing it.
+
 ## What an Error Says
 
 A `ResultError` names what went wrong with an `ErrorKind`, how much to trust the rest of the result with a `Severity`, and whether trying again can help with a `RetryClass`.

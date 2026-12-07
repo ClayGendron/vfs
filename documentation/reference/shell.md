@@ -57,7 +57,7 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
-`str(result)` prints the line's standard output, then its standard error, then its facts.
+`str(result)` prints the line's standard output, then its standard error, then its facts. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact.
 
 `cli` is no mount's operation. It is not in `capabilities()`, and a mount's `deny_ops` refuses to name it. Each verb inside the line is judged and masked as its own operation, so a mount's mask holds inside a line as it holds outside one.
 

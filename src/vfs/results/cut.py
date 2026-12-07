@@ -1,0 +1,144 @@
+"""The cut of an answer's text to a budget of characters, by whole lines, with the rows it left out counted.
+
+An arrangement draws its body as a list of blocks joined by one separator.
+A block is a run of whole lines of the body, with the number of rows it
+finishes and the paths of those rows. A line ends at ``"\\n"`` and at
+nothing else. A text that ends in ``"\\n"`` has no empty line after it, so
+``"a\\nb\\n"`` holds two lines, as ``head`` and ``wc -l`` count them.
+
+:func:`cut_body` keeps whole blocks from the top. Of the first block that
+does not fit, it keeps the longest run of its first lines that fits,
+short of the whole block, and never the ``"\\n"`` after the last of them.
+A block of one line is kept whole or not at all, so a printed line
+``abc\\n`` is never kept as ``abc``. A line longer by itself than what is
+left is removed whole. The separator before a block is kept only with at
+least one line of that block. So the cut never ends inside a line, and
+half a path or half a table row never reads as complete.
+
+The module knows no verb. What an arrangement draws, the marker and the
+parts of a text that are never cut belong to the renderer.
+"""
+
+from __future__ import annotations
+
+from typing import Final, NamedTuple
+
+RENDER_CHARACTER_BUDGET: Final[int] = 32_768
+"""The declared budget of an answer's text in characters, for a caller that opts in with ``to_str(budget=...)``."""
+
+# ---------------------------------------------------------------------------
+# A body of blocks
+# ---------------------------------------------------------------------------
+
+
+class Block(NamedTuple):
+    """A run of whole lines of a body, with the rows it finishes and the paths of those rows."""
+
+    text: str
+    """The lines exactly as the arrangement draws them. They end in ``"\\n"`` only where the drawn text does."""
+    rows: int
+    """The rows this block finishes. A heading finishes none, and a row cut part way is not finished."""
+    paths: tuple[str, ...]
+    """The path of each row the block finishes, as the row reports it. Only a listing fills it."""
+
+
+class Body(NamedTuple):
+    """An arrangement's body: its blocks in the order drawn, and the separator between two of them."""
+
+    blocks: list[Block]
+    separator: str
+
+    @property
+    def text(self) -> str:
+        """The whole body: every block joined by the separator."""
+        return self.separator.join(block.text for block in self.blocks)
+
+
+class Cut(NamedTuple):
+    """What :func:`cut_body` kept of a body, and what it left out."""
+
+    text: str
+    """The kept body: whole blocks, then whole lines of the first block that did not fit."""
+    characters_removed: int
+    """The body's length less the kept text's length."""
+    rows_remaining: int
+    """The rows of every block not kept whole, so a row cut part way counts."""
+    shown: frozenset[str]
+    """The paths of the blocks kept whole."""
+    open_line: bool = False
+    """Whether the kept text's last line is kept without its ``"\\n"``, so the next line needs one first."""
+
+
+# ---------------------------------------------------------------------------
+# The budget and the cut
+# ---------------------------------------------------------------------------
+
+
+def checked_budget(budget: object) -> int | None:
+    """Return *budget* when it is ``None`` or a positive integer, and raise otherwise.
+
+    A ``bool``, a ``float``, a ``str`` or any other type raises
+    ``TypeError``. An integer below 1 raises ``ValueError``.
+    """
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not isinstance(budget, int):
+        msg = f"budget must be a positive int or None, not {type(budget).__name__}"
+        raise TypeError(msg)
+    if budget < 1:
+        msg = f"budget must be at least 1, not {budget}"
+        raise ValueError(msg)
+    return budget
+
+
+def cut_body(body: Body, allowance: int) -> Cut:
+    """Return the longest head of *body* that fits in *allowance* characters and ends at the end of a line.
+
+    Blocks are kept whole while they fit. Of the first block that does
+    not fit, the longest proper run of its first lines that fits is kept,
+    without the ``"\\n"`` after the last of them. Nothing after it is kept.
+    An allowance of the body's length or more keeps the body whole and
+    removes nothing.
+    """
+    kept: list[str] = []
+    used = 0
+    rows = 0
+    shown: set[str] = set()
+    open_line = False
+    for block in body.blocks:
+        start = used + (len(body.separator) if kept else 0)
+        if start + len(block.text) <= allowance:
+            kept.append(block.text)
+            used = start + len(block.text)
+            rows += block.rows
+            shown.update(block.paths)
+            open_line = not block.text.endswith("\n")
+            continue
+        head = _lines_that_fit(block.text, allowance - start)
+        if head is not None:
+            kept.append(head)
+            open_line = True
+        break
+    text = body.separator.join(kept)
+    total = sum(block.rows for block in body.blocks)
+    return Cut(text, len(body.text) - len(text), total - rows, frozenset(shown), open_line)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _lines_that_fit(text: str, room: int) -> str | None:
+    """The longest proper run of the first lines of *text* within *room* characters, or ``None`` for no line."""
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    head: str | None = None
+    length = -1
+    for line in lines[:-1]:
+        length += 1 + len(line)
+        if length > room:
+            break
+        head = text[:length]
+    return head

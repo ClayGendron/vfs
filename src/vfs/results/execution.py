@@ -17,13 +17,16 @@ from pydantic import Field
 from vfs.result_errors import ErrorKind, kind_family
 from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
-from vfs.results.render import render_errors
+from vfs.results.render import render_output
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
 NOT_RUN: Final = 126
 """The status of a thing found and not run: refused for rights, unsupported, closed or unavailable."""
+
+LINE_HINT: Final = "narrow the command or redirect it to a file"
+"""The hint of the marker that ends the cut text of a shell line."""
 
 # What ``Run.merge`` raises with: the envelope's merge would answer a run with empty streams.
 _NO_MERGE: Final = "a Run is not merged: one program ran, and its output is not joined"
@@ -94,16 +97,36 @@ class Run(Outcome):
         """
         raise TypeError(_NO_MERGE)
 
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
         """The standard output, then the standard error, then the facts after a blank line.
 
         It prints what bash prints: no word for an empty answer and no
         mark on a directory. A bad *projection* raises, as on any answer.
+
+        *budget* keeps the printed lines that fit, each whole with its
+        newline, then one marker line,
+        ``[output truncated: N characters removed, R rows remaining; <hint>]``,
+        then every fact. A row of the marker is one printed line, as
+        ``head`` and ``wc -l`` count them, and a last line printed without
+        its newline counts too. The hint of a ``cli`` line says to narrow
+        the command or redirect it to a file, and ``exec`` gives none. The
+        text is never longer than the unbudgeted text, and it is at most
+        *budget* whenever the marker and the facts fit. The facts are never
+        cut, and they grow with the distinct failures. When *max_errors* is
+        given and the errors outnumber it, they print rolled up as
+        :meth:`to_payload` rolls them, at most two lines for each kind.
+        ``stdout``, ``stderr`` and the errors of the run are unchanged.
         """
         validate_projection(projection)
-        facts = render_errors(self.errors)
-        printed = self.stdout + self.stderr
-        return f"{printed}\n{facts}" if facts else printed
+        errors = self._errors_rolled_beyond(max_errors).errors
+        hint = LINE_HINT if self.op == "cli" else None
+        return render_output(self.stdout + self.stderr, errors, budget=budget, hint=hint)
 
 
 # ---------------------------------------------------------------------------

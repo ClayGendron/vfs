@@ -16,15 +16,26 @@ it reads what is on the envelope and never performs I/O.
 
 Text is rendered once, at the final human/agent boundary (CLI output or a
 top-level MCP tool). Inter-mount hops travel as structured payloads only.
+
+A renderer that takes a ``budget`` keeps its text within that many
+characters. Each arrangement draws its body as blocks of whole lines
+(:mod:`vfs.results.cut`), so a body over the budget is cut at the end of a
+line and followed by one marker line,
+``[output truncated: N characters removed, R rows remaining; <hint>]``,
+whose hint names the arguments of the verb that narrow the call. The
+unpopulated-projection note, the ``more: after=`` line and the errors are
+never cut.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.pattern_matching.grep import split_lines
+from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
+from vfs.results.paging import resume_key
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
     ACTION_FUNCTIONS,
@@ -39,6 +50,7 @@ if TYPE_CHECKING:
 
     from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
+    from vfs.results.cut import Cut
     from vfs.results.grants import Grants
     from vfs.results.graph import Graph
 
@@ -62,12 +74,35 @@ _SELF_WORDED_FUNCTIONS: frozenset[str] = ACTION_FUNCTIONS
 """The verbs whose arrangement already words an empty answer: ``No changes``."""
 
 
+class _Narrowing(NamedTuple):
+    """The arguments of a verb that narrow its call, and the hint that names them."""
+
+    arguments: tuple[str, ...]
+    hint: str
+
+
+_NARROWING: Final[dict[str, _Narrowing]] = {
+    "ls": _Narrowing(("limit",), "set limit, or list a subdirectory"),
+    "tree": _Narrowing(("limit", "max_depth"), "set limit or max_depth"),
+    "glob": _Narrowing(("paths", "limit"), "scope with paths or set limit"),
+    "grep": _Narrowing(("paths", "ext", "globs", "max_count"), "scope with paths, add ext or globs, or set max_count"),
+    "search": _Narrowing(("paths", "ext", "globs", "limit"), "scope with paths, add ext or globs, or lower limit"),
+    "traverse": _Narrowing(("depth", "limit"), "lower depth or limit"),
+    "read": _Narrowing(("range",), "set range"),
+}
+"""The hint a cut text's marker gives, by verb; a verb with no argument that narrows it is absent."""
+_MORE = "more: after="
+"""The words before the key of a listing page that goes on."""
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
 
-def render_result(result: Rows[R], *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+def render_result(
+    result: Rows[R], *, projection: tuple[str, ...] | list[str] | None = None, budget: int | None = None
+) -> str:
     """Render *result* to text. *projection* selects the columns of a row to show.
 
     - ``None`` → the op's default projection.
@@ -92,8 +127,40 @@ def render_result(result: Rows[R], *, projection: tuple[str, ...] | list[str] | 
     A verb's own arrangement reads the verb's own rows. An answer that
     names a verb and holds rows of another type, as one read back without
     its row type does, prints by the general arrangement.
+
+    *budget* is a count of characters, and ``None`` draws everything. The
+    returned text is never longer than the unbudgeted text, and it is at
+    most *budget* whenever the marker and the parts that are never cut
+    fit inside it. A body over the budget keeps whole rows from the top,
+    then whole lines of the first row that does not fit, and never ends
+    inside a line. One marker line follows it,
+    ``[output truncated: N characters removed, R rows remaining; <hint>]``.
+    N counts the characters of the body left out. R counts every row not
+    drawn whole, so a row cut part way counts. The hint names the
+    arguments of ``ls``, ``tree``, ``glob``, ``grep``, ``search``, ``read``
+    and ``traverse`` that narrow the call, and any other verb's marker
+    ends after the two counts. A cut is made only when it shortens the
+    text, so a body shorter than any marker is never replaced by one.
+
+    The note, the ``more: after=`` line and the errors are never cut. The
+    errors grow with the distinct failures of the answer, and no budget
+    bounds them. A listing page whose cut leaves out a row prints a key
+    that skips no row the text did not show. When the first row in path
+    order is not shown, it prints no ``more:`` line, and the hint narrows
+    the call. A ``write`` answer and a failed answer with no rows have no
+    body to cut, and are returned whole. ``vfs.results.cut.RENDER_CHARACTER_BUDGET``
+    is the declared budget, 32,768 characters, which a caller passes to
+    opt in.
+
+    Every row is drawn before the cut, so a budgeted render costs in
+    proportion to the rows of the answer, not to the budget. A renderer
+    that stops drawing once the budget is spent is the direction this
+    takes at scale. A *budget* that is not a positive ``int`` raises
+    ``TypeError`` or ``ValueError`` on every path, before anything is
+    drawn.
     """
     proj = validate_projection(projection)
+    limit = checked_budget(budget)
 
     if result.op == "write" and _holds(result, Change):
         return _render_write(result)
@@ -105,12 +172,16 @@ def render_result(result: Rows[R], *, projection: tuple[str, ...] | list[str] | 
     if result.rows or result.op in _SELF_WORDED_FUNCTIONS:
         body = _render_body(result, resolved)
     else:
-        body = _EMPTY_WORDS.get(result.op or "", _NO_ROWS)
+        body = _word_body(_EMPTY_WORDS.get(result.op or "", _NO_ROWS))
     note = _render_unpopulated_projection_note(result, proj)
-
-    more = "" if result.next_after is None else f"more: after={result.next_after}"
-    blocks = [block for block in (body, note, more, _render_errors(result.errors)) if block]
-    return "\n\n".join(blocks)
+    return _fitted(
+        body,
+        note=note,
+        next_after=result.next_after,
+        errors=_render_errors(result.errors),
+        budget=limit,
+        hint=_hint_of(result.op),
+    )
 
 
 def render_errors(errors: list[ResultError]) -> str:
@@ -123,20 +194,63 @@ def render_errors(errors: list[ResultError]) -> str:
     return _render_errors(errors)
 
 
-def render_graph(graph: Graph) -> str:
-    """A walk's answer as text: its hierarchy, then its errors. A failed walk that reached nothing is its errors."""
+def render_graph(graph: Graph, *, budget: int | None = None) -> str:
+    """Return a walk's answer as text: its hierarchy, then its errors.
+
+    A failed walk that reached nothing is its errors alone. *budget* cuts
+    the hierarchy's lines as :func:`render_result` cuts a body. A line
+    under a start counts as two rows, the node and the edge that reached
+    it. A start and a further edge count as one, and the closing count as
+    none. The marker's hint names ``depth`` and ``limit``. The errors are
+    never cut, and every line is drawn before the cut.
+    """
+    limit = checked_budget(budget)
     held = bool(graph.nodes or graph.edges)
     if not graph.success and not held:
         return _render_errors(graph.errors)
-    body = _render_walk(graph) if held else _NO_ROWS
-    return "\n\n".join(block for block in (body, _render_errors(graph.errors)) if block)
+    body = _render_walk(graph) if held else _word_body(_NO_ROWS)
+    return _fitted(body, errors=_render_errors(graph.errors), budget=limit, hint=_hint_of(graph.op))
 
 
-def render_grants(grants: Grants) -> str:
-    """A rights verb's answer as text: the table of its grants or members, then its errors. A refusal is its errors."""
+def render_grants(grants: Grants, *, budget: int | None = None) -> str:
+    """Return a rights verb's answer as text: the table of its grants or members, then its errors.
+
+    A refusal is its errors alone. *budget* cuts the table as
+    :func:`render_result` cuts a body, one row for each grant or
+    membership, and its marker gives no hint. The errors are never cut.
+    """
+    limit = checked_budget(budget)
     if not grants.success:
         return _render_errors(grants.errors)
-    return "\n\n".join(block for block in (_render_grants_table(grants), _render_errors(grants.errors)) if block)
+    return _fitted(_render_grants_table(grants), errors=_render_errors(grants.errors), budget=limit, hint=None)
+
+
+def render_output(output: str, errors: list[ResultError], *, budget: int | None = None, hint: str | None = None) -> str:
+    """Return what a program printed, then its facts after a blank line, cut by printed lines to *budget*.
+
+    Unbudgeted, the text is *output*, then ``"\\n"`` and the errors section
+    when *errors* holds any. A line of *output* is a run of characters
+    ended by ``"\\n"``, or the characters after the last ``"\\n"``, and each
+    is one row. Under *budget*, the lines that fit are kept whole, each
+    with its ``"\\n"``, then one marker line ends with *hint* when one is
+    given, then ``"\\n"``, then a blank line and every fact. The returned
+    text is never longer than the unbudgeted one, and it is at most
+    *budget* whenever the marker and the facts fit inside it. Output that
+    printed nothing is returned whole. A *budget* that is not a positive
+    ``int`` raises ``TypeError`` or ``ValueError``.
+    """
+    limit = checked_budget(budget)
+    facts = _render_errors(errors)
+    whole = f"{output}\n{facts}" if facts else output
+    if limit is None or len(whole) <= limit:
+        return whole
+    body = Body(_printed_lines(output), "")
+    tail = f"\n{facts}" if facts else ""
+    # A newline before the marker, the marker drawn at its widest, the newline after it, then the facts.
+    reservation = 1 + len(_marker(len(output), len(body.blocks), hint)) + 1 + len(tail)
+    cut = cut_body(body, max(0, limit - reservation))
+    text = f"{_with_marker(cut, hint)}\n{tail}"
+    return text if len(text) < len(whole) else whole
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +294,79 @@ _UNKNOWN_PART = "?"
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _word_body(word: str) -> Body:
+    """The body of an answer with no rows to draw: its one word, which finishes no row."""
+    return Body([Block(word, 0, ())], "\n")
+
+
+def _fitted(
+    body: Body,
+    *,
+    note: str = "",
+    next_after: str | None = None,
+    errors: str,
+    budget: int | None,
+    hint: str | None,
+) -> str:
+    """The body, then the note, the ``more:`` line and the errors, each after a blank line, cut to *budget*.
+
+    Only the body is cut. Its allowance is *budget* less the newline and
+    the widest marker the body could need, and less every other part with
+    its blank line, the ``more:`` line reserved at its widest key. The cut
+    text is returned only when it is shorter than the whole one.
+    """
+    drawn = body.text
+    more = "" if next_after is None else f"{_MORE}{next_after}"
+    whole = _joined(drawn, note, more, errors)
+    if budget is None or len(whole) <= budget:
+        return whole
+    paths = [path for block in body.blocks for path in block.paths]
+    widths = [len(part) for part in (note, errors) if part]
+    if next_after is not None:
+        widths.append(len(_MORE) + max([len(next_after), *map(len, paths)]))
+    rows = sum(block.rows for block in body.blocks)
+    reservation = 1 + len(_marker(len(drawn), rows, hint)) + sum(2 + width for width in widths)
+    cut = cut_body(body, max(0, budget - reservation))
+    if next_after is not None and cut.rows_remaining:
+        key = resume_key(paths, cut.shown)
+        more = "" if key is None else f"{_MORE}{key}"
+    text = _joined(_with_marker(cut, hint), note, more, errors)
+    return text if len(text) < len(whole) else whole
+
+
+def _joined(*parts: str) -> str:
+    """The parts that are not empty, one blank line between each two."""
+    return "\n\n".join(part for part in parts if part)
+
+
+def _hint_of(op: str | None) -> str | None:
+    """The hint of *op*'s marker, or ``None`` for a verb with no argument that narrows it."""
+    narrowing = _NARROWING.get(op or "")
+    return None if narrowing is None else narrowing.hint
+
+
+def _printed_lines(output: str) -> list[Block]:
+    """Each line of *output* as a block of one row, its ``"\\n"`` kept, so the blocks join to *output*."""
+    *ended, last = output.split("\n")
+    blocks = [Block(f"{line}\n", 1, ()) for line in ended]
+    if last:
+        blocks.append(Block(last, 1, ()))
+    return blocks
+
+
+def _marker(removed: int, remaining: int, hint: str | None) -> str:
+    """``[output truncated: N characters removed, R rows remaining; <hint>]``, without the hint when none."""
+    counts = f"{_pluralize('character', removed)} removed, {_pluralize('row', remaining)} remaining"
+    return f"[output truncated: {counts}]" if hint is None else f"[output truncated: {counts}; {hint}]"
+
+
+def _with_marker(cut: Cut, hint: str | None) -> str:
+    """The kept text, then the marker on a line of its own."""
+    marker = _marker(cut.characters_removed, cut.rows_remaining, hint)
+    return f"{cut.text}\n{marker}" if cut.open_line else f"{cut.text}{marker}"
+
 
 # Fatal first (unknown severity reads as error), then warnings, then info.
 _SEVERITY_ORDER: dict[str, int] = {Severity.warning: 1, Severity.info: 2}
@@ -307,8 +494,8 @@ def _field_unpopulated(function: str | None, field: str, observations: Sequence[
     return all(getattr(o, field, None) is None for o in observations)
 
 
-def _render_body(result: Rows[R], projection: tuple[str, ...]) -> str:
-    """Dispatch to the op-specific arrangement helper.
+def _render_body(result: Rows[R], projection: tuple[str, ...]) -> Body:
+    """Dispatch to the op-specific arrangement helper, which draws the body as blocks.
 
     Unknown ops — and ``None``, a cross-op merge — fall through to the
     path-list/table renderer: the forward-compatible fallback for an op
@@ -379,7 +566,7 @@ def _marked_path(observation: Row) -> str:
     return f"{path}/" if directory and path != "/" else path
 
 
-def _render_path_list(result: Rows[R], projection: tuple[str, ...]) -> str:
+def _render_path_list(result: Rows[R], projection: tuple[str, ...]) -> Body:
     """One path per line for a path-only projection; a Markdown table otherwise.
 
     Markdown is the one textual format agents and chat UIs both parse
@@ -397,24 +584,35 @@ def _render_rows(
     *,
     mark_directories: bool = False,
     ranked: bool = False,
-) -> str:
+) -> Body:
     """*observations* in the order given — one path per line, or a Markdown table.
 
     With *mark_directories*, a row whose own ``kind`` is ``directory`` prints
     its path with a trailing ``/``; the row's ``path`` is unchanged. With
-    *ranked*, a ``rank`` cell is the row's one-based position.
+    *ranked*, a ``rank`` cell is the row's one-based position. Each row is
+    a block keyed by its path, after the table's header and divider.
     """
+    paths = [(str(o.path),) for o in observations]
     if projection == ("path",):
-        return "\n".join(_marked_path(o) if mark_directories else o.path for o in observations)
+        lines = [_marked_path(o) if mark_directories else str(o.path) for o in observations]
+        return Body([Block(line, 1, path) for line, path in zip(lines, paths, strict=True)], "\n")
     rows = [
         [_row_field(o, f, mark_directories=mark_directories, rank=index if ranked else None) for f in projection]
         for index, o in enumerate(observations, start=1)
     ]
-    return _markdown_table(list(projection), rows)
+    return _table_body(_markdown_table(list(projection), rows), paths)
 
 
-def _markdown_table(headers: list[str], rows: list[list[str]]) -> str:
-    """Render *headers* + *rows* as an aligned GitHub-flavored Markdown table.
+def _table_body(lines: list[str], paths: Sequence[tuple[str, ...]]) -> Body:
+    """A table's header and divider as one block of no row, then one block for each row with its *paths*."""
+    head, divider, *rows = lines
+    return Body(
+        [Block(f"{head}\n{divider}", 0, ()), *(Block(row, 1, p) for row, p in zip(rows, paths, strict=True))], "\n"
+    )
+
+
+def _markdown_table(headers: list[str], rows: list[list[str]]) -> list[str]:
+    """The lines of *headers* + *rows* as an aligned GitHub-flavored Markdown table.
 
     Column widths are the max of the header and every cell in that
     column, floored at 3 (GFM minimum divider length).  Numeric fields
@@ -444,7 +642,7 @@ def _markdown_table(headers: list[str], rows: list[list[str]]) -> str:
     ]
     out = [_row(headers), "| " + " | ".join(divider_cells) + " |"]
     out.extend(_row(row) for row in cells)
-    return "\n".join(out)
+    return out
 
 
 def _escape_table_cell(value: str) -> str:
@@ -452,14 +650,15 @@ def _escape_table_cell(value: str) -> str:
     return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
-def _render_block(result: Rows[R], projection: tuple[str, ...]) -> str:
+def _render_block(result: Rows[R], projection: tuple[str, ...]) -> Body:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
-    field label so the block structure survives embedded newlines.
+    field label so the block structure survives embedded newlines. Each row
+    is one block, and a blank line separates two.
     """
     if not projection:
-        return ""
+        return Body([], "\n\n")
     head, *rest = projection
     blocks = []
     for o in sorted(result.rows, key=lambda x: x.path):
@@ -468,8 +667,8 @@ def _render_block(result: Rows[R], projection: tuple[str, ...]) -> str:
             shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
             if shown:
                 lines.append(_format_block_field(field, _row_field(o, field)))
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+        blocks.append(Block("\n".join(lines), 1, ()))
+    return Body(blocks, "\n\n")
 
 
 def _format_block_field(field: str, rendered: str) -> str:
@@ -481,15 +680,15 @@ def _format_block_field(field: str, rendered: str) -> str:
     return "\n".join([head, *(f"    {line}" for line in rest)])
 
 
-def _render_read(result: Rows[R], projection: tuple[str, ...]) -> str:
-    """Dump content verbatim. Multi-observation gets ``==> path <==`` headers."""
+def _render_read(result: Rows[R], projection: tuple[str, ...]) -> Body:
+    """Dump content verbatim. Multi-observation gets ``==> path <==`` headers, one block for each row."""
     if projection != ("content",) or not _holds(result, EntryRow):
         # More than content was asked for, or the rows hold no content to dump: the block format.
         return _render_block(result, projection)
     if len(result.rows) == 1:
-        return _read_body(result.one())
-    blocks = [f"==> {o.path} <==\n{_read_body(o)}" for o in sorted(result.rows, key=lambda x: x.path)]
-    return "\n\n".join(blocks)
+        return Body([Block(_read_body(result.one()), 1, ())], "\n")
+    rows = sorted(result.rows, key=lambda x: x.path)
+    return Body([Block(f"==> {o.path} <==\n{_read_body(o)}", 1, ()) for o in rows], "\n\n")
 
 
 def _read_body(observation: EntryRow) -> str:
@@ -505,7 +704,7 @@ _GREP_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "lines", "content"}
 """Fields that make sense on a per-source-line basis in grep output."""
 
 
-def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
+def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> Body:
     """Ripgrep-style line output — or a Markdown table for row-level fields.
 
     When the projection contains only ``path`` / ``lines`` / ``content``
@@ -528,6 +727,8 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
     lines it matched — the files-with-matches view. The ``files`` and
     ``count`` output modes produce rows with no ``lines`` and render the
     same way.
+
+    The lines of one row are one block. A row that draws no line has none.
     """
     if not set(projection).issubset(_GREP_LINE_LEVEL_FIELDS):
         return _render_path_list(result, projection)
@@ -536,13 +737,13 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
     include_numbers = "lines" in projection
     if not include_numbers and "content" not in projection:
         # Path-only projection — the files-with-matches view, one line per row.
-        return "\n".join(sorted(o.path for o in result.rows))
+        return Body([Block(path, 1, ()) for path in sorted(str(o.path) for o in result.rows)], "\n")
 
-    lines_out: list[str] = []
+    blocks: list[Block] = []
     for o in result.rows:
         if not o.lines:
             if include_path:
-                lines_out.append(o.path)
+                blocks.append(Block(str(o.path), 1, ()))
             continue
 
         # Several matched lines can share one span. Emit each span once with
@@ -554,6 +755,7 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
             hits.add(line.number)
             grouped[key] = (hits, text or line.content)
 
+        lines_out: list[str] = []
         for (start, end), (hits, span_text) in grouped.items():
             for lineno, text in _span_lines(start, end, span_text, o.content):
                 pieces = []
@@ -563,7 +765,9 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> str:
                     pieces.append(str(lineno))
                 pieces.append(text)
                 lines_out.append((":" if lineno in hits else "-").join(pieces))
-    return "\n".join(lines_out)
+        if lines_out:
+            blocks.append(Block("\n".join(lines_out), 1, ()))
+    return Body(blocks, "\n")
 
 
 def _span_lines(start: int, end: int, span_text: str, full_content: str | None) -> list[tuple[int, str]]:
@@ -586,7 +790,7 @@ _SEARCH_LINE_LEVEL_FIELDS: frozenset[str] = frozenset({"path", "rank", "score", 
 """Fields search prints as ranked lines; anything else switches to the table."""
 
 
-def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> str:
+def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body:
     """Rank-ordered output — a ranked list never renders path-sorted.
 
     With the native vocabulary (``path`` / ``rank`` / ``score`` /
@@ -600,25 +804,24 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> str:
 
     Row-level fields (``size_bytes``, ``updated_at``, …) switch to the
     Markdown table, still in rank order, with ``regions`` as ``start-end``
-    spans.
+    spans. The lines of one hit are one block.
     """
     if not set(projection).issubset(_SEARCH_LINE_LEVEL_FIELDS):
         return _render_rows(result.rows, projection, ranked=True)
     include_rank = "rank" in projection
     include_score = "score" in projection
     include_regions = "regions" in projection
-    lines_out: list[str] = []
+    blocks: list[Block] = []
     for index, o in enumerate(result.rows, start=1):
         header = f"{o.path}  #{index}" if include_rank else str(o.path)
         if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
-        lines_out.append(header)
-        if not include_regions:
-            continue
-        for region in o.regions:
+        lines_out = [header]
+        for region in o.regions if include_regions else ():
             lines_out.append(f"{o.path}:{region.start}-{region.end}")
             lines_out.extend(f"> {line}" if line else ">" for line in _preview_lines(region))
-    return "\n".join(lines_out)
+        blocks.append(Block("\n".join(lines_out), 1, ()))
+    return Body(blocks, "\n")
 
 
 def _preview_lines(region: SearchRegion) -> list[str]:
@@ -630,36 +833,40 @@ def _preview_lines(region: SearchRegion) -> list[str]:
     return []
 
 
-def _render_tree(result: Rows[EntryRow]) -> str:
+def _render_tree(result: Rows[EntryRow]) -> Body:
     """ASCII tree of observation paths; a node whose row is a directory ends in ``/``.
 
     The mark is read from the row's own ``kind``: an ancestor no row stands
-    for prints bare.
+    for prints bare. Each line is a block, keyed by the path of the row
+    that stands for it; an ancestor's line finishes no row.
     """
     paths = sorted(o.path.strip("/").split("/") for o in result.rows if o.path != "/")
     directories = {tuple(o.path.strip("/").split("/")) for o in result.rows if o.kind == "directory"}
+    held = {tuple(o.path.strip("/").split("/")): str(o.path) for o in result.rows if o.path != "/"}
     tree: dict[str, dict] = {}
     for parts in paths:
         cursor = tree
         for part in parts:
             cursor = cursor.setdefault(part, {})
 
-    lines: list[str] = []
+    blocks: list[Block] = []
 
     def walk(node: dict[str, dict], parts: tuple[str, ...], prefix: str = "") -> None:
         names = sorted(node)
         for index, name in enumerate(names):
             connector = "└── " if index == len(names) - 1 else "├── "
             mark = "/" if (*parts, name) in directories else ""
-            lines.append(f"{prefix}{connector}{name}{mark}")
+            line = f"{prefix}{connector}{name}{mark}"
+            path = held.get((*parts, name))
+            blocks.append(Block(line, 0, ()) if path is None else Block(line, 1, (path,)))
             extension = "    " if index == len(names) - 1 else "│   "
             walk(node[name], (*parts, name), prefix + extension)
 
     walk(tree, ())
-    return "\n".join(lines)
+    return Body(blocks, "\n")
 
 
-def _render_walk(graph: Graph) -> str:
+def _render_walk(graph: Graph) -> Body:
     """The walk as a hierarchy: starts as roots, every node under the node one level up that reached it.
 
     A node's parent is the node one level shallower that an edge joins
@@ -670,6 +877,10 @@ def _render_walk(graph: Graph) -> str:
     brackets. Every further edge prints where its source sits, marked
     ``↑ cycle`` when its target is an ancestor in the rendered tree and
     ``↑ shown`` otherwise. Measures append only when the edge has them.
+
+    Each line is a block. A start's line finishes one row, its node. A
+    child's finishes two, the node and the edge that reached it. A further
+    edge's finishes one, and the closing count none.
     """
     depth: dict[str, int] = {str(node.path): node.depth for node in graph.nodes}
     touching: dict[str, list[tuple[str, EdgeRow]]] = {}
@@ -693,7 +904,7 @@ def _render_walk(graph: Graph) -> str:
         if id(edge) not in tree_edges:
             extras.setdefault(str(edge.source), []).append(edge)
 
-    lines: list[str] = []
+    lines: list[Block] = []
 
     def walk(path: str, prefix: str, ancestors: frozenset[str]) -> None:
         below = sorted(children.get(path, ()), key=lambda item: (item[1].type, item[0]))
@@ -705,17 +916,17 @@ def _render_walk(graph: Graph) -> str:
             if index < len(below):
                 arrow = "→" if str(edge.source) == path else "←"
                 line = f"{edge.type} {arrow} {target}  [{depth[target]}]{_edge_measures(edge)}"
-                lines.append(f"{prefix}{connector}{line}")
+                lines.append(Block(f"{prefix}{connector}{line}", 2, ()))
                 walk(target, prefix + ("    " if last else "│   "), ancestors | {path})
             else:
                 mark = "↑ cycle" if target in ancestors or target == path else "↑ shown"
-                lines.append(f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}")
+                lines.append(Block(f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}", 1, ()))
 
     for root in sorted(path for path in depth if path not in parent):
-        lines.append(f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]")
+        lines.append(Block(f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]", 1, ()))
         walk(root, "", frozenset())
-    lines.append(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}")
-    return "\n".join(lines)
+    lines.append(Block(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}", 0, ()))
+    return Body(lines, "\n")
 
 
 def _edge_measures(edge: EdgeRow) -> str:
@@ -735,36 +946,37 @@ _GRANTS_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _render_grants_table(grants: Grants) -> str:
+def _render_grants_table(grants: Grants) -> Body:
     """The grants or the members as a Markdown table; a revoke shows level ``none``.
 
     A column no row has a value for is dropped, apart from ``level``, so
     a revoke prints its two names and ``none``, and a listing adds who
-    granted each row and when.
+    granted each row and when. Each grant or membership is a block of one
+    row, after the header and divider.
     """
     for key, columns in _GRANTS_COLUMNS.items():
         listed = getattr(grants, key)
         if listed is None:
             continue
         if not listed:
-            return f"No {key}"
+            return _word_body(f"No {key}")
         shown = [c for c in columns if c == "level" or any(getattr(row, c) is not None for row in listed)]
         cells = [
             [_format_field(c, getattr(row, c) or ("none" if c == "level" else None)) for c in shown] for row in listed
         ]
-        return _markdown_table(shown, cells)
-    return "No changes"
+        return _table_body(_markdown_table(shown, cells), [()] * len(listed))
+    return _word_body("No changes")
 
 
-def _render_action(result: Rows[R]) -> str:
-    """Action one-liner — ``{Verb} {path}`` or ``{Verb} {N} paths``."""
+def _render_action(result: Rows[R]) -> Body:
+    """Action one-liner — ``{Verb} {path}`` or ``{Verb} {N} paths``; it finishes a row only when it names one."""
     count = len(result.rows)
     verb = _verb_for(result.op)
     if count == 0:
-        return "No changes"
+        return _word_body("No changes")
     if count == 1:
-        return f"{verb} {result.one().path}"
-    return f"{verb} {count} paths"
+        return Body([Block(f"{verb} {result.one().path}", 1, ())], "\n")
+    return _word_body(f"{verb} {count} paths")
 
 
 # Kinds counted in the write-success summary.

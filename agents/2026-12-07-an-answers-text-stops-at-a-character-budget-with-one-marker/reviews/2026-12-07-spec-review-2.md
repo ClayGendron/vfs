@@ -82,7 +82,10 @@ New findings:
 
 ## Disposition
 
-Awaits the answers to N1 and N2; each is a write-in that can be made at the build.
+Answered on 2026-12-07 at the build, by the fix text of each finding.
+
+- N1: fixed: decision 11's parenthesis after `text: str` takes the fix text; a block's text is exactly what the arrangement draws and may end in the body's separator.
+- N2: fixed: decision 5 ends with "The separator before a block is kept only with at least one line of that block.", and decision 6 places one `\n` before the marker unless the kept text ends with a block kept whole whose text ends in `\n`.
 
 ## Verdict
 

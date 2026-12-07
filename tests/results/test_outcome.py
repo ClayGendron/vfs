@@ -118,3 +118,17 @@ def test_a_rebase_by_no_mount_and_a_validation_of_an_answer_hand_back_the_answer
     for other in ("no payload", answer):
         with pytest.raises(ValidationError):
             Run.model_validate(other)
+
+
+def test_the_bare_envelope_checks_a_budget_and_never_cuts_its_errors() -> None:
+    """Breaks if a budget is ignored unchecked on the bare envelope, or cuts the errors that are its whole text."""
+    errors = [_fact(ErrorKind.not_found, Severity.warning, path=f"/w{i}") for i in range(3)]
+    answer = Outcome(ops=("delete",), errors=errors)
+    assert answer.to_str(budget=1) == answer.to_str()
+    assert answer.to_str().count("\n") == 2
+    with pytest.raises(ValueError, match="budget"):
+        answer.to_str(budget=0)
+    rolled = answer.to_str(max_errors=1).split("\n")
+    assert len(rolled) == 2
+    assert rolled[1].endswith("[+2 more rolled up]")
+    assert len(answer.errors) == 3
