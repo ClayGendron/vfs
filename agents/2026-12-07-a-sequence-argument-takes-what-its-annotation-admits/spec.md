@@ -15,17 +15,18 @@ assert found.success
 
 - **The annotation is `Sequence[str]`.** Every `paths` of a batch verb and of a finding verb is annotated `Sequence[str] | None` on the four faces (`src/vfs/base.py`, `src/vfs/sync.py`, `src/vfs/session.py`, `src/vfs/sync_session.py`) and on the shell's `Router` (`src/vfs/shell/invocation.py`). The finding verbs' `paths` was `tuple[str, ...]` until the hand-off of no paths was built, and took the batch verbs' annotation then.
 - **The check takes a tuple or a list.** `src/vfs/params.py` judges the kinds `str_seq` and `path_seq` with `isinstance(value, (tuple, list))`, and refuses anything else with "must be a tuple of strings". The message names a tuple alone, and a list is taken.
-- **Measured on 2026-12-07**, on one in-memory storage: `glob("*.md", paths=UserList(["/docs"]))` answers `invalid: glob paths must be a tuple of strings, got UserList`, `read(paths=UserList(["/docs/a.md"]))` answers the same for `read`, and `grep("x", ext=UserList(["md"]))` the same for `ext`. A `collections.deque` is refused the same way. A tuple and a list pass the check in all three calls. `ty check` passes every one of the calls.
-- **Code beneath the check assumes the two types.** `_present`, the overlap rule and the two checks of a word for a NUL in `src/vfs/params.py` each test for a tuple or a list again, and `exec` in `src/vfs/base.py` makes a tuple of `args` only when it is one of the two. The filters and the storage calls receive the value as it was handed in.
+- **Measured on 2026-12-07**, on one in-memory storage: `glob("*.md", paths=UserList(["/docs"]))` answers `invalid: glob paths must be a tuple of strings, got UserList`, `read(paths=UserList(["/docs/a.md"]))` answers the same for `read`, and `grep("x", ext=UserList(["md"]))` the same for `ext`. A `collections.deque` is refused the same way. A tuple and a list pass the check in all three calls. `ty check` passes the two calls that hand `paths` a `UserList`, and refuses the `ext` call.
+- **The filters are annotated the other way.** `ext`, `ext_not`, `globs` and `globs_not` are annotated `tuple[str, ...]`, which is narrower than the check: `grep("x", ext=["md"])` is taken when it runs and refused by `ty check`.
+- **Code beneath the check assumes the two types.** `_present`, the overlap rule, the check of a word for a NUL and the check of a path segment in `src/vfs/params.py` each test for a tuple or a list again, and `exec` in `src/vfs/base.py` makes a tuple of `args` only when it is one of the two. The filters and the storage calls receive the value as it was handed in.
 
 ## The problem
 
-The annotation promises more than the check takes, so the checker cannot warn a caller of a refusal that is certain. The refusal is classified and names the parameter, so nothing is lost or wrong; the cost is a call that reads as correct and fails at run time. The message is also wrong about a list.
+For `paths` the annotation promises more than the check takes, so the checker cannot warn a caller of a refusal that is certain. For the filters it promises less, so the checker refuses a list that the call takes. The refusal is classified and names the parameter, so nothing is lost or wrong; the cost is a call that reads as correct and fails at run time. The message is also wrong about a list.
 
 ## Choices
 
-1. **The check takes every `Sequence` that is not `str` or `bytes`, and the gate hands on a tuple.** The annotation is then true as written. The verbs normalize each sequence argument to a tuple once, at the gate, so the code beneath it keeps one type and the five later tests for a tuple or a list go away. The message says "a sequence of strings". Recommended.
-2. **The annotation names what the check takes:** `tuple[str, ...] | list[str] | None`. No behaviour changes. A caller holding a `list[Path]` is then refused by the checker, since a list is invariant in its item, where the call works at run time.
+1. **The check takes every `Sequence` that is not `str` or `bytes`, the gate hands on a tuple, and every argument of the two kinds is annotated `Sequence[str]`,** the filters included. Each annotation is then true as written. The verbs normalize each sequence argument to a tuple once, at the gate, so the code beneath it keeps one type and the five later tests for a tuple or a list go away. The message says "a sequence of strings". Recommended.
+2. **The annotation names what the check takes,** on `paths` and on the filters alike: `tuple[str, ...] | list[str]`, with `None` where the argument has it. No behaviour changes. A caller holding a `list[Path]` is then refused by the checker, since a list is invariant in its item, where the call works at run time.
 3. **Leave it, and correct the message** to "a tuple or a list of strings".
 
 ## Scale
@@ -40,4 +41,4 @@ The check is per call and reads each item once, as it does now. Choice 1 adds on
 
 ## One line
 
-A `paths` annotated as any sequence is refused unless it is a tuple or a list; the check should take what the annotation admits.
+A `paths` annotated as any sequence is refused unless it is a tuple or a list, and a filter annotated as a tuple takes a list; the check and the annotation should name the same types.
