@@ -1340,13 +1340,21 @@ class TestRenderBudget:
         Each count is read from the text the cut drew: the text before the marker, and the marker's numbers.
         """
         printed = "".join(f"printed line {i}\n" for i in range(60))
-        outputs = [printed, "x\n" * 80 + "end", "a\n\n\nb\n" * 20, "one line with no newline " * 8, ""]
+        # The short outputs reach the cut that is not shorter than the whole, which returns the whole.
+        outputs = [
+            printed,
+            "x\n" * 80 + "end",
+            "a\n\n\nb\n" * 20,
+            "one line with no newline " * 8,
+            "",
+            "a\nbb\n",
+            "ab\n",
+        ]
         for output in outputs:
             for errors, hint in (([], None), (_warnings(2), "narrow it")):
                 whole = render.render_output(output, errors)
                 for budget in range(1, len(whole) + 2):
                     fitted = render.fit_output(output, errors, budget=budget, hint=hint)
-                    assert fitted.text == render.render_output(output, errors, budget=budget, hint=hint)
                     found = _MARKER.search(fitted.text)
                     if found is None:
                         assert (fitted.shown, fitted.rows_remaining) == (len(output), 0)

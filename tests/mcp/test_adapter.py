@@ -310,6 +310,52 @@ def test_an_answer_of_rows_is_its_budgeted_text_and_its_verdict() -> None:
     assert to_call_tool_result(failed, revision=MODERN).is_error is True
 
 
+def test_an_answer_of_rows_rolls_its_errors_past_the_error_budget() -> None:
+    """Breaks if an answer other than a ``Run`` is drawn without the error budget, and so with every error."""
+    warnings = [classified(ErrorKind.not_found, Path(f"/w{i:03}"), severity=Severity.warning) for i in range(150)]
+    answer = _listing(3, warnings)
+    rolled = answer.to_str(budget=32_768, max_errors=100)
+    assert rolled != answer.to_str(budget=32_768)
+    assert len(rolled.split("\n\n")[-1].split("\n")) == 2
+    assert _text(to_call_tool_result(answer, revision=MODERN)) == rolled
+
+
+def test_a_projection_reaches_the_text_of_an_answer_of_rows() -> None:
+    """Breaks if the projection is dropped on the way to the text of an answer other than a ``Run``."""
+    answer = _listing(3)
+    projected = answer.to_str(projection=("path", "kind"), budget=32_768, max_errors=100)
+    assert projected != answer.to_str(budget=32_768, max_errors=100)
+    assert _text(to_call_tool_result(answer, revision=MODERN, projection=("path", "kind"))) == projected
+
+
+def test_a_bad_projection_raises_on_every_answer() -> None:
+    """Breaks if a ``Run``'s projection is no longer checked, since its text reads no projection of its own."""
+    for answer in (Run(ops=("cli",), stdout="out\n"), _listing(3)):
+        with pytest.raises(ValueError, match="unknown field 'nope'"):
+            to_call_tool_result(answer, revision=MODERN, projection=("nope",))
+
+
+def test_a_line_whose_cut_would_be_longer_is_sent_whole_with_no_warning() -> None:
+    """Breaks if the shown head is read off a cut that was not taken, where the text is the whole output."""
+    answer = Run(ops=("cli",), stdout="a\nbb\n", exit_code=1)
+    reply = to_call_tool_result(answer, revision=MODERN, budget=1)
+    structured = _structured(reply)
+    assert _text(reply) == "a\nbb\n[exit status: 1]"
+    assert (structured["stdout"], structured["stderr"]) == ("a\nbb\n", "")
+    assert _elided(structured) == []
+
+
+def test_the_newline_before_the_status_line_is_always_reserved() -> None:
+    """A text that ends in a newline needs none before its status line, and is still cut at its exact length."""
+    answer = Run(ops=("cli",), stdout="a\n" * 100, exit_code=1)
+    whole = _text(to_call_tool_result(answer, revision=MODERN))
+    assert len(whole) == 216
+    assert _text(to_call_tool_result(answer, revision=MODERN, budget=217)) == whole
+    exact = _text(to_call_tool_result(answer, revision=MODERN, budget=216))
+    assert len(exact) == 213
+    assert "[output truncated: " in exact
+
+
 def test_ten_thousand_errors_of_one_kind_roll_alike_in_both_channels() -> None:
     warnings = [classified(ErrorKind.not_found, Path(f"/f{i:05}"), severity=Severity.warning) for i in range(10_000)]
     reply = to_call_tool_result(Run(ops=("cli",), stdout="x\n", errors=warnings), revision=MODERN)

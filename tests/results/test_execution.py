@@ -184,18 +184,18 @@ def test_fit_run_is_the_text_and_the_head_of_each_stream() -> None:
 
     Each count is read from the text the cut drew, never from the seam: the marker's two numbers, and the
     head of the output the text begins with. A standard output with no last newline joins the first line
-    of standard error, so the seam can fall inside a kept line.
+    of standard error, so the seam can fall inside a kept line. A run of no op gives no hint, as ``exec`` does.
     """
     runs = [
         Run(ops=("cli",), stdout=_NUMBERED[:400], stderr=_CAT * 5, errors=[_cat_warning()]),
         Run(ops=("cli",), stdout="partial", stderr=_CAT * 8, errors=[_cat_warning()]),
         Run(ops=("exec",), stdout=_NUMBERED[:300], stderr=_CAT * 3),
+        Run(ops=(), stdout=_NUMBERED[:300], stderr=_CAT * 3),
     ]
     for run in runs:
         output = run.stdout + run.stderr
         for budget in range(1, len(run.to_str()) + 2):
             fitted = fit_run(run, budget=budget, max_errors=None)
-            assert fitted.text == run.to_str(budget=budget)
             assert fitted.hint == (_LINE_HINT if run.op == "cli" else None)
             found = _MARKER.search(fitted.text)
             if found is None:

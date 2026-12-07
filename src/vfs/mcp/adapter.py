@@ -77,7 +77,9 @@ def to_call_tool_result(
 
     The text is never longer than the answer's unbudgeted text with its
     status line, and it is at most *budget* whenever the marker, the facts
-    and the status line fit inside it. A *revision* that is neither
+    and the status line fit inside it. The newline before a status line is
+    always reserved, so a text that ends in one and would fit exactly is
+    still cut at that one budget. A *revision* that is neither
     structured nor text-only raises ``ValueError`` naming it. *budget* may
     lower the declared budget and not raise it: above it, or below 1, it
     raises ``ValueError``, and a value that is not an ``int``, ``None``
