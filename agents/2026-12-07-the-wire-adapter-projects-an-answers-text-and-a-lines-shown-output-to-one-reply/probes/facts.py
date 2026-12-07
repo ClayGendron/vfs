@@ -63,3 +63,8 @@ for module in ("src/vfs/results/render.py", "src/vfs/results/execution.py", "src
     print(module, len(pathlib.Path(module).read_text().splitlines()), "lines")
 allowlist = pathlib.Path("tests/lint/allowlist.py").read_text()
 print("baseline entry for render.py:", [line.strip() for line in allowlist.splitlines() if "results/render.py" in line])
+
+# How many facts a line keeps, and the extra's bound as pyproject states it today.
+from vfs.shell.host import LINE_FACTS  # noqa: E402 - the probe reads one more fact at its end
+
+print("LINE_FACTS", LINE_FACTS)

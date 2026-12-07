@@ -15,6 +15,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.paths import Path
 from vfs.result_errors import ErrorKind, Severity, classified
 from vfs.results import Run
+from vfs.results.execution import LINE_HINT
 from vfs.results.cut import RENDER_CHARACTER_BUDGET
 
 STRUCTURED = ("2025-06-18", "2025-11-25", "2026-07-28")
@@ -38,13 +39,14 @@ def project(run: Run, revision: str, budget: int = RENDER_CHARACTER_BUDGET) -> m
     structured = None
     if revision in STRUCTURED:
         stdout, stderr = run.stdout[:shown], run.stderr[: max(0, shown - len(run.stdout))]
-        errors = list(run._errors_rolled_beyond(MAX_ERRORS).errors)
+        structured = run.model_copy(update={"stdout": stdout, "stderr": stderr}).to_payload(max_errors=MAX_ERRORS)
         if cut:
-            errors.append(
-                classified(ErrorKind.truncated, None, severity=Severity.warning, detail="the output was cut at the wire",
-                           data={"vfs.elided": {"characters": len(output) - shown, "rows": output[shown:].count("\n") + (0 if output.endswith("\n") else 1)}})
-            )
-        structured = run.model_copy(update={"stdout": stdout, "stderr": stderr, "errors": errors}).to_payload()
+            rest = output[shown:]
+            rows = rest.count("\n") + (0 if rest.endswith("\n") else 1)
+            hint = LINE_HINT if run.op == "cli" else None
+            warning = classified(ErrorKind.truncated, None, severity=Severity.warning, detail=hint,
+                                 data={"vfs.elided": {"characters": len(output) - shown, "rows": rows}})
+            structured["errors"].append(json.loads(warning.model_dump_json(exclude_none=True)))
     return mcp_types.CallToolResult(content=[mcp_types.TextContent(text=text)], structured_content=structured, is_error=not run.success)
 
 
@@ -72,7 +74,7 @@ async def main() -> None:
         print("   text tail", repr(project(run, "2025-11-25").content[0].text[-120:]))
     out = project(big, "2025-11-25")
     sc = out.structured_content
-    print("30,000 lines: stdout shown", len(sc["stdout"]), "stderr shown", len(sc["stderr"]), "elided", sc["errors"][-1]["data"])
+    print("30,000 lines: stdout shown", len(sc["stdout"]), "stderr shown", len(sc["stderr"]), "elided", sc["errors"][-1]["data"], "message", repr(sc["errors"][-1]["message"]))
     print("shown stdout is the text's head:", out.content[0].text.startswith(sc["stdout"]))
     marker = out.content[0].text.split("[output truncated: ", 1)[1].split(";", 1)[0]
     print("the marker's counts:", marker)
