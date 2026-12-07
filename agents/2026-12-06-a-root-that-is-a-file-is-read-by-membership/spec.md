@@ -19,7 +19,7 @@ EXECUTED on 2026-12-06 on SQLite, through the shell, over lists of 2,000, 4,000 
 
 READ: the storage reads the roots of a call as the arms of one `OR`, each arm a root and everything beneath it, 200 arms to a statement (`_PATTERN_ARM_CEILING` and `arms_within`, `src/vfs/storage/backends/database/dialects.py:686`, `:700`). The ceiling is a measured one, and it clears SQLite's expression depth of 1,000. EXECUTED: of the 35 statements of one `glob` over 4,000 listed files, 20 carried 1,201 binds each, which is 200 roots a statement, and one carried 4,002, so the call already holds every root in one statement; what that statement reads was not read. The counts show one statement a chunk for `glob` and two for `search` and `grep`. `traverse` takes its starts as rows and is not affected.
 
-EXECUTED on 2026-12-06 on SQLite, at the code review of the list spec: each chunk statement of a listed `grep -l` and `search` plans as `SEARCH vfs_entries USING INDEX ix_vfs_entries_encoded_kind (encoded=? AND kind=?); USE TEMP B-TREE FOR ORDER BY`. That index holds every text file, so the statement walks them all and tests the 200 arms on each. A listed `glob` plans as a `MULTI-INDEX OR` of path ranges and walks nothing. The times follow the plan:
+EXECUTED on 2026-12-06 on SQLite, at the code review of the list spec: each chunk statement of a listed `grep -l` and `search` plans as `SEARCH vfs_entries USING INDEX ix_vfs_entries_encoded_kind (encoded=? AND kind=?); USE TEMP B-TREE FOR ORDER BY`. That index holds every text file, so the statement walks them all and tests the 200 arms on each. A listed `glob` plans as a `MULTI-INDEX OR` of path ranges and walks no text file, yet its time grows with the store too: 1,000 listed files took 0.4 s over 6,000 files and 2.6 s over 60,000, with the same 12 statements and the time inside the engine; which statement grows was not read. A listed `glob` has no time budget of its own: 60,000 listed files over 60,000 ran to the line's deadline. The times of `search` and `grep` follow their plan:
 
 | Listed files | Files in the store | `search` or `grep -l` |
 |---|---|---|
@@ -41,7 +41,7 @@ A list of files is the common case of a step: `grep -l`, `search` and `glob -t f
 
 ## Tests
 
-- A counted test on both engines: over a store ten times the size, a listed `search` and a listed `grep` visit the same number of rows, read from the engine's own count of rows visited or from its plan, never from a clock.
+- A counted test on both engines: over a store ten times the size, a listed `search`, a listed `grep` and a listed `glob` each visit the same number of rows, read from the engine's own count of rows visited or from its plan, never from a clock.
 - The engine test of the list spec, `tests/shell/test_engines.py::test_a_statement_count_grows_with_the_chunks_of_the_list`, tightens for lists of files: 1,000 more listed files cost no more statements, on both engines.
 - A list of 1,000 files and 400 directories still answers the same rows as the same roots typed one call at a time.
 

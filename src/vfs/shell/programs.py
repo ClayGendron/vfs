@@ -136,7 +136,8 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     result = await caller.fs.search(
         operands[0], limit=10 if limit is None else limit, paths=tuple(roots.named), authority=caller.authority
     )
-    trouble = report(caller, out, "search", result, roots.named)
+    # A ranking is cut at its recall budgets as a matter of course; only its time budget is trouble.
+    trouble = report(caller, out, "search", result, roots.named, cuts="wall")
     for row in result.observations:
         out.out(f"{row.path}\n")
     return out.done(2 if trouble or roots.refused else 0 if result.observations else 1)
@@ -195,7 +196,7 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         authority=caller.authority,
     )
     # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
-    trouble = report(caller, out, "traverse", result, roots.named, limited=True) or roots.refused
+    trouble = report(caller, out, "traverse", result, roots.named, cuts="limit") or roots.refused
     nodes = {str(row.path) for row in result.observations if row.edge_type is None}
     absent = [row for row in starting if str(row.path) not in nodes]
     if absent and result.success:

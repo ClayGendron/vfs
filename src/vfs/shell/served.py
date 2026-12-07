@@ -119,7 +119,8 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
 
     ``None`` hands the line to the library. A line that names a list is never handed back once
     it is served: the library does not read the option, so a verb answer that carries an error
-    or a warning prints the matches it holds, then each reason, and exits 2.
+    or a warning prints the matches it holds, then each reason, keeps each as a fact of the line,
+    and exits 2. A note of less weight than a warning is neither printed nor counted.
     """
     form = _grep_form(asked.words)
     if form is None or isinstance(form, Ran):
@@ -165,22 +166,21 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         )
         if not listing and (not result.success or result.errors):
             return None
-        facts.extend(result.errors)
+        facts.extend(fact for fact in result.errors if fact.severity != "info")
         found = {str(row.path): row for row in result.observations}
         dirs = tuple(dict.fromkeys(root.path for root in roots if root.directory))
         if listed_beneath and dirs:
             beneath = await caller.fs.glob("*", paths=dirs, kind=None, max_count=None, authority=caller.authority)
             if not listing and (not beneath.success or beneath.errors):
                 return None
-            facts.extend(beneath.errors)
+            facts.extend(fact for fact in beneath.errors if fact.severity != "info")
             every = [row for row in beneath.observations if row.kind != "directory"]
     selected = _grep_print(out, form, roots, mode, found, every if listed_beneath else None)
     if quiet and selected:
         return out.done(0)
     shown_as = {root.path: root.shown for root in roots}
     for fact in facts:
-        if fact.severity == "error":
-            caller.keep(fact)
+        caller.keep(fact)
         where = shown_as.get(str(fact.path), str(fact.path)) if fact.path is not None else None
         out.err(f"grep: {where}: {reason(fact)}\n" if where is not None else f"grep: {reason(fact)}\n")
     if trouble or facts:

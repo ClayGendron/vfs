@@ -10,6 +10,7 @@ import pytest
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
+from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Result, classified
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
@@ -22,6 +23,8 @@ from .test_host import AGENT, _cases, _known_failures, _seeded, _stream, ok
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from vfs.results import ResultError
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -999,6 +1002,11 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
         short = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
         return answer.model_copy(update={"observations": answer.observations[:2], "errors": [short]})
 
+    async def noted(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        note = classified(ErrorKind.truncated, detail="the rendering was cut short", severity=Severity.info)
+        return answer.model_copy(update={"errors": [note]})
+
     with monkeypatch.context() as patched:
         patched.setattr(fs, "grep", refused)
         out, err, status = await _ran(fs, source)
@@ -1006,11 +1014,16 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
         assert err.startswith("grep: ") and "the index is stale" in err
     with monkeypatch.context() as patched:
         patched.setattr(fs, "grep", cut)
-        out, err, status = await _ran(fs, source)
-        assert out.count("\n") == 2 and out.startswith("/d/a.md:1:refund policy\n")
-        assert (err, status) == ("grep: the answer is incomplete: the stage's time budget\n", 2)
+        result = await fs.cli(source, authority=AGENT)
+        assert result.stdout.count("\n") == 2 and result.stdout.startswith("/d/a.md:1:refund policy\n")
+        assert (result.stderr, result.exit_code) == ("grep: the answer is incomplete: the stage's time budget\n", 2)
+        assert [error.kind for error in result.errors] == [ErrorKind.truncated]
         quiet = source.replace("-n refund", "-q refund")
         assert await _ran(fs, quiet) == ("", "", 0)
+    with monkeypatch.context() as patched:
+        patched.setattr(fs, "grep", noted)
+        out, err, status = await _ran(fs, source)
+        assert out.count("\n") == 3 and (err, status) == ("", 0)
     filtered = source.replace("/d\\n", "/d/a.md\\n").replace("-n refund", "--include='*.md' refund")
     ok(await fs.write(path="/l", content="/d/a.md\n", authority=SYSTEM))
     calls = _spy(monkeypatch, fs, ("grep",))
@@ -1023,29 +1036,37 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
     assert calls == []
 
 
+WALL = wall_truncation("narrow it")
+BUDGET = classified(ErrorKind.truncated, detail="at the overlay budget; scope with paths", severity=Severity.warning)
+
+
 @pytest.mark.parametrize(
-    ("line", "verb"),
+    ("line", "verb", "cut", "words"),
     [
-        ("search refund /d", "search"),
-        ("printf '/d\\n/e\\n' | search refund --files-from=-", "search"),
-        ("glob '*.md' /d", "glob"),
-        ("printf '/d\\n/e\\n' | glob '*.md' --files-from=-", "glob"),
+        ("search refund /d", "search", WALL, "at the wall-time budget; narrow it"),
+        ("printf '/d\\n/e\\n' | search refund --files-from=-", "search", WALL, "at the wall-time budget; narrow it"),
+        ("glob '*.md' /d", "glob", WALL, "at the wall-time budget; narrow it"),
+        ("printf '/d\\n/e\\n' | glob '*.md' --files-from=-", "glob", BUDGET, "at the overlay budget; scope with paths"),
     ],
 )
 async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
-    monkeypatch: pytest.MonkeyPatch, line: str, verb: str
+    monkeypatch: pytest.MonkeyPatch, line: str, verb: str, cut: ResultError, words: str
 ) -> None:
     fs = await _steps()
     whole = await _ran(fs, line)
     assert whole[0].count("\n") > 1 and whole[1:] == ("", 0)
-    said = f"{verb}: the answer is incomplete: the stage's time budget\n"
+    said = f"{verb}: the answer is incomplete: {words}\n"
+    real = getattr(fs, verb)
+
+    async def some(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        return answer.model_copy(update={"observations": answer.observations[:1], "errors": [cut]})
 
     async def nothing(*args: Any, **kwargs: Any) -> Result:
-        cut = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
         return Result(ops=(verb,), errors=[cut])
 
     with monkeypatch.context() as patched:
-        _truncating(fs, verb, patched)
+        patched.setattr(fs, verb, some)
         out, err, status = await _ran(fs, line)
         assert out.count("\n") == 1 and out in whole[0]
         assert (err, status) == (said, 2)
@@ -1055,6 +1076,26 @@ async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == ("", said, 2)
     assert [error.kind for error in result.errors] == [ErrorKind.truncated]
+
+
+@pytest.mark.parametrize("line", ["search -n 1 zeta /e", "printf '/e\\n' | search -n 1 zeta --files-from=-"])
+async def test_a_search_at_a_recall_budget_says_so_and_exits_by_what_it_printed(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    fs = await _steps()
+    real = fs.search
+    said = "search: the answer is incomplete: at the overlay budget; scope with paths\n"
+
+    async def lagging(*args: Any, **kwargs: Any) -> Result:
+        answer = await real(*args, **kwargs)
+        return answer.model_copy(update={"errors": [BUDGET]})
+
+    monkeypatch.setattr(fs, "search", lagging)
+    found = await fs.cli(line, authority=AGENT)
+    assert (found.stdout, found.stderr, found.exit_code) == ("/e/z.md\n", said, 0)
+    assert [error.kind for error in found.errors] == [ErrorKind.truncated]
+    assert await _ran(fs, line.replace("zeta", "nothinglikethis")) == ("", said, 1)
+    await fs.close()
 
 
 async def test_a_long_list_is_split_and_gated_in_one_hop_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:

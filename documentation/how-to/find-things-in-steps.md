@@ -271,7 +271,7 @@ Each line that names nothing is reported, the paths that are there still answer,
 
 One more case looks like a mistake and is not. When the step before finds nothing, the list is empty, and a step with an empty list prints nothing and exits 1. It never falls back to searching everything.
 
-A step can also run out of time, when its list is thousands of paths and the store is large. It then prints what it found, says `the answer is incomplete` on standard error with what would shrink the work, and exits 2. Hand it fewer paths, or a directory in place of the files beneath it. The [shell reference](../reference/shell.md#steps) has the measured cost.
+A step can also run out of time, when its list is thousands of paths and the store is large. A `search` or `grep` step then prints what it found, says `the answer is incomplete` on standard error with what would shrink the work, and exits 2. `glob` has no time budget of its own: a long `glob` step runs to the line's deadline, which ends the line with status 124. Hand the step fewer paths, or a directory in place of the files beneath it. The [shell reference](../reference/shell.md#steps) has the measured cost.
 
 ## Where to Go Next
 

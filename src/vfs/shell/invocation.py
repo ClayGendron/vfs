@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import posixpath
 from functools import partial
-from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import at_the_wall, call_offloaded, offload_pool
 from vfs.paths import resolve_path
 from vfs.results import ErrorKind
 from vfs.results.kinds import KIND_CONTRACTS
@@ -65,6 +65,12 @@ _UNIX_ERRORS: Final[dict[str, str]] = {
 
 INCOMPLETE: Final = "the answer is incomplete"
 """What a program prints before a verb's own words for an answer that a budget cut short."""
+
+Cuts = Literal["trouble", "wall", "limit"]
+"""What an answer cut short means to a program. ``trouble``: the program's answer is exact, so any
+cut is said and exits 2. ``wall``: the answer is a ranking, so a cut at one of its recall budgets
+is said and only the time budget's exits 2. ``limit``: the one cut is the limit the line set
+itself, which is not said."""
 
 
 # ---------------------------------------------------------------------------
@@ -243,18 +249,20 @@ class Out:
 
 
 def report(
-    caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str], *, limited: bool = False
+    caller: Caller, out: Out, name: str, result: Result, typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
-    """Print each trouble of ``result`` as ``name: path: reason`` and keep it; whether there was one.
+    """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
 
-    Trouble is an error, and a warning that the answer was cut short: the rows printed are then
-    not all there are, so a program that dropped the warning would print a part as the whole.
-    ``limited`` leaves that warning out, for a verb whose one cut is the limit its line set. A
-    line printed once is not printed again.
+    An error is trouble. A warning that the answer was cut short is printed too, since the rows
+    are then not all there are and a program that dropped it would print a part as the whole.
+    ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. A line printed
+    once is not printed again.
     """
     printed: set[str] = set()
+    trouble = False
     for fact in result.errors:
-        if fact.severity != "error" and (limited or not cut_short(fact)):
+        cut = cut_short(fact)
+        if fact.severity != "error" and (cuts == "limit" or not cut):
             continue
         caller.keep(fact)
         where = typed.get(str(fact.path), str(fact.path)) if fact.path is not None else None
@@ -262,7 +270,8 @@ def report(
         if line not in printed:
             out.err(line)
         printed.add(line)
-    return bool(printed)
+        trouble = trouble or not cut or cuts == "trouble" or at_the_wall(fact)
+    return trouble
 
 
 def cut_short(fact: ResultError) -> bool:
