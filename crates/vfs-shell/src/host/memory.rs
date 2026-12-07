@@ -39,8 +39,8 @@ pub type HostProgram = fn(&[String], &[u8]) -> (Vec<u8>, Vec<u8>, i32);
 pub struct MemoryHost {
     nodes: BTreeMap<String, Node>,
     random: u64,
-    /// The programs this host runs itself, by name.
-    programs: BTreeMap<String, HostProgram>,
+    /// The programs this host runs itself, by name, each with whether it reads its input.
+    programs: BTreeMap<String, (HostProgram, bool)>,
     /// The names this host refuses to run: the status and the message the line prints.
     refusals: BTreeMap<String, (i32, String)>,
     /// The names this host hands back to the library's program of the same name at each start.
@@ -82,9 +82,14 @@ impl MemoryHost {
         }
     }
 
-    /// Run `name` as this host's own program.
+    /// Run `name` as this host's own program, fed its standard input.
     pub fn add_program(&mut self, name: &str, program: HostProgram) {
-        self.programs.insert(name.to_owned(), program);
+        self.programs.insert(name.to_owned(), (program, true));
+    }
+
+    /// Run `name` as this host's own program, one that reads no input: it is fed none.
+    pub fn add_program_without_input(&mut self, name: &str, program: HostProgram) {
+        self.programs.insert(name.to_owned(), (program, false));
     }
 
     /// Refuse to run `name`: the line prints `message` and the command exits with `status`.
@@ -269,10 +274,10 @@ impl MemoryHost {
                 if self.handed_back.contains(name) {
                     return Ok(Reply::Library);
                 }
-                let program = self.programs.get(name).ok_or(HostError::NotFound)?;
+                let (program, input) = *self.programs.get(name).ok_or(HostError::NotFound)?;
                 self.running
-                    .insert(key.clone(), (*program, args.clone(), Vec::new()));
-                Ok(Reply::Started)
+                    .insert(key.clone(), (program, args.clone(), Vec::new()));
+                Ok(Reply::Started { input })
             }
             Request::Feed { program, data, eof } => {
                 let (_, _, input) = self.running.get_mut(program).ok_or(HostError::Invalid)?;

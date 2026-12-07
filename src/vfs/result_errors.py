@@ -223,7 +223,7 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.unauthenticated: KindContract(
         "Unauthenticated",
         RetryClass.never,
-        "This mount's posture needs a name: open a session with an authority, or configure a default.",
+        "This mount's posture needs a name: pass an authority, or configure a default.",
         "None — source carries the locus",
     ),
     ErrorKind.permission_denied: KindContract(

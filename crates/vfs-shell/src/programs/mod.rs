@@ -2,6 +2,11 @@
 //! programs written against the machine's own requests, so one
 //! implementation serves every host that mounts them. Each prints what its
 //! GNU counterpart prints for the same input.
+//!
+//! Each is a builtin of the shell: a command word the shell runs itself, at no
+//! path. `type NAME` prints `NAME is a shell builtin`, `command -v NAME` prints
+//! `NAME`, and `which NAME` prints nothing and exits 1. The names keep the word
+//! "program" in the code; a program, in the documentation, is what `exec` runs.
 
 mod files;
 mod grep;
@@ -70,12 +75,13 @@ pub async fn run(
 
 /// Run a program the host runs: feed it standard input a chunk at a time, and write what it
 /// writes, until it exits. A host that answers a feed with anything else ends the program.
-pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey) -> Status {
+/// A program whose host says it reads no `input` is fed none: its input stays for the next reader.
+pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bool) -> Status {
     let mut prog = Prog {
         sh,
         name: name.to_owned(),
     };
-    let mut eof = false;
+    let mut eof = !input;
     loop {
         let data = if eof {
             Vec::new()

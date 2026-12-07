@@ -468,9 +468,9 @@ async def test_attach_mount_step_refuses_a_kernel() -> None:
 async def test_a_session_keeps_the_read_family_refusal() -> None:
     """Kills: a kernel test that refuses any object with a mount table; a session holds none."""
     fs = AsyncVirtualFileSystem()
-    async with fs.open_session(Authority.system()) as session:
-        with pytest.raises(TypeError, match="read family"):
-            await fs.add_mount(session, "/s")  # ty: ignore[invalid-argument-type]
+    session = fs.session(Authority.system())
+    with pytest.raises(TypeError, match="read family"):
+        await fs.add_mount(session, "/s")  # ty: ignore[invalid-argument-type]
 
 
 async def test_add_mount_rejects_a_non_empty_directory() -> None:
@@ -1012,17 +1012,17 @@ def test_capabilities_reflects_backend_declared_set() -> None:
 
 async def test_capabilities_is_the_union_across_mounts() -> None:
     root = AsyncVirtualFileSystem()
-    narrow = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree", "run"}))
+    narrow = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree", "exec"}))
     await root.add_mount(narrow, "/tools", parents=True)
-    assert "run" in root.capabilities()
+    assert "exec" in root.capabilities()
 
 
 async def test_capability_snapshot_is_taken_at_mount_time_not_live() -> None:
     storage = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree"}))
     root = AsyncVirtualFileSystem()
     await root.add_mount(storage, "/m", parents=True)
-    storage._caps = frozenset({"read", "stat", "ls", "tree", "run"})  # backend grows live
-    assert "run" not in root.capabilities()  # router still sees the mount-time snapshot
+    storage._caps = frozenset({"read", "stat", "ls", "tree", "exec"})  # backend grows live
+    assert "exec" not in root.capabilities()  # router still sees the mount-time snapshot
 
 
 # ----------------------------------------------------------------------

@@ -128,7 +128,7 @@ assert (await fs.read("/eng/plan.md", authority=bob)).errors[0].kind is ErrorKin
 
 ## What a caller with no name gets
 
-A call that names nobody runs as the anonymous principal. It is judged at the path it addresses: where the posture there is below what the verb needs it is refused with `unauthenticated`, and the hint says to open a session or configure a default authority.
+A call that names nobody runs as the anonymous principal. It is judged at the path it addresses: where the posture there is below what the verb needs it is refused with `unauthenticated`, and the hint says to pass an authority or configure a default.
 
 ```python
 anonymous = await fs.read("/pub/readme.md")

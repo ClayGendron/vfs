@@ -37,7 +37,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
@@ -491,9 +491,11 @@ class Result(BaseModel):
     # Mount rebasing
     # -------------------------------------------------------------------
 
-    def with_mount(self, mount: str) -> Result:
+    def with_mount(self, mount: str) -> Self:
         """New result re-rooted under *mount* — the router's outbound
-        rebase and the provenance-stamping seam.
+        rebase and the provenance-stamping seam. It keeps the result's own
+        type and every field a subclass adds, so a storage's own answer
+        reaches the caller whole.
 
         Every row rebases; every error rebases **and** gains/re-roots its
         ``source`` (see :meth:`ResultError.with_mount`) — a root *mount*
@@ -514,11 +516,8 @@ class Result(BaseModel):
             return self
         mount = Path(mount)
         errors = [e.with_mount(mount) for e in self.errors]
-        extras = self.model_extra or {}
         if mount == "/":
-            return Result(
-                ops=self.ops, observations=self.observations, errors=errors, next_after=self.next_after, **extras
-            )
+            return self.model_copy(update={"observations": list(self.observations), "errors": errors})
         observations: list[Observation] = []
         overflowed: dict[str, int] = {}
         for o in self.observations:
@@ -538,22 +537,23 @@ class Result(BaseModel):
             key = None
         elif key is not None:
             key = key.with_mount(mount)
-        return Result(ops=self.ops, observations=observations, errors=errors, next_after=key, **extras)
+        return self.model_copy(update={"observations": observations, "errors": errors, "next_after": key})
 
-    def without_mount(self, mount: str) -> Result:
+    def without_mount(self, mount: str) -> Self:
         """New result with the *mount* prefix stripped from every row and error.
 
         The inbound rebase; raising like :meth:`Path.without_mount` — a
-        path outside *mount* is a routing bug, not a slice.
+        path outside *mount* is a routing bug, not a slice. It keeps the
+        result's own type and fields, as :meth:`with_mount` does.
         """
         if not mount or mount == "/":
             return self
-        return Result(
-            ops=self.ops,
-            observations=[o.without_mount(mount) for o in self.observations],
-            errors=[e.without_mount(mount) for e in self.errors],
-            next_after=None if self.next_after is None else self.next_after.without_mount(mount),
-            **(self.model_extra or {}),
+        return self.model_copy(
+            update={
+                "observations": [o.without_mount(mount) for o in self.observations],
+                "errors": [e.without_mount(mount) for e in self.errors],
+                "next_after": None if self.next_after is None else self.next_after.without_mount(mount),
+            }
         )
 
     # -------------------------------------------------------------------

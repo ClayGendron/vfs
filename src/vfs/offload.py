@@ -103,10 +103,23 @@ CONTENT_BYTE_BUDGET: Final = 32 * 1024 * 1024
 # The wall's truncation record
 # ---------------------------------------------------------------------------
 
+# How the wall's record begins, after its kind's phrase: the one text its mint and its test share.
+_AT_THE_WALL: Final = f"at the {WALL_TIME_CAUSE}; "
+
 
 def wall_truncation(guidance: str) -> ResultError:
     """One stage's truncation at its wall; *guidance* says what shrinks that stage's work."""
-    return classified(ErrorKind.truncated, severity=Severity.warning, detail=f"at the {WALL_TIME_CAUSE}; {guidance}")
+    return classified(ErrorKind.truncated, severity=Severity.warning, detail=f"{_AT_THE_WALL}{guidance}")
+
+
+def at_the_wall(record: ResultError) -> bool:
+    """Whether *record* is a wall's truncation, as :func:`wall_truncation` writes it.
+
+    A stage is cut at other budgets too, and each writes a ``truncated`` record of its own. The
+    wall's is the one that says a stage stopped part way through its work, so a caller that
+    treats that as a failure asks here and never reads the words itself.
+    """
+    return record.kind == ErrorKind.truncated and _AT_THE_WALL in record.message
 
 
 # ---------------------------------------------------------------------------

@@ -1,28 +1,26 @@
-"""The synchronous twin of :class:`~vfs.session.AsyncSession`: one authority's verbs as plain calls.
+"""The synchronous twin of :class:`~vfs.session.AsyncSession`: a session's verbs as plain calls.
 
-A :class:`~vfs.sync.VirtualFileSystem` opens it with ``open_session``,
-and each verb goes through the facade's own loop thread, as the facade's
-own verbs do. The twin has the session's exact parameters, without the
-identity argument the session already holds.
+A :class:`~vfs.sync.VirtualFileSystem` returns it from ``session``, and each verb goes through
+the facade's own loop thread, as the facade's own verbs do. The twin has the session's exact
+parameters, without the identity argument the session already holds.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.session import CLOSED_SESSION_DETAIL, AsyncSession, closed_refusal
-from vfs.shell import refused_line
+from vfs.results.execution import exec_result
+from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
-    from types import TracebackType
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Result
+    from vfs.results import ExecResult, Result
     from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -34,45 +32,34 @@ if TYPE_CHECKING:
 
 
 class Session:
-    """One authority, one facade, one lifecycle: the session's verbs as plain calls.
+    """A handle to one session on the synchronous face, whose verbs are plain calls.
 
-    Wraps a :class:`~vfs.session.AsyncSession` over the facade's kernel, so the
-    closed fact and everything a session comes to hold live in one place;
-    the twin forwards each verb through the facade's loop. Open it with
-    ``with`` or call :meth:`close`; closed is final. A session's keyed verbs
-    take ``request_key`` and send it with the session's authority.
+    ``Session(fs, authority, id)`` makes the handle that ``fs.session(authority, id)`` returns, and
+    all three arguments are required. It wraps an :class:`~vfs.session.AsyncSession` over the
+    facade's kernel, so it takes the same arguments and raises the same errors. The twin forwards
+    each verb through the facade's loop, and on a closed facade a verb answers as the facade's own
+    verb does. There is nothing to close. Pickling or copying a handle raises ``TypeError``. A
+    handle's keyed verbs take ``request_key`` and send it with the handle's authority.
     """
 
     __slots__ = ("_facade", "_session")
 
-    def __init__(self, fs: VirtualFileSystem, authority: Authority) -> None:
+    def __init__(self, fs: VirtualFileSystem, authority: Authority, id: str) -> None:
         self._facade = fs
-        self._session = AsyncSession(fs._fs, authority)
+        self._session = AsyncSession(fs._fs, authority, id)
 
     @property
     def authority(self) -> Authority:
+        """The authority every call through the handle is made as."""
         return self._session.authority
 
     @property
-    def closed(self) -> bool:
-        return self._session.closed
+    def id(self) -> str:
+        """The session's id, exactly as given, or as vfs made it."""
+        return self._session.id
 
-    def close(self) -> None:
-        """Close the session — idempotent, and final; no hop, the flag is the wrapped session's."""
-        self._session._close_now()
-
-    def __enter__(self) -> Session:
-        if self._session.closed:
-            raise ValueError(CLOSED_SESSION_DETAIL)
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        self.close()
+    def __reduce__(self) -> NoReturn:
+        self._session.__reduce__()
 
     # -------------------------------------------------------------------
     # reads
@@ -388,14 +375,23 @@ class Session:
             columns=columns,
         )
 
-    def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
-        return self._result("run", self._session.run, path, arguments=arguments)
+    def exec(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        """:meth:`AsyncSession.exec`, synchronous; the facade's own refusals are lifted as the facade lifts them."""
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        return exec_result(self._result("exec", self._session.exec, path, args, **asked))
 
     def cli(
         self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
     ) -> LineResult:
-        if self._session.closed:
-            return refused_line(closed_refusal("cli").errors[0])
         return self._facade._line(self._session.cli, line, cwd=cwd, stdin=stdin, limits=limits)
 
     # -------------------------------------------------------------------
@@ -425,7 +421,5 @@ class Session:
     # -------------------------------------------------------------------
 
     def _result(self, op: Op, call: Callable[..., Coroutine[Any, Any, Result]], *args: Any, **kwargs: Any) -> Result:
-        """The closed fact first, then the facade's own hop."""
-        if self._session.closed:
-            return closed_refusal(op)
+        """The facade's own hop, which holds the one closed fact."""
         return self._facade._result(op, call, *args, **kwargs)

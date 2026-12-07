@@ -75,6 +75,7 @@ LAYERS: Ladder = (
         "vfs.fanout",
         "vfs.chain",
     ),
+    ("vfs.session_ids",),
     ("vfs.kernel_store",),
     ("vfs.mounts",),
     ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions"),
