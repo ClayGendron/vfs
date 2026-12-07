@@ -112,7 +112,15 @@ Documentation: docstrings are needed and written (the four renderers, the five `
 
 ## Disposition
 
-Awaits the author: one line for each of H1, H2, M1, M2, M3, L1 and L2.
+Answered on 2026-12-07 by a fix pass in the working tree after `bd4f1364`; each surviving mutant was applied from a backup copy, run against the new test, seen red, and restored from the copy.
+
+- H1: fixed: `tests/results/test_render.py::TestRenderBudget::test_a_cut_page_never_passes_its_budget`, the review's node as written; M2 and M3 each go red in it.
+- H2: fixed: `"grep paths"` and `"grep files"` added to the parameters of `test_rows_remaining_and_characters_removed_reconcile_in_every_arrangement`, and `TestRenderBudget::test_a_cut_tree_counts_no_row_for_an_ancestor_it_removed` asserts `47 rows remaining; set limit or max_depth]`; M19 and M28 go red in the reconcile node, M30 in the tree node.
+- M1: fixed: `_lines_that_fit` in `src/vfs/results/cut.py` records the end of the last line that fits and slices once after the loop, the review's fix text; `tests/results/test_cut.py::test_the_cut_of_a_block_copies_its_kept_lines_once` counts the slices of a 1,000-line block through a `str` subclass that counts its slicing, 500 before the fix and 1 after; old and new `_lines_that_fit` and `cut_body` agree on 1,983,444 generated cases.
+- M2: fixed: allowance 14 added to `test_the_cut_keeps_whole_blocks_then_whole_lines_of_the_next`, and the two equal-length cases added to `test_a_cut_that_would_lengthen_the_text_is_not_made`; M37, M8 and M8b each go red.
+- M3: kept because this landing added 212 lines to `render.py`: the blocks of every arrangement, `_NARROWING`, `_fitted`, `_marker`, `_with_marker`, `_printed_lines` and `render_output` with their docstrings, as decision 25 takes the entry and moves nothing. The reduction is drafted in [agents/2026-12-07-the-renderer-gives-its-errors-section-and-its-budget-modules-of-their-own/spec.md](../../2026-12-07-the-renderer-gives-its-errors-section-and-its-budget-modules-of-their-own/spec.md): the errors section to `src/vfs/results/error_lines.py` and the assembly of a budgeted text to `src/vfs/results/fitting.py`, which takes `render.py` to about 900 lines and removes its entry. `render.py` is 1,093 lines, equal to its entry.
+- L1: fixed in the code: `cut_body` measures the body from its blocks' lengths and the separator, the review's fix text, so a budgeted render joins the body once; `TestRenderBudget::test_a_budgeted_render_joins_its_body_once` counts the joins through `Body.text`, two before the fix and one after.
+- L2: fixed: the page's last sentence of "The Text of an Answer" is the review's fix text, "The declared budget is 32,768 characters. A caller opts in by passing `budget=32_768`."
 
 ## Verdict
 

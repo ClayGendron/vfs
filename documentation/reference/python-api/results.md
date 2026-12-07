@@ -306,7 +306,7 @@ A listing page cut by the budget prints a `more: after=` key that skips no row t
 
 A `Run` is cut the same way, by the lines the program printed. It keeps the lines that fit, then the marker, then every fact. The marker of a `cli` line ends with "narrow the command or redirect it to a file".
 
-`RENDER_CHARACTER_BUDGET`, in `vfs.results.cut`, is the declared budget of 32,768 characters. A caller opts in by passing it.
+The declared budget is 32,768 characters. A caller opts in by passing `budget=32_768`.
 
 ## What an Error Says
 

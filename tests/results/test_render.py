@@ -30,7 +30,7 @@ from vfs.results import (
     refused,
     render,
 )
-from vfs.results.cut import RENDER_CHARACTER_BUDGET
+from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body
 from vfs.results.grants import Grant
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
@@ -1090,6 +1090,10 @@ def _arrangements() -> dict[str, _Drawn]:
             _blocks_of_one_row,
         ),
         "grep": _Drawn(Rows[GrepHit](ops=("grep",), rows=matched), None, "\n", _lines_of_one_row),
+        "grep paths": _Drawn(Rows[GrepHit](ops=("grep",), rows=matched), ("path",), "\n", _lines_of_one_row),
+        "grep files": _Drawn(
+            Rows[GrepHit](ops=("grep",), rows=[grep_hit(path) for path in _HUNDRED]), None, "\n", _lines_of_one_row
+        ),
         "search": _Drawn(Ranking(ops=("search",), rows=hits), None, "\n", _hits_of_three_lines),
         "tree": _Drawn(Rows[EntryRow](ops=("tree",), rows=files), None, "\n", _tree_lines),
         "walk": _Drawn(walk, None, "\n", _walk_lines),
@@ -1165,7 +1169,10 @@ class TestRenderBudget:
         assert content.startswith(f"{kept}\n")
         assert (removed, remaining, hint) == (len(content) - len(kept), 1, "set range")
 
-    @pytest.mark.parametrize("name", ["path list", "table", "stat", "read", "grep", "search", "tree", "walk", "grants"])
+    @pytest.mark.parametrize(
+        "name",
+        ["path list", "table", "stat", "read", "grep", "grep paths", "grep files", "search", "tree", "walk", "grants"],
+    )
     def test_rows_remaining_and_characters_removed_reconcile_in_every_arrangement(self, name: str) -> None:
         """Breaks if a row cut part way is not counted as remaining, or a removed character goes uncounted."""
         drawn = _arrangements()[name]
@@ -1202,13 +1209,49 @@ class TestRenderBudget:
         assert len(text.split("\n\n")[-1].split("\n")) == 20
         assert len(text) < len(whole)
 
+    def test_a_cut_page_never_passes_its_budget(self) -> None:
+        """Breaks if the reservation leaves out the newline before the marker, or reserves the key at its own width.
+
+        The key is reserved at the widest drawn path, since the key a cut prints is a shown row, not ``next_after``.
+        """
+        long = [f"/d/a-long-name-{i:03d}-{'x' * 40}.md" for i in range(60)]
+        answer = Rows[EntryRow](
+            ops=("ls",), rows=[entry(p, kind="file") for p in [*long, "/d/b"]], next_after=Path("/d/b")
+        )
+        whole, least = answer.to_str(), answer.to_str(budget=1)
+        for budget in range(1, len(whole)):
+            text = answer.to_str(budget=budget)
+            assert len(text) <= budget or text in (whole, least), budget
+
+    def test_a_budgeted_render_joins_its_body_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Breaks if the cut joins the whole body a second time to measure it."""
+        joins: list[int] = []
+        joined = Body.text
+
+        def counted(body: Body) -> str:
+            joins.append(len(body.blocks))
+            return joined.fget(body)
+
+        monkeypatch.setattr(Body, "text", property(counted))
+        answer = Rows[EntryRow](ops=("ls",), rows=[entry(path, kind="file") for path in _HUNDRED])
+        assert "[output truncated: " in answer.to_str(budget=400)
+        assert joins == [100]
+
+    def test_a_cut_tree_counts_no_row_for_an_ancestor_it_removed(self) -> None:
+        """Breaks if a tree's line that no row stands for is counted as a row when the cut removes it."""
+        paths = [f"/a/x{i:02d}.md" for i in range(30)] + [f"/b/c/y{i:02d}.md" for i in range(30)]
+        text = Rows[EntryRow](ops=("tree",), rows=[entry(p, kind="file") for p in paths]).to_str(budget=300)
+        assert text.endswith("47 rows remaining; set limit or max_depth]")
+
     def test_a_cut_that_would_lengthen_the_text_is_not_made(self) -> None:
-        """Breaks if a body shorter than any marker is replaced by the marker."""
+        """Breaks if a body no longer than its cut text is replaced by the marker."""
         cases = [
             (answered("delete", [row_for("delete", "/a")]), 9),
             (Rows[EntryRow](ops=("ls",), errors=_warnings(20)), 50),
             (Rows[GrepHit](ops=("grep",), errors=_warnings(1)), 5),
             (Run(ops=("cli",), errors=_warnings(1)), 5),
+            (answered("delete", [row_for("delete", "/" + "p" * 49)]), 57),
+            (Run(ops=("exec",), stdout="x" * 58 + "\n"), 58),
         ]
         for answer, budget in cases:
             assert answer.success

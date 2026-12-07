@@ -121,7 +121,8 @@ def cut_body(body: Body, allowance: int) -> Cut:
         break
     text = body.separator.join(kept)
     total = sum(block.rows for block in body.blocks)
-    return Cut(text, len(body.text) - len(text), total - rows, frozenset(shown), open_line)
+    length = sum(len(block.text) for block in body.blocks) + len(body.separator) * max(0, len(body.blocks) - 1)
+    return Cut(text, length - len(text), total - rows, frozenset(shown), open_line)
 
 
 # ---------------------------------------------------------------------------
@@ -134,11 +135,11 @@ def _lines_that_fit(text: str, room: int) -> str | None:
     lines = text.split("\n")
     if text.endswith("\n"):
         lines.pop()
-    head: str | None = None
+    end = -1
     length = -1
     for line in lines[:-1]:
         length += 1 + len(line)
         if length > room:
             break
-        head = text[:length]
-    return head
+        end = length
+    return None if end < 0 else text[:end]

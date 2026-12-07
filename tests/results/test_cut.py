@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import SupportsIndex
+
 import pytest
 
 from vfs.results.cut import RENDER_CHARACTER_BUDGET, Block, Body, Cut, checked_budget, cut_body
@@ -34,7 +36,7 @@ def test_the_cut_keeps_whole_blocks_then_whole_lines_of_the_next() -> None:
     """Breaks if the cut ends inside a line, or keeps the newline after the last line it keeps of a block."""
     body = Body([Block("a1", 1, ("/a",)), Block("b1\nb2", 1, ("/b",)), Block("c1\nc2\nc3", 2, ("/c",))], "\n")
     joined = "a1\nb1\nb2\nc1\nc2\nc3"
-    for allowance in (15, 16):
+    for allowance in (14, 15, 16):
         cut = cut_body(body, allowance)
         assert cut.text == "a1\nb1\nb2\nc1\nc2"
         assert cut.characters_removed + len(cut.text) == len(joined)
@@ -75,3 +77,23 @@ def test_only_a_newline_ends_a_line() -> None:
     body = Body([Block("a\rb\u2028c\nd", 1, ())], "\n")
     assert cut_body(body, 6).text == "a\rb\u2028c"
     assert cut_body(body, 4).text == ""
+
+
+class _CountedSlices(str):
+    """A block's text that counts how often it is sliced, so a pin counts copies and never a clock."""
+
+    slices = 0
+
+    def __getitem__(self, key: SupportsIndex | slice) -> str:
+        if isinstance(key, slice):
+            type(self).slices += 1
+        return super().__getitem__(key)
+
+
+def test_the_cut_of_a_block_copies_its_kept_lines_once() -> None:
+    """Breaks if the cut copies a prefix for every line it keeps, which costs the square of the allowance."""
+    text = _CountedSlices("a\n" * 1_000)
+    _CountedSlices.slices = 0
+    cut = cut_body(Body([Block(text, 1, ())], "\n"), 1_000)
+    assert cut.text == "a\n" * 499 + "a"
+    assert _CountedSlices.slices == 1
