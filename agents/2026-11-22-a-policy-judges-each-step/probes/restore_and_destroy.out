@@ -1,0 +1,12 @@
+  no grant restore /work/a.md             verb ['vfs.not_found']; gate alone success
+  no grant destroy /.vfs/trash/work/a.md  verb ['vfs.not_found']; gate alone success
+  no grant destroy /.vfs/trash            verb ['vfs.permission_denied']; gate alone success
+      read restore /work/a.md             verb ['vfs.permission_denied']; gate alone success
+      read destroy /.vfs/trash/work/a.md  verb ['vfs.permission_denied']; gate alone success
+      read destroy /.vfs/trash            verb ['vfs.permission_denied']; gate alone success
+read_write restore /work/a.md             verb success; gate alone success
+read_write destroy /.vfs/trash/work/a.md  verb ['vfs.not_found']; gate alone success
+read_write destroy /.vfs/trash            verb ['vfs.permission_denied']; gate alone success
+ anonymous restore /work/a.md             verb ['vfs.unauthenticated']; gate alone ['vfs.unauthenticated']
+ anonymous destroy /.vfs/trash/work/a.md  verb ['vfs.unauthenticated']; gate alone ['vfs.unauthenticated']
+ anonymous destroy /.vfs/trash            verb ['vfs.permission_denied']; gate alone success
