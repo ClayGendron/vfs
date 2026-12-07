@@ -141,14 +141,26 @@ class Graph(Outcome):
     # Serialization
     # -------------------------------------------------------------------
 
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
         """The walk as a hierarchy of its edges under each start, then its errors.
 
         The hierarchy has one arrangement, so a *projection* changes nothing; one that names an unknown
         field raises ``ValueError``, as it does on every answer.
+
+        *budget* cuts the hierarchy's lines at the end of a line and adds one marker line that names the
+        characters removed, the nodes and edges remaining, and ``depth`` and ``limit`` to narrow the walk.
+        The errors section is never cut, and it grows with the distinct failures. When *max_errors* is
+        given and the errors outnumber it, they print rolled up as :meth:`to_payload` rolls them, at most
+        two lines for each kind. The walk's own nodes, edges and errors are unchanged.
         """
         validate_projection(projection)
-        return render_graph(self)
+        return render_graph(self._errors_rolled_beyond(max_errors), budget=budget)
 
     # -------------------------------------------------------------------
     # Internal helpers

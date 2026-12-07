@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import base64
+import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -12,12 +13,32 @@ from tests.support.base_doubles import answer_of, row_of
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, Row, SearchHit, SearchRegion
 from vfs.ops import ALL_OPS
+from vfs.params import PARAMS
 from vfs.paths import Path
-from vfs.results import ANSWERS, ErrorKind, Grants, Graph, Ranking, ResultError, Rows, Severity, refused, render
+from vfs.results import (
+    ANSWERS,
+    ErrorKind,
+    Grants,
+    Graph,
+    Outcome,
+    Ranking,
+    ResultError,
+    Rows,
+    Run,
+    Severity,
+    classified,
+    refused,
+    render,
+)
+from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body
+from vfs.results.grants import Grant
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
 
@@ -973,3 +994,389 @@ class TestRowsOfAnotherType:
         hit = GrepHit(path=Path("/a.txt"), lines=(GrepLine(number=3, start=3, end=3, content="needle"),))
         assert Rows[GrepHit](ops=("grep",), rows=[hit]).to_str() == "/a.txt:3:needle"
         assert Rows[Change](ops=("write",)).to_str() == "write: nothing to do"
+
+
+# ---------------------------------------------------------------------------
+# A budget of characters
+# ---------------------------------------------------------------------------
+
+
+_LS_HINT = "set limit, or list a subdirectory"
+_MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows? remaining(?:; ([^\]]+))?\]")
+_HUNDRED = [f"/budget/file-{i:03d}.md" for i in range(100)]
+"""A hundred paths, each drawn on a line of at least ten characters."""
+_THREE_KINDS = (ErrorKind.not_found, ErrorKind.unavailable, ErrorKind.internal)
+"""Three kinds, so three warnings at one path stay three facts."""
+
+
+class _Drawn(NamedTuple):
+    """An answer of one arrangement, and how its unbudgeted body splits into blocks of rows."""
+
+    answer: Any
+    projection: tuple[str, ...] | None
+    separator: str
+    units: Callable[[str], list[tuple[str, int]]]
+
+    def text(self, budget: int | None = None) -> str:
+        return self.answer.to_str(projection=self.projection, budget=budget)
+
+
+def _lines_of_one_row(body: str) -> list[tuple[str, int]]:
+    return [(line, 1) for line in body.split("\n")]
+
+
+def _table_rows(body: str) -> list[tuple[str, int]]:
+    head, divider, *rows = body.split("\n")
+    return [(f"{head}\n{divider}", 0), *((row, 1) for row in rows)]
+
+
+def _blocks_of_one_row(body: str) -> list[tuple[str, int]]:
+    return [(block, 1) for block in body.split("\n\n")]
+
+
+def _hits_of_three_lines(body: str) -> list[tuple[str, int]]:
+    lines = body.split("\n")
+    return [("\n".join(lines[at : at + 3]), 1) for at in range(0, len(lines), 3)]
+
+
+def _tree_lines(body: str) -> list[tuple[str, int]]:
+    root, *rest = body.split("\n")
+    return [(root, 0), *((line, 1) for line in rest)]
+
+
+def _walk_lines(body: str) -> list[tuple[str, int]]:
+    def rows(line: str) -> int:
+        if line.startswith("edges:"):
+            return 0
+        return 1 if line.endswith("(seed)") or "↑" in line else 2
+
+    return [(line, rows(line)) for line in body.split("\n")]
+
+
+def _arrangements() -> dict[str, _Drawn]:
+    """One answer of a hundred rows for every arrangement a budget cuts, with no error."""
+    files = [entry(path, kind="file") for path in _HUNDRED]
+    region = SearchRegion(
+        start=1, end=2, score=0.5, preview="a preview line of the hit", preview_start=1, preview_end=1
+    )
+    hits = [_search_hit(path, 0.5, region) for path in _HUNDRED]
+    matched = [grep_hit(path, GrepLine(number=1, start=1, end=1, content="a matching line")) for path in _HUNDRED]
+    seed, near = "/walk/seed.md", [f"/walk/n{i:02d}.md" for i in range(49)]
+    walk = Graph(
+        ops=("traverse",),
+        nodes=(node(seed, 0), *(node(path, 1) for path in near)),
+        edges=(*(edge(seed, path) for path in near), edge(near[0], near[1])),
+    )
+    grants = Grants(
+        ops=("grants",),
+        grants=tuple(
+            Grant(principal_id=f"user-{i:03d}", path_prefix=f"/docs/{i:03d}", level="read") for i in range(100)
+        ),
+    )
+    content = "first line of the text\nsecond line of the text"
+    return {
+        "path list": _Drawn(Rows[EntryRow](ops=("ls",), rows=files), None, "\n", _lines_of_one_row),
+        "table": _Drawn(Rows[EntryRow](ops=("ls",), rows=files), ("path", "kind"), "\n", _table_rows),
+        "stat": _Drawn(
+            Rows[EntryRow](ops=("stat",), rows=[entry(p, kind="file", size_bytes=12) for p in _HUNDRED]),
+            None,
+            "\n\n",
+            _blocks_of_one_row,
+        ),
+        "read": _Drawn(
+            Rows[EntryRow](ops=("read",), rows=[entry(p, content=content) for p in _HUNDRED]),
+            None,
+            "\n\n",
+            _blocks_of_one_row,
+        ),
+        "grep": _Drawn(Rows[GrepHit](ops=("grep",), rows=matched), None, "\n", _lines_of_one_row),
+        "grep paths": _Drawn(Rows[GrepHit](ops=("grep",), rows=matched), ("path",), "\n", _lines_of_one_row),
+        "grep files": _Drawn(
+            Rows[GrepHit](ops=("grep",), rows=[grep_hit(path) for path in _HUNDRED]), None, "\n", _lines_of_one_row
+        ),
+        "search": _Drawn(Ranking(ops=("search",), rows=hits), None, "\n", _hits_of_three_lines),
+        "tree": _Drawn(Rows[EntryRow](ops=("tree",), rows=files), None, "\n", _tree_lines),
+        "walk": _Drawn(walk, None, "\n", _walk_lines),
+        "grants": _Drawn(grants, None, "\n", _table_rows),
+    }
+
+
+def _marked(text: str) -> tuple[str, int, int, str | None]:
+    """The kept body before the marker that ends a text with no tail, the marker's two counts and its hint."""
+    kept, _newline, marker = text.rpartition("\n")
+    found = _MARKER.fullmatch(marker)
+    assert found is not None, marker
+    return kept, int(found.group(1)), int(found.group(2)), found.group(3)
+
+
+def _warnings(count: int, prefix: str = "/w") -> list[ResultError]:
+    """*count* warnings of one kind, each at a path of its own."""
+    return [classified(ErrorKind.not_found, Path(f"{prefix}{i}"), severity=Severity.warning) for i in range(count)]
+
+
+def _unfit_answers() -> list[Any]:
+    """An answer of every type with no body a budget cuts, each text longer than sixty-four characters."""
+    written = [change(f"/w/{i:05d}.md", kind="file", status="created") for i in range(10_000)]
+    return [
+        Rows[Change](ops=("write",), rows=written, errors=_warnings(1)),
+        refused("ls", classified(ErrorKind.permission_denied, detail="no")),
+        refused("traverse", classified(ErrorKind.permission_denied, detail="no")),
+        refused("grants", classified(ErrorKind.permission_denied, detail="no")),
+        Outcome(errors=_warnings(3)),
+    ]
+
+
+class TestRenderBudget:
+    def test_the_declared_budget_cuts_a_ten_thousand_row_listing_and_keeps_its_errors(self) -> None:
+        warnings = [classified(kind, Path("/big"), severity=Severity.warning, detail="probe") for kind in _THREE_KINDS]
+        rows = [entry(f"/big/f{i:05d}.md", kind="file") for i in range(10_000)]
+        answer = Rows[EntryRow](ops=("ls",), rows=rows, errors=warnings)
+        text = answer.to_str(budget=RENDER_CHARACTER_BUDGET)
+        assert len(text) <= RENDER_CHARACTER_BUDGET
+        assert len([line for line in text.split("\n") if line.startswith("[output truncated: ")]) == 1
+        for warning in warnings:
+            assert render.render_errors([warning]) in text.split("\n")
+        whole = answer.to_str()
+        assert len([line for line in whole.split("\n") if line.startswith("/big/")]) == 10_000
+        assert "[output truncated: " not in whole
+
+    def test_the_marker_is_one_line_after_the_kept_body_and_before_the_tail(self) -> None:
+        paths = [f"/big/f{i:04d}.md" for i in range(200)]
+        warning = classified(ErrorKind.not_found, Path("/x"), severity=Severity.warning)
+        answer = Rows[EntryRow](
+            ops=("ls",), rows=[entry(p, kind="file") for p in paths], next_after=Path(paths[-1]), errors=[warning]
+        )
+        projection = ("path", "mime_type")
+        text = answer.to_str(projection=projection, budget=1000)
+        lines = text.split("\n")
+        assert len(text) == 997
+        assert lines[:24] == answer.to_str(projection=projection).split("\n")[:24]
+        assert lines[24] == f"[output truncated: 5340 characters removed, 178 rows remaining; {_LS_HINT}]"
+        assert lines[25:] == [
+            "",
+            "NOTE: mime_type not populated for any observations.",
+            "",
+            "more: after=/big/f0021.md",
+            "",
+            render.render_errors([warning]),
+        ]
+
+    def test_a_read_is_cut_at_a_line_boundary_and_counts_what_it_removed(self) -> None:
+        content = "".join(f"line {i:04d}\n" for i in range(5_000))
+        text = Rows[EntryRow](ops=("read",), rows=[entry("/log.txt", content=content)]).to_str(budget=2000)
+        assert len(text) == 1992
+        kept, removed, remaining, hint = _marked(text)
+        assert content.startswith(f"{kept}\n")
+        assert (removed, remaining, hint) == (len(content) - len(kept), 1, "set range")
+
+    @pytest.mark.parametrize(
+        "name",
+        ["path list", "table", "stat", "read", "grep", "grep paths", "grep files", "search", "tree", "walk", "grants"],
+    )
+    def test_rows_remaining_and_characters_removed_reconcile_in_every_arrangement(self, name: str) -> None:
+        """Breaks if a row cut part way is not counted as remaining, or a removed character goes uncounted."""
+        drawn = _arrangements()[name]
+        body = drawn.text()
+        units = drawn.units(body)
+        assert sum(rows for _text, rows in units) == 100
+        kept, removed, remaining, _hint = _marked(drawn.text(len(body) // 2))
+        assert body.startswith(kept)
+        assert removed + len(kept) == len(body)
+        whole, end = 0, 0
+        for index, (unit, rows) in enumerate(units):
+            end += (len(drawn.separator) if index else 0) + len(unit)
+            if end > len(kept):
+                break
+            whole += rows
+        assert whole + remaining == 100
+
+    def test_a_budget_the_text_fits_changes_nothing(self) -> None:
+        for drawn in _arrangements().values():
+            assert drawn.text(len(drawn.text())) == drawn.text()
+        for answer in _unfit_answers():
+            assert answer.to_str(budget=len(answer.to_str())) == answer.to_str()
+
+    def test_the_tail_larger_than_the_budget_prints_whole(self) -> None:
+        errors = [ResultError(kind=ErrorKind.internal, message=f"boom {i}", path=Path(f"/e{i}")) for i in range(20)]
+        answer = Rows[EntryRow](ops=("ls",), rows=[entry(f"/big/f{i:04d}.md", kind="file") for i in range(500)])
+        answer = answer.model_copy(update={"errors": errors})
+        whole = answer.to_str(projection=("path", "mime_type"))
+        body = whole.split("\n\n")[0]
+        note = "NOTE: mime_type not populated for any observations."
+        marker = f"[output truncated: {len(body)} characters removed, 500 rows remaining; {_LS_HINT}]"
+        text = answer.to_str(projection=("path", "mime_type"), budget=50)
+        assert text == f"{marker}\n\n{note}\n\n{render.render_errors(errors)}"
+        assert len(text.split("\n\n")[-1].split("\n")) == 20
+        assert len(text) < len(whole)
+
+    def test_a_cut_page_never_passes_its_budget(self) -> None:
+        """Breaks if the reservation leaves out the newline before the marker, or reserves the key at its own width.
+
+        The key is reserved at the widest drawn path, since the key a cut prints is a shown row, not ``next_after``.
+        """
+        long = [f"/d/a-long-name-{i:03d}-{'x' * 40}.md" for i in range(60)]
+        answer = Rows[EntryRow](
+            ops=("ls",), rows=[entry(p, kind="file") for p in [*long, "/d/b"]], next_after=Path("/d/b")
+        )
+        whole, least = answer.to_str(), answer.to_str(budget=1)
+        for budget in range(1, len(whole)):
+            text = answer.to_str(budget=budget)
+            assert len(text) <= budget or text in (whole, least), budget
+
+    def test_a_budgeted_render_joins_its_body_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Breaks if the cut joins the whole body a second time to measure it."""
+        joins: list[int] = []
+        joined = Body.text
+
+        def counted(body: Body) -> str:
+            joins.append(len(body.blocks))
+            return joined.fget(body)
+
+        monkeypatch.setattr(Body, "text", property(counted))
+        answer = Rows[EntryRow](ops=("ls",), rows=[entry(path, kind="file") for path in _HUNDRED])
+        assert "[output truncated: " in answer.to_str(budget=400)
+        assert joins == [100]
+
+    def test_a_cut_tree_counts_no_row_for_an_ancestor_it_removed(self) -> None:
+        """Breaks if a tree's line that no row stands for is counted as a row when the cut removes it."""
+        paths = [f"/a/x{i:02d}.md" for i in range(30)] + [f"/b/c/y{i:02d}.md" for i in range(30)]
+        text = Rows[EntryRow](ops=("tree",), rows=[entry(p, kind="file") for p in paths]).to_str(budget=300)
+        assert text.endswith("47 rows remaining; set limit or max_depth]")
+
+    def test_a_cut_that_would_lengthen_the_text_is_not_made(self) -> None:
+        """Breaks if a body no longer than its cut text is replaced by the marker."""
+        cases = [
+            (answered("delete", [row_for("delete", "/a")]), 9),
+            (Rows[EntryRow](ops=("ls",), errors=_warnings(20)), 50),
+            (Rows[GrepHit](ops=("grep",), errors=_warnings(1)), 5),
+            (Run(ops=("cli",), errors=_warnings(1)), 5),
+            (answered("delete", [row_for("delete", "/" + "p" * 49)]), 57),
+            (Run(ops=("exec",), stdout="x" * 58 + "\n"), 58),
+        ]
+        for answer, budget in cases:
+            assert answer.success
+            assert answer.to_str(budget=budget) == answer.to_str()
+            assert "[output truncated: " not in answer.to_str(budget=budget)
+
+    def test_an_answer_with_no_body_to_cut_is_returned_whole(self) -> None:
+        for answer in _unfit_answers():
+            assert len(answer.to_str()) > 64
+            assert answer.to_str(budget=64) == answer.to_str()
+
+    def test_a_bad_budget_raises_on_every_answer_type(self) -> None:
+        """Breaks if an answer type that ignores the budget for its body skips the check."""
+        answers = [
+            Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")]),
+            Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")]),
+            refused("ls", classified(ErrorKind.permission_denied, detail="no")),
+            Outcome(),
+            Graph(ops=("traverse",), nodes=(node("/a.md", 0),)),
+            Grants(ops=("grants",), grants=()),
+            Run(ops=("cli",), stdout="out\n"),
+        ]
+        for answer in answers:
+            with pytest.raises(ValueError, match="budget"):
+                answer.to_str(budget=0)
+            with pytest.raises(TypeError, match="budget"):
+                answer.to_str(budget=True)
+
+    def test_every_renderer_checks_its_budget(self) -> None:
+        renderers: list[Callable[[Any], str]] = [
+            lambda budget: render.render_result(Rows[EntryRow](ops=("ls",)), budget=budget),
+            lambda budget: render.render_graph(Graph(ops=("traverse",)), budget=budget),
+            lambda budget: render.render_grants(Grants(ops=("grants",), grants=()), budget=budget),
+            lambda budget: render.render_output("out\n", [], budget=budget),
+        ]
+        for renderer in renderers:
+            with pytest.raises(ValueError, match="budget"):
+                renderer(0)
+            with pytest.raises(TypeError, match="budget"):
+                renderer(True)
+
+    def test_the_cut_leaves_the_envelope_unchanged(self) -> None:
+        answer = Rows[EntryRow](
+            ops=("ls",), rows=[entry(f"/big/f{i:04d}.md", kind="file") for i in range(500)], errors=_warnings(1)
+        )
+        before = answer.to_payload()
+        assert "[output truncated: " in answer.to_str(budget=64)
+        assert answer.to_payload() == before
+        assert len(answer.errors) == 1
+        assert all(error.kind != ErrorKind.truncated for error in answer.errors)
+
+    def test_the_marker_hint_follows_the_op(self) -> None:
+        arrangements = _arrangements()
+        files = [entry(path, kind="file") for path in _HUNDRED]
+        content = "".join(f"content line {i:03d}\n" for i in range(100))
+        hinted = {
+            "set limit, or list a subdirectory": arrangements["path list"],
+            "set limit or max_depth": arrangements["tree"],
+            "scope with paths or set limit": _Drawn(
+                Rows[EntryRow](ops=("glob",), rows=files), None, "\n", _lines_of_one_row
+            ),
+            "scope with paths, add ext or globs, or set max_count": arrangements["grep"],
+            "scope with paths, add ext or globs, or lower limit": arrangements["search"],
+            "set range": _Drawn(
+                Rows[EntryRow](ops=("read",), rows=[entry("/r.md", content=content)]), None, "", _lines_of_one_row
+            ),
+            "lower depth or limit": arrangements["walk"],
+        }
+        for hint, drawn in hinted.items():
+            assert _marked(drawn.text(400))[3] == hint
+        unhinted = [
+            arrangements["stat"],
+            arrangements["grants"],
+            _Drawn(Rows[EntryRow](ops=("zzz",), rows=files), None, "\n", _lines_of_one_row),
+            _Drawn(Rows[EntryRow](ops=("ls", "glob"), rows=files), None, "\n", _lines_of_one_row),
+        ]
+        for drawn in unhinted:
+            assert drawn.text(400).endswith("rows remaining]")
+        long = "/" + "p" * 200 + "/" + "q" * 98
+        deleted = answered("delete", [row_for("delete", long)])
+        assert deleted.to_str(budget=200) == "[output truncated: 308 characters removed, 1 row remaining]"
+
+    def test_every_hint_argument_is_a_parameter_of_its_op(self) -> None:
+        narrowing = render._NARROWING
+        assert set(narrowing) == {"ls", "tree", "glob", "grep", "search", "traverse", "read"}
+        for op, (arguments, hint) in narrowing.items():
+            declared = {spec.name for name, specs in PARAMS.items() if name == op for spec in specs}
+            for argument in arguments:
+                assert argument in declared, (op, argument)
+                assert argument in hint, (op, argument)
+
+    def test_max_errors_rolls_ten_thousand_warnings_and_the_budget_alone_keeps_them(self) -> None:
+        """Breaks if the budget cuts an error line, or ``max_errors`` rolls by another key than the wire's."""
+        rows = [entry(f"/bin/f{i:05d}.pdf", content="x") for i in range(10_000)]
+        failure = ResultError(kind=ErrorKind.internal, message="boom", path=Path("/bin"))
+        answer = Rows[EntryRow](ops=("read",), rows=rows, errors=[failure, *_warnings(10_000, "/bin/w")])
+        kept = answer.to_str(budget=RENDER_CHARACTER_BUDGET)
+        assert len([line for line in kept.split("\n") if line.startswith(("ERROR", "WARNING"))]) == 10_001
+        rolled = answer.to_str(budget=RENDER_CHARACTER_BUDGET, max_errors=100)
+        assert len(rolled) <= RENDER_CHARACTER_BUDGET
+        section = rolled.split("\n\n")[-1].split("\n")
+        assert len(section) == 3
+        assert section[0].startswith("ERROR /bin: boom")
+        assert section[1].startswith("WARNING /bin/w0: ")
+        assert section[2].endswith("[+9999 more rolled up]")
+        wire = Rows[EntryRow].from_payload(answer.to_payload(max_errors=100)).to_str()
+        assert section == wire.split("\n\n")[-1].split("\n")
+        assert len(answer.errors) == 10_001
+        assert answer.success is False
+        assert answer.to_str(max_errors=10_001) == answer.to_str()
+
+    def test_max_errors_rolls_on_every_answer_type(self) -> None:
+        warnings = _warnings(5)
+        answers = [
+            Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")], errors=warnings),
+            refused("ls", classified(ErrorKind.permission_denied, detail="no"), *warnings),
+            Graph(ops=("traverse",), nodes=(node("/a.md", 0),), errors=warnings),
+            Grants(
+                ops=("grants",), grants=(Grant(principal_id="ann", path_prefix="/docs", level="read"),), errors=warnings
+            ),
+            Outcome(errors=warnings),
+        ]
+        for answer in answers:
+            rolled = [line for line in answer.to_str(max_errors=1).split("\n") if "WARNING" in line]
+            assert len(rolled) == 2, type(answer)
+            assert rolled[1].endswith("[+4 more rolled up]")
+            assert len([line for line in answer.to_str().split("\n") if "WARNING" in line]) == 5
+            assert len(answer.errors) == len(warnings) + (0 if answer.success else 1)

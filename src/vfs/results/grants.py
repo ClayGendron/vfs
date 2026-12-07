@@ -142,14 +142,26 @@ class Grants(Outcome):
     # Serialization
     # -------------------------------------------------------------------
 
-    def to_str(self, *, projection: tuple[str, ...] | list[str] | None = None) -> str:
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
         """The grants or the memberships as a table, then the errors.
 
         The table has one arrangement, so a *projection* changes nothing; one that names an unknown
         field raises ``ValueError``, as it does on every answer.
+
+        *budget* cuts the table's rows at the end of a line and adds one marker line that names the
+        characters removed and the grants or memberships remaining. The errors section is never cut, and
+        it grows with the distinct failures. When *max_errors* is given and the errors outnumber it, they
+        print rolled up as :meth:`to_payload` rolls them, at most two lines for each kind. The answer's
+        own grants, members and errors are unchanged.
         """
         validate_projection(projection)
-        return render_grants(self)
+        return render_grants(self._errors_rolled_beyond(max_errors), budget=budget)
 
     # -------------------------------------------------------------------
     # Internal helpers

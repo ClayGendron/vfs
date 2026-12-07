@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from vfs.models import EntryRow
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Run, Severity
+from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified
 from vfs.results.execution import exit_status, run_of
 from vfs.results.render import render_errors
 
@@ -114,6 +114,64 @@ def test_an_exit_status_outside_a_byte_is_a_fault() -> None:
         with pytest.raises(ValidationError):
             Run(exit_code=status)
     assert Run(exit_code=255).exit_code == 255
+
+
+# ---------------------------------------------------------------------------
+# The text of a run under a budget
+# ---------------------------------------------------------------------------
+
+_NUMBERED = "".join(f"line {i}\n" for i in range(1, 1_001))
+"""What a loop that echoes a thousand numbered lines prints."""
+_CAT = "cat: /nope: No such file or directory\n"
+"""What ``cat`` prints to standard error for a path that is not there."""
+_LINE_HINT = "narrow the command or redirect it to a file"
+
+
+def _cat_warning() -> ResultError:
+    return classified(ErrorKind.not_found, Path("/nope"), severity=Severity.warning)
+
+
+def test_a_run_under_a_budget_cuts_its_output_by_lines_and_keeps_its_facts() -> None:
+    """Breaks if the cut ends inside a printed line, or drops the facts to fit."""
+    ran = Run(ops=("cli",), stdout=_NUMBERED, stderr=_CAT, errors=[_cat_warning()])
+    text = ran.to_str(budget=500)
+    kept = "".join(f"line {i}\n" for i in range(1, 38))
+    marker = f"[output truncated: 8644 characters removed, 964 rows remaining; {_LINE_HINT}]"
+    assert text == f"{kept}{marker}\n\n{render_errors([_cat_warning()])}"
+    assert len(text) == 497
+    assert ran.stdout.count("\n") == 1_000
+
+
+def test_an_exec_run_cut_names_no_hint() -> None:
+    ran = Run(ops=("exec",), stdout=_NUMBERED, stderr=_CAT, errors=[_cat_warning()])
+    marker = ran.to_str(budget=500).split("\n\n")[0].split("\n")[-1]
+    assert marker.startswith("[output truncated: ") and marker.endswith("rows remaining]")
+
+
+def test_the_marker_of_a_run_starts_its_own_line() -> None:
+    ran = Run(ops=("cli",), stdout="".join(f"line {i}\n" for i in range(1, 31)))
+    assert ran.to_str(budget=150) == (
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n"
+        "[output truncated: 189 characters removed, 24 rows remaining; narrow the command or redirect it to a file]\n"
+    )
+
+
+def test_a_run_counts_a_line_without_its_newline() -> None:
+    """Breaks if a last line printed without its newline is not counted as a row."""
+    text = Run(ops=("exec",), stdout="x\n" * 200 + "end").to_str(budget=300)
+    assert text == "x\n" * 118 + "[output truncated: 167 characters removed, 83 rows remaining]\n"
+
+
+def test_a_run_rolls_its_facts_past_max_errors() -> None:
+    warnings = [classified(ErrorKind.not_found, Path(f"/w{i}"), severity=Severity.warning) for i in range(5)]
+    ran = Run(ops=("cli",), stdout="out\n", errors=warnings)
+    printed, facts = ran.to_str(max_errors=1).split("\n\n")
+    assert printed == "out"
+    lines = facts.split("\n")
+    assert len(lines) == 2
+    assert lines[0] == render_errors(warnings[:1])
+    assert lines[1].endswith("[+4 more rolled up]")
+    assert len(ran.errors) == 5
 
 
 # ---------------------------------------------------------------------------

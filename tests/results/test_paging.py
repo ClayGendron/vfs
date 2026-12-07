@@ -9,7 +9,7 @@ import pytest
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import Rows
-from vfs.results.paging import frontier_page, paged
+from vfs.results.paging import frontier_page, paged, resume_key
 
 
 def row(path: str) -> EntryRow:
@@ -93,3 +93,20 @@ class TestPaged:
     def test_paged_with_no_cursor_leaves_the_result_alone(self) -> None:
         result = Rows[EntryRow](ops=("ls",), rows=[row("/c"), row("/a")])
         assert paged(result, [], after=None, limit=None) is result
+
+
+class TestResumeKey:
+    def test_the_key_is_the_last_path_before_the_first_unshown(self) -> None:
+        paths = [f"/p/{i:02d}" for i in range(10)]
+        assert resume_key(reversed(paths), frozenset(paths[:4])) == "/p/03"
+        assert resume_key(paths, frozenset(paths)) == "/p/09"
+        assert resume_key([], frozenset()) is None
+
+    def test_no_key_when_the_first_row_is_unshown(self) -> None:
+        paths = [f"/p/{i:02d}" for i in range(10)]
+        assert resume_key(paths, frozenset(paths[1:])) is None
+
+    def test_the_order_is_the_key_order_not_the_drawing_order(self) -> None:
+        """Breaks if the key follows the drawing order, which puts ``/t/a/b.md`` before ``/t/a-c.md``."""
+        drawn = ["/t/a", "/t/a/b.md", "/t/a-c.md"]
+        assert resume_key(drawn, frozenset(drawn[:2])) == "/t/a"

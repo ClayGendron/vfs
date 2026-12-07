@@ -16,6 +16,11 @@ def page(*paths: str, key: str | None) -> Rows[EntryRow]:
     return Rows[EntryRow](ops=("ls",), rows=rows, next_after=None if key is None else Path(key))
 
 
+_BIG = [f"/big/f{i:04d}.md" for i in range(2_000)]
+"""A page of two thousand rows, each path drawn on a line of its own."""
+_LS_HINT = "set limit, or list a subdirectory"
+
+
 class TestTheField:
     def test_a_result_has_no_key_by_default(self) -> None:
         assert Rows[EntryRow]().next_after is None
@@ -118,3 +123,34 @@ class TestText:
 
     def test_a_result_with_no_key_has_no_more_line(self) -> None:
         assert "more:" not in page("/a", key=None).to_str()
+
+    def test_a_cut_page_names_the_last_key_the_text_showed_in_full(self) -> None:
+        """Breaks if a cut page prints its own key, which skips every row the cut hid."""
+        answer = page(*_BIG, key=_BIG[-1])
+        text = answer.to_str(budget=1530)
+        assert len(text) <= 1530
+        assert text.split("\n")[:100] == _BIG[:100]
+        assert text.split("\n")[100].startswith("[output truncated: ")
+        assert text.split("\n\n")[-1] == "more: after=/big/f0099.md"
+        assert answer.next_after == _BIG[-1]
+
+    def test_a_cut_tree_page_resumes_without_losing_a_row(self) -> None:
+        """Breaks if the key follows the drawing order: ``b.md`` is drawn before ``a-c00.md`` and keyed after it."""
+        rows = [EntryRow(path=Path("/t/a"), kind="directory"), EntryRow(path=Path("/t/a/b.md"), kind="file")]
+        rows += [EntryRow(path=Path(f"/t/a-c{i:02d}.md"), kind="file") for i in range(100)]
+        answer = Rows[EntryRow](ops=("tree",), rows=rows, next_after=Path("/t/a/b.md"))
+        text = answer.to_str(budget=150)
+        lines = text.split("\n")
+        assert lines[:3] == ["└── t", "    ├── a/", "    │   └── b.md"]
+        assert lines[3].startswith("[output truncated: ") and "a-c00.md" not in text
+        assert lines[-1] == "more: after=/t/a"
+
+    def test_a_page_whose_first_row_is_cut_prints_no_more_line(self) -> None:
+        text = page(*_BIG, key=_BIG[-1]).to_str(budget=120)
+        assert text == f"[output truncated: 27999 characters removed, 2000 rows remaining; {_LS_HINT}]"
+
+    def test_a_cut_answer_without_a_key_gains_no_more_line(self) -> None:
+        text = page(*_BIG, key=None).to_str(budget=1505)
+        lines = text.split("\n")
+        assert lines[:100] == _BIG[:100]
+        assert lines[100:] == [f"[output truncated: 26600 characters removed, 1900 rows remaining; {_LS_HINT}]"]
