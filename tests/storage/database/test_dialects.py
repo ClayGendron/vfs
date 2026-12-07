@@ -136,6 +136,11 @@ class TestDialectPolicy:
         assert POSTGRESQL.stored_length == "octet_length"
         assert [p.stored_length for p in (SQLITE, GENERIC)] == ["length"] * 2
 
+    def test_only_postgres_declares_that_it_makes_a_schema(self) -> None:
+        """Guards: a schema statement sent to SQLite, whose schema is an attached database, or to the floor."""
+        assert POSTGRESQL.creates_schema is True
+        assert [p.creates_schema for p in (SQLITE, GENERIC, profile_for("oracle"))] == [False] * 3
+
     def test_postgres_seeks_by_lateral_and_every_other_profile_by_scalar_join(self) -> None:
         """Guards: the lateral join sent to an engine that cannot spell it, or Postgres losing the driven seek."""
         seeks = [profile.target_seek for profile in (SQLITE, POSTGRESQL, GENERIC)]

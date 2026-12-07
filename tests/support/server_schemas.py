@@ -12,8 +12,19 @@ never tear each other down.
     with server_schema("VFS_TEST_POSTGRES_URL") as (url, schema):   # a caller that owns its own loop
         ...
 
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, name):   # a name first touch must make
+        async with server_role("VFS_TEST_POSTGRES_URL", "GRANT USAGE ON SCHEMA public TO {role}") as role_url:
+            ...
+
+A role is shared by the whole server, so each one is made per test with
+a fresh name and dropped by the test that made it. Each is granted
+``CONNECT`` on the database by name, so a test that withdraws the grant
+``PUBLIC`` holds by default refuses only the role it means to. An empty
+URL variable reads as unset, as the collection hook reads it.
+
 On Postgres a schema is a schema. Names are lowercase ascii and digits,
-so none needs quoting.
+except a name :func:`absent_schema` is given a suffix for, which its own
+drop quotes.
 """
 
 from __future__ import annotations
@@ -26,6 +37,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from vfs.storage.backends.postgres import PostgresStorage
@@ -33,6 +45,7 @@ from vfs.storage.backends.postgres import PostgresStorage
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
+    from sqlalchemy.engine import URL
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from vfs.storage.backends.database import DatabaseStorage
@@ -41,6 +54,10 @@ if TYPE_CHECKING:
 _SCHEMA_DDL: dict[str, tuple[str, str]] = {
     "postgresql": ("CREATE SCHEMA {schema}", "DROP SCHEMA {schema} CASCADE"),
 }
+
+
+_SCHEMA_PRESENT = text("SELECT 1 FROM pg_namespace WHERE nspname = :schema")
+_TABLES_IN = text("SELECT count(*) FROM pg_tables WHERE schemaname = :schema")
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +116,91 @@ def server_schema(env_var: str) -> Iterator[tuple[str, str]]:
         yield url, schema
     finally:
         asyncio.run(_apply(url, schema, create=False))
+
+
+@asynccontextmanager
+async def absent_schema(env_var: str, suffix: str = "") -> AsyncIterator[tuple[str, str]]:
+    """The URL of the server named by *env_var* and a fresh schema name it does not create.
+
+    Skips when *env_var* is unset or empty. The name is ``vfs_t_``, twelve
+    hex digits and *suffix*, so the schema a test's first touch makes is
+    dropped with everything in it on exit, if it exists.
+    """
+    url = os.environ.get(env_var)
+    if not url:
+        pytest.skip(f"{env_var} is not set")
+    schema = f"vfs_t_{uuid4().hex[:12]}{suffix}"
+    try:
+        yield url, schema
+    finally:
+        await run_as_owner(url, f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+@asynccontextmanager
+async def server_role(env_var: str, *grants: str, connect: bool = True, options: str = "") -> AsyncIterator[URL]:
+    """The URL of a fresh login role on the server named by *env_var*, holding *grants* and nothing else.
+
+    Skips when *env_var* is unset or empty. The role is ``vfs_r_`` and
+    twelve hex digits, with a password of its own and *options* added to
+    its ``CREATE ROLE``; it is granted ``CONNECT`` on the database unless
+    *connect* is false, when it connects only while ``PUBLIC`` may. Each
+    grant is run as the leg's own role with ``{role}`` set to the role's
+    name. On exit everything the role owns is dropped, then the role. The
+    caller closes every storage on the role's URL before it leaves.
+    """
+    url = os.environ.get(env_var)
+    if not url:
+        pytest.skip(f"{env_var} is not set")
+    role, password = f"vfs_r_{uuid4().hex[:12]}", uuid4().hex
+    made = [f"CREATE ROLE {role} LOGIN PASSWORD '{password}' {options}".rstrip()]
+    if connect:
+        made.append(f"GRANT CONNECT ON DATABASE {make_url(url).database} TO {role}")
+    await run_as_owner(url, *made, *(g.format(role=role) for g in grants))
+    try:
+        yield make_url(url).set(username=role, password=password)
+    finally:
+        await run_as_owner(url, f"DROP OWNED BY {role}", f"DROP ROLE {role}")
+
+
+@asynccontextmanager
+async def public_connect_revoked(env_var: str) -> AsyncIterator[None]:
+    """``CONNECT`` on the leg's database withdrawn from ``PUBLIC`` while the block runs, and given back on exit.
+
+    A role made with ``connect=False`` is then refused at connect, and
+    every other role :func:`server_role` makes keeps its own grant.
+    """
+    url = os.environ.get(env_var)
+    if not url:
+        pytest.skip(f"{env_var} is not set")
+    database = make_url(url).database
+    await run_as_owner(url, f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC")
+    try:
+        yield
+    finally:
+        await run_as_owner(url, f"GRANT CONNECT ON DATABASE {database} TO PUBLIC")
+
+
+async def run_as_owner(url: str, *statements: str) -> None:
+    """Run *statements* on the server at *url* as the URL's own role, each committed alone, on a short-lived engine."""
+    engine = create_async_engine(url, isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as conn:
+            for statement in statements:
+                await conn.execute(text(statement))
+    finally:
+        await engine.dispose()
+
+
+async def tables_in(url: str, schema: str) -> int | None:
+    """How many tables *schema* holds on the server at *url*, read as the URL's role; ``None`` when it is absent."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            if (await conn.execute(_SCHEMA_PRESENT, {"schema": schema})).scalar_one_or_none() is None:
+                return None
+            return (await conn.execute(_TABLES_IN, {"schema": schema})).scalar_one()
+    finally:
+        await engine.dispose()
 
 
 def sibling(env_var: str, storage: DatabaseStorage, **options: Any) -> PostgresStorage:
