@@ -1,0 +1,9 @@
+visible file      1 targets:    11 statements,     6 before the first write; success
+visible file     10 targets:    11 statements,     6 before the first write; success
+visible file    100 targets:    11 statements,     6 before the first write; success
+hidden file       1 targets:    11 statements,    11 before the first write; 1 refusals
+hidden file      10 targets:    47 statements,    47 before the first write; 10 refusals
+hidden file     100 targets:   407 statements,   407 before the first write; 100 refusals
+directory         1 targets:    12 statements,     7 before the first write; success
+directory        10 targets:    12 statements,     7 before the first write; success
+directory       100 targets:    12 statements,     7 before the first write; success

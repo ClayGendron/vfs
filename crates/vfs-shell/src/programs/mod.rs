@@ -2,6 +2,11 @@
 //! programs written against the machine's own requests, so one
 //! implementation serves every host that mounts them. Each prints what its
 //! GNU counterpart prints for the same input.
+//!
+//! Each is a builtin of the shell: a command word the shell runs itself, at no
+//! path. `type NAME` prints `NAME is a shell builtin`, `command -v NAME` prints
+//! `NAME`, and `which NAME` prints nothing and exits 1. The names keep the word
+//! "program" in the code; a program, in the documentation, is what `exec` runs.
 
 mod files;
 mod grep;

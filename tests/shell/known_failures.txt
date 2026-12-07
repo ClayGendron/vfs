@@ -50,7 +50,6 @@ builtin-read/prompt-not-on-stdout-with-pipe
 builtin-read/prompt-not-shown-without-terminal
 builtin-type/command-v-several-names
 builtin-type/type-function-shadowing-builtin
-builtin-type/type-p-of-builtin-prints-nothing
 case/empty-body-is-status-zero
 case/extglob-pattern-is-an-error-when-off
 command-substitution/dollar-less-than-on-missing-file

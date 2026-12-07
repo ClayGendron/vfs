@@ -94,7 +94,8 @@ pub enum ProgramKind {
     /// The crate's own implementation, run inside the machine over requests.
     Library,
     /// A program the host resolves at each start: it runs it, refuses it, or hands it back
-    /// to the library's program of that name. `type` and `command -v` name it as a program.
+    /// to the library's program of that name. `type` and `command -v` name it a builtin, at
+    /// no path.
     Host,
 }
 

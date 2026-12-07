@@ -17,7 +17,7 @@ from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperat
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import PermissionMap, PermissionsPayload
-from vfs.results import ErrorKind, Result, ResultError, RetryClass, Severity
+from vfs.results import ErrorKind, ExecResult, Result, ResultError, RetryClass, Severity
 from vfs.session import AsyncSession
 from vfs.shell import LineResult
 from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
@@ -47,6 +47,7 @@ __all__ = [
     "EditOperation",
     "Entry",
     "ErrorKind",
+    "ExecResult",
     "GrantLevel",
     "GrepOutputMode",
     "InMemoryStorage",

@@ -5,7 +5,7 @@ request the machine asks becomes one call of a public verb of the router,
 with the authority the caller was admitted as. A verb's refusal becomes the
 error a Unix tool would see, so ``cat`` prints "No such file or directory"
 where the router says ``not_found``, and the refusal itself is kept on the
-result as a warning: a program's failure is evidence, not the call's failure.
+result as a warning: a builtin's failure is evidence, not the call's failure.
 The call fails only when the line could not run to its end as written.
 
 A line is parsed whole before anything runs, so a syntax error, a refused
@@ -16,13 +16,17 @@ at that moment, so a second ``cat`` of a file sees an edit or a revoke made in
 between. The body is held only while its open reads it, and every chunk of
 one open comes from the version that open saw.
 
-A program name the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is
-asked of the host at each start: ``grep -r`` and ``find`` are served from the
+Every command word of the shell is a builtin, at no path: a builtin of bash,
+a builtin of the shell's library, or one the host resolves. ``type grep``
+prints ``grep is a shell builtin`` and ``which grep`` prints nothing.
+
+A builtin the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is asked
+of the host at each start: ``grep -r`` and ``find`` are served from the
 indexed verbs where their answer is GNU's (:mod:`vfs.shell.served`), and
 handed back to the shell's library otherwise; the verbs with no Unix name run
-as programs of their own. Each is called as :mod:`vfs.shell.invocation` says.
-A program reads its standard input only when it asks to, and a program that
-did not ask leaves that input for the line's next reader.
+as builtins of their own. Each is called as :mod:`vfs.shell.invocation` says.
+A builtin reads its standard input only when it asks to, and one that did not
+ask leaves that input for the line's next reader.
 """
 
 from __future__ import annotations
@@ -86,7 +90,7 @@ LIMITS: Final = frozenset(
 BUDGETS: Final = LIMITS | {"fuel"}
 """The budgets a host sets for every line on its router, by name: :data:`LIMITS` and ``fuel``. One left
 unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
-request a line sends but a clock reading and a program's next output, and every verb a program the host
+request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
 runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
 
 LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
