@@ -59,7 +59,7 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.models import Observation
+    from vfs.models import Change
     from vfs.results import Rows
     from vfs.storage.grants import Posture
 
@@ -268,9 +268,7 @@ async def _postures(storage: DatabaseStorage, rows: list[tuple[str, Posture]]) -
         assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
 
 
-async def _transfer(
-    storage: DatabaseStorage, verb: str, pairs: list[ResolvedPair], who: Authority
-) -> Rows[Observation]:
+async def _transfer(storage: DatabaseStorage, verb: str, pairs: list[ResolvedPair], who: Authority) -> Rows[Change]:
     if verb == "move":
         return await storage.move(operations=pairs, authority=who)
     return await storage.copy(operations=pairs, authority=who)

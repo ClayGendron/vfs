@@ -39,7 +39,7 @@ from tests.support.tokens import (
 )
 from vfs.authority import MAX_TOKEN_BYTES, Authority, Principal, authority_from_token
 from vfs.mcp import PyJWTVerifier, TokenVerifier
-from vfs.models import Entry, Observation
+from vfs.models import Entry, EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, classified
 from vfs.storage.backends.database import DatabaseStorage
@@ -107,14 +107,14 @@ class _Edge:
             self.door_calls += 1
             return door(claims)
 
-        async def counted_read(**kwargs: Any) -> Rows[Observation]:
+        async def counted_read(**kwargs: Any) -> Rows[EntryRow]:
             self.dispatched.append(kwargs["authority"])
             return await read(**kwargs)
 
         monkeypatch.setattr(vfs.authority, "authority_from_token", counted_door)
         monkeypatch.setattr(storage, "read", counted_read)
 
-    async def serve(self, verifier: TokenVerifier, token: str) -> Rows[Observation] | ResultError:
+    async def serve(self, verifier: TokenVerifier, token: str) -> Rows[EntryRow] | ResultError:
         verified = await verifier.verify_token(token)
         if isinstance(verified, ResultError):
             return verified

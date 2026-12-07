@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import and_, func, or_, select
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
 from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import Rows, refused
@@ -88,7 +88,7 @@ async def ls_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """Each directory target's children, each file target itself; or one page of one directory.
 
     Under a partial view a road directory lists like any directory, a
@@ -121,8 +121,8 @@ async def ls_rows(
     children = await _children_by_parent(
         session, tables.entry, profile, membership_budget, directories, found.by_target, fetched, view=view, mint=mint
     )
-    roots: list[Observation] | None = None
-    rows: list[Observation] = []
+    roots: list[EntryRow] | None = None
+    rows: list[EntryRow] = []
     errors = []
     for target in targets:
         mapping = shown.get(target)
@@ -139,7 +139,7 @@ async def ls_rows(
             if target == METADATA_ROOT:
                 listed = _with_trash_view(listed)
             rows.extend(listed)
-    return Rows[Observation](ops=("ls",), rows=rows, errors=errors)
+    return Rows[EntryRow](ops=("ls",), rows=rows, errors=errors)
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +160,7 @@ async def tree_rows(
     after: Path | None = None,
     limit: int | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """Every row beneath *path*, in path order, to *max_depth* levels; or one page of them.
 
     Under a partial view the subtree read carries the visibility clauses
@@ -191,7 +191,7 @@ async def tree_rows(
     if target is not None and target["kind"] != "directory":
         rows = [observe_for(view, target, fetched, mint)]
         page = rows if after is None and limit is None else keyed(rows, None, after=after, limit=limit)[0]
-        return Rows[Observation](ops=("tree",), rows=page)
+        return Rows[EntryRow](ops=("tree",), rows=page)
     address = address_of(str(path))
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
 
@@ -209,7 +209,7 @@ async def tree_rows(
     stmt = subtree(None, None)
     if view is None:
         rows = [observe(mapping, fetched, mint) for mapping in (await session.execute(stmt)).mappings()]
-        return Rows[Observation](ops=("tree",), rows=rows)
+        return Rows[EntryRow](ops=("tree",), rows=rows)
     visible = await _visible_rows(session, stmt, view, address.stored)
     bare = {
         ancestor
@@ -219,7 +219,7 @@ async def tree_rows(
     }
     observed = {p: observe_for(view, m, fetched, mint) for p, m in visible.items()}
     observed |= {p: road_observation(trash_path_of(p) if address.trashed else p) for p in bare}
-    return Rows[Observation](ops=("tree",), rows=[observed[p] for p in sorted(observed)])
+    return Rows[EntryRow](ops=("tree",), rows=[observed[p] for p in sorted(observed)])
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +238,7 @@ async def _ls_page(
     after: Path | None,
     limit: int | None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """One page of ``ls`` of one target: its children, the trash view's roots, or a file's own row."""
     fetched = effective_columns(columns, content=False)
     found = await mappings_by_path(
@@ -265,7 +265,7 @@ async def _ls_page(
         found_rows = await filled([children], emit, after=after, limit=limit)
         extras = [road_observation(TRASH_ROOT)] if target == METADATA_ROOT else []
         rows, key = keyed([*found_rows.rows, *extras], found_rows.frontier, after=after, limit=limit)
-    return Rows[Observation](ops=("ls",), rows=rows, next_after=key)
+    return Rows[EntryRow](ops=("ls",), rows=rows, next_after=key)
 
 
 def _children_page(
@@ -307,7 +307,7 @@ def _children_shown(
 ) -> Emit:
     """The children a caller is shown from one fetched batch, as :func:`_children_by_parent` shows them."""
 
-    async def emit(mappings: Sequence[RowMapping]) -> list[Observation]:
+    async def emit(mappings: Sequence[RowMapping]) -> list[EntryRow]:
         if view is None:
             return [observe(mapping, fetched, mint) for mapping in mappings]
         hidden = [m["path"] for m in mappings if m["kind"] == "directory" and not view.shows(m)]
@@ -333,7 +333,7 @@ class _TreePage(NamedTuple):
     address: Address
     mint: VidMint
 
-    async def read(self, subtree: Build, after: Path | None, limit: int | None) -> Rows[Observation]:
+    async def read(self, subtree: Build, after: Path | None, limit: int | None) -> Rows[EntryRow]:
         """One page of the subtree: its rows after the key, and under a view the road directories in its range.
 
         A hidden directory shows on the page that holds its own path. It is
@@ -349,7 +349,7 @@ class _TreePage(NamedTuple):
         found = await filled(streams, _shown_by(view, self.fetched, self.mint), after=after, limit=limit)
         rows, key = keyed(found.rows, found.frontier, after=after, limit=limit)
         if view is None:
-            return Rows[Observation](ops=("tree",), rows=rows, next_after=key)
+            return Rows[EntryRow](ops=("tree",), rows=rows, next_after=key)
         since = None if after is None else stored_order(after)
         have = {stored_order(row.path) for row in found.rows}
         roads = {
@@ -369,7 +369,7 @@ class _TreePage(NamedTuple):
                 if prefix not in have | roads | asked and (since is None or prefix > since)
             ]
             if not candidates:
-                return Rows[Observation](ops=("tree",), rows=rows, next_after=key)
+                return Rows[EntryRow](ops=("tree",), rows=rows, next_after=key)
             asked |= set(candidates)
             roads |= await self._roads_among(subtree, candidates)
 
@@ -484,7 +484,7 @@ def _narrowed(session: AsyncSession, build: Build, view: Visibility | None, scop
 def _shown_by(view: Visibility | None, fetched: frozenset[str], mint: VidMint) -> Emit:
     """The rows of a pushed-down batch the caller is shown: each that passes the view's own verdict."""
 
-    async def emit(mappings: Sequence[RowMapping]) -> list[Observation]:
+    async def emit(mappings: Sequence[RowMapping]) -> list[EntryRow]:
         return [observe_for(view, m, fetched, mint) for m in mappings if view is None or view.holds(m, view.need)]
 
     return emit
@@ -501,7 +501,7 @@ async def _children_by_parent(
     *,
     view: Visibility | None = None,
     mint: VidMint,
-) -> dict[str, list[Observation]]:
+) -> dict[str, list[EntryRow]]:
     """Chunked ``parent_id IN`` children selects, regrouped per parent.
 
     One scope per liveness class: meta-addressed targets see meta rows,
@@ -520,7 +520,7 @@ async def _children_by_parent(
         address = address_of(str(target))
         key = address.stored if address.trashed else found[str(target)]["entry_id"]
         scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
-    children: dict[str, list[Observation]] = {}
+    children: dict[str, list[EntryRow]] = {}
     for (include_meta, trashed), parents in sorted(scopes.items()):
         listed: dict[str, list[RowMapping]] = {}
         sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
@@ -589,7 +589,7 @@ async def _trash_roots(
     fetched: frozenset[str],
     view: Visibility | None,
     mint: VidMint,
-) -> list[Observation]:
+) -> list[EntryRow]:
     """``ls`` of the trash view's head: every tombstoned root, at its own path, in path order."""
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     stmt = _trash_roots_statement(tables.entry, profile, wanted)
@@ -599,7 +599,7 @@ async def _trash_roots(
     return [observe_for(view, visible[path], fetched, mint) for path in sorted(visible)]
 
 
-def _with_trash_view(listed: list[Observation]) -> list[Observation]:
+def _with_trash_view(listed: list[EntryRow]) -> list[EntryRow]:
     """The meta root's listing with the synthesized trash view in its name order — no row is ever stored there."""
     return sorted([*listed, road_observation(TRASH_ROOT)], key=lambda row: row.path.name)
 

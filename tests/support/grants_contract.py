@@ -22,14 +22,14 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, event, insert, select, update
 
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import EVERYONE_NAME, Authority, Principal
-from vfs.models import Edge, Entry
+from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Rows, Severity
@@ -56,9 +56,13 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from vfs.models import Observation
+    from vfs.models import Change, Observation
+    from vfs.results import Outcome
 
 needs = pytest.mark.needs
+
+E = TypeVar("E", bound=EntryRow)
+"""The row of the answer a helper reads paths from: a read's, a change's or a search's."""
 
 SYSTEM = Authority.system()
 ANON = Authority.anonymous()
@@ -88,7 +92,7 @@ LADDER = (1, 2, 3, 4)
 
 
 # One call per gated verb, made as anonymous on the private world.
-ANONYMOUS_CALLS: dict[str, Callable[[GrantsBackend], Awaitable[Rows[Observation]]]] = {
+ANONYMOUS_CALLS: dict[str, Callable[[GrantsBackend], Awaitable[Outcome]]] = {
     "read": lambda s: s.read(path=Path("/pub/readme.md"), authority=ANON),
     "ls": lambda s: s.ls(path=Path("/"), authority=ANON),
     "glob": lambda s: s.glob(patterns=("/**",), authority=ANON),
@@ -141,16 +145,16 @@ async def _world(storage: GrantsBackend) -> None:
         assert step.success is True, step.errors
 
 
-def _paths(result: Rows[Observation]) -> set[str]:
+def _paths(result: Rows[E]) -> set[str]:
     return {str(o.path) for o in result.rows}
 
 
-def _kind(result: Rows[Observation]) -> ErrorKind | str | None:
+def _kind(result: Outcome) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _deleted(result: Rows[Observation]) -> Path:
+def _deleted(result: Rows[Change]) -> Path:
     """The path of the one row a delete reported, asserted deleted."""
     assert result.success is True, result.errors
     row = result.one()
@@ -1615,7 +1619,7 @@ def _hole_reads(statements: list[str]) -> int:
     return sum(1 for text in statements if "order by" in text and "path_prefix >" in text)
 
 
-def _granted(result: Rows[Observation]) -> list[dict[str, object]]:
+def _granted(result: Outcome) -> list[dict[str, object]]:
     """The ``grants=`` rows a grant verb answered with."""
     rows = (result.model_extra or {}).get("grants")
     assert isinstance(rows, list), result

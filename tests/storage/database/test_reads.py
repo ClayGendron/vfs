@@ -31,7 +31,7 @@ from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
 from vfs.authority import Authority
-from vfs.models import Edge, Entry, Observation, content_digest
+from vfs.models import Edge, Entry, EntryRow, content_digest
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
@@ -916,15 +916,15 @@ class TestBytesReads:
         assert effective_columns(frozenset({"data", "content"}), content=False) == {"path", "kind", "version", "vid"}
 
     def test_render_notes_leave_text_rows_and_rendered_bytes_rows_alone(self) -> None:
-        text = Observation(path=Path("/a.md"), content="x", source="text")
-        rendered = Observation(path=Path("/r.pdf"), content="# r", source="bytes", render_status="ok")
+        text = EntryRow(path=Path("/a.md"), content="x", source="text")
+        rendered = EntryRow(path=Path("/r.pdf"), content="# r", source="bytes", render_status="ok")
         rows, notes = render_notes([text, rendered])
         assert rows == [text, rendered] and notes == []
 
     def test_render_notes_name_the_pending_the_cut_and_the_failed(self) -> None:
-        pending = Observation(path=Path("/p.pdf"), source="bytes", render_status="pending")
-        cut = Observation(path=Path("/c.xlsx"), content="|a|", source="bytes", render_status="truncated")
-        failed = Observation(path=Path("/f.pdf"), source="bytes", render_status="encrypted")
+        pending = EntryRow(path=Path("/p.pdf"), source="bytes", render_status="pending")
+        cut = EntryRow(path=Path("/c.xlsx"), content="|a|", source="bytes", render_status="truncated")
+        failed = EntryRow(path=Path("/f.pdf"), source="bytes", render_status="encrypted")
         rows, notes = render_notes([pending, cut, failed])
         assert rows == [pending, cut, failed]
         assert [(n.kind, n.severity, n.retryable, str(n.path)) for n in notes] == [
@@ -936,7 +936,7 @@ class TestBytesReads:
         assert [n.data for n in notes] == [{"render_status": s} for s in ("pending", "truncated", "encrypted")]
 
     def test_render_notes_serve_an_empty_rendering_as_the_empty_string(self) -> None:
-        empty = Observation(path=Path("/scan.pdf"), source="bytes", render_status="empty")
+        empty = EntryRow(path=Path("/scan.pdf"), source="bytes", render_status="empty")
         rows, notes = render_notes([empty])
         assert rows[0].content == "" and notes == []
 
@@ -1095,7 +1095,7 @@ def _counted(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]
     return calls
 
 
-def _paths(result: Rows[Observation]) -> list[str]:
+def _paths(result: Rows[EntryRow]) -> list[str]:
     """The paths of the rows *result* serves, in the order it serves them."""
     return [str(row.path) for row in result.rows]
 

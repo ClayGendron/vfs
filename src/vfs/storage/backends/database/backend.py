@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.models import Observation
+from vfs.models import Change, EdgeChange, EntryRow, Observation
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
@@ -38,7 +38,7 @@ from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
-from vfs.results import ErrorKind, Outcome, ResultError, Rows, Severity, classified, refused
+from vfs.results import A, ErrorKind, Outcome, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
@@ -109,6 +109,9 @@ if TYPE_CHECKING:
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import Vid
+
+    # One transaction's body: the session in, its verb's answer out.
+    Body = Callable[[AsyncSession], Awaitable[A]]
 
 T = TypeVar("T")
 
@@ -310,27 +313,25 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool())
-        return await self._execute(
+        return await self._viewed(
             "read",
-            self._viewed(
-                "read",
-                authority,
-                [str(target) for target in targets],
-                lambda session, view: read_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.membership_budget,
-                    targets,
-                    columns,
-                    view,
-                    mint=host.mint,
-                    check=check,
-                    span=range,
-                ),
+            authority,
+            [str(target) for target in targets],
+            lambda session, view: read_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                targets,
+                columns,
+                view,
+                mint=host.mint,
+                check=check,
+                span=range,
             ),
+            Rows[EntryRow],
         )
 
     async def stat(
@@ -340,19 +341,17 @@ class DatabaseStorage:
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         targets = targets_of(path, paths)
         host = self._host
-        return await self._execute(
+        return await self._viewed(
             "stat",
-            self._viewed(
-                "stat",
-                authority,
-                [str(target) for target in targets],
-                lambda session, view: stat_rows(
-                    session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
-                ),
+            authority,
+            [str(target) for target in targets],
+            lambda session, view: stat_rows(
+                session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
             ),
+            Rows[EntryRow],
         )
 
     async def ls(
@@ -364,30 +363,28 @@ class DatabaseStorage:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         targets = targets_of(path, paths, default=ROOT)
         if (unpaged := page_refused("ls", targets, after=after, limit=limit)) is not None:
             return unpaged
         host = self._host
-        return await self._execute(
+        return await self._viewed(
             "ls",
-            self._viewed(
-                "ls",
-                authority,
-                [str(target) for target in targets],
-                lambda session, view: ls_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.membership_budget,
-                    targets,
-                    columns,
-                    view,
-                    after=after,
-                    limit=limit,
-                    mint=host.mint,
-                ),
+            authority,
+            [str(target) for target in targets],
+            lambda session, view: ls_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                targets,
+                columns,
+                view,
+                after=after,
+                limit=limit,
+                mint=host.mint,
             ),
+            Rows[EntryRow],
         )
 
     async def tree(
@@ -399,30 +396,28 @@ class DatabaseStorage:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if (unpaged := page_refused("tree", [path], after=after, limit=limit, max_depth=max_depth)) is not None:
             return unpaged
         host = self._host
-        return await self._execute(
+        return await self._viewed(
             "tree",
-            self._viewed(
-                "tree",
-                authority,
-                [str(path)],
-                lambda session, view: tree_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.membership_budget,
-                    path,
-                    max_depth,
-                    columns,
-                    view,
-                    after=after,
-                    limit=limit,
-                    mint=host.mint,
-                ),
+            authority,
+            [str(path)],
+            lambda session, view: tree_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                path,
+                max_depth,
+                columns,
+                view,
+                after=after,
+                limit=limit,
+                mint=host.mint,
             ),
+            Rows[EntryRow],
         )
 
     # -------------------------------------------------------------------
@@ -468,16 +463,14 @@ class DatabaseStorage:
             limit,
             effective_columns(columns, content=False),
         )
-        return await self._execute(
+        return await self._viewed(
             "traverse",
-            self._viewed(
-                "traverse",
-                authority,
-                [str(seed) for seed in seeds],
-                lambda session, view: traverse_rows(
-                    session, Site(host.tables, host.profile, host.membership_budget, host.mint), request, seeds, view
-                ),
+            authority,
+            [str(seed) for seed in seeds],
+            lambda session, view: traverse_rows(
+                session, Site(host.tables, host.profile, host.membership_budget, host.mint), request, seeds, view
             ),
+            Rows[Observation],
         )
 
     # -------------------------------------------------------------------
@@ -499,7 +492,7 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if (unpaged := page_refused("glob", [], after=after, limit=limit, max_count=max_count)) is not None:
             return unpaged
         try:
@@ -511,36 +504,34 @@ class DatabaseStorage:
         fold = folds(case_mode, "".join((*patterns, *(() if scope is None else scope.arms))))
         anonymous = self._named(authority).is_anonymous
         gate = scoped_gate(anonymous, patterns, admitted, self._glob_wall_seconds, fold=fold)
-        return await self._execute(
+        return await self._viewed(
             "glob",
-            self._viewed(
-                "glob",
-                authority,
-                addressed_by(patterns, fold=fold) if gate is None else (),
-                lambda session, view: glob_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    offload_pool(),
-                    patterns=patterns,
-                    globs_not=globs_not,
-                    ext=ext,
-                    ext_not=ext_not,
-                    kind=kind,
-                    max_count=max_count,
-                    after=after,
-                    limit=limit,
-                    columns=columns,
-                    wall_seconds=self._glob_wall_seconds,
-                    view=view,
-                    scope=admitted,
-                    mint=host.mint,
-                    fold=fold,
-                ),
-                scoped=gate,
+            authority,
+            addressed_by(patterns, fold=fold) if gate is None else (),
+            lambda session, view: glob_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                offload_pool(),
+                patterns=patterns,
+                globs_not=globs_not,
+                ext=ext,
+                ext_not=ext_not,
+                kind=kind,
+                max_count=max_count,
+                after=after,
+                limit=limit,
+                columns=columns,
+                wall_seconds=self._glob_wall_seconds,
+                view=view,
+                scope=admitted,
+                mint=host.mint,
+                fold=fold,
             ),
+            Rows[EntryRow],
+            scoped=gate,
         )
 
     async def grep(
@@ -570,41 +561,39 @@ class DatabaseStorage:
             return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
         host = self._host
         gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, self._grep_wall_seconds)
-        return await self._execute(
+        return await self._viewed(
             "grep",
-            self._viewed(
-                "grep",
-                authority,
-                addressed_by(globs) if gate is None else (),
-                lambda session, view: grep_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    offload_pool(),
-                    view=view,
-                    pattern=pattern,
-                    ext=ext,
-                    ext_not=ext_not,
-                    globs=globs,
-                    globs_not=globs_not,
-                    case_mode=case_mode,
-                    fixed_strings=fixed_strings,
-                    word_regexp=word_regexp,
-                    invert_match=invert_match,
-                    before_context=before_context,
-                    after_context=after_context,
-                    output_mode=output_mode,
-                    max_count=max_count,
-                    allow_scan=allow_scan,
-                    columns=columns,
-                    wall_seconds=self._grep_wall_seconds,
-                    scope=admitted,
-                    mint=host.mint,
-                ),
-                scoped=gate,
+            authority,
+            addressed_by(globs) if gate is None else (),
+            lambda session, view: grep_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                offload_pool(),
+                view=view,
+                pattern=pattern,
+                ext=ext,
+                ext_not=ext_not,
+                globs=globs,
+                globs_not=globs_not,
+                case_mode=case_mode,
+                fixed_strings=fixed_strings,
+                word_regexp=word_regexp,
+                invert_match=invert_match,
+                before_context=before_context,
+                after_context=after_context,
+                output_mode=output_mode,
+                max_count=max_count,
+                allow_scan=allow_scan,
+                columns=columns,
+                wall_seconds=self._grep_wall_seconds,
+                scope=admitted,
+                mint=host.mint,
             ),
+            Rows[Observation],
+            scoped=gate,
         )
 
     # -------------------------------------------------------------------
@@ -634,37 +623,35 @@ class DatabaseStorage:
         vector, records = await self._vector_leg_for(query, scoped=scoped)
         host = self._host
         gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, self._search_wall_seconds)
-        return await self._execute(
+        return await self._viewed(
             "search",
-            self._viewed(
-                "search",
-                authority,
-                addressed_by(globs) if gate is None else (),
-                lambda session, view: search_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    offload_pool(),
-                    view=view,
-                    query=query,
-                    limit=limit,
-                    ext=ext,
-                    ext_not=ext_not,
-                    globs=globs,
-                    globs_not=globs_not,
-                    columns=columns,
-                    wall_seconds=self._search_wall_seconds,
-                    dialect_name=self._host.profile.name,
-                    vector=vector,
-                    ranker=self._ranker,
-                    records=records,
-                    scope=admitted,
-                    mint=self._host.mint,
-                ),
-                scoped=gate,
+            authority,
+            addressed_by(globs) if gate is None else (),
+            lambda session, view: search_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                offload_pool(),
+                view=view,
+                query=query,
+                limit=limit,
+                ext=ext,
+                ext_not=ext_not,
+                globs=globs,
+                globs_not=globs_not,
+                columns=columns,
+                wall_seconds=self._search_wall_seconds,
+                dialect_name=self._host.profile.name,
+                vector=vector,
+                ranker=self._ranker,
+                records=records,
+                scope=admitted,
+                mint=self._host.mint,
             ),
+            Rows[Observation],
+            scoped=gate,
         )
 
     async def _vector_leg_for(self, query: str, *, scoped: bool) -> tuple[VectorLeg | None, list[ResultError]]:
@@ -758,9 +745,10 @@ class DatabaseStorage:
         parents: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         host = self._host
-        if request_key is not None and (unkeyed := self._replays.refusal("write", request_key, authority)) is not None:
+        unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
+        if unkeyed is not None:
             return unkeyed
         entries, refusals = await measured_entries(entries, offload_pool())
         if refusals:
@@ -780,10 +768,10 @@ class DatabaseStorage:
         marked = [required.get(e.path) == ABSENT for e in entries if e.kind != "directory"]
         needs = ADDITIVE_WRITE if if_absent or append or (marked and all(marked)) else VERB_RUNGS["write"]
         call = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
-        keyed = await self._keyed("write", request_key, authority, call)
+        keyed = await self._keyed("write", request_key, authority, call, Rows[Change])
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[Change]:
             gate = await self._gate(session, authority, needs)
             if isinstance(gate, ResultError):
                 return refused("write", gate)
@@ -819,8 +807,9 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        runner = self._execute_append if append else self._execute_file_write
-        return await runner("write", run, keyed)
+        if append:
+            return await self._execute_append("write", run, keyed)
+        return await self._execute_file_write("write", run, keyed, Rows[Change])
 
     async def chmod(
         self,
@@ -829,11 +818,11 @@ class DatabaseStorage:
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[Change]:
             gate = await self._gate(session, authority, VERB_RUNGS["chmod"])
             if isinstance(gate, ResultError):
                 return refused("chmod", gate)
@@ -860,14 +849,14 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
         call = {"targets": targets, "edits": edits, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("edit", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("edit", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[Change]:
             gate = await self._gate(session, authority, VERB_RUNGS["edit"])
             if isinstance(gate, ResultError):
                 return refused("edit", gate)
@@ -887,7 +876,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("edit", run, keyed)
+        return await self._execute_file_write("edit", run, keyed, Rows[Change])
 
     async def delete(
         self,
@@ -898,10 +887,10 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         targets = targets_of(path, paths)
         call = {"targets": targets, "cascade": cascade, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("delete", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("delete", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
         async def gate(session: AsyncSession) -> list[ResultError]:
@@ -938,10 +927,10 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         targets = targets_of(path, paths)
         call = {"targets": targets, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("restore", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("restore", request_key, authority, call, Rows[Change]), Rows):
             return keyed
         checks: WriteGate | None = None
 
@@ -1007,7 +996,7 @@ class DatabaseStorage:
         *,
         path: Path,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         checks: WriteGate | None = None
 
         async def gate(session: AsyncSession) -> list[ResultError]:
@@ -1034,8 +1023,12 @@ class DatabaseStorage:
                 mint=self._host.mint,
             ),
         )
-        # The retention pass at the trash's head also gives back the space of expired kept answers.
-        return await self._replays.reclaim(outcome, self._execute_maintenance) if path == TRASH_ROOT else outcome
+        if path != TRASH_ROOT:
+            return outcome
+        # The retention pass at the trash's head also gives back the space of expired kept answers,
+        # each chunk an internal commit of its own, as :meth:`_execute_maintenance` makes one.
+        options = op_execution_options(self._host.profile, writer=True)
+        return await self._replays.reclaim(outcome, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
 
     async def mkdir(
         self,
@@ -1045,13 +1038,13 @@ class DatabaseStorage:
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         host = self._host
         call = {"path": path, "parents": parents, "exist_ok": exist_ok}
-        if isinstance(keyed := await self._keyed("mkdir", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("mkdir", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[Change]:
             gate = await self._gate(session, authority, VERB_RUNGS["mkdir"])
             if isinstance(gate, ResultError):
                 return refused("mkdir", gate)
@@ -1070,7 +1063,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("mkdir", run, keyed)
+        return await self._execute_file_write("mkdir", run, keyed, Rows[Change])
 
     async def move(
         self,
@@ -1079,9 +1072,9 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         call = {"operations": operations, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("move", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("move", request_key, authority, call, Rows[Change]), Rows):
             return keyed
         return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority, keyed=keyed)
 
@@ -1091,8 +1084,9 @@ class DatabaseStorage:
         operations: list[ResolvedPair],
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
-        if isinstance(keyed := await self._keyed("copy", request_key, authority, {"operations": operations}), Rows):
+    ) -> Rows[Change]:
+        call = {"operations": operations}
+        if isinstance(keyed := await self._keyed("copy", request_key, authority, call, Rows[Change]), Rows):
             return keyed
         return await self._execute_transfer("copy", operations, authority=authority, keyed=keyed)
 
@@ -1103,13 +1097,13 @@ class DatabaseStorage:
         provenance: str = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EdgeChange]:
         host = self._host
         call = {"edges": edges, "provenance": provenance}
-        if isinstance(keyed := await self._keyed("mkedge", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("mkedge", request_key, authority, call, Rows[EdgeChange]), Rows):
             return keyed
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[EdgeChange]:
             gate = await self._gate(session, authority, VERB_RUNGS["mkedge"])
             if isinstance(gate, ResultError):
                 return refused("mkedge", gate)
@@ -1128,7 +1122,7 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_file_write("mkedge", run, keyed)
+        return await self._execute_file_write("mkedge", run, keyed, Rows[EdgeChange])
 
     async def rmedge(
         self,
@@ -1136,12 +1130,13 @@ class DatabaseStorage:
         edges: list[Edge],
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EdgeChange]:
         host = self._host
-        if isinstance(keyed := await self._keyed("rmedge", request_key, authority, {"edges": edges}), Rows):
+        call = {"edges": edges}
+        if isinstance(keyed := await self._keyed("rmedge", request_key, authority, call, Rows[EdgeChange]), Rows):
             return keyed
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> Rows[EdgeChange]:
             gate = await self._gate(session, authority, VERB_RUNGS["rmedge"])
             if isinstance(gate, ResultError):
                 return refused("rmedge", gate)
@@ -1160,7 +1155,7 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_file_write("rmedge", run, keyed)
+        return await self._execute_file_write("rmedge", run, keyed, Rows[EdgeChange])
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
@@ -1178,7 +1173,7 @@ class DatabaseStorage:
         """Give *principal* (a ``sub`` or a ``group:`` id) *level* on *path* and below."""
         principal, level = plain(principal), cast("GrantLevel", plain(level))
         call = {"path": path, "principal": principal, "level": level}
-        if isinstance(keyed := await self._keyed("grant", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("grant", request_key, authority, call, Rows[Observation]), Rows):
             return keyed
         return await self._grant_write(
             "grant",
@@ -1204,7 +1199,7 @@ class DatabaseStorage:
         """Remove *principal*'s row on *path*; a missing row is a warning."""
         principal = plain(principal)
         call = {"path": path, "principal": principal}
-        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call), Rows):
+        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call, Rows[Observation]), Rows):
             return keyed
         return await self._grant_write(
             "revoke",
@@ -1360,16 +1355,17 @@ class DatabaseStorage:
             self._rights if cached else None,
         )
 
-    def _viewed(
+    async def _viewed(
         self,
         op: Op,
         authority: Authority | None,
         addressed: Iterable[str],
-        build: Callable[[AsyncSession, Visibility | None], Awaitable[Rows[Observation]]],
+        build: Callable[[AsyncSession, Visibility | None], Awaitable[A]],
+        answer: type[A],
         *,
         scoped: ScopedGate | None = None,
-    ) -> Callable[[AsyncSession], Awaitable[Rows[Observation]]]:
-        """A read body run under the call's view — ``None`` when the view is the whole mount.
+    ) -> A:
+        """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
 
         *addressed* is every path the call names — its targets, or each
         pattern's literal prefix — where an anonymous caller is judged
@@ -1388,10 +1384,10 @@ class DatabaseStorage:
         rung = needs.passing or needs.primary
         judged = [address_of(path).stored for path in addressed]
 
-        async def run(session: AsyncSession) -> Rows[Observation]:
+        async def run(session: AsyncSession) -> A:
             resolution = await self._resolution(session, who)
             if isinstance(resolution, ResultError):
-                return refused(op, resolution)
+                return refused(op, resolution, answer=answer)
             if scoped is not None:
                 refusals = await scoped_refusals(session, host, who, scoped, rung)
             else:
@@ -1399,7 +1395,7 @@ class DatabaseStorage:
                     session, host.tables, host.profile, host.membership_budget, who, judged, rung
                 )
             if refusals:
-                return refused(op, *refusals)
+                return refused(op, *refusals, answer=answer)
             if resolution.at("read").whole:
                 return await build(session, None)
             view = Visibility(
@@ -1415,7 +1411,7 @@ class DatabaseStorage:
             await view.prepare(session)
             return await build(session, view)
 
-        return run
+        return await self._execute_as(op, run, answer)
 
     async def _gate(
         self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True
@@ -1442,7 +1438,7 @@ class DatabaseStorage:
         op: Op,
         authority: Authority | None,
         body: Callable[[AsyncSession, WriteGate, Authority, int], Awaitable[Rows[Observation]]],
-        keyed: KeyedCall | None = None,
+        keyed: KeyedCall[Rows[Observation]] | None = None,
     ) -> Rows[Observation]:
         """A grant-table write in one writer transaction: the lock, then the gate, then the body.
 
@@ -1458,7 +1454,7 @@ class DatabaseStorage:
             revision = await bump_revision(session, tables)
             gate = await self._gate(session, who, VERB_RUNGS[op], cached=False)
             if isinstance(gate, ResultError):
-                return refused(op, gate)
+                return refused(op, gate, answer=Rows[Observation])
             await seam("grants:before-write")
             return await body(session, gate, who, revision)
 
@@ -1495,24 +1491,28 @@ class DatabaseStorage:
         errors, relabel = list(written.errors), done._asdict()
         return Rows[Observation](ops=("set_posture",), grants=grants, errors=errors, relabel=relabel)
 
-    async def _execute(self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]]) -> Rows[Observation]:
-        """One op = one session under retry; failures come back classified.
+    async def _execute(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
+        """:meth:`_execute_as` for an op that answers observations: a rights read, or a read of a maintenance pass."""
+        return await self._execute_as(op, fn, Rows[Observation])
+
+    async def _execute_as(self, op: str, fn: Body[A], answer: type[A]) -> A:
+        """One op = one session under retry; failures come back classified, as the *answer* of its verb.
 
         A declared op-isolation pin is stamped on the connection up front
         so every chunked statement observes one committed snapshot.
         """
         if (refusal := await self._host.ensure_ready()) is not None:
-            return refused(op, refusal)
+            return refused(op, refusal, answer=answer)
         try:
             return await self._rows(op, fn)
         except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
             # SQLAlchemyError and not just DBAPIError: pool exhaustion is an operating condition, never a raise.
-            return refused(op, self._host.classify_failure(exc, context=op))
+            return refused(op, self._host.classify_failure(exc, context=op), answer=answer)
 
     async def _rows(self, op: str, fn: Callable[[AsyncSession], Awaitable[T]]) -> T:
         """One read session under retry, answering whatever *fn* answers; driver failures escape raw.
 
-        ``_execute`` wraps this with first touch and classification for the verbs; the embed step calls it
+        ``_execute_as`` wraps this with first touch and classification for the verbs; the embed step calls it
         bare, past first touch, for selects that answer rows rather than envelopes.
         """
 
@@ -1525,13 +1525,13 @@ class DatabaseStorage:
         return await self._host.with_retry(attempt)
 
     async def _keyed(
-        self, op: str, request_key: str | None, authority: Authority | None, arguments: Mapping[str, object]
-    ) -> KeyedCall | Rows[Observation] | None:
-        """A keyed call's refusal or its digests, from its effective *arguments*; ``None`` for a keyless call."""
-        return None if request_key is None else await self._replays.prepare(op, request_key, authority, arguments)
+        self, op: str, request_key: str | None, authority: Authority | None, call: Mapping[str, object], answer: type[A]
+    ) -> KeyedCall[A] | A | None:
+        """A keyed call's refusal as *answer*, or its digests from *call*, its effective arguments; ``None`` keyless."""
+        return None if request_key is None else await self._replays.prepare(op, request_key, authority, call, answer)
 
     async def _execute_write(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], keyed: KeyedCall | None = None
+        self, op: str, fn: Body[Rows[Observation]], keyed: KeyedCall[Rows[Observation]] | None = None
     ) -> Rows[Observation]:
         """A public verb's batch = one writer transaction, committed iff the plan succeeded.
 
@@ -1541,34 +1541,29 @@ class DatabaseStorage:
         :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
         """
         options = op_execution_options(self._host.profile, writer=True)
-        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
+        body = fenced(self._replays.kept(fn, keyed), self._host)
+        outcome = await self._mutate(op, body, options, Rows[Observation], keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_file_write(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], keyed: KeyedCall | None = None
-    ) -> Rows[Observation]:
+    async def _execute_file_write(self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A]) -> A:
         """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
         options = write_execution_options(self._host.profile)
-        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
+        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, answer, keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_maintenance(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]]
-    ) -> Rows[Observation]:
+    async def _execute_maintenance(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
         """An internal commit = one writer transaction whose answer is the caller's to fold or discard.
 
         The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
         relabel chunks commit here. Their answers never carry a held advisory: the phase folds or drops its errors, and
         a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
         """
-        return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True))
+        return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True), Rows[Observation])
 
-    async def _execute_leased(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]]
-    ) -> Rows[Observation]:
+    async def _execute_leased(self, op: str, fn: Body[Rows[Observation]]) -> Rows[Observation]:
         """A lease-held commit under the topology pin, never the op snapshot: its fence and guards read the
         latest commit, so none fails against the run's own heartbeat."""
-        return await self._mutate(op, fn, topology_execution_options(self._host.profile))
+        return await self._mutate(op, fn, topology_execution_options(self._host.profile), Rows[Observation])
 
     async def _execute_transfer(
         self,
@@ -1577,8 +1572,8 @@ class DatabaseStorage:
         *,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None,
-        keyed: KeyedCall | None = None,
-    ) -> Rows[Observation]:
+        keyed: KeyedCall[Rows[Change]] | None = None,
+    ) -> Rows[Change]:
         """Move or copy under the gate: a moved source is modified and a copied one read, whole
         subtrees included; every destination is a creation."""
         needs = VERB_RUNGS[op]
@@ -1615,8 +1610,8 @@ class DatabaseStorage:
         )
 
     async def _execute_append(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], keyed: KeyedCall | None = None
-    ) -> Rows[Observation]:
+        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+    ) -> Rows[Change]:
         """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
 
         An append locks its row and then reads its body. That read must see what a rival committed while the lock was
@@ -1625,8 +1620,8 @@ class DatabaseStorage:
         return await self._execute_topology(op, fn, keyed)
 
     async def _execute_topology(
-        self, op: str, fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]], keyed: KeyedCall | None = None
-    ) -> Rows[Observation]:
+        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+    ) -> Rows[Change]:
         """One batch = one serialized transaction; the point is its first statement.
 
         Topology options trade the op snapshot for the serialization
@@ -1635,17 +1630,19 @@ class DatabaseStorage:
         its answer takes the host's held advisories here.
         """
         options = topology_execution_options(self._host.profile)
-        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, keyed)
+        body = fenced(self._replays.kept(fn, keyed), self._host)
+        outcome = await self._mutate(op, body, options, Rows[Change], keyed)
         return self._host.take_advisories(outcome)
 
     async def _mutate(
         self,
         op: str,
-        fn: Callable[[AsyncSession], Awaitable[Rows[Observation]]],
+        fn: Body[A],
         options: dict[str, str | bool],
-        keyed: KeyedCall | None = None,
-    ) -> Rows[Observation]:
-        """The shared mutation runner: commit iff the batch succeeded.
+        answer: type[A],
+        keyed: KeyedCall[A] | None = None,
+    ) -> A:
+        """The shared mutation runner: commit iff the batch succeeded, and a refusal is the *answer* of its verb.
 
         A retryable outcome discards the session and restarts the whole
         method from its first read; a failed batch returns classified
@@ -1666,14 +1663,14 @@ class DatabaseStorage:
         its key as the writer's first statement.
         """
         if (refusal := await self._host.ensure_ready()) is not None:
-            return refused(op, refusal)
+            return refused(op, refusal, answer=answer)
         due: frozenset[str] | ResultError = frozenset()
 
-        async def attempt() -> Rows[Observation]:
+        async def attempt() -> A:
             nonlocal due
             due = frozenset()
             miss = None if keyed is None else await self._replays.lookup(keyed)
-            if isinstance(miss, Rows):
+            if isinstance(miss, Outcome):
                 return miss
             async with self._host.session_factory() as session:
                 await session.connection(execution_options=options)
@@ -1689,7 +1686,7 @@ class DatabaseStorage:
         try:
             result = await self._host.with_retry(attempt)
         except (StaleSnapshot, CommitInDoubt, SQLAlchemyError, OSError) as exc:
-            return refused(op, self._host.classify_failure(exc, context=op))
+            return refused(op, self._host.classify_failure(exc, context=op), answer=answer)
         if isinstance(due, frozenset) and due:
             self._host.request_analysis()
         return result

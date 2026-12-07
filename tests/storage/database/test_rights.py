@@ -39,12 +39,12 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import Entry, Observation
+from vfs.models import Entry, EntryRow, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import addressing as addressing_module
@@ -767,10 +767,10 @@ def _held_in(world: GrantWorld, subjects: tuple[str, ...] | None) -> Callable[[P
 
 async def _drained_tree(
     storage: InMemoryStorage, authority: Authority, max_depth: int | None, limit: int | None
-) -> list[Observation]:
+) -> list[EntryRow]:
     """``tree /`` asked whole when *limit* is ``None``, else drained page after page by the oracle's drain."""
 
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[EntryRow]]:
         return storage.tree(path=Path("/"), max_depth=max_depth, after=after, limit=limit, authority=authority)
 
     result = await derived.drain(listing, limit)
@@ -798,7 +798,7 @@ async def _answers(storage: InMemoryStorage, authority: Authority) -> list[objec
     ]
 
 
-def _kind(result: Rows[Observation]) -> ErrorKind | str | None:
+def _kind(result: Outcome) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
@@ -1048,7 +1048,7 @@ async def leak_worlds(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator
 
 async def _ask_scoped(
     storage: DatabaseStorage, verb: str, scope: ScopeChannel, authority: Authority
-) -> Rows[Observation]:
+) -> Rows[EntryRow] | Rows[Observation]:
     """One scoped call of *verb* with no entry-wide pattern: glob bare, grep and search for ``needle``."""
     if verb == "glob":
         return await storage.glob(patterns=(), scope=scope, authority=authority)

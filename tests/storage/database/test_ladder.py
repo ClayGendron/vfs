@@ -13,13 +13,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import pytest
 
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry, EntryRow
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind, Rows, Severity
@@ -34,7 +34,11 @@ from vfs.vid import ABSENT
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from vfs.models import Change, EdgeChange
+    from vfs.results import Outcome
     from vfs.storage.grants import GrantLevel
+
+E = TypeVar("E", bound=EntryRow)
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -61,17 +65,17 @@ async def storage() -> AsyncIterator[InMemoryStorage]:
     await storage.close()
 
 
-def _kind(result: Rows[Observation]) -> ErrorKind | str:
+def _kind(result: Outcome) -> ErrorKind | str:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _paths(result: Rows[Observation]) -> list[str]:
+def _paths(result: Rows[E]) -> list[str]:
     assert result.success is True, result.errors
     return [str(row.path) for row in result.rows]
 
 
-def _shown(result: Rows[Observation]) -> dict[str, frozenset[str]]:
+def _shown(result: Rows[E]) -> dict[str, frozenset[str]]:
     assert result.success is True, result.errors
     return {str(row.path): row.populated for row in result.rows}
 
@@ -87,11 +91,11 @@ async def _grant(storage: InMemoryStorage, path: str, principal: str, level: Gra
     assert result.success is True, result.errors
 
 
-async def _write(storage: InMemoryStorage, path: str, who: Authority, body: str = "x", **kw: Any) -> Rows[Observation]:
+async def _write(storage: InMemoryStorage, path: str, who: Authority, body: str = "x", **kw: Any) -> Rows[Change]:
     return await storage.write(entries=[Entry(path=Path(path), content=body)], authority=who, **kw)
 
 
-async def _edit(storage: InMemoryStorage, path: str, who: Authority) -> Rows[Observation]:
+async def _edit(storage: InMemoryStorage, path: str, who: Authority) -> Rows[Change]:
     return await storage.edit(path=Path(path), edits=[EditOperation("x", "y")], authority=who)
 
 
@@ -446,7 +450,7 @@ async def test_rmedge_answers_a_hidden_target_exactly_as_an_absent_one(storage: 
     good = Edge(source=source, target=Path("/pub/readme.md"), edge_type="cites")
     assert (await storage.mkedge(edges=[hidden, good], authority=SYSTEM)).success is True
 
-    def record(result: Rows[Observation]) -> list[dict[str, Any]]:
+    def record(result: Rows[EdgeChange]) -> list[dict[str, Any]]:
         assert result.success is True and result.rows == ()
         dumped = [error.model_dump() for error in result.errors]
         for entry in dumped:

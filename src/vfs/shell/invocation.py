@@ -32,10 +32,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Observation
+    from vfs.models import Change, EdgeChange, EntryRow, Observation
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import ResultError, Rows
+    from vfs.results import Outcome, ResultError, Rows
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -94,13 +94,13 @@ class Router(Protocol):
         columns: frozenset[str],
         authority: Authority | None,
         range: tuple[int, int] | None = ...,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def stat(
         self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
-    async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
+    async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[EntryRow]: ...
 
     async def glob(
         self,
@@ -111,7 +111,7 @@ class Router(Protocol):
         kind: ObjectKind | None,
         max_count: int | None,
         authority: Authority | None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def grep(
         self,
@@ -155,31 +155,31 @@ class Router(Protocol):
         data: bytes | None = ...,
         if_absent: bool = ...,
         append: bool = ...,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def edit(
         self, path: str, old: str, new: str, /, *, replace_all: bool, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def mkdir(
         self, path: str, /, *, parents: bool, exist_ok: bool, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
-    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Rows[Observation]: ...
+    async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Rows[Change]: ...
 
-    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
+    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
 
-    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
+    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
 
-    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Observation]: ...
+    async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Change]: ...
 
     async def mkedge(
         self, *, source: str, target: str, edge_type: str, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EdgeChange]: ...
 
     async def rmedge(
         self, *, source: str, target: str, edge_type: str, authority: Authority | None
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EdgeChange]: ...
 
     async def grant(
         self, path: str, principal: str, level: Rung, /, *, authority: Authority | None
@@ -260,10 +260,11 @@ class Out:
 
 
 def report(
-    caller: Caller, out: Out, name: str, result: Rows[Observation], typed: dict[str, str], *, cuts: Cuts = "trouble"
+    caller: Caller, out: Out, name: str, result: Outcome, typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
     """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
 
+    ``result`` is any verb's answer, read by the envelope alone: its rows are the program's to print.
     An error is trouble. A warning that the answer was cut short is printed too, since the rows
     are then not all there are and a program that dropped it would print a part as the whole.
     ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. A line printed

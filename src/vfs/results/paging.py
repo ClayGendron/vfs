@@ -29,7 +29,7 @@ from vfs.paths import TRASH_ROOT, address_of
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-    from vfs.models import Observation
+    from vfs.models import EntryRow
     from vfs.paths import Path
     from vfs.results.envelope import Rows
 
@@ -99,8 +99,8 @@ def resumes(op: Literal["ls", "tree"], target: str, key: Path) -> bool:
 
 
 def paged(
-    result: Rows[Observation], stream_keys: Iterable[Path | None], *, after: Path | None, limit: int | None
-) -> Rows[Observation]:
+    result: Rows[EntryRow], stream_keys: Iterable[Path | None], *, after: Path | None, limit: int | None
+) -> Rows[EntryRow]:
     """Return ``result`` cut to one page by :func:`frontier_page`, with the page's key as ``next_after``.
 
     A call that names neither ``after`` nor ``limit`` is no page, and
@@ -117,6 +117,6 @@ def paged(
 # ---------------------------------------------------------------------------
 
 
-def _path(row: Observation) -> str:
-    """Return the path of an observation row."""
+def _path(row: EntryRow) -> str:
+    """Return the path of an entry row."""
     return row.path

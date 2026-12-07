@@ -12,7 +12,7 @@ from tests.support.base_doubles import BindableStorage, InstallingStorage, ReadF
 from vfs import AsyncVirtualFileSystem, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
-from vfs.models import Observation
+from vfs.models import Change, Observation
 from vfs.ops import GRANT_OPS
 from vfs.results import ErrorKind, Rows
 from vfs.storage import TransportError
@@ -161,7 +161,7 @@ class RestoreRecorder(InMemoryStorage):
         super().__init__(**kwargs)
         self.restored_as: list[Authority | None] = []
 
-    async def restore(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def restore(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Change]:
         self.restored_as.append(authority)
         return await super().restore(authority=authority, **kwargs)
 
@@ -399,8 +399,8 @@ class GrantsWithoutTheQuestion(ReadFamilyStorage):
         writes: frozenset[Op] = frozenset({"mkdir", "delete"})
         return super().capabilities() | GRANT_OPS | writes
 
-    async def mkdir(self, **kwargs: Any) -> Rows[Observation]:
-        return Rows[Observation](ops=("mkdir",))
+    async def mkdir(self, **kwargs: Any) -> Rows[Change]:
+        return Rows[Change](ops=("mkdir",))
 
 
 async def test_a_storage_that_keeps_grants_and_cannot_answer_refuses_a_named_caller() -> None:

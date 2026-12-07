@@ -15,7 +15,7 @@ import vfs.result_errors
 import vfs.results.envelope
 import vfs.results.kinds
 from tests.support.vids import vid_in
-from vfs.models import Entry, Match, Observation, Row
+from vfs.models import Change, Entry, EntryRow, Match, Observation, Row
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
@@ -23,6 +23,10 @@ from vfs.storage.backends.memory import InMemoryStorage
 
 def obs(path: str, **kwargs: Any) -> Observation:
     return Observation(path=Path(path), **kwargs)
+
+
+def entry(path: str, **kwargs: Any) -> EntryRow:
+    return EntryRow(path=Path(path), **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -105,13 +109,13 @@ class TestRowAccess:
         assert list(result) == []
 
     def test_sequence_protocol(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[obs("/a.md"), obs("/b.md")])
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md"), entry("/b.md")])
         assert result.success is True
         assert len(result) == 2
         first, last = result[0], result[-1]
         # An int index always yields a single row; narrow the getitem union.
-        assert isinstance(first, Observation)
-        assert isinstance(last, Observation)
+        assert isinstance(first, EntryRow)
+        assert isinstance(last, EntryRow)
         assert first.path == "/a.md"
         assert last.path == "/b.md"
         assert result[0:2] == result.rows
@@ -126,7 +130,7 @@ class TestRowAccess:
 
     def test_one_raises_on_zero_and_many(self) -> None:
         with pytest.raises(ValueError, match="got 0"):
-            Rows[Observation](ops=("read",)).one()
+            Rows[EntryRow](ops=("read",)).one()
         with pytest.raises(ValueError, match="got 2"):
             Rows[Observation](rows=[obs("/a.md"), obs("/b.md")]).one()
 
@@ -148,13 +152,13 @@ class TestRowAccess:
 
 class TestSetAlgebra:
     def test_intersection_keeps_common_paths(self) -> None:
-        a = Rows[Observation](ops=("glob",), rows=[obs("/a.md"), obs("/b.md")])
-        b = Rows[Observation](ops=("glob",), rows=[obs("/b.md"), obs("/c.md")])
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
+        b = Rows[EntryRow](ops=("glob",), rows=[entry("/b.md"), entry("/c.md")])
         assert (a & b).paths == ("/b.md",)
 
     def test_union_left_wins_and_fills_nulls(self) -> None:
         a = Rows[Observation](ops=("search",), rows=[obs("/a.md", score=0.9)])
-        b = Rows[Observation](ops=("stat",), rows=[obs("/a.md", score=0.1, size_bytes=42)])
+        b = Rows[Observation](ops=("grep",), rows=[obs("/a.md", score=0.1, size_bytes=42)])
         merged = (a | b).one()
         assert merged.score == 0.9  # left wins
         assert merged.size_bytes == 42  # right fills the null
@@ -162,14 +166,14 @@ class TestSetAlgebra:
     def test_cross_op_union_keeps_both_ops(self) -> None:
         # Ordered union, no in-band sentinel: both producing ops survive,
         # and .op reads None so renderers fall back to the generic shape.
-        a = Rows[Observation](ops=("glob",), rows=[obs("/a.md")])
-        b = Rows[Observation](ops=("grep",), rows=[obs("/b.md")])
-        assert (a | b).ops == ("glob", "grep")
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md")])
+        b = Rows[EntryRow](ops=("ls",), rows=[entry("/b.md")])
+        assert (a | b).ops == ("glob", "ls")
         assert (a | b).op is None
         assert (a | a).op == "glob"
 
     def test_difference(self) -> None:
-        a = Rows[Observation](ops=("glob",), rows=[obs("/a.md"), obs("/b.md")])
+        a = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md"), entry("/b.md")])
         b = Rows[Observation](ops=("grep",), rows=[obs("/b.md")])
         diff = a - b
         assert diff.paths == ("/a.md",)
@@ -236,9 +240,9 @@ class TestEnrichment:
 
 class TestMountRebasing:
     def test_with_mount_rebases_rows_and_error_paths(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("ls",),
-            rows=[obs("/a.md"), obs("/")],
+            rows=[entry("/a.md"), entry("/")],
             errors=[ResultError(kind=ErrorKind.not_found, message="gone", path=Path("/b.md"))],
         )
         rebased = result.with_mount("/data")
@@ -246,7 +250,7 @@ class TestMountRebasing:
         assert rebased.errors[0].path == "/data/b.md"
 
     def test_without_mount_inverts_with_mount(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[obs("/a.md")])
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")])
         assert result.with_mount("/data").without_mount("/data") == result
 
     def test_empty_mount_is_identity_and_root_is_a_real_hop(self) -> None:
@@ -276,7 +280,7 @@ LONG_MOUNT = "/" + "m" * 30
 
 class TestRebaseOverflow:
     def test_overflow_row_becomes_unaddressable_warning(self) -> None:
-        result = Rows[Observation](ops=("glob",), rows=[obs(DEEP_LOCAL), obs("/ok.py")])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry(DEEP_LOCAL), entry("/ok.py")])
         rebased = result.with_mount(LONG_MOUNT)
         assert rebased.success is True  # loss on record, not failure
         assert rebased.paths == (f"{LONG_MOUNT}/ok.py",)  # sibling row survives
@@ -340,7 +344,7 @@ MULTIBYTE_LOCAL = Path("/" + "/".join(["é" * 125] * 4))
 
 class TestRebaseOverflowMeasuresBytes:
     def test_multibyte_row_overflow_warns_instead_of_raising(self) -> None:
-        result = Rows[Observation](ops=("glob",), rows=[obs(MULTIBYTE_LOCAL)])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry(MULTIBYTE_LOCAL)])
         rebased = result.with_mount(LONG_MOUNT)
         assert rebased.success is True  # loss on record — the seam never raises
         [err] = rebased.errors
@@ -378,7 +382,7 @@ def rich_result() -> Rows[Observation]:
                 score=0.75,
                 matches=[Match(start=3, end=5, match=4, content="a\nb\nc", score=0.9)],
             ),
-            obs("/src/db.py", status="updated"),
+            obs("/src/db.py"),
         ],
         errors=[ResultError(kind=ErrorKind.permission_denied, message="read-only mount", path=Path("/ro/x.md"))],
     )
@@ -388,11 +392,11 @@ PNG = b"\x89PNG\r\n\x1a\nxyz"
 PNG_VID = "d214a24130b57ef3d64b"
 
 
-def bytes_result(**extra: Any) -> Rows[Observation]:
+def bytes_result(**extra: Any) -> Rows[EntryRow]:
     """A read of a PNG carrying its bytes and a text row whose mask names an unfetched-null ``data``."""
-    png = obs("/a.png", source="bytes", mime_type="image/png", size_bytes=11, version=3, vid=PNG_VID, data=PNG)
-    text = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
-    return Rows[Observation](ops=("read",), rows=[png, text], **extra)
+    png = entry("/a.png", source="bytes", mime_type="image/png", size_bytes=11, version=3, vid=PNG_VID, data=PNG)
+    text = EntryRow(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+    return Rows[EntryRow](ops=("read",), rows=[png, text], **extra)
 
 
 def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
@@ -403,6 +407,8 @@ class TestWireContract:
     def test_payload_round_trip_is_lossless(self) -> None:
         result = rich_result()
         assert Rows[Observation].from_payload(result.to_payload()) == result
+        changed = Rows[Change](ops=("write",), rows=[Change(path=Path("/src/db.py"), status="updated")])
+        assert Rows[Change].from_payload(changed.to_payload()) == changed
 
     def test_payload_round_trip_without_exclude_none(self) -> None:
         result = rich_result()
@@ -448,26 +454,26 @@ class TestWireContract:
 
     def test_a_payload_of_the_old_shape_is_refused_by_name(self) -> None:
         old = {"ops": ["ls"], "observations": [{"path": "/a"}]}
-        answer = Rows[Observation].from_payload(old)
+        answer = Rows[EntryRow].from_payload(old)
         assert (answer.success, answer.rows) == (False, ())
         [error] = answer.errors
         assert (error.data or {})["vfs.quarantine"]["reason"] == vfs.results.envelope.OLD_SHAPE
         with pytest.raises(ValidationError):
-            Rows[Observation].from_payload(old, strict=True)
+            Rows[EntryRow].from_payload(old, strict=True)
         with pytest.raises(ValidationError):
-            Rows[Observation](observations=[])
+            Rows[EntryRow](observations=[])
 
     def test_an_unparametrized_rows_reads_a_row_back_as_its_path_alone(self) -> None:
         # A payload is read by the verb's type: the bare type knows a row only as a path.
-        answer = Rows[Observation](ops=("ls",), rows=[Observation(path=Path("/a"), kind="file")])
+        answer = Rows[EntryRow](ops=("ls",), rows=[EntryRow(path=Path("/a"), kind="file")])
         payload = answer.to_payload()
-        assert Rows[Observation].from_payload(payload) == answer
+        assert Rows[EntryRow].from_payload(payload) == answer
         [row] = Rows.from_payload(payload).rows
         assert type(row) is Row
         assert row.path == "/a"
 
     def test_str_delegates_to_render(self) -> None:
-        result = Rows[Observation](ops=("glob",), rows=[obs("/b.md"), obs("/a.md")])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry("/b.md"), entry("/a.md")])
         assert str(result) == "/a.md\n/b.md"
 
     def test_the_default_payload_carries_no_bytes(self) -> None:
@@ -484,20 +490,20 @@ class TestWireContract:
     def test_the_default_payload_restores_rows_whose_data_was_not_fetched(self) -> None:
         result = bytes_result()
         unfetched = [o.model_copy(update={"data": None, "populated": o.populated - {"data"}}) for o in result]
-        assert Rows[Observation].from_payload(result.to_payload()) == Rows[Observation](ops=("read",), rows=unfetched)
+        assert Rows[EntryRow].from_payload(result.to_payload()) == Rows[EntryRow](ops=("read",), rows=unfetched)
         assert [row["data"] for row in result.to_payload(exclude_none=False)["rows"]] == [None, None]
 
     def test_the_bytes_are_stripped_before_the_serializer_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        receivers: list[Rows[Observation]] = []
-        serialize = Rows[Observation].model_dump_json
+        receivers: list[Rows[EntryRow]] = []
+        serialize = Rows[EntryRow].model_dump_json
 
-        def spy(self: Rows[Observation], **kwargs: Any) -> str:
+        def spy(self: Rows[EntryRow], **kwargs: Any) -> str:
             receivers.append(self)
             return serialize(self, **kwargs)
 
-        monkeypatch.setattr(Rows[Observation], "model_dump_json", spy)
+        monkeypatch.setattr(Rows[EntryRow], "model_dump_json", spy)
         bytes_result().to_payload()
-        plain = Rows[Observation](ops=("read",), rows=[obs("/b.md", content="bee")])
+        plain = Rows[EntryRow](ops=("read",), rows=[entry("/b.md", content="bee")])
         plain.to_payload()
         assert [o.data for o in receivers[0].rows] == [None, None]
         assert receivers[1] is plain
@@ -505,14 +511,12 @@ class TestWireContract:
     @pytest.mark.parametrize("exclude_none", [True, False])
     def test_include_bytes_round_trips_with_equality(self, exclude_none: bool) -> None:
         result = bytes_result()
-        assert (
-            Rows[Observation].from_payload(result.to_payload(include_bytes=True, exclude_none=exclude_none)) == result
-        )
+        assert Rows[EntryRow].from_payload(result.to_payload(include_bytes=True, exclude_none=exclude_none)) == result
 
     @pytest.mark.slow
     def test_include_bytes_carries_every_body_of_a_ten_thousand_row_result(self) -> None:
-        rows = [obs(f"/b/{i:05d}.bin", source="bytes", version=1, data=i.to_bytes(6, "big")) for i in range(10_000)]
-        payload = Rows[Observation](ops=("read",), rows=rows).to_payload(include_bytes=True)
+        rows = [entry(f"/b/{i:05d}.bin", source="bytes", version=1, data=i.to_bytes(6, "big")) for i in range(10_000)]
+        payload = Rows[EntryRow](ops=("read",), rows=rows).to_payload(include_bytes=True)
         carried = payload["rows"]
         assert [row["data"] for row in carried] == [base64.urlsafe_b64encode(o.data or b"").decode() for o in rows]
         assert all("data" in row["populated"] for row in carried) and payload["errors"] == []
@@ -544,7 +548,7 @@ class TestRetryableFlag:
 
     def test_round_trips_the_wire(self) -> None:
         result = refused("write", ResultError(kind=ErrorKind.conflict, message="rival writer", retryable=True))
-        restored = Rows[Observation].from_payload(json.loads(result.to_json()))
+        restored = Rows[Change].from_payload(json.loads(result.to_json()))
         assert restored.errors[0].retryable is True
 
     def test_never_renders(self) -> None:

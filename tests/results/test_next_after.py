@@ -6,19 +6,19 @@ import json
 
 import pytest
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, ResultError, Rows, Severity
 
 
-def page(*paths: str, key: str | None) -> Rows[Observation]:
-    rows = [Observation(path=Path(path), kind="file") for path in paths]
-    return Rows[Observation](ops=("ls",), rows=rows, next_after=None if key is None else Path(key))
+def page(*paths: str, key: str | None) -> Rows[EntryRow]:
+    rows = [EntryRow(path=Path(path), kind="file") for path in paths]
+    return Rows[EntryRow](ops=("ls",), rows=rows, next_after=None if key is None else Path(key))
 
 
 class TestTheField:
     def test_a_result_has_no_key_by_default(self) -> None:
-        assert Rows[Observation]().next_after is None
+        assert Rows[EntryRow]().next_after is None
 
     def test_the_key_is_a_path(self) -> None:
         assert isinstance(page("/a", key="/a").next_after, Path)
@@ -44,8 +44,8 @@ class TestOperations:
             lambda a, b: a | b,
             lambda a, b: a & b,
             lambda a, b: a - b,
-            lambda a, b: Rows[Observation].merge([a, b]),
-            lambda a, b: Rows[Observation].merge_branches([a, b]),
+            lambda a, b: Rows[EntryRow].merge([a, b]),
+            lambda a, b: Rows[EntryRow].merge_branches([a, b]),
         ],
     )
     def test_combining_two_listings_clears_the_key(self, operation) -> None:
@@ -81,7 +81,7 @@ class TestWire:
         result = page(key, key=key)
         payload = result.to_payload()
         assert payload["next_after"] == key
-        restored = Rows[Observation].from_payload(json.loads(json.dumps(payload)))
+        restored = Rows[EntryRow].from_payload(json.loads(json.dumps(payload)))
         assert restored.next_after == key
         assert isinstance(restored.next_after, Path)
 
@@ -90,10 +90,10 @@ class TestWire:
         assert page("/a", key=None).to_payload(exclude_none=False)["next_after"] is None
 
     def test_a_peer_without_the_field_round_trips_with_no_key(self) -> None:
-        assert Rows[Observation].from_payload({"success": True, "ops": ["ls"], "rows": []}).next_after is None
+        assert Rows[EntryRow].from_payload({"success": True, "ops": ["ls"], "rows": []}).next_after is None
 
     def test_a_malformed_key_quarantines_as_an_envelope_warning(self) -> None:
-        restored = Rows[Observation].from_payload({"ops": ["ls"], "next_after": "/a\x00b"})
+        restored = Rows[EntryRow].from_payload({"ops": ["ls"], "next_after": "/a\x00b"})
         assert restored.next_after is None
         assert restored.success
         assert [error.severity for error in restored.errors] == [Severity.warning]

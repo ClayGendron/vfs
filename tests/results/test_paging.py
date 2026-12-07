@@ -6,14 +6,14 @@ import random
 
 import pytest
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import Rows
 from vfs.results.paging import frontier_page, paged
 
 
-def row(path: str) -> Observation:
-    return Observation(path=Path(path), kind="file")
+def row(path: str) -> EntryRow:
+    return EntryRow(path=Path(path), kind="file")
 
 
 def stream_page(rows: list[str], after: str | None, limit: int) -> tuple[list[str], str | None]:
@@ -84,12 +84,12 @@ class TestFrontierPage:
 
 class TestPaged:
     def test_paged_sets_the_rows_and_the_key_and_keeps_the_errors(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[row("/c"), row("/a"), row("/b")])
+        result = Rows[EntryRow](ops=("ls",), rows=[row("/c"), row("/a"), row("/b")])
         page = paged(result, [None], after=None, limit=2)
         assert page.paths == ("/a", "/b")
         assert page.next_after == "/b"
         assert page.ops == ("ls",)
 
     def test_paged_with_no_cursor_leaves_the_result_alone(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[row("/c"), row("/a")])
+        result = Rows[EntryRow](ops=("ls",), rows=[row("/c"), row("/a")])
         assert paged(result, [], after=None, limit=None) is result

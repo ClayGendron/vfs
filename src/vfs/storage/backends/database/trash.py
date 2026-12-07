@@ -60,7 +60,7 @@ from sqlalchemy import bindparam, case, delete, false, func, literal, select, tr
 from sqlalchemy.exc import IntegrityError
 
 from vfs.authority import EVERYONE_NAME
-from vfs.models import Observation
+from vfs.models import Change
 from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
 from vfs.results import ErrorKind, ResultError, Rows, Severity, already_exists, classified, refused
@@ -147,7 +147,7 @@ async def delete_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Adjudicate and apply a batch of deletes as a set.
 
     Misses, covered targets, and repeats are judged against the
@@ -194,7 +194,7 @@ async def delete_rows(
     claims: list[RowMapping] = []
     held: dict[str, RowMapping] = {}
     emptied = Counter[str]()
-    rows: list[Observation] = []
+    rows: list[Change] = []
     errors: list[ResultError] = []
     for target in targets:
         if target == ROOT:
@@ -248,7 +248,7 @@ async def delete_rows(
     # Judged again only where the gate judged it: without cascade a claimed directory had no live child.
     await admit_beneath(session, [Path._brand(row["path"]) for row in directories] if cascade else [])
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
-    return Rows[Observation](ops=("delete",), rows=rows)
+    return Rows[Change](ops=("delete",), rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +333,7 @@ async def restore_rows(
     hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]],
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Put back the newest deleted root at each target's path, at that path, judged in request order.
 
     A target is a row's own path or its trash path. The own path names
@@ -435,7 +435,7 @@ async def restore_rows(
     await bump_many(session, entry, profile, membership_budget, [parent for _, parent in claims])
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
-    return Rows[Observation](ops=("restore",), rows=rows)
+    return Rows[Change](ops=("restore",), rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +455,7 @@ async def destroy_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     shows: Admits | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Remove deleted rows for good: by age at the trash view's head, or the newest deleted root at a trash path.
 
     Any address outside the trash view is ``invalid``. The head is the
@@ -500,7 +500,7 @@ async def destroy_rows(
             return refused("destroy", classified(ErrorKind.permission_denied, path))
     rows = [_observe_destroyed(root, mint) for root in roots]
     notes = await _reclaim_orphan_content(session, tables, profile, membership_budget)
-    return Rows[Observation](ops=("destroy",), rows=rows, errors=notes)
+    return Rows[Change](ops=("destroy",), rows=rows, errors=notes)
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +725,7 @@ async def _destroy_newest(
     open_only: bool,
     shows: Admits | None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Destroy the newest deleted root at trash path *path* with its set, or the refusal that stops it."""
     entry = tables.entry
     stored = address_of(str(path)).stored
@@ -743,7 +743,7 @@ async def _destroy_newest(
         return refused("destroy", classified(ErrorKind.permission_denied, path))
     proof = tombstone_side(entry, trashed=True)
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
-    return Rows[Observation](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
+    return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
 
 
 async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
@@ -758,9 +758,9 @@ async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
     return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 
-def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Observation:
+def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:
     """A row a destroy removed, at its trash path, with its version, its vid and the time it was deleted."""
-    return Observation(
+    return Change(
         path=Path._brand(trash_path_of(row["path"])),
         kind=row["kind"],
         size_bytes=row["size_bytes"],
@@ -887,9 +887,9 @@ async def _reclaim_orphan_content(
 
 def _observe_deleted(
     target: Path, row: Mapping[Any, Any], mint: VidMint, *, deleted_at: datetime | None = None
-) -> Observation:
+) -> Change:
     """The row a delete changed, as it was before: its version and its vid at that version."""
-    return Observation(
+    return Change(
         path=target,
         kind=row["kind"],
         size_bytes=row["size_bytes"],

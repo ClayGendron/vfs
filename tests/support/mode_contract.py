@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from tests.support.commit_worlds import row_at
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -34,7 +34,8 @@ from vfs.storage import (
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
-    from vfs.results import Rows
+    from vfs.models import Change
+    from vfs.results import Outcome, Rows
     from vfs.storage.grants import GrantLevel
 
 needs = pytest.mark.needs
@@ -84,12 +85,12 @@ async def _held(storage: ModeBackend, path: str, principal: str, level: GrantLev
     assert granted.success is True, granted.errors
 
 
-def _kind(result: Rows[Observation]) -> ErrorKind | str | None:
+def _kind(result: Outcome) -> ErrorKind | str | None:
     assert result.success is False, result
     return result.errors[0].kind
 
 
-def _rows(result: Rows[Observation]) -> list[tuple[str, str | None, bool | None, int | None]]:
+def _rows(result: Rows[Change]) -> list[tuple[str, str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
     return [(str(o.path), o.status, o.executable, o.version) for o in result.rows]
 

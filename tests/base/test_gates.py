@@ -30,7 +30,7 @@ from vfs.exceptions import (
     exception_for_kind,
     raise_if_failed,
 )
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Change, Edge, Entry, EntryRow, Observation
 from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
@@ -97,7 +97,7 @@ def test_error_severity_defaults_to_error_and_accepts_tiers() -> None:
 
 
 def test_raise_if_failed_passes_success_through() -> None:
-    ok = Rows[Observation](ops=("read",), rows=[])
+    ok = Rows[EntryRow](ops=("read",), rows=[])
     assert raise_if_failed(ok) is ok
 
 
@@ -127,7 +127,7 @@ def test_raise_if_failed_groups_multiple_errors() -> None:
 def test_raise_if_failed_passes_warnings_and_info_through() -> None:
     # Warnings and info are loss on record, not failure — the boundary
     # adapter never turns them into exceptions.
-    result = Rows[Observation](
+    result = Rows[EntryRow](
         ops=("glob",),
         errors=[
             ResultError(kind=ErrorKind.unaddressable, message="deep row", severity=Severity.warning),
@@ -742,11 +742,11 @@ class _CountedRestores(InMemoryStorage):
 
     restores = 0
 
-    async def restore(self, *args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def restore(self, *args: Any, **kwargs: Any) -> Rows[Change]:
         type(self).restores += 1
         return await super().restore(*args, **kwargs)
 
-    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Change]:
         type(self).restores += 1
         return await super().destroy(*args, **kwargs)
 

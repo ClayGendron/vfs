@@ -40,7 +40,7 @@ per-mount counter, and no two entries' versions are comparable.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import Boolean, DateTime, Integer, bindparam, column, delete, func, insert, select, update, values
 from sqlalchemy import cast as sql_cast
@@ -51,8 +51,8 @@ from vfs.batching import byte_chunked
 from vfs.models import (
     CONTENT_KINDS,
     BodyMetrics,
+    Change,
     Entry,
-    Observation,
     encoded_at_creation,
     measure_bytes,
     measure_text,
@@ -177,7 +177,7 @@ async def write_rows(
     authority: Authority | None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Adjudicate and apply a batch of entry writes as a set.
 
     One snapshot read seeds the plan, then every entry runs the gate
@@ -242,13 +242,13 @@ async def mkdir_rows(
     exist_ok: bool,
     authority: Authority | None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Create one directory with POSIX mkdir semantics.
 
     An occupied site is ``exists`` whatever its kind — ``ENOTDIR`` is a
     path-prefix error, never the target's — and ``exist_ok`` forgives a
     directory occupant only, matching ``pathlib.Path.mkdir``. The forgiven
-    arm still runs ``_finish`` so the observation equals a post-commit
+    arm still runs ``_finish`` so the change equals a post-commit
     stat. With ``parents``, the minted ancestor chain reports alongside
     the target, shallowest first. A name that holds only deleted rows is
     free: the directory is made beside them.
@@ -289,7 +289,7 @@ async def edit_rows(
     executor: Executor,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Apply the same edit sequence to every target's content.
 
     The snapshot read joins content; each target reads its current state
@@ -331,7 +331,7 @@ async def append_rows(
     executor: Executor,
     primary: Rung,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Add *entry*'s body to the end of the file at its path, in the caller's transaction.
 
     The row is locked first, so a rival appender waits for this
@@ -465,10 +465,10 @@ async def _finish(
     membership_budget: int,
     plan: WritePlan,
     *,
-    op: str,
+    op: Literal["write", "edit", "mkdir"],
     overwrite: bool,
     primary: Rung | None = None,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Execute an error-free plan and assemble the batch's rows.
 
     *primary* is the rung a staged update is judged at, where it is not the verb's own.
@@ -485,7 +485,7 @@ async def _finish(
     late = await _apply(session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite)
     if late:
         return refused(op, *late)
-    rows: list[Observation] = []
+    rows: list[Change] = []
     for path, status in plan.pending:
         staged = plan.staged.get(path)
         if staged is not None:
@@ -499,7 +499,7 @@ async def _finish(
             row = plan.committed[str(path)]
             version = plan.bump_versions.get(str(path), row["version"])
             rows.append(observe_settled(path, status, row, version, plan.mint))
-    return Rows[Observation](ops=(op,), rows=rows)
+    return Rows[Change](ops=(op,), rows=rows)
 
 
 async def _apply(

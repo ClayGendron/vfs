@@ -56,11 +56,10 @@ from tests.support.statements import recorded as recorded_statements
 from vfs import _native
 from vfs.authority import Authority, Principal
 from vfs.embedding import EmbeddingProvider
-from vfs.models import MEASURED_BODY, BodyMetrics, Edge, Entry, Observation, measure_bytes, measure_text
+from vfs.models import MEASURED_BODY, BodyMetrics, Edge, Entry, EntryRow, Observation, measure_bytes, measure_text
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
 from vfs.results import ErrorKind, Rows, Severity
-from vfs.results.projection import OBSERVATION_FIELDS
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -367,7 +366,7 @@ def _skip_a_proven_engine(contract: StorageContract) -> None:
         pytest.skip(f"the engine is proven by {proven}; this leg re-runs the same SQL")
 
 
-def _scoped_paths(result: Rows[Observation]) -> list[str]:
+def _scoped_paths(result: Rows[EntryRow] | Rows[Observation]) -> list[str]:
     assert result.success is True, result.errors
     return [str(row.path) for row in result.rows]
 
@@ -2811,9 +2810,9 @@ class StorageContract:
         assert result.success is True
         row = result.rows[0]
         assert row.path == "/src.py"
-        assert row.edge_target == "/dst.py"
-        assert row.edge_type == "imports"
-        assert row.edge_weight == 0.5
+        assert row.target == "/dst.py"
+        assert row.type == "imports"
+        assert row.weight == 0.5
         assert row.status == "created"
 
     @needs("write", "mkedge")
@@ -2825,7 +2824,7 @@ class StorageContract:
         touched = Edge(source=Path("/src.py"), target=Path("/dst.py"), edge_type="imports", weight=2.0)
         result = await storage.mkedge(edges=[touched])
         assert result.rows[0].status == "updated"
-        assert result.rows[0].edge_weight == 2.0
+        assert result.rows[0].weight == 2.0
 
     @needs("write", "mkedge", "rmedge")
     async def test_rmedge_removes_by_triple_and_missing_is_a_warning(self, storage: ConformanceBackend) -> None:
@@ -2965,7 +2964,7 @@ class StorageContract:
         assert {("/g/c.md", "/g/b.md", "imports"), ("/g/d.md", "/g/a.md", "imports")} <= edges
         assert ("/g/d.md", "/g/e.md", "imports") not in edges  # e is beyond depth 2
         row = next(o for o in result.rows if o.edge_target == "/g/b.md" and o.path == "/g/a.md")
-        assert row.edge_type == "imports" and row.edge_weight == 0.5 and row.status is None
+        assert row.edge_type == "imports" and row.edge_weight == 0.5 and not hasattr(row, "status")
         assert row.populated == {"path", "edge_target", "edge_type", "edge_weight"}
         nodes = [o for o in result.rows if o.edge_target is None]
         assert [o.depth for o in nodes] == sorted(o.depth or 0 for o in nodes)
@@ -3189,7 +3188,8 @@ class StorageContract:
             *pattern_results,
         ):
             for o in result.rows:
-                valued = {f for f in OBSERVATION_FIELDS if getattr(o, f) is not None}
+                fields = set(type(o).model_fields) - {"populated"}
+                valued = {f for f in fields if getattr(o, f) is not None}
                 assert valued <= o.populated, f"mask omits populated fields: {valued - o.populated}"
 
     @needs("write", "stat")

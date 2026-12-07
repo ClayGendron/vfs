@@ -17,7 +17,7 @@ from sqlalchemy import event
 
 from tests.support.statements import is_statistics_statement, recorded
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, Entry
-from vfs.models import Observation
+from vfs.models import Change
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage.backends.database.dialects import rows_per_statement
@@ -65,7 +65,7 @@ def _entries(directories: int, files: int) -> Iterable[Entry]:
 
 async def _count(
     storage: DatabaseStorage, entries: Iterable[Entry], *, budget: int | None = None
-) -> tuple[Rows[Observation], Counter[str], dict[str, tuple[str, ...]]]:
+) -> tuple[Rows[Change], Counter[str], dict[str, tuple[str, ...]]]:
     """Write *entries* with parents through a warm kernel: the result, the per-family counts, the insert columns."""
     counts: Counter[str] = Counter()
     columns: dict[str, tuple[str, ...]] = {}

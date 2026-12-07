@@ -10,14 +10,14 @@ the version and nothing else.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 import pytest
 
 from vfs.authority import Authority
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Change, Edge, Entry, EntryRow, Observation
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Outcome, Rows
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -36,12 +36,16 @@ from vfs.vid import ABSENT, is_vid
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.results import Rows
-
 needs = pytest.mark.needs
 
 SYSTEM = Authority.system()
 ANON = Authority.anonymous()
+
+A = TypeVar("A", bound=Outcome)
+"""The answer a helper awaits and gives back as the type it came."""
+
+EntryAnswer = Rows[EntryRow] | Rows[Change] | Rows[Observation]
+"""An answer of any verb whose rows are entries: a read's, a change's, or a search's."""
 
 
 class VidBackend(
@@ -59,7 +63,7 @@ class VidBackend(
 
 
 # Each call the contract makes, unpaged and paged, on the world `_world` seeds; each returns rows with a version.
-CALLS: dict[str, Callable[[VidBackend], Awaitable[Rows[Observation]]]] = {
+CALLS: dict[str, Callable[[VidBackend], Awaitable[EntryAnswer]]] = {
     "read": lambda s: s.read(path=Path("/d/a.txt")),
     "stat": lambda s: s.stat(paths=None, path=Path("/d")),
     "ls": lambda s: s.ls(path=Path("/d")),
@@ -98,9 +102,7 @@ async def _world(storage: VidBackend) -> None:
     assert (await storage.mkedge(edges=[edge])).success is True
 
 
-async def _deleted_then(
-    storage: VidBackend, path: str, then: Callable[[Path], Awaitable[Rows[Observation]]]
-) -> Rows[Observation]:
+async def _deleted_then(storage: VidBackend, path: str, then: Callable[[Path], Awaitable[A]]) -> A:
     assert (await storage.delete(path=Path(path))).success is True
     return await then(Path(path))
 
@@ -323,7 +325,7 @@ class VidContract:
         own = [Entry(path=Path(f"/own{n}.txt"), content="seed") for n in range(20)]
         assert (await storage.write(entries=own)).success is True
 
-        def batch(n: int) -> Awaitable[Rows[Observation]]:
+        def batch(n: int) -> Awaitable[Rows[Change]]:
             entries = [
                 Entry(path=Path("/lock"), content=f"holder {n}"),
                 Entry(path=Path(f"/own{n}.txt"), content="mine"),
@@ -548,7 +550,7 @@ async def _append(storage: VidBackend) -> str:
     return "/d/sub/c.txt"
 
 
-async def _delete_and(storage: VidBackend, path: str, then: Callable[[], Awaitable[Rows[Observation]]]) -> str:
+async def _delete_and(storage: VidBackend, path: str, then: Callable[[], Awaitable[Outcome]]) -> str:
     assert (await storage.delete(path=Path(path))).success is True
     assert (await then()).success is True
     return "/d/sub/c.txt"
@@ -565,7 +567,7 @@ async def _copy(storage: VidBackend) -> str:
     return "/d/sub/copy.txt"
 
 
-async def _free_by_moving(storage: VidBackend, then: Callable[[], Awaitable[Rows[Observation]]]) -> None:
+async def _free_by_moving(storage: VidBackend, then: Callable[[], Awaitable[Outcome]]) -> None:
     """Move ``/x/p`` away, then let *then* put another file at the path."""
     assert (await storage.move(operations=[ResolvedPair(Path("/x/p"), Path("/w/p"))])).success is True
     assert (await then()).success is True

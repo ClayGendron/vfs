@@ -15,7 +15,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, delete, event, func, select, update
@@ -27,7 +27,7 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
-from vfs.models import CONTENT_KINDS, Entry, Observation
+from vfs.models import CONTENT_KINDS, Entry, EntryRow, Observation
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.storage.backends.database.rights import Visibility
+
+E = TypeVar("E", bound=EntryRow)
 
 # One call per scan-tier mode: the overlay of an indexed pattern, the gramless opt-in, and the inversion.
 GREP_MODES: dict[str, dict[str, Any]] = {
@@ -102,7 +104,7 @@ async def _fresh(tmp_path, files: dict[str, str]) -> DatabaseStorage:
 _VARINT_MAX = bytes([0xFF] * 8 + [0x7F])
 
 
-def _paths(result: Rows[Observation]) -> list[str]:
+def _paths(result: Rows[E]) -> list[str]:
     return [str(o.path) for o in result.rows]
 
 

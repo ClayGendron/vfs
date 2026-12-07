@@ -449,8 +449,11 @@ class AskStorage(Protocol):
 
     def __call__(
         self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Coroutine[Any, Any, Rows[Observation]]:
-        """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it."""
+    ) -> Coroutine[Any, Any, Rows[Any]]:
+        """Call ``op`` on the storage of ``mount`` and return its result as the storage gave it.
+
+        The answer is of the type ``op`` answers with, which a call by the verb's name cannot state.
+        """
         ...
 
 

@@ -27,11 +27,11 @@ from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, Match, Observation
+from vfs.models import Entry, EntryRow, Match, Observation
 from vfs.mounts import Kernel
 from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows
+from vfs.results import ANSWERS, ErrorKind, Rows
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -47,6 +47,8 @@ from vfs.sync import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from vfs.models import Change
 
 REPO = FsPath(__file__).resolve().parents[1]
 
@@ -113,22 +115,22 @@ class HangingReadStorage(RecorderStorage):
         super().__init__(name="hanging", description="Hanging read storage double")
         self.started = threading.Event()
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[EntryRow]:
         self.started.set()
         await asyncio.Event().wait()
-        return Rows[Observation](ops=("read",), rows=[])
+        return Rows[EntryRow](ops=("read",), rows=[])
 
 
 class RespawningReadStorage(HangingReadStorage):
     """A read that, when cancelled, leaves a new task behind: the orphan only the runner's own sweep can end."""
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[EntryRow]:
         self.started.set()
         try:
             await asyncio.Event().wait()
         finally:
             asyncio.get_running_loop().create_task(asyncio.Event().wait())
-        return Rows[Observation](ops=("read",), rows=[])
+        return Rows[EntryRow](ops=("read",), rows=[])
 
 
 class DrainOrderStorage(HangingReadStorage):
@@ -145,7 +147,7 @@ class DrainOrderStorage(HangingReadStorage):
         self.background: asyncio.Task[Any] | None = None
         self.record: tuple[bool, bool] | None = None
 
-    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[Observation]:
+    async def read(self, *, authority: Any = None, **kwargs: Any) -> Rows[EntryRow]:
         self.reading = asyncio.current_task()
         self.background = asyncio.get_running_loop().create_task(asyncio.Event().wait())
         try:
@@ -448,6 +450,7 @@ def test_a_verb_after_close_answers_the_closed_fact(op: Op) -> None:
     fs = VirtualFileSystem(storage=storage)
     fs.close()
     result = getattr(fs, op)(**CALLS[op])
+    assert type(result) is ANSWERS[op]
     assert result.ops == (op,)
     assert result.success is False
     assert [error.kind for error in result.errors] == [ErrorKind.backend_unavailable]
@@ -471,7 +474,7 @@ def test_close_cancels_the_calls_other_threads_are_waiting_on() -> None:
     """A pooled worker mid-call sees a cancellation; dropping the drain and the runner's sweep hangs the join."""
     storage = HangingReadStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Rows[Observation]] = []
+    outcome: list[BaseException | Rows[EntryRow]] = []
 
     def worker() -> None:
         try:
@@ -493,7 +496,7 @@ def test_the_runner_sweeps_a_task_born_during_shutdown() -> None:
     """A task spawned as the drain cancels its parent outlives the drain; without the runner's sweep the join hangs."""
     storage = RespawningReadStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Rows[Observation]] = []
+    outcome: list[BaseException | Rows[EntryRow]] = []
 
     def worker() -> None:
         try:
@@ -546,7 +549,7 @@ def test_the_drain_cancels_the_launched_call_and_leaves_the_background_task() ->
     """
     storage = DrainOrderStorage()
     fs = VirtualFileSystem(storage=storage)
-    outcome: list[BaseException | Rows[Observation]] = []
+    outcome: list[BaseException | Rows[EntryRow]] = []
 
     def worker() -> None:
         try:
@@ -573,13 +576,13 @@ def test_close_under_load_on_a_real_storage_returns_cleanly() -> None:
     """
     for _ in range(5):
         fs = VirtualFileSystem(storage=InMemoryStorage())
-        outcomes: list[Rows[Observation] | BaseException] = []
+        outcomes: list[Rows[EntryRow] | BaseException] = []
         served: list[int] = []
         warm = threading.Event()
 
         def worker(
             fs: VirtualFileSystem = fs,
-            outcomes: list[Rows[Observation] | BaseException] = outcomes,
+            outcomes: list[Rows[EntryRow] | BaseException] = outcomes,
             served: list[int] = served,
             warm: threading.Event = warm,
         ) -> None:
@@ -766,7 +769,7 @@ def test_wrap_serves_a_router_touched_on_another_loop(tmp_path: FsPath) -> None:
     """The SQLite case ruling D27 allows: touched by one loop, then served and closed by the facade's."""
     router = AsyncVirtualFileSystem(storage=DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/wrapped.sqlite"))
 
-    async def touch() -> Rows[Observation]:
+    async def touch() -> Rows[Change]:
         return await router.write(path="/a.txt", content="x")
 
     assert asyncio.run(touch()).success is True
@@ -817,7 +820,7 @@ def test_a_ten_thousand_entry_write_costs_what_the_async_path_costs(tmp_path: Fs
     with VirtualFileSystem(storage=sync_storage) as fs:
         assert fs.write(entries=entries, parents=True).success is True
 
-    async def through_the_router() -> Rows[Observation]:
+    async def through_the_router() -> Rows[Change]:
         router = AsyncVirtualFileSystem(storage=async_storage)
         try:
             return await router.write(entries=entries, parents=True)
@@ -859,6 +862,7 @@ def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     s = fs.session(ALICE, "c")
     fs.close()
     result = getattr(s, op)(**CALLS[op])
+    assert type(result) is ANSWERS[op]
     assert result.success is False
     assert result == getattr(fs, op)(**CALLS[op], authority=ALICE)
     assert storage.calls == []

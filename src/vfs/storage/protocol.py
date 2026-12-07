@@ -80,7 +80,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import URL
 
     from vfs.authority import Authority
-    from vfs.models import Edge, Entry, Observation
+    from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
@@ -224,7 +224,7 @@ class SupportsRead(Protocol):
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def stat(
         self,
@@ -233,7 +233,7 @@ class SupportsRead(Protocol):
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def ls(
         self,
@@ -244,7 +244,7 @@ class SupportsRead(Protocol):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def tree(
         self,
@@ -255,7 +255,7 @@ class SupportsRead(Protocol):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
 
 @runtime_checkable
@@ -278,7 +278,7 @@ class SupportsMutation(Protocol):
         append: bool = False,
         parents: bool = False,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def edit(
         self,
@@ -288,7 +288,7 @@ class SupportsMutation(Protocol):
         paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def delete(
         self,
@@ -298,7 +298,7 @@ class SupportsMutation(Protocol):
         cascade: bool = True,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def restore(
         self,
@@ -307,14 +307,14 @@ class SupportsMutation(Protocol):
         paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def destroy(
         self,
         *,
         path: Path,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def mkdir(
         self,
@@ -323,7 +323,7 @@ class SupportsMutation(Protocol):
         parents: bool = False,
         exist_ok: bool = False,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def move(
         self,
@@ -331,14 +331,14 @@ class SupportsMutation(Protocol):
         operations: list[ResolvedPair],
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def copy(
         self,
         *,
         operations: list[ResolvedPair],
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
     async def mkedge(
         self,
@@ -346,14 +346,14 @@ class SupportsMutation(Protocol):
         edges: list[Edge],
         provenance: str = "system",
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EdgeChange]: ...
 
     async def rmedge(
         self,
         *,
         edges: list[Edge],
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EdgeChange]: ...
 
 
 @runtime_checkable
@@ -377,7 +377,7 @@ class SupportsModes(Protocol):
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[Change]: ...
 
 
 @runtime_checkable
@@ -419,7 +419,7 @@ class SupportsPatternSearch(Protocol):
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]: ...
+    ) -> Rows[EntryRow]: ...
 
     async def grep(
         self,

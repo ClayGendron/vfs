@@ -51,8 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.authority import Authority
-    from vfs.models import Observation
-    from vfs.results import Rows
+    from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Router
 
 SHELL_NAME: Final = "bash"
@@ -619,7 +618,7 @@ class _Host:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
 
-    def _refusal(self, result: Rows[Observation], *, keep: bool = True) -> tuple[str, object] | None:
+    def _refusal(self, result: Outcome, *, keep: bool = True) -> tuple[str, object] | None:
         """The host error for a refused verb, kept as evidence; ``None`` when the verb succeeded."""
         if result.success:
             return None

@@ -33,7 +33,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal, authority_from_token
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.pattern_matching import compile_gates
@@ -461,9 +461,9 @@ class TestWriteAtADeletedPath:
             result = await storage.write(entries=[Entry(path=Path("/f.md"), content="two")], authority=authority)
         assert result.success is True
         payload = result.to_payload()
-        assert Rows[Observation].from_payload(payload) == result
+        assert Rows[Change].from_payload(payload) == result
         [before] = await _versions(storage, "/f.md")
-        assert Rows[Observation].from_payload(json.loads(json.dumps(payload))) == result
+        assert Rows[Change].from_payload(json.loads(json.dumps(payload))) == result
         [after] = await _versions(storage, "/f.md")
         attribution = {name: before[name] for name in ("actor", "provenance", "source_identity", "subjects")}
         assert attribution == {

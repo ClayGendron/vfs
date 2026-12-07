@@ -38,9 +38,9 @@ must leave, written out by hand, and with an ``old`` that matches twice.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid
 from vfs.storage import SupportsMutation, SupportsRead
 from vfs.storage.editing import edited_entry
@@ -49,9 +49,13 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from vfs.authority import Authority
+    from vfs.models import Change
     from vfs.paths import Path
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
+
+E = TypeVar("E", bound=EntryRow)
+"""The row of the listing a helper is handed: it answers with rows of the same type."""
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +71,7 @@ async def tree(
     limit: int | None = None,
     columns: frozenset[str] | None = None,
     authority: Authority | None = None,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """``ls`` of *path* and of every directory beneath it, to *max_depth* levels, sorted by path.
 
     A refusal of any ``ls`` is the answer. ``ls`` of a file lists the file,
@@ -81,8 +85,8 @@ async def tree(
     if not top.success:
         return refused("tree", *top.errors)
     if [(row.path, row.kind == "directory") for row in top.rows] == [(path, False)]:
-        return Rows[Observation](ops=("tree",), rows=top.rows)
-    kept: list[Observation] = []
+        return Rows[EntryRow](ops=("tree",), rows=top.rows)
+    kept: list[EntryRow] = []
     waiting = [(row, 1) for row in top.rows]
     while waiting:
         row, depth = waiting.pop()
@@ -92,10 +96,10 @@ async def tree(
             if not listed.success:
                 return refused("tree", *listed.errors)
             waiting += [(child, depth + 1) for child in listed.rows]
-    return Rows[Observation](ops=("tree",), rows=sorted(kept, key=lambda row: str(row.path)))
+    return Rows[EntryRow](ops=("tree",), rows=sorted(kept, key=lambda row: str(row.path)))
 
 
-async def drain(listing: Callable[..., Awaitable[Rows[Observation]]], limit: int | None) -> Rows[Observation]:
+async def drain(listing: Callable[..., Awaitable[Rows[E]]], limit: int | None) -> Rows[E]:
     """*listing* asked whole when *limit* is ``None``, else page after page until ``next_after`` is ``None``.
 
     *listing* takes ``after`` and ``limit``. A refused page is the answer.
@@ -104,7 +108,7 @@ async def drain(listing: Callable[..., Awaitable[Rows[Observation]]], limit: int
     """
     if limit is None:
         return await listing()
-    rows: list[Observation] = []
+    rows: list[E] = []
     after: Path | None = None
     while True:
         page = await listing(after=after, limit=limit)
@@ -113,7 +117,7 @@ async def drain(listing: Callable[..., Awaitable[Rows[Observation]]], limit: int
         assert len(page.rows) <= limit, (after, len(page.rows))
         rows += page.rows
         if page.next_after is None:
-            return Rows[Observation](ops=page.ops, rows=rows)
+            return type(page)(ops=page.ops, rows=rows)
         assert after is None or page.next_after > after, (after, page.next_after)
         after = page.next_after
 
@@ -138,7 +142,7 @@ async def edit(
     if_vid: VidOrAbsent | None = None,
     between: Callable[[], Awaitable[object]] | None = None,
     authority: Authority | None = None,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """``read`` of *path*, *edits* applied to its text, and a ``write`` that requires the vid the read returned.
 
     A refusal of the read is the answer. The vid required is *if_vid*, or
@@ -175,8 +179,8 @@ async def edit(
 
 
 def without_roads_past_the_bound(
-    rows: list[Observation], held: Callable[[Path], bool], root: Path, max_depth: int | None
-) -> list[Observation]:
+    rows: list[E], held: Callable[[Path], bool], root: Path, max_depth: int | None
+) -> list[E]:
     """*rows* less each road directory that leads only to rows deeper than *max_depth* below *root*.
 
     ``ls`` names a hidden directory that is the road to a row the caller
@@ -189,7 +193,7 @@ def without_roads_past_the_bound(
     if max_depth is None:
         return rows
 
-    def at_the_bound(row: Observation) -> bool:
+    def at_the_bound(row: E) -> bool:
         return any(_depth(other.path, root) == max_depth for other in [row, *_beneath(row, rows)])
 
     return [row for row in rows if not (_road_with_nothing_held(row, rows, held) and at_the_bound(row))]
@@ -207,22 +211,22 @@ async def _ls(
     limit: int | None,
     columns: frozenset[str] | None,
     authority: Authority | None,
-) -> Rows[Observation]:
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
+) -> Rows[EntryRow]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[EntryRow]]:
         return storage.ls(path=path, after=after, limit=limit, columns=columns, authority=authority)
 
     return await drain(listing, limit)
 
 
-def _refused(error: ResultError) -> Rows[Observation]:
+def _refused(error: ResultError) -> Rows[Change]:
     return refused("edit", error)
 
 
-def _beneath(row: Observation, rows: list[Observation]) -> list[Observation]:
+def _beneath(row: E, rows: list[E]) -> list[E]:
     return [other for other in rows if str(other.path).startswith(str(row.path) + "/")]
 
 
-def _road_with_nothing_held(row: Observation, rows: list[Observation], held: Callable[[Path], bool]) -> bool:
+def _road_with_nothing_held(row: E, rows: list[E], held: Callable[[Path], bool]) -> bool:
     return row.kind == "directory" and not held(row.path) and not any(held(o.path) for o in _beneath(row, rows))
 
 

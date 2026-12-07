@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from vfs.authority import Authority
-    from vfs.models import Observation
+    from vfs.models import EntryRow
     from vfs.results import Rows
     from vfs.storage.protocol import SupportsRead
 
@@ -99,7 +99,7 @@ def snap_text(window: bytes, base: int, offset: int, length: int) -> Snapped:
 # ---------------------------------------------------------------------------
 
 
-async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapping[str, Any]) -> Rows[Observation]:
+async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapping[str, Any]) -> Rows[EntryRow]:
     """Read from *storage*: a declared engine cut gets the range, any other storage one ordinary read, then the cut."""
     asked = dict(kwargs)
     span = asked.pop("range", None)
@@ -110,12 +110,12 @@ async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapp
     return slice_rows(await storage.read(authority=authority, **asked), ByteRange(*span))
 
 
-def slice_rows(result: Rows[Observation], span: ByteRange) -> Rows[Observation]:
+def slice_rows(result: Rows[EntryRow], span: ByteRange) -> Rows[EntryRow]:
     """*result* with each served body cut to *span*; errors, masks, paths and order stay as they were."""
     return result.model_copy(update={"rows": tuple(cut_row(row, span) for row in result.rows)})
 
 
-def cut_row(row: Observation, span: ByteRange) -> Observation:
+def cut_row(row: EntryRow, span: ByteRange) -> EntryRow:
     """One row's served body cut to *span* with its two range fields; a row with no body passes untouched."""
     offset, length = span
     if row.data is not None:

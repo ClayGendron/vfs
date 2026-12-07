@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import pytest
 
-from tests.support.base_doubles import BindableStorage, RecorderStorage, TransportFailStorage
+from tests.support.base_doubles import BindableStorage, RecorderStorage, TransportFailStorage, answer_of, row_of
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs import base as base_module
 from vfs import listing as listing_module
 from vfs.authority import Authority, Principal
-from vfs.models import Entry, Observation
+from vfs.models import Change, Entry, EntryRow, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, classified, refused
+from vfs.results import ErrorKind, Outcome, ResultError, Rows, classified, refused
 from vfs.results.kinds import Severity
 from vfs.storage import TransportError
 
@@ -33,8 +33,11 @@ ANONYMOUS = Authority.anonymous()
 BARE = frozenset({"path", "kind"})
 MARK = 7
 
+A = TypeVar("A", bound=Outcome)
+E = TypeVar("E", bound=EntryRow)
 
-def ok(result: Rows[Observation]) -> Rows[Observation]:
+
+def ok(result: A) -> A:
     assert result.success is True, result.error_message
     return result
 
@@ -82,7 +85,7 @@ async def listings(fs: AsyncVirtualFileSystem, who: Authority) -> dict[str, set[
     return {name: {str(path) for path in ok(await call).paths} for name, call in calls.items()}
 
 
-def row_at(result: Rows[Observation], path: str) -> Observation:
+def row_at(result: Rows[E], path: str) -> E:
     [row] = [row for row in result.rows if row.path == path]
     return row
 
@@ -151,14 +154,14 @@ async def test_the_row_at_a_mount_point_is_the_row_stat_returns(who: Authority) 
 class CoveredStorage(BindableStorage):
     """A parent whose listings return a marked row at ``/data``, as a stored mount-point directory would be."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
-        covered = Observation(path="/data", kind="directory", size_bytes=MARK)
-        return Rows[Observation](ops=(op,), rows=[covered, Observation(path="/z.md", kind="file")])
+        covered = row_of(op, Path("/data"), kind="directory", size_bytes=MARK)
+        return answer_of(op, [covered, row_of(op, Path("/z.md"), kind="file")])
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path == "/data":
             return await super().ls(path=path, authority=authority, **kwargs)
         return self._answer("ls", {"path": path, **kwargs})
@@ -167,12 +170,12 @@ class CoveredStorage(BindableStorage):
 class RootedStorage(RecorderStorage):
     """A child whose root is a directory at version 3, and which holds one file."""
 
-    ROOT = Observation(path="/", kind="directory", version=3, populated=frozenset({"path", "kind", "version"}))
+    ROOT = EntryRow(path="/", kind="directory", version=3, populated=frozenset({"path", "kind", "version"}))
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
-        row = self.ROOT if op == "stat" else Observation(path="/n.md", kind="file")
-        return Rows[Observation](ops=(op,), rows=[row])
+        row = self.ROOT if op == "stat" else row_of(op, Path("/n.md"), kind="file")
+        return answer_of(op, [row])
 
 
 async def covered_world() -> tuple[AsyncVirtualFileSystem, CoveredStorage, RootedStorage]:
@@ -349,7 +352,7 @@ async def test_a_limit_is_spent_on_rows_the_caller_gets() -> None:
 async def test_mount_points_that_were_not_judged_in_time_are_left_out_with_a_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def out_of_time(*_args: Any) -> tuple[list[Observation], bool]:
+    async def out_of_time(*_args: Any) -> tuple[list[EntryRow], bool]:
         return [], False
 
     monkeypatch.setattr(listing_module, "judge_in_hand", out_of_time)
@@ -452,7 +455,7 @@ async def test_stat_of_a_batch_makes_one_storage_call_however_many_directories_l
     assert [op for op, _kwargs in parent.calls if op == "stat"] == ["stat", "stat"]
 
 
-def misses(result: Rows[Observation]) -> list[tuple[ErrorKind | str, str | None, object]]:
+def misses(result: Rows[EntryRow]) -> list[tuple[ErrorKind | str, str | None, object]]:
     """Each error of ``result`` as its kind, its path and the path it was raised for."""
     return [(error.kind, error.path, (error.data or {}).get("vfs.target")) for error in result.errors]
 
@@ -497,7 +500,7 @@ class Targetless(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
         return refused("stat", classified(ErrorKind.not_found))
@@ -518,7 +521,7 @@ class Noting(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
         return refused("stat", *self.errors)
@@ -549,7 +552,7 @@ class Missing(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
         errors = [classified(ErrorKind.not_found, asked) for asked in kwargs["paths"]]
@@ -588,7 +591,7 @@ async def test_a_batch_that_names_a_directory_above_a_mount_twice_lists_it_once(
     assert parent.calls == [("ls", {"path": "/a", "columns": None})]
 
 
-async def _path_checks(mounts: int, call: Callable[[AsyncVirtualFileSystem], Awaitable[Rows[Observation]]]) -> int:
+async def _path_checks(mounts: int, call: Callable[[AsyncVirtualFileSystem], Awaitable[Outcome]]) -> int:
     """Return how many prefix tests of a path ``call`` makes on a kernel with ``mounts`` mounts beside ``/data``."""
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     for index in range(mounts):
@@ -608,7 +611,7 @@ async def _path_checks(mounts: int, call: Callable[[AsyncVirtualFileSystem], Awa
 
 
 async def test_the_containment_checks_of_a_listing_do_not_grow_with_mounts_times_rows() -> None:
-    async def stat(fs: AsyncVirtualFileSystem) -> Rows[Observation]:
+    async def stat(fs: AsyncVirtualFileSystem) -> Rows[EntryRow]:
         return await fs.stat(paths=[f"/f{index}" for index in range(1_000)])
 
     assert await _path_checks(50, stat) == await _path_checks(1, stat)
@@ -617,14 +620,14 @@ async def test_the_containment_checks_of_a_listing_do_not_grow_with_mounts_times
 async def test_the_gate_of_a_batch_write_does_not_scan_the_mount_table_for_each_row() -> None:
     entries = [Entry(path=Path(f"/data/f{index}.txt"), content="x") for index in range(1_000)]
 
-    async def write(fs: AsyncVirtualFileSystem) -> Rows[Observation]:
+    async def write(fs: AsyncVirtualFileSystem) -> Rows[Change]:
         return await fs.write(entries=entries, parents=True)
 
     assert await _path_checks(200, write) == await _path_checks(1, write)
 
 
 async def test_a_glob_over_named_roots_does_not_scan_the_mount_table_for_each_root() -> None:
-    async def glob(fs: AsyncVirtualFileSystem) -> Rows[Observation]:
+    async def glob(fs: AsyncVirtualFileSystem) -> Rows[EntryRow]:
         return await fs.glob(pattern="*.txt", paths=tuple(f"/data/d{index}" for index in range(100)))
 
     assert await _path_checks(200, glob) == await _path_checks(1, glob)
@@ -636,7 +639,7 @@ async def test_glob_beneath_roots_that_hold_no_mount_point_judges_no_mount_point
     judged: list[Any] = []
     original = listing_module.judge_in_hand
 
-    async def spied(*args: Any) -> tuple[list[Observation], bool]:
+    async def spied(*args: Any) -> tuple[list[EntryRow], bool]:
         judged.append(args)
         return await original(*args)
 
@@ -687,7 +690,7 @@ class StatFails(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return refused("stat", classified(ErrorKind.backend_unavailable, detail="stat failed"))
 
 
@@ -717,7 +720,7 @@ class PathlessProbe(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
         return refused("stat", classified(ErrorKind.backend_unavailable))
@@ -740,10 +743,10 @@ async def test_a_probe_failure_that_names_no_root_hides_only_the_mount_points_of
 class PartialHolder(BindableStorage):
     """A parent whose ``glob`` answers its rows and fails at ``/bad`` when that root is in its scope."""
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         scope = kwargs.get("scope")
         errors = [classified(ErrorKind.backend_unavailable, Path("/bad"))] if scope and "/bad" in scope.roots else []
-        return Rows[Observation](ops=("glob",), rows=[Observation(path="/ok/marker", kind="file")], errors=errors)
+        return Rows[EntryRow](ops=("glob",), rows=[EntryRow(path="/ok/marker", kind="file")], errors=errors)
 
 
 async def test_a_parent_that_fails_one_root_keeps_the_mount_points_beneath_its_other_roots() -> None:
@@ -758,7 +761,7 @@ async def test_a_parent_that_fails_one_root_keeps_the_mount_points_beneath_its_o
 class GlobFails(BindableStorage):
     """A storage whose ``glob`` fails with an error that names no path."""
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         return refused("glob", classified(ErrorKind.backend_unavailable))
 
 
@@ -798,7 +801,7 @@ async def test_a_mount_that_refuses_the_caller_in_any_way_shows_bare_with_no_rec
     class Refusing(BindableStorage):
         async def stat(
             self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-        ) -> Rows[Observation]:
+        ) -> Rows[EntryRow]:
             return refused("stat", classified(kind, Path("/")))
 
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
@@ -840,14 +843,14 @@ class FileAtRoot(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
-        return Rows[Observation](ops=("stat",), rows=[Observation(path="/", kind="file", size_bytes=MARK)])
+    ) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("stat",), rows=[EntryRow(path="/", kind="file", size_bytes=MARK)])
 
 
 class Pathless(RecorderStorage):
     """A child whose every verb fails with an error that names no path."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         return refused(op, classified(ErrorKind.backend_unavailable))
 
 
@@ -856,14 +859,14 @@ class Noted(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return refused("stat", classified(ErrorKind.truncated, severity=Severity.warning))
 
 
 class Down(RecorderStorage):
     """A child whose every verb fails on the wire, with a message that names the verb."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         msg = f"{op} timed out"
         raise TransportError(msg)
 
@@ -878,8 +881,8 @@ async def test_a_mount_whose_root_is_not_a_directory_shows_bare() -> None:
 class FailedWithRow(RootedStorage):
     """A child whose ``stat`` returns the row of its root beside a failure."""
 
-    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
-        return Rows[Observation](ops=("stat",), rows=[self.ROOT], errors=[classified(ErrorKind.backend_unavailable)])
+    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("stat",), rows=[self.ROOT], errors=[classified(ErrorKind.backend_unavailable)])
 
 
 async def test_a_row_that_comes_with_a_failure_is_not_shown_at_a_mount_point() -> None:
@@ -921,7 +924,7 @@ async def test_a_mounted_storage_that_raises_raises_out_of_the_listing() -> None
     class Broken(BindableStorage):
         async def stat(
             self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-        ) -> Rows[Observation]:
+        ) -> Rows[EntryRow]:
             msg = "a fault in the storage"
             raise RuntimeError(msg)
 
@@ -939,33 +942,33 @@ async def test_a_mounted_storage_that_raises_raises_out_of_the_listing() -> None
 class Answered(BindableStorage):
     """A parent that answers ``/road`` with ``rows`` and ``errors``, and binds everything else."""
 
-    def __init__(self, rows: list[Observation], errors: list[Any]) -> None:
+    def __init__(self, rows: list[EntryRow], errors: list[Any]) -> None:
         super().__init__()
         self.rows, self.errors, self.active = rows, errors, False
 
-    async def _road(self, op: Op, path: Path | None, kwargs: dict[str, Any]) -> Rows[Observation]:
+    async def _road(self, op: Op, path: Path | None, kwargs: dict[str, Any]) -> Rows[EntryRow]:
         if not self.active or path != "/road":
             return await getattr(super(), op)(path=path, **kwargs)
         rows = [row for row in self.rows if op != "stat"]
-        return Rows[Observation](ops=(op,), rows=rows, errors=self.errors, trace_token="t")
+        return Rows[EntryRow](ops=(op,), rows=rows, errors=self.errors, trace_token="t")
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self._road("stat", path, kwargs)
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self._road("ls", path, kwargs)
 
     async def tree(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self._road("tree", path, kwargs)
 
 
-async def answered(rows: list[Observation], errors: list[Any]) -> AsyncVirtualFileSystem:
+async def answered(rows: list[EntryRow], errors: list[Any]) -> AsyncVirtualFileSystem:
     parent = Answered(rows, errors)
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(BindableStorage(), "/road/m", parents=True)
@@ -973,7 +976,7 @@ async def answered(rows: list[Observation], errors: list[Any]) -> AsyncVirtualFi
     return fs
 
 
-KEPT = Observation(path="/road/kept.md", kind="file")
+KEPT = EntryRow(path="/road/kept.md", kind="file")
 NOTE = classified(ErrorKind.truncated, Path("/road"), severity=Severity.warning)
 
 
@@ -1001,7 +1004,7 @@ async def test_a_miss_beneath_a_directory_above_a_mount_is_a_miss_like_any_other
 
 
 async def test_a_failed_listing_never_returns_the_directory_beneath_a_mount() -> None:
-    covered = Observation(path="/road/m", kind="directory", version=77)
+    covered = EntryRow(path="/road/m", kind="directory", version=77)
     fs = await answered([covered, KEPT], [classified(ErrorKind.backend_unavailable, Path("/road/gone.md"))])
     for listing in (fs.ls("/road"), fs.tree("/road"), fs.ls(paths=["/road", "/road"])):
         refused = await listing
@@ -1018,7 +1021,7 @@ class FarRoad(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if self.error is None or path != "/road":
             return await super().stat(path=path, authority=authority, **kwargs)
         return refused("stat", self.error)
@@ -1075,17 +1078,17 @@ class Unreachable(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         self._wire()
         return await super().stat(path=path, authority=authority, **kwargs)
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         self._wire()
         return await super().ls(path=path, authority=authority, **kwargs)
 
-    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         self._wire()
         return await super().tree(authority=authority, **kwargs)
 
@@ -1113,12 +1116,12 @@ class Halved(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
         road = Path("/road")
-        row = Observation(path=road, kind="directory", version=MARK)
-        return Rows[Observation](ops=("stat",), rows=[row], errors=[classified(ErrorKind.not_found, road)])
+        row = EntryRow(path=road, kind="directory", version=MARK)
+        return Rows[EntryRow](ops=("stat",), rows=[row], errors=[classified(ErrorKind.not_found, road)])
 
 
 async def test_a_batch_fills_only_the_rows_its_storage_did_not_give_for_a_directory_above_a_mount() -> None:
@@ -1139,7 +1142,7 @@ class Judged(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if self.errors is None:
             return await super().stat(path=path, authority=authority, **kwargs)
         asked = [path] if path is not None else list(kwargs["paths"])
@@ -1192,7 +1195,7 @@ async def test_a_single_path_and_a_batch_of_that_path_give_the_same_answer(made:
     fs, parent = await judged_world()
     parent.errors = made
 
-    def shape(result: Rows[Observation]) -> tuple[object, ...]:
+    def shape(result: Rows[EntryRow]) -> tuple[object, ...]:
         rows = [(row.path, row.populated) for row in result.rows]
         return rows, [(error.kind, error.path, error.severity) for error in result.errors]
 
@@ -1206,12 +1209,12 @@ class BadRoad(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         if path is not None or self.fails != "stat":
             return await super().stat(path=path, authority=authority, **kwargs)
         return refused("stat", classified(ErrorKind.backend_unavailable, Path("/road")))
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         failed = [classified(ErrorKind.backend_unavailable, Path("/road"))] if self.fails == "glob" else []
         return refused("glob", *failed)
 
@@ -1255,31 +1258,31 @@ class Held(BindableStorage):
         self.started, self.release = asyncio.Event(), asyncio.Event()
         self.as_it_starts: Callable[[], Awaitable[None]] | None = None
 
-    async def _root(self, op: Op, path: Path | None) -> Rows[Observation]:
+    async def _root(self, op: Op, path: Path | None) -> Rows[EntryRow]:
         if path != "/":
-            return Rows[Observation](ops=(op,))
+            return Rows[EntryRow](ops=(op,))
         if self.hold:
             if self.as_it_starts is not None:
                 await self.as_it_starts()
             self.started.set()
             await self.release.wait()
-        rows = [Observation(path=name, kind="directory", version=17) for name in ("/anchor", "/site")]
-        return Rows[Observation](ops=(op,), rows=rows)
+        rows = [EntryRow(path=name, kind="directory", version=17) for name in ("/anchor", "/site")]
+        return Rows[EntryRow](ops=(op,), rows=rows)
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self._root("ls", path)
 
     async def tree(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self._root("tree", path)
 
 
 async def held_listing(
     verb: str, *, closed_as_it_starts: bool = False
-) -> tuple[AsyncVirtualFileSystem, Held, RootedStorage, asyncio.Task[Rows[Observation]]]:
+) -> tuple[AsyncVirtualFileSystem, Held, RootedStorage, asyncio.Task[Rows[EntryRow]]]:
     parent, anchor = Held(), RootedStorage()
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(anchor, "/anchor")
@@ -1323,10 +1326,10 @@ class HeldGlob(BindableStorage):
         super().__init__()
         self.started, self.release = asyncio.Event(), asyncio.Event()
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         self.started.set()
         await self.release.wait()
-        return Rows[Observation](ops=("glob",))
+        return Rows[EntryRow](ops=("glob",))
 
 
 @pytest.mark.parametrize("roots", [(), ("/",)], ids=["whole", "named"])
@@ -1361,19 +1364,19 @@ class Watched(BindableStorage):
         if self.fs is not None and not self.fs.mounts():
             self.late.append(op)
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self._watch(op)
         return super()._answer(op, kwargs, authority)
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         self._watch("stat")
         return await super().stat(path=path, authority=authority, **kwargs)
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         self._watch("ls")
         return await super().ls(path=path, authority=authority, **kwargs)
 
@@ -1401,7 +1404,7 @@ class Closing(Watched):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         assert self.fs is not None
         await self.fs.close()
         return await BindableStorage.stat(self, path=path, authority=authority, **kwargs)
@@ -1426,7 +1429,7 @@ class HeldRoot(RootedStorage):
         super().__init__()
         self.started, self.release = asyncio.Event(), asyncio.Event()
 
-    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         self.started.set()
         await self.release.wait()
         return await super().stat(authority=authority, **kwargs)
@@ -1450,15 +1453,15 @@ class Marked(BindableStorage):
         super().__init__()
         self.version = version
 
-    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         self.calls.append(("stat", kwargs))
-        return Rows[Observation](ops=("stat",), rows=[Observation(path="/", kind="directory", version=self.version)])
+        return Rows[EntryRow](ops=("stat",), rows=[EntryRow(path="/", kind="directory", version=self.version)])
 
-    def _match(self, op: Op) -> Rows[Observation]:
+    def _match(self, op: Op) -> Any:
         self.calls.append((op, {}))
-        return Rows[Observation](ops=(op,), rows=[Observation(path=f"/v{self.version}", kind="file")])
+        return answer_of(op, [row_of(op, Path(f"/v{self.version}"), kind="file")])
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         return self._match("glob")
 
     async def grep(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
@@ -1531,12 +1534,12 @@ class Loop(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self.fs.stat("/loop", authority=authority)
 
     async def tree(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         return await self.fs.tree("/loop", authority=authority)
 
 
@@ -1577,11 +1580,11 @@ class Interrupted(BindableStorage):
 
     async def stat(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         await self._interrupt()
         return await super().stat(path=path, authority=authority, **kwargs)
 
-    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def glob(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         await self._interrupt()
         return await super().glob(authority=authority, **kwargs)
 
@@ -1684,7 +1687,7 @@ class TreeAnswers(BindableStorage):
 
     error: Any = None
 
-    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         return refused("tree", self.error)
 
 

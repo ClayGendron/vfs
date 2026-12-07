@@ -11,7 +11,20 @@ from vfs.exceptions import (
     VFSError,
     WriteConflictError,
 )
-from vfs.models import ContentHash, Edge, Entry, Match, Observation, RenderStatus, Row, Source
+from vfs.models import (
+    Change,
+    ChangeStatus,
+    ContentHash,
+    Edge,
+    EdgeChange,
+    Entry,
+    EntryRow,
+    Match,
+    Observation,
+    RenderStatus,
+    Row,
+    Source,
+)
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
 from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
 from vfs.paths import ObjectKind, Path
@@ -39,12 +52,16 @@ __all__ = [
     "Authority",
     "ByteRange",
     "CaseMode",
+    "Change",
+    "ChangeStatus",
     "ContentHash",
     "DatabaseStorage",
     "Edge",
+    "EdgeChange",
     "EdgeLocation",
     "EditOperation",
     "Entry",
+    "EntryRow",
     "ErrorKind",
     "GrantLevel",
     "GrepOutputMode",

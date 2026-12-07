@@ -250,10 +250,10 @@ class TestAuthoringIntent:
 
     def test_write_shape_round_trips_through_to_observation(self) -> None:
         entry = Entry(path=Path("/notes/journal"), content="hello world")
-        observed = entry.to_observation(status="created")
+        observed = entry.to_observation()
         assert observed.kind == "file"
         assert observed.content == "hello world"
-        assert observed.status == "created"
+        assert "status" not in type(observed).model_fields
 
 
 # ---------------------------------------------------------------------------
@@ -362,19 +362,13 @@ class TestEntryToObservation:
 
     def test_query_fields_come_from_the_operation(self) -> None:
         entry = Entry(path=Path("/a.md"), content="x")
-        obs = entry.to_observation(
-            score=0.5,
-            status="created",
-            matches=[Match(start=1, end=1, match=1)],
-        )
+        obs = entry.to_observation(score=0.5, matches=[Match(start=1, end=1, match=1)])
         assert obs.score == 0.5
-        assert obs.status == "created"
         assert obs.matches == [Match(start=1, end=1, match=1)]
 
     def test_no_query_facts_unless_supplied(self) -> None:
         obs = Entry(path=Path("/a.md"), content="x").to_observation()
         assert obs.score is None
-        assert obs.status is None
         assert obs.matches is None
 
 
@@ -415,8 +409,8 @@ class TestObservationPopulatedMask:
         assert obs.populated == ENTRY_OWNED_MIRRORS
 
     def test_to_observation_adds_supplied_query_fields(self) -> None:
-        obs = Entry(path=Path("/a.md"), content="x").to_observation(score=0.5, status="created")
-        assert obs.populated == ENTRY_OWNED_MIRRORS | {"score", "status"}
+        obs = Entry(path=Path("/a.md"), content="x").to_observation(score=0.5)
+        assert obs.populated == ENTRY_OWNED_MIRRORS | {"score"}
 
     def test_rebasing_preserves_the_mask(self) -> None:
         obs = Observation(path=Path("/docs/a.md"), populated=frozenset({"path", "content"}))

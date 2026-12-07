@@ -27,13 +27,15 @@ from tests.support.base_doubles import (
     StrictWriteStorage,
     TransportFailStorage,
     _fan,
+    answer_of,
+    row_of,
 )
 from tests.support.vids import vid_in
 from vfs import offload as offload_module
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, raise_if_failed
-from vfs.models import MEASURE_OFFLOAD_BYTES, Edge, Entry, Observation
+from vfs.models import MEASURE_OFFLOAD_BYTES, Change, Edge, Entry, EntryRow, Observation
 from vfs.ops import ALL_OPS, ByteRange, Op, TwoPathOperation
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
@@ -1024,8 +1026,10 @@ async def test_glob_trim_keeps_merge_order_despite_scores() -> None:
     # A stray score on a later mount's row must not jump it past earlier
     # rows at the trim — glob's cap is order-preserving, never ranked.
     root = AsyncVirtualFileSystem()
-    plain = CannedStorage({"glob": Rows[Observation](ops=("glob",), rows=[Observation(path=Path("/f1"))])})
-    scored = CannedStorage({"glob": Rows[Observation](ops=("glob",), rows=[Observation(path=Path("/s1"), score=9.9)])})
+    plain = CannedStorage({"glob": Rows[EntryRow](ops=("glob",), rows=[EntryRow(path=Path("/f1"))])})
+    # A glob row has no score to hold: one a storage sends beside its path is dropped as the answer is read.
+    stray = {"ops": ["glob"], "rows": [{"path": "/s1", "score": 9.9}]}
+    scored = CannedStorage({"glob": Rows[EntryRow].model_validate(stray)})
     await root.add_mount(plain, "/a")
     await root.add_mount(scored, "/b")
     result = await root.glob("*", paths=("/a", "/b"), max_count=1)
@@ -1040,9 +1044,9 @@ async def test_glob_trim_keeps_merge_order_despite_scores() -> None:
 async def test_grouped_read_partial_rows_and_error_both_surface() -> None:
     # Reads classify per-row: a backend may answer some rows AND an
     # error for the same call, and the router merges both through as-is.
-    partial = Rows[Observation](
+    partial = Rows[EntryRow](
         ops=("stat",),
-        rows=[Observation(path=Path("/ok.txt"), kind="file")],
+        rows=[EntryRow(path=Path("/ok.txt"), kind="file")],
         errors=[ResultError(kind=ErrorKind.not_found, message="gone", path=Path("/missing.txt"))],
     )
     root = AsyncVirtualFileSystem()
@@ -1210,7 +1214,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
             storage.calls.clear()
             storage.authorities.clear()
 
-    async def on_the_async_faces() -> Rows[Observation]:
+    async def on_the_async_faces() -> Rows[Any]:
         fs = AsyncVirtualFileSystem(storage=root)
         await fs.add_mount(child, "/b")
         reset()
@@ -1281,7 +1285,7 @@ class _BarrierStorage(BindableStorage):
         self.both_in = asyncio.Event()
         self.entered = 0
 
-    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def write(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Change]:
         self.entered += 1
         if self.entered == 2:
             self.both_in.set()
@@ -1384,14 +1388,14 @@ async def test_a_mount_whose_storage_issues_no_vid_refuses_a_required_change() -
 
 
 # The single and the batch form of each verb that takes a required vid, called at the router.
-SINGLE: dict[str, Callable[..., Awaitable[Rows[Observation]]]] = {
+SINGLE: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "write": lambda root, path, **kw: root.write(path=path, content="x", **kw),
     "edit": lambda root, path, **kw: root.edit(path, old="a", new="b", **kw),
     "delete": lambda root, path, **kw: root.delete(path, **kw),
     "move": lambda root, path, **kw: root.move(path, path + ".moved", **kw),
     "restore": lambda root, path, **kw: root.restore(path, **kw),
 }
-BATCH: dict[str, Callable[..., Awaitable[Rows[Observation]]]] = {
+BATCH: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "write": lambda root, paths, **kw: root.write([Entry(path=Path(p), content="x") for p in paths], **kw),
     "edit": lambda root, paths, **kw: root.edit(paths=paths, edits=[EditOperation("a", "b")], **kw),
     "delete": lambda root, paths, **kw: root.delete(paths=paths, **kw),
@@ -1688,8 +1692,8 @@ async def test_dispatch_reaches_the_backend_method() -> None:
     class PathEchoStorage(RecorderStorage):
         async def read(
             self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-        ) -> Rows[Observation]:
-            return Rows[Observation](ops=("read",), rows=[Observation(path=Path(str(path)))])
+        ) -> Rows[EntryRow]:
+            return Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path(str(path)))])
 
     result = await AsyncVirtualFileSystem(storage=PathEchoStorage()).read("/f.txt")
     assert result.paths == ("/f.txt",)
@@ -1801,7 +1805,7 @@ async def test_grouped_paths_capability_error_is_rebased() -> None:
 
 
 async def test_merge_of_nothing_is_empty() -> None:
-    merged = Rows[Observation].merge([], op="glob")
+    merged = Rows[EntryRow].merge([], op="glob")
     assert merged.success is True
     assert len(merged) == 0
     assert merged.op == "glob"
@@ -2011,7 +2015,7 @@ async def test_cancellation_reraises_untouched() -> None:
     # Cancellation is not an impl bug: it re-raises as-is, never collected
     # into an ExceptionGroup, so task teardown semantics stay intact.
     class CancelledWriteStorage(RecorderStorage):
-        async def write(self, **_: Any) -> Rows[Observation]:
+        async def write(self, **_: Any) -> Rows[Change]:
             raise asyncio.CancelledError
 
     root = AsyncVirtualFileSystem()
@@ -2073,11 +2077,11 @@ async def test_closed_filesystem_fails_every_verb_as_backend_unavailable(verb: s
 # ----------------------------------------------------------------------
 
 
-def _live(op: str, path: str) -> Rows[Observation]:
-    return Rows[Observation](ops=(op,), rows=[Observation(path=Path(path), kind="file")])
+def _live(op: str, path: str) -> Rows[Any]:
+    return answer_of(op, [row_of(op, Path(path), kind="file")])
 
 
-def _dead(op: str) -> Rows[Observation]:
+def _dead(op: str) -> Rows[Any]:
     return refused(op, ResultError(kind=ErrorKind.backend_unavailable, message="dead peer"))
 
 
@@ -2245,7 +2249,7 @@ async def test_edit_passes_a_native_edits_list_through() -> None:
     assert child.calls == [("edit", {"path": "/f.txt", "edits": edits})]
 
 
-def _served(result: Rows[Observation]) -> list[tuple[str | None, int | None, int | None]]:
+def _served(result: Rows[EntryRow]) -> list[tuple[str | None, int | None, int | None]]:
     return [(row.content, row.range_start, row.range_length) for row in result.rows]
 
 

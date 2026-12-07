@@ -20,11 +20,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vfs.models import Observation
+from vfs.models import EntryRow, Observation
 from vfs.ops import GRANT_OPS, MUTATING_OPS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from vfs.models import Row
 
 # ---------------------------------------------------------------------------
 # Field and function vocabularies
@@ -51,6 +53,7 @@ ACTION_FUNCTIONS: frozenset[str] = MUTATING_OPS
 GRANT_FUNCTIONS: frozenset[str] = GRANT_OPS
 
 FALLBACK_PROJECTION: tuple[str, ...] = ("path",)
+_PATH: frozenset[str] = frozenset(FALLBACK_PROJECTION)
 """Default projection for an op this client does not recognize."""
 
 # Per-op default projection, overridden by the ``projection=`` kwarg on ``to_str``. Grep and
@@ -136,7 +139,7 @@ def validate_projection(projection: tuple[str, ...] | list[str] | None) -> tuple
 def resolve_projection(
     projection: tuple[str, ...] | None,
     function: str | None,
-    observations: Sequence[Observation],
+    observations: Sequence[Row],
 ) -> tuple[str, ...]:
     """Expand ``default`` / ``all`` sentinels into concrete Observation field names.
 
@@ -161,7 +164,8 @@ def resolve_projection(
             for field in default_projection(function):
                 _add(field)
         elif name == "all":
-            populated = frozenset().union(*(o.populated for o in observations)) if observations else frozenset()
+            # A row with no mask, an edge change, projects its path alone.
+            populated = frozenset().union(*(o.populated if isinstance(o, EntryRow) else _PATH for o in observations))
             for field in Observation.model_fields:
                 if field in populated and field in OBSERVATION_FIELDS:
                     _add(field)

@@ -88,7 +88,7 @@ VFS is designed for agent callers. "Agent-first" is not branding; it is four tes
 
 3. **Bounded output by default.** Every listing, search, or traversal op MUST accept a limit and MUST return a deterministic cap with a refine or cursor mechanism when the limit is reached. Unbounded reads are reserved for operations that address a single known path.
 
-4. **Composable results.** Two results of compatible function class MUST combine under set algebra (`&`, `|`, `-`) without reserialization. Cross-class combinations MUST coerce to a documented envelope (`function="hybrid"`) or refuse with `Invalid`.
+4. **Composable results.** Two results of compatible function class MUST combine under set algebra (`&`, `|`, `-`) without reserialization. An answer of rows names the one type of row it holds, and two answers are compatible when they name the same one. Across two row types `&` and `|` MUST raise `TypeError`, since each would fuse the rows of two verbs into one that neither verb answers with; `-` MUST answer with the left side's rows whole, reading the right side's paths alone, so it stands between any two answers of rows.
 
 A pattern fails this article if it forces an agent to guess, retry blindly, or parse prose to learn state.
 

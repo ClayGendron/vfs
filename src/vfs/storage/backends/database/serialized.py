@@ -34,7 +34,7 @@ pre-batch snapshot of the live rows at the targets and their ancestors
 (:func:`fetch_snapshot`), a point read on the side it names
 (:func:`point_row`), the live parent gate a destination must pass
 (:func:`dest_parent_id`), the unguarded bump a namespace change owes
-its holder (:func:`bump`), and the observation of each executed target
+its holder (:func:`bump`), and the change of each executed target
 re-read after the batch (:class:`PendingRow`, :func:`final_rows`,
 :func:`observe_final`).
 """
@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import Update, bindparam, column, select, update, values
 
-from vfs.models import CONTENT_KINDS, Observation
+from vfs.models import CONTENT_KINDS, Change
 from vfs.models.rows import vid_at
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage.backends.database.descent import (
@@ -99,7 +99,7 @@ class Claim(NamedTuple):
 
 
 class PendingRow(NamedTuple):
-    """One executed target's observation, captured at execution time.
+    """One executed target's change, captured at execution time.
 
     The captured values are the fallback: after the loop every pending
     path is re-read in one chunked pass and the final values win — a
@@ -313,8 +313,8 @@ async def final_rows(
     return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live")
 
 
-def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint, *, hashed: bool = False) -> Observation:
-    """The observation of one executed target: the re-read row where it still stands, else the captured values.
+def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint, *, hashed: bool = False) -> Change:
+    """The change of one executed target: the re-read row where it still stands, else the captured values.
 
     *hashed* reports the recorded hash beside them, as a transfer does.
     """
@@ -326,29 +326,29 @@ def observe_final(pending: PendingRow, final: RowMapping | None, mint: VidMint, 
         "status": pending.status,
     }
     fields |= {"version": row["version"], "vid": vid_at(mint, row["entry_id"], row["version"])}
-    return written(row["content_hash"], **fields) if hashed else Observation(**fields)
+    return written(row["content_hash"], **fields) if hashed else Change(**fields)
 
 
-def observe_staged(path: Path, status: str, staged: StagedEntry, mint: VidMint) -> Observation:
-    """The observation of a write's staged row: its final material, at the version the batch gave it."""
+def observe_staged(path: Path, status: str, staged: StagedEntry, mint: VidMint) -> Change:
+    """The change of a write's staged row: its final material, at the version the batch gave it."""
     vid = vid_at(mint, staged.entry_id, staged.version)
     fields = {"kind": staged.kind, "size_bytes": staged.size_bytes, "version": staged.version, "vid": vid}
     return written(staged.content_hash, path=path, status=status, **fields)
 
 
-def observe_settled(path: Path, status: str, row: RowMapping, version: int, mint: VidMint) -> Observation:
-    """The observation of a write's settled row: the committed row at *version*, a later bump included."""
+def observe_settled(path: Path, status: str, row: RowMapping, version: int, mint: VidMint) -> Change:
+    """The change of a write's settled row: the committed row at *version*, a later bump included."""
     vid = vid_at(mint, row["entry_id"], version)
     return written(row["content_hash"], path=path, kind=row["kind"], version=version, vid=vid, status=status)
 
 
-def written(content_hash: str | None, **fields: Any) -> Observation:
-    """A written row's observation: a file carries its recorded hash in its mask, a null one included.
+def written(content_hash: str | None, **fields: Any) -> Change:
+    """A written row's change: a file carries its recorded hash in its mask, a null one included.
 
     A directory has no body, so its mask never names the hash. A write,
     an edit, an append, a copy and a move report through this one rule.
     """
-    row = Observation(**fields, content_hash=content_hash)
+    row = Change(**fields, content_hash=content_hash)
     if row.kind in CONTENT_KINDS and "content_hash" not in row.populated:
         return row.model_copy(update={"populated": row.populated | {"content_hash"}})
     return row

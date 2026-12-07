@@ -21,7 +21,7 @@ from ulid import ULID
 from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority
-from vfs.models import Entry, Observation
+from vfs.models import Entry, EntryRow
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -1119,7 +1119,7 @@ class TestWriteVsTopologyCoherence:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.first_touch()
 
-        async def exhausted(fn: object) -> Rows[Observation]:
+        async def exhausted(fn: object) -> Rows[EntryRow]:
             raise StaleSnapshot("a retryable engine conflict outlived 3 attempts")
 
         monkeypatch.setattr(storage._host, "with_retry", exhausted)
@@ -1136,7 +1136,7 @@ class TestWriteVsTopologyCoherence:
         # is the same classified conflict, never a raw internal raise.
         storage = DatabaseStorage(url=_url(tmp_path))
 
-        async def exhausted(fn: object) -> Rows[Observation]:
+        async def exhausted(fn: object) -> Rows[EntryRow]:
             raise StaleSnapshot("a retryable engine conflict outlived 3 attempts")
 
         monkeypatch.setattr(storage._host, "with_retry", exhausted)

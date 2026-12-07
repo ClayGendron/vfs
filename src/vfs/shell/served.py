@@ -35,7 +35,7 @@ from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
 if TYPE_CHECKING:
-    from vfs.models import Observation
+    from vfs.models import EntryRow, Observation
     from vfs.ops import GrepOutputMode
     from vfs.paths import ObjectKind
     from vfs.results import ResultError
@@ -149,7 +149,7 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         mode = "count"
     listed_beneath = mode == "count" or (without and not quiet)
     found: dict[str, Observation] = {}
-    every: list[Observation] = []
+    every: list[EntryRow] = []
     facts: list[ResultError] = []
     if roots:
         one = len(form.patterns) == 1 and form.dialect == "fixed"
@@ -220,7 +220,7 @@ def _grep_print(
     roots: list[_GrepRoot],
     mode: GrepOutputMode,
     found: dict[str, Observation],
-    beneath: list[Observation] | None,
+    beneath: list[EntryRow] | None,
 ) -> bool:
     """Print what a served ``grep`` found, root by root in the order named; whether a line matched.
 

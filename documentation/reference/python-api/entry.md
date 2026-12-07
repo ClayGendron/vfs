@@ -1,6 +1,6 @@
 # Entry
 
-An `Entry` is the full record of one file or directory. An `Observation` is what a call returns about an entry, and a `Match` is one region of an entry that a search found. An `Edge` is a typed link from one entry to another.
+An `Entry` is the full record of one file or directory. An `Observation` is what a `grep`, a `search` or a `traverse` returns about an entry: an [entry row](results.md#vfs.EntryRow) and what the verb found. A `Match` is one region of an entry that a search found. An `Edge` is a typed link from one entry to another.
 
 ```python
 from vfs import Edge, Entry, Match, Observation

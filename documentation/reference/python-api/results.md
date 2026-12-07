@@ -12,7 +12,7 @@ from vfs import Outcome, ResultError, Row, Rows
 
 ## An Answer of Rows
 
-A verb that finds entries answers with `Rows`, named with the row it holds: `Rows[Observation]`. Its `rows` is a tuple, so `sorted`, a slice and a comprehension order, cut and choose among them, and `filter` keeps the rows a function accepts. Two answers of rows join with `&`, `|` and `-`, by path.
+A verb that finds or changes entries answers with `Rows`, named with the row it holds: `Rows[EntryRow]`. Its `rows` is a tuple, so `sorted`, a slice and a comprehension order, cut and choose among them, and `filter` keeps the rows a function accepts.
 
 ```python
 found = fs.glob("/docs/**/*.md")
@@ -24,9 +24,53 @@ A payload is read back by the verb's own type, since that type names the row. A 
 
 ::: vfs.Rows
 
+::: vfs.ResultError
+
+## The Row of Each Verb
+
+Each verb names the row its answer holds, and a row holds the facts of that verb and no other. Every row is a `Row`: it has a `path`.
+
+| Verbs | Answer | What a row holds |
+|---|---|---|
+| `read`, `stat`, `ls`, `tree`, `glob` | `Rows[EntryRow]` | what is stored about an entry |
+| `write`, `edit`, `chmod`, `mkdir`, `move`, `copy`, `delete`, `restore`, `destroy` | `Rows[Change]` | an entry row and the `status` of the change |
+| `mkedge`, `rmedge` | `Rows[EdgeChange]` | the edge, and the `status` of the change |
+| `grep`, `search`, `traverse` | `Rows[Observation]` | an entry row and what the verb found |
+
+```python
+from vfs import Change, ChangeStatus, EdgeChange, EntryRow
+```
+
+```python
+wrote = fs.write(path="/docs/a.md", content="alpha\n")
+print([row.status for row in wrote.rows])
+```
+
+```text
+['created']
+```
+
+Two answers of one row type join with `&` and `|`, by path: two rows of one path become one row that holds what either fetched. Between two row types `&` and `|` raise `TypeError`, since the joined row would be the row of neither verb. `-` reads the paths of its right side alone, so it takes an answer of any row type and keeps the left side's rows whole.
+
+```python
+listed = fs.ls("/docs")
+gone = fs.delete("/docs/a.md")
+print((listed - gone).paths)
+```
+
+```text
+('/docs/b.md',)
+```
+
 ::: vfs.Row
 
-::: vfs.ResultError
+::: vfs.EntryRow
+
+::: vfs.Change
+
+::: vfs.ChangeStatus
+
+::: vfs.EdgeChange
 
 ## What a Program Returns
 

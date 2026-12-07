@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from vfs.models import Observation
+from vfs.models import EntryRow, Observation
 from vfs.paths import Path
 from vfs.results.projection import (
     FALLBACK_PROJECTION,
@@ -22,6 +22,10 @@ from vfs.results.projection import (
 
 def obs(path: str, **kwargs: Any) -> Observation:
     return Observation(path=Path(path), **kwargs)
+
+
+def entry(path: str, **kwargs: Any) -> EntryRow:
+    return EntryRow(path=Path(path), **kwargs)
 
 
 class TestVocabulary:
@@ -107,17 +111,17 @@ class TestResolveProjection:
 
     def test_all_sentinel_expands_to_populated_fields(self) -> None:
         rows = [obs("/a.md", kind="file"), obs("/b.md", score=0.5)]
-        resolved = resolve_projection(("all",), "glob", rows)
+        resolved = resolve_projection(("all",), "search", rows)
         assert set(resolved) == {"path", "kind", "score"}
 
     def test_all_sentinel_reads_the_mask_not_values(self) -> None:
         # content was fetched but came back null — the mask says so, and
         # `all` trusts the mask over the value.
-        rows = [obs("/a.md", kind="file", populated=frozenset({"path", "kind", "content"}))]
+        rows = [entry("/a.md", kind="file", populated=frozenset({"path", "kind", "content"}))]
         assert set(resolve_projection(("all",), "glob", rows)) == {"path", "kind", "content"}
 
     def test_all_sentinel_never_emits_the_mask_itself(self) -> None:
-        rows = [obs("/a.md", populated=frozenset({"path", "populated"}))]
+        rows = [entry("/a.md", populated=frozenset({"path", "populated"}))]
         assert resolve_projection(("all",), "glob", rows) == ("path",)
 
     def test_duplicates_drop_first_win(self) -> None:

@@ -40,7 +40,8 @@ from vfs.vid import ABSENT
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from vfs.models import Observation
+    from vfs.models import Change, EntryRow
+    from vfs.results import Outcome
     from vfs.storage.grants import GrantLevel
     from vfs.vid import VidOrAbsent
 
@@ -100,15 +101,15 @@ def _held(caller: str) -> Callable[[Path], bool]:
     return lambda path: any(str(path) == prefix or str(path).startswith(prefix + "/") for prefix in prefixes)
 
 
-def _compared(rows: list[Observation], caller: str, max_depth: int | None) -> list[Observation]:
+def _compared(rows: list[EntryRow], caller: str, max_depth: int | None) -> list[EntryRow]:
     """The oracle's rows less the one difference, the roads that lead only past the bound."""
     return derived.without_roads_past_the_bound(rows, _held(caller), ROOT, max_depth)
 
 
-async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwargs: Any) -> Rows[Observation]:
+async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwargs: Any) -> Rows[EntryRow]:
     """The storage's own ``tree``, asked whole when *limit* is ``None``, else drained page after page."""
 
-    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[Observation]]:
+    def listing(*, after: Path | None = None, limit: int | None = None) -> Awaitable[Rows[EntryRow]]:
         return storage.tree(path=path, after=after, limit=limit, **kwargs)
 
     result = await derived.drain(listing, limit)
@@ -116,17 +117,17 @@ async def _tree(storage: DerivedBackend, path: Path, *, limit: int | None, **kwa
     return result
 
 
-def _rows(result: Rows[Observation]) -> list[dict[str, Any]]:
+def _rows(result: Rows[EntryRow]) -> list[dict[str, Any]]:
     assert result.success is True, result.errors
     return [row.model_dump() for row in result.rows]
 
 
-def _refusals(result: Rows[Observation]) -> list[tuple[str, Path | None]]:
+def _refusals(result: Outcome) -> list[tuple[str, Path | None]]:
     assert result.success is False
     return [(error.kind, error.path) for error in result.errors]
 
 
-def _paths(result: Rows[Observation]) -> list[str]:
+def _paths(result: Rows[EntryRow]) -> list[str]:
     return [str(row.path) for row in result.rows]
 
 
@@ -239,7 +240,7 @@ async def _build(storage: DerivedBackend, path: Path, shape: Shape) -> None:
 
 async def _both(
     storage: DerivedBackend, name: str, case: EditCase, authority: Authority
-) -> tuple[Rows[Observation], Rows[Observation], Path, Path]:
+) -> tuple[Rows[Change], Rows[Change], Path, Path]:
     """The storage's own ``edit`` of the native twin and the oracle's of the other, at *authority*."""
     native, oracle, required = await _twin(storage, name, case)
     if_vids = {native: required[native]} if native in required else None
@@ -284,14 +285,14 @@ async def _refusal(storage: DerivedBackend, error: ResultError, side: Path) -> t
     return where
 
 
-def _answer(result: Rows[Observation]) -> str:
+def _answer(result: Rows[Change]) -> str:
     """The one status of a single-row answer, or the one kind of a single refusal."""
     rows = [row.status for row in result.rows] if result.success else [e.kind for e in result.errors]
     assert len(rows) == 1, result
     return str(rows[0])
 
 
-async def _assert_alike(storage: DerivedBackend, actual: Rows[Observation], expected: Rows[Observation]) -> None:
+async def _assert_alike(storage: DerivedBackend, actual: Rows[Change], expected: Rows[Change]) -> None:
     """The storage's ``edit`` and the oracle answer alike, row for row and refusal for refusal."""
     assert actual.success is expected.success, (actual.errors, expected.errors)
     shapes = [[(r.status, r.version, r.kind, r.size_bytes, r.populated) for r in x.rows] for x in (actual, expected)]

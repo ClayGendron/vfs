@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from vfs.models import Match
+from vfs.models import EntryRow, Match
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
 from vfs.results.preview import select_preview
@@ -36,7 +36,7 @@ from vfs.results.projection import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vfs.models import Observation
+    from vfs.models import Change, Observation, Row
     from vfs.results import ResultError, Rows
 
 
@@ -116,17 +116,18 @@ def render_errors(errors: list[ResultError]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def is_bytes_sourced(observation: Observation) -> bool:
+def is_bytes_sourced(observation: Row) -> bool:
     """Whether *observation*'s body is bytes: its source says so, or it carries bytes.
 
     ``data`` counts by its value, never by the mask: a text row read with
     ``data`` projected holds ``None`` there and is not bytes-sourced, while an
     empty bytes body ``b""`` is. Only the row is read; nothing is fetched.
+    A row that is no entry row, an edge change, has no body.
     """
-    return observation.source == "bytes" or observation.data is not None
+    return isinstance(observation, EntryRow) and (observation.source == "bytes" or observation.data is not None)
 
 
-def render_placeholder(observation: Observation) -> str:
+def render_placeholder(observation: EntryRow) -> str:
     """The one line that names a bytes body: ``[binary <path> <mime> <size>B v<version>]``.
 
     A part the row does not carry prints as ``?``: the media type is never
@@ -225,7 +226,7 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
 _PROJECTION_FREE_FUNCTIONS: frozenset[str] = frozenset({"tree", "traverse"}) | ACTION_FUNCTIONS | GRANT_FUNCTIONS
 
 
-def _render_unpopulated_projection_note(result: Rows[Observation], projection: tuple[str, ...] | None) -> str:
+def _render_unpopulated_projection_note(result: Rows[Any], projection: tuple[str, ...] | None) -> str:
     """Return a note for explicitly projected fields that render nothing.
 
     Only fields the caller named outright are considered (``default`` / ``all``
@@ -256,7 +257,7 @@ def _render_unpopulated_projection_note(result: Rows[Observation], projection: t
     return f"NOTE: {fields} not populated for any observations."
 
 
-def _field_unpopulated(function: str | None, field: str, observations: Sequence[Observation]) -> bool:
+def _field_unpopulated(function: str | None, field: str, observations: Sequence[Any]) -> bool:
     """Whether *field* has no rendered data on any row, accounting for its source.
 
     ``grep`` renders ``path`` / ``matches`` / ``content`` from the per-line
@@ -273,10 +274,10 @@ def _field_unpopulated(function: str | None, field: str, observations: Sequence[
         return not any(is_bytes_sourced(o) for o in observations)
     if field == "rank":
         return function != "search"
-    return all(getattr(o, field) is None for o in observations)
+    return all(getattr(o, field, None) is None for o in observations)
 
 
-def _render_body(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_body(result: Rows[Any], projection: tuple[str, ...]) -> str:
     """Dispatch to the op-specific arrangement helper.
 
     Unknown ops — and ``None``, a cross-op merge — fall through to the
@@ -320,7 +321,7 @@ _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
 
-def _row_field(observation: Observation, name: str, *, mark_directories: bool = False, rank: int | None = None) -> str:
+def _row_field(observation: Row, name: str, *, mark_directories: bool = False, rank: int | None = None) -> str:
     """One field of a row as text; ``data`` is the placeholder for a bytes body and empty otherwise.
 
     ``rank`` is ``#N`` for a row of a ranked result and empty on any other.
@@ -328,7 +329,8 @@ def _row_field(observation: Observation, name: str, *, mark_directories: bool = 
     if name == "rank":
         return "" if rank is None else f"#{rank}"
     if name == "data":
-        return render_placeholder(observation) if is_bytes_sourced(observation) else ""
+        bytes_body = isinstance(observation, EntryRow) and is_bytes_sourced(observation)
+        return render_placeholder(observation) if bytes_body else ""
     if name == "path" and mark_directories:
         return _marked_path(observation)
     return _format_field(name, getattr(observation, name, None))
@@ -338,13 +340,14 @@ _MARKED_FUNCTIONS: frozenset[str] = frozenset({"ls", "glob", "tree"})
 """The listings whose text ends a directory row's path in ``/``."""
 
 
-def _marked_path(observation: Observation) -> str:
+def _marked_path(observation: Row) -> str:
     """The row's path, with a trailing ``/`` when its own ``kind`` is ``directory`` and it is not the root."""
     path = str(observation.path)
-    return f"{path}/" if observation.kind == "directory" and path != "/" else path
+    directory = isinstance(observation, EntryRow) and observation.kind == "directory"
+    return f"{path}/" if directory and path != "/" else path
 
 
-def _render_path_list(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_path_list(result: Rows[Any], projection: tuple[str, ...]) -> str:
     """One path per line for a path-only projection; a Markdown table otherwise.
 
     Markdown is the one textual format agents and chat UIs both parse
@@ -357,7 +360,7 @@ def _render_path_list(result: Rows[Observation], projection: tuple[str, ...]) ->
 
 
 def _render_rows(
-    observations: Sequence[Observation],
+    observations: Sequence[Row],
     projection: tuple[str, ...],
     *,
     mark_directories: bool = False,
@@ -417,7 +420,7 @@ def _escape_table_cell(value: str) -> str:
     return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
-def _render_block(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_block(result: Rows[EntryRow], projection: tuple[str, ...]) -> str:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
@@ -446,7 +449,7 @@ def _format_block_field(field: str, rendered: str) -> str:
     return "\n".join([head, *(f"    {line}" for line in rest)])
 
 
-def _render_read(result: Rows[Observation], projection: tuple[str, ...]) -> str:
+def _render_read(result: Rows[EntryRow], projection: tuple[str, ...]) -> str:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers."""
     if projection != ("content",):
         # If the caller asks for more than content, fall back to block format.
@@ -457,7 +460,7 @@ def _render_read(result: Rows[Observation], projection: tuple[str, ...]) -> str:
     return "\n\n".join(blocks)
 
 
-def _read_body(observation: Observation) -> str:
+def _read_body(observation: EntryRow) -> str:
     """A row's body in the verbatim read: its text, or the placeholder then any rendering."""
     if not is_bytes_sourced(observation):
         return observation.content or ""
@@ -624,7 +627,7 @@ def _preview_lines(region: Match) -> list[str]:
     return []
 
 
-def _render_tree(result: Rows[Observation]) -> str:
+def _render_tree(result: Rows[EntryRow]) -> str:
     """ASCII tree of observation paths; a node whose row is a directory ends in ``/``.
 
     The mark is read from the row's own ``kind``: an ancestor no row stands
@@ -727,7 +730,7 @@ def _measures(edge: Observation) -> str:
     return f"  ({', '.join(parts)})" if parts else ""
 
 
-def _render_action(result: Rows[Observation]) -> str:
+def _render_action(result: Rows[Any]) -> str:
     """Action one-liner — ``{Verb} {path}`` or ``{Verb} {N} paths``."""
     count = len(result.rows)
     verb = _verb_for(result.op)
@@ -772,7 +775,7 @@ _WRITE_SUMMARY_KINDS: tuple[str, ...] = ("file", "directory")
 _FILE_STATUSES: tuple[str, ...] = ("created", "updated", "unchanged")
 
 
-def _render_write(result: Rows[Observation]) -> str:
+def _render_write(result: Rows[Change]) -> str:
     """Render a ``write`` result.
 
     Up to two blocks, errors first when present. Empty results render
@@ -797,7 +800,7 @@ def _render_write_errors(errors: list[ResultError]) -> str:
     return "\n".join(lines)
 
 
-def _render_write_success(observations: Sequence[Observation]) -> str:
+def _render_write_success(observations: Sequence[Change]) -> str:
     """Summarize a write: a reconciling file breakdown plus a directory count.
 
     File rows are reported by status — created / updated / unchanged — and the
@@ -827,7 +830,7 @@ def _render_write_success(observations: Sequence[Observation]) -> str:
     return summary
 
 
-def _file_summary(files: list[Observation]) -> str:
+def _file_summary(files: list[Change]) -> str:
     """``N files (a created, b updated, c unchanged)``; status omitted for one file.
 
     Every file lands in exactly one bucket (a missing status reads as created),

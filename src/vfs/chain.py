@@ -12,24 +12,25 @@ reaches it returns the rows it finished and says it did not complete.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
+from vfs.models import Row
 from vfs.offload import judge_rows, offload_pool
 from vfs.paths import extract_extension
 
 if TYPE_CHECKING:
     from vfs.deadline import Deadline
-    from vfs.models import Observation
     from vfs.pattern_matching import GlobGates
+
+# The row a caller holds: judged by its path alone, and handed back as it came.
+R = TypeVar("R", bound=Row)
 
 # ---------------------------------------------------------------------------
 # Judge, then admit
 # ---------------------------------------------------------------------------
 
 
-async def judge_in_hand(
-    gates: GlobGates, rows: list[Observation], deadline: Deadline
-) -> tuple[list[Observation], bool]:
+async def judge_in_hand(gates: GlobGates, rows: list[R], deadline: Deadline) -> tuple[list[R], bool]:
     """The rows in hand *gates* admit, judged in one hop on the process pool; and whether all were judged.
 
     Rows keep their order and duplicates, and no meta rule applies:

@@ -50,7 +50,7 @@ from tests.support.replay_contract import (
 from tests.support.server_schemas import DRIVER_LEGS, server_storage, sibling
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Match, Observation, Row
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Match, Observation, Row
 from vfs.models.rows import build_vfs_tables
 from vfs.ops import KEYED_OPS
 from vfs.paths import TRASH_ROOT, Path
@@ -83,6 +83,14 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 KEY = "job-7/step-1"
+# What a keyed verb answers with: changes, edge changes, or the rows of a grant or a revoke.
+KeyedAnswer = Rows[Change] | Rows[EdgeChange] | Rows[Observation]
+# The row each keyed verb answers with.
+KEYED_ROWS: dict[str, type[Row]] = {
+    **dict.fromkeys(("write", "edit", "mkdir", "delete", "restore", "copy", "move"), Change),
+    **dict.fromkeys(("mkedge", "rmedge"), EdgeChange),
+    **dict.fromkeys(("grant", "revoke"), Observation),
+}
 TRASH = Path(TRASH_ROOT)
 LEGS = [pytest.param(None, id="sqlite"), *DRIVER_LEGS]
 DEADLINE = 30
@@ -129,16 +137,14 @@ def _installed(stack: AsyncExitStack, *handlers: Seam) -> None:
         stack.enter_context(seams.installed(handler.name, handler))
 
 
-def _started(
-    stack: AsyncExitStack, call: Awaitable[Rows[Observation]], *holds: Seam
-) -> asyncio.Future[Rows[Observation]]:
+def _started(stack: AsyncExitStack, call: Awaitable[Rows[Change]], *holds: Seam) -> asyncio.Future[Rows[Change]]:
     """*call* as a task that, however the test ends, has *holds* released and is ended under the deadline."""
     task = asyncio.ensure_future(call)
     stack.push_async_callback(_ended, task, holds)
     return task
 
 
-async def _ended(task: asyncio.Future[Rows[Observation]], holds: tuple[Seam, ...]) -> None:
+async def _ended(task: asyncio.Future[Rows[Change]], holds: tuple[Seam, ...]) -> None:
     """Release *holds*, then wait for *task* under the deadline and cancel it past that, so teardown never waits."""
     for held in holds:
         held.release.set()
@@ -158,7 +164,7 @@ def _file(path: str, body: str) -> Entry:
     return Entry(path=Path(path), content=body)
 
 
-def _append(storage: DatabaseStorage, key: str = KEY) -> Awaitable[Rows[Observation]]:
+def _append(storage: DatabaseStorage, key: str = KEY) -> Awaitable[Rows[Change]]:
     return storage.write(entries=[_file("/f.txt", "tail\n")], append=True, request_key=key, authority=ALICE)
 
 
@@ -384,7 +390,7 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
 _TARGETED = {"edit", "delete", "restore"}
 _NOT_FINGERPRINTED = {"self", "authority", "request_key"}
 
-_KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[Rows[Observation]]]] = {
+_KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[KeyedAnswer]]] = {
     "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),
     "edit": lambda s: s.edit(path=Path("/a.txt"), edits=[EditOperation("a", "b")], request_key="e", authority=ALICE),
     "mkdir": lambda s: s.mkdir(path=Path("/m"), request_key="m", authority=ALICE),
@@ -413,9 +419,11 @@ async def test_every_keyed_method_fingerprints_every_argument(monkeypatch: pytes
     seen: dict[str, set[str]] = {}
     prepare = replays_module.ReplayStore.prepare
 
-    async def spied(self: Any, op: str, request_key: str, authority: Any, arguments: dict[str, Any]) -> Any:
+    async def spied(
+        self: Any, op: str, request_key: str, authority: Any, arguments: dict[str, Any], answer: Any
+    ) -> Any:
         seen[op] = set(arguments)
-        return await prepare(self, op, request_key, authority, arguments)
+        return await prepare(self, op, request_key, authority, arguments, answer)
 
     monkeypatch.setattr(replays_module.ReplayStore, "prepare", spied)
     try:
@@ -457,7 +465,7 @@ class Wide(float):
     __slots__ = ()
 
 
-async def _lawful_answers() -> list[tuple[str, Rows[Observation]]]:
+async def _lawful_answers() -> list[tuple[str, KeyedAnswer]]:
     """The successful answers of the eleven verbs to keyless calls, their corner cases among them.
 
     Written from a read of every success path of the eleven verbs and every warning or info record they
@@ -470,7 +478,7 @@ async def _lawful_answers() -> list[tuple[str, Rows[Observation]]]:
     def edge(weight: float | None = None, distance: float | None = None, kind: str = "cites") -> Edge:
         return Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type=kind, weight=weight, distance=distance)
 
-    calls: list[tuple[str, Callable[[], Awaitable[Rows[Observation]]]]] = [
+    calls: list[tuple[str, Callable[[], Awaitable[KeyedAnswer]]]] = [
         ("write one", lambda: storage.write(entries=[_file("/a.txt", "one\n")], authority=system)),
         (
             "write two",
@@ -523,7 +531,7 @@ async def _lawful_answers() -> list[tuple[str, Rows[Observation]]]:
         ("revoke missing", lambda: storage.revoke(path=Path("/m"), principal="alice")),
         ("revoke missing subclass", lambda: storage.revoke(path=Path("/m"), principal=Name("alice"))),
     ]
-    answers: list[tuple[str, Rows[Observation]]] = []
+    answers: list[tuple[str, KeyedAnswer]] = []
     try:
         for label, call in calls:
             result = await call()
@@ -537,20 +545,23 @@ async def _lawful_answers() -> list[tuple[str, Rows[Observation]]]:
 
 
 def _built_answers() -> list[tuple[str, Rows[Observation]]]:
-    """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain."""
+    """Answers built for the test: every non-finite float, datetimes in free-form places, and subclasses kept plain.
+
+    Each is an answer of ``search``, the verb whose row holds a score and its matches.
+    """
     when = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
     nan_row = Observation(path=Path("/a"), score=math.nan, matches=[Match(start=1, end=2, score=math.nan)])
     warning = classified(ErrorKind.not_found, severity=Severity.warning, data={"x": math.inf, "y": -0.0})
     subclasses = {"level": Level.READ, "path": Path("/p"), "name": Name("n"), "kind": Kind.ONE}
     return [
-        ("nan score", Rows[Observation](ops=("write",), rows=[nan_row])),
-        ("free-form floats", Rows[Observation](ops=("write",), floats=[math.inf, -math.inf, math.nan, -0.0])),
-        ("error data float", Rows[Observation](ops=("write",), errors=[warning])),
-        ("datetime in a list", Rows[Observation](ops=("write",), times=[{"at": [when, "x"]}])),
+        ("nan score", Rows[Observation](ops=("search",), rows=[nan_row])),
+        ("free-form floats", Rows[Observation](ops=("search",), floats=[math.inf, -math.inf, math.nan, -0.0])),
+        ("error data float", Rows[Observation](ops=("search",), errors=[warning])),
+        ("datetime in a list", Rows[Observation](ops=("search",), times=[{"at": [when, "x"]}])),
         (
             "datetime in an extra and in error data",
             Rows[Observation](
-                ops=("write",),
+                ops=("search",),
                 stamp=when,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data={"at": [when]})],
             ),
@@ -558,7 +569,7 @@ def _built_answers() -> list[tuple[str, Rows[Observation]]]:
         (
             "subclasses",
             Rows[Observation](
-                ops=("write",),
+                ops=("search",),
                 kept=subclasses,
                 errors=[classified(ErrorKind.not_found, severity=Severity.warning, data=subclasses)],
             ),
@@ -573,21 +584,22 @@ async def test_the_codec_keeps_every_answer_equal() -> None:
         back = decode_answer(answer.ops[0], [(0, packed)])
         assert isinstance(back, Rows), label
         assert same_answer(answer, back), label
-        masks = [o.populated for o in cast("Rows[Observation]", back).rows]
-        assert masks == [o.populated for o in answer.rows], label
+        # An edge change holds no mask; every row of an entry does.
+        masks = [row.populated for row in back.rows if isinstance(row, EntryRow)]
+        assert masks == [row.populated for row in answer.rows if isinstance(row, EntryRow)], label
     _label, built = _built_answers()[1]
-    back = decode_answer("write", [(0, encode_answer(built))])
+    back = decode_answer("search", [(0, encode_answer(built))])
     assert back is not None
     floats = (back.model_extra or {})["floats"]
     assert floats[:2] == [math.inf, -math.inf] and math.isnan(floats[2])
     assert math.copysign(1.0, floats[3]) == -1.0
     _label, stamped = _built_answers()[4]
-    back = decode_answer("write", [(0, encode_answer(stamped))])
+    back = decode_answer("search", [(0, encode_answer(stamped))])
     assert back is not None
     assert type((back.model_extra or {})["stamp"]) is datetime
     assert [type(value) for value in (back.errors[0].data or {})["at"]] == [datetime]
     _label, kept = _built_answers()[5]
-    back = decode_answer("write", [(0, encode_answer(kept))])
+    back = decode_answer("search", [(0, encode_answer(kept))])
     assert back is not None
     plain = (back.model_extra or {})["kept"]
     assert [type(plain[key]) for key in ("level", "path", "name", "kind")] == [str, str, str, int]
@@ -691,13 +703,64 @@ def test_the_codec_refuses_a_shape_no_verb_can_produce(
     assert str(refused.value) == f"{shape} at {json.dumps(place)}"
 
 
+# The rule of every field of an entry's row, which a change and a hit carry too.
+_ENTRY_ROW_RULES = {
+    "path": "text",
+    "kind": "text",
+    "content": "text",
+    "data": "bytes",
+    "source": "text",
+    "render_status": "text",
+    "content_hash": "text",
+    "mime_type": "text",
+    "size_bytes": "integer",
+    "executable": "boolean",
+    "version": "integer",
+    "vid": "text",
+    "created_at": "datetime",
+    "updated_at": "datetime",
+    "deleted_at": "datetime",
+    "range_start": "integer",
+    "range_length": "integer",
+    "populated": "text list",
+}
+# The rule of every field of each row a verb answers with, by the row's name.
+_ROW_RULES = {
+    "EntryRow": _ENTRY_ROW_RULES,
+    "Change": _ENTRY_ROW_RULES | {"status": "text"},
+    "Observation": _ENTRY_ROW_RULES
+    | {
+        "edge_type": "text",
+        "edge_target": "text",
+        "edge_weight": "float",
+        "edge_distance": "float",
+        "score": "float",
+        "matches": "Match list",
+        "in_degree": "integer",
+        "out_degree": "integer",
+        "depth": "integer",
+    },
+    "EdgeChange": {
+        "path": "text",
+        "source": "text",
+        "type": "text",
+        "target": "text",
+        "weight": "float",
+        "distance": "float",
+        "status": "text",
+    },
+}
+# The rule of every field of an answer of rows but its rows, which are a list of its row.
+_ROWS_RULES = {"ops": "text list", "errors": "ResultError list", "next_after": "text", "(extras)": "free-form"}
+
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.
 _RULES = {
-    ("Rows[Observation]", "ops"): "text list",
-    ("Rows[Observation]", "errors"): "ResultError list",
-    ("Rows[Observation]", "rows"): "Observation list",
-    ("Rows[Observation]", "next_after"): "text",
-    ("Rows[Observation]", "(extras)"): "free-form",
+    **{
+        (f"Rows[{row}]", name): rule
+        for row in _ROW_RULES
+        for name, rule in (_ROWS_RULES | {"rows": f"{row} list"}).items()
+    },
+    **{(row, name): rule for row, fields in _ROW_RULES.items() for name, rule in fields.items()},
     ("Run", "ops"): "text list",
     ("Run", "errors"): "ResultError list",
     ("Run", "stdout"): "text",
@@ -706,34 +769,6 @@ _RULES = {
     ("Run", "statuses"): "integer list list",
     ("Run", "fuel_used"): "integer",
     ("Run", "(extras)"): "free-form",
-    ("Observation", "path"): "text",
-    ("Observation", "kind"): "text",
-    ("Observation", "content"): "text",
-    ("Observation", "data"): "bytes",
-    ("Observation", "source"): "text",
-    ("Observation", "render_status"): "text",
-    ("Observation", "content_hash"): "text",
-    ("Observation", "mime_type"): "text",
-    ("Observation", "size_bytes"): "integer",
-    ("Observation", "executable"): "boolean",
-    ("Observation", "version"): "integer",
-    ("Observation", "vid"): "text",
-    ("Observation", "edge_type"): "text",
-    ("Observation", "edge_target"): "text",
-    ("Observation", "edge_weight"): "float",
-    ("Observation", "edge_distance"): "float",
-    ("Observation", "created_at"): "datetime",
-    ("Observation", "updated_at"): "datetime",
-    ("Observation", "deleted_at"): "datetime",
-    ("Observation", "score"): "float",
-    ("Observation", "matches"): "Match list",
-    ("Observation", "in_degree"): "integer",
-    ("Observation", "out_degree"): "integer",
-    ("Observation", "depth"): "integer",
-    ("Observation", "status"): "text",
-    ("Observation", "range_start"): "integer",
-    ("Observation", "range_length"): "integer",
-    ("Observation", "populated"): "text list",
     ("ResultError", "kind"): "text",
     ("ResultError", "message"): "text",
     ("ResultError", "severity"): "text",
@@ -792,6 +827,7 @@ def test_the_codec_has_a_rule_for_every_field_an_answer_can_carry() -> None:
 async def test_a_stored_answer_reads_back_as_its_verbs_type() -> None:
     """Breaks if a stored answer is read by a type that does not name its row, or by another verb's type."""
     seen: set[str] = set()
+    rows_seen: set[type] = set()
     for label, answer in await _lawful_answers():
         [op] = answer.ops
         seen.add(op)
@@ -799,8 +835,12 @@ async def test_a_stored_answer_reads_back_as_its_verbs_type() -> None:
         assert back is not None, label
         assert type(back) is ANSWERS[op] is type(answer), label
         assert isinstance(back, Rows) and same_answer(answer, back), label
-        assert [type(row) for row in back.rows] == [Observation] * len(answer.rows), label
-    assert seen == KEYED_OPS
+        # The rows first returned and the rows read back are of the verb's own row, never another's.
+        assert [type(row) for row in answer.rows] == [KEYED_ROWS[op]] * len(answer.rows), label
+        assert [type(row) for row in back.rows] == [KEYED_ROWS[op]] * len(answer.rows), label
+        rows_seen.update(type(row) for row in back.rows)
+    assert seen == KEYED_OPS == set(KEYED_ROWS)
+    assert rows_seen >= {Change, EdgeChange}
     # Read as an unparametrized Rows, the same record's rows hold a path alone: the verb's type is the reader.
     _label, written = (await _lawful_answers())[0]
     bare = Rows.model_validate_json(written.model_dump_json())
@@ -866,7 +906,7 @@ def _damage(pages: Any, rows: list[Any], case: str) -> list[Any]:
         return [update(pages).where(where, pages.c.page == 1).values(payload=b"\x00" * 16)]
     if case == "byte-appended":
         return [update(pages).where(where, pages.c.page == last.page).values(payload=last.payload + b"\x00")]
-    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":2', b'"format":3', 1)
+    packed = zlib.decompress(b"".join(row.payload for row in rows)).replace(b'"format":3', b'"format":4', 1)
     return [
         delete(pages).where(where),
         insert(pages).values(
@@ -879,21 +919,22 @@ _ANSWER = '{"ops":["write"],"rows":[],"errors":[]}'
 _OLD_ANSWER = '{"ops":["write"],"observations":[],"errors":[]}'
 _NO_PLACES = '{"datetimes":[],"floats":[]}'
 _BAD_RECORDS = {
-    "no result": f'{{"format":2,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
+    "no result": f'{{"format":3,"places":{_NO_PLACES},"answer":{_ANSWER}}}',
     "a float spelled as a number": (
-        f'{{"format":2,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
+        f'{{"format":3,"places":{{"datetimes":[],"floats":[[["ops",0],"1.5"]]}},"result":{_ANSWER}}}'
     ),
     "a datetime in a declared field": (
-        f'{{"format":2,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
+        f'{{"format":3,"places":{{"datetimes":[["next_after"]],"floats":[]}},"result":{_ANSWER}}}'
     ),
-    "another op": f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
+    "another op": f'{{"format":3,"places":{_NO_PLACES},"result":{_ANSWER.replace("write", "edit")}}}',
     "a failure": (
-        f'{{"format":2,"places":{_NO_PLACES},"result":'
+        f'{{"format":3,"places":{_NO_PLACES},"result":'
         '{"ops":["write"],"errors":[{"kind":"vfs.internal","message":"m","severity":"error"}]}}'
     ),
-    "the format before this one": f'{{"format":1,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
-    "the old shape under this format": f'{{"format":2,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
-    "this shape under the format before": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}',
+    "the first format": f'{{"format":1,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
+    "the first format's shape under this format": f'{{"format":3,"places":{_NO_PLACES},"result":{_OLD_ANSWER}}}',
+    "this shape under the first format": f'{{"format":1,"places":{_NO_PLACES},"result":{_ANSWER}}}',
+    "the format before this one": f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER}}}',
 }
 
 
@@ -901,7 +942,7 @@ _BAD_RECORDS = {
 def test_a_record_out_of_the_codecs_layout_decodes_to_nothing(record: str) -> None:
     """Breaks if a record the encoder cannot have written is served as an answer of the op that asks for it."""
     assert decode_answer("write", [(0, zlib.compress(record.encode(), 1))]) is None
-    good = f'{{"format":2,"places":{_NO_PLACES},"result":{_ANSWER}}}'
+    good = f'{{"format":3,"places":{_NO_PLACES},"result":{_ANSWER}}}'
     assert decode_answer("write", [(0, zlib.compress(good.encode(), 1))]) is not None
 
 
@@ -911,7 +952,7 @@ _DAMAGES = [
     "last-page-deleted",
     "bytes-replaced",
     "byte-appended",
-    "format-3",
+    "format-4",
 ]
 _DAMAGED = (
     "the answer kept for this request_key is damaged; the first send committed its change, "
@@ -919,20 +960,38 @@ _DAMAGED = (
 )
 
 
+# What a row of an earlier format held beside an entry's facts: a hit's fields and an edge's, on every row.
+_EARLIER_ROW_FIELDS = (
+    "edge_type",
+    "edge_target",
+    "edge_weight",
+    "edge_distance",
+    "score",
+    "matches",
+    "in_degree",
+    "out_degree",
+    "depth",
+)
+# Each earlier format, with the name its record held the rows under.
+_EARLIER_FORMATS = [pytest.param(1, "observations", id="format-1"), pytest.param(2, "rows", id="format-2")]
+
+
+@pytest.mark.parametrize(("number", "held"), _EARLIER_FORMATS)
 @pytest.mark.parametrize("env_var", LEGS)
 async def test_a_record_of_the_old_format_is_refused_and_changes_nothing(
-    env_var: str | None, tmp_path: pathlib.Path
+    env_var: str | None, number: int, held: str, tmp_path: pathlib.Path
 ) -> None:
-    """Breaks if an answer kept in the format before this one is served, read as empty, or run again."""
+    """Breaks if an answer kept in a format before this one is served, read as empty, or run again."""
     async with _storage(env_var, tmp_path) as storage:
         pages = storage._host.tables.replay_pages
         entries = [_file("/kept.txt", "one\n")]
         first = await storage.write(entries=entries, request_key=KEY, authority=ALICE)
         assert first.success
         [head] = [row for row in await heads(storage) if row["request_id"] == request_id_of(ALICE, KEY)]
-        # The record the codec wrote before this format: the same answer, its rows under `observations`.
-        row = first.rows[0].model_dump_json()
-        old = f'{{"format":1,"places":{_NO_PLACES},"result":{{"ops":["write"],"observations":[{row}],"errors":[]}}}}'
+        # The record the codec wrote in that format: the same answer, each row with a hit's fields and its status.
+        fields = {**dict.fromkeys(_EARLIER_ROW_FIELDS), **first.rows[0].model_dump(mode="json"), "status": "created"}
+        result = f'{{"ops":["write"],"{held}":[{json.dumps(fields)}],"errors":[]}}'
+        old = f'{{"format":{number},"places":{_NO_PLACES},"result":{result}}}'
         async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             where = pages.c.answer_id == head["answer_id"]
@@ -1033,7 +1092,7 @@ def _begins(storage: DatabaseStorage) -> list[str]:
 
 async def _until_the_second_waits(
     storage: DatabaseStorage,
-    second: asyncio.Future[Rows[Observation]],
+    second: asyncio.Future[Rows[Change]],
     writer: Seam,
     claim: Seam,
     begins: list[str],
@@ -1254,7 +1313,7 @@ async def _settings_seen(storage: DatabaseStorage, monkeypatch: pytest.MonkeyPat
     at_claim: list[str] = []
     write_rows, claimed = backend_module.write_rows, storage._replays._claimed
 
-    async def body(session: Any, *args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def body(session: Any, *args: Any, **kwargs: Any) -> Rows[Change]:
         in_body.append((await session.execute(_SETTING)).scalar_one())
         return await write_rows(session, *args, **kwargs)
 
@@ -1373,7 +1432,7 @@ def _on_postgres(session: _PostgresSession) -> ReplayStore:
     return ReplayStore(cast("Any", host), 24)
 
 
-_CALL = KeyedCall("write", "r" * 64, "f" * 64)
+_CALL = KeyedCall("write", "r" * 64, "f" * 64, Rows[Change])
 _NOW = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
 
 
@@ -1421,9 +1480,9 @@ async def test_a_claim_that_answers_ends_the_call_with_its_answer(
 ) -> None:
     """Breaks if a claim's answer, another send still running, is dropped and the body runs anyway."""
     detail = "write request_key: another send of this request_key is still running"
-    running = Rows[Observation](ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
+    running = Rows[Change](ops=("write",), errors=[classified(ErrorKind.conflict, detail=detail, retryable=True)])
 
-    async def answering(session: Any, miss: Any) -> Rows[Observation]:
+    async def answering(session: Any, miss: Any) -> Rows[Change]:
         return running
 
     async with _storage(None, tmp_path) as storage:

@@ -1,6 +1,7 @@
 """Domain models: what the VFS stores and observes.
 
-``entry`` holds the namespace ``Entry`` plus ``Observation``/``Match``;
+``entry`` holds the namespace ``Entry`` plus the rows an answer holds
+(``EntryRow``, ``Change``, ``Observation`` with its ``Match``, ``EdgeChange``);
 ``chunk``, ``version``, and ``edge`` are the entry-scoped metadata models,
 one per table; ``rows``, ``vector``, ``versioning``, ``chunking``, and
 ``code_grams`` carry the supporting column, embedding, and content machinery.
@@ -15,8 +16,12 @@ from vfs.models.entry import (
     OBSERVATION_MIRROR_FIELDS,
     OBSERVATION_MIRROR_OWNERS,
     OBSERVATION_QUERY_FIELDS,
+    Change,
+    ChangeStatus,
     ContentHash,
+    EdgeChange,
     Entry,
+    EntryRow,
     Match,
     Observation,
     Row,
@@ -45,10 +50,14 @@ __all__ = [
     "RENDER_STATUSES",
     "SOURCES",
     "BodyMetrics",
+    "Change",
+    "ChangeStatus",
     "Chunk",
     "ContentHash",
     "Edge",
+    "EdgeChange",
     "Entry",
+    "EntryRow",
     "Match",
     "Observation",
     "RenderStatus",

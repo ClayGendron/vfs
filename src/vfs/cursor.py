@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path, local_after, rebase_overflows, resolve_path
 from vfs.results import Rows
 from vfs.results.paging import FOREIGN_KEY, paged, resumes
@@ -96,15 +96,13 @@ class Cursor:
         after the key is not called, and counts as finished.
         """
 
-        async def paged_ask(
-            mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-        ) -> Rows[Observation]:
+        async def paged_ask(mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
             if op != self.op:
                 return await ask(mount, op, authority=authority, **kwargs)
             local = local_after(self.after, mount.path)
             if local.state == "past":
                 self.keys.append(None)
-                return Rows[Observation](ops=(op,))
+                return Rows[EntryRow](ops=(op,))
             if pages_itself(mount):
                 answer = await ask(mount, op, authority=authority, after=local.key, limit=self.limit, **kwargs)
             else:
@@ -117,7 +115,7 @@ class Cursor:
 
         return paged_ask
 
-    def page(self, result: Rows[Observation]) -> Rows[Observation]:
+    def page(self, result: Rows[EntryRow]) -> Rows[EntryRow]:
         """Return the merged ``result`` of this call cut to its page, with the page's key, by the frontier rule.
 
         A call that failed carries no key, so a caller never resumes

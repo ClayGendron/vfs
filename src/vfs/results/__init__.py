@@ -11,9 +11,9 @@ builds a verb's refusal as an empty answer of that type:
     refused("read", classified(ErrorKind.not_found, path=path))
 """
 
-from typing import Final, Literal, TypeVar, overload
+from typing import Any, Final, Literal, TypeVar, overload
 
-from vfs.models import Observation
+from vfs.models import Change, EdgeChange, EntryRow, Observation
 from vfs.results.envelope import (
     Outcome,
     ResultError,
@@ -58,25 +58,25 @@ A = TypeVar("A", bound=Outcome)
 """The answer a helper that serves several verbs is handed as a type and returns."""
 
 ANSWERS: Final[dict[str, type[Outcome]]] = {
-    "read": Rows[Observation],
-    "stat": Rows[Observation],
-    "ls": Rows[Observation],
-    "tree": Rows[Observation],
-    "glob": Rows[Observation],
+    "read": Rows[EntryRow],
+    "stat": Rows[EntryRow],
+    "ls": Rows[EntryRow],
+    "tree": Rows[EntryRow],
+    "glob": Rows[EntryRow],
     "grep": Rows[Observation],
     "search": Rows[Observation],
     "traverse": Rows[Observation],
-    "write": Rows[Observation],
-    "edit": Rows[Observation],
-    "chmod": Rows[Observation],
-    "delete": Rows[Observation],
-    "restore": Rows[Observation],
-    "destroy": Rows[Observation],
-    "mkdir": Rows[Observation],
-    "move": Rows[Observation],
-    "copy": Rows[Observation],
-    "mkedge": Rows[Observation],
-    "rmedge": Rows[Observation],
+    "write": Rows[Change],
+    "edit": Rows[Change],
+    "chmod": Rows[Change],
+    "delete": Rows[Change],
+    "restore": Rows[Change],
+    "destroy": Rows[Change],
+    "mkdir": Rows[Change],
+    "move": Rows[Change],
+    "copy": Rows[Change],
+    "mkedge": Rows[EdgeChange],
+    "rmedge": Rows[EdgeChange],
     "grant": Rows[Observation],
     "revoke": Rows[Observation],
     "grants": Rows[Observation],
@@ -106,11 +106,26 @@ def refused(op: Literal["cli", "exec"], *errors: ResultError) -> Run: ...
 
 
 @overload
+def refused(op: Literal["read", "stat", "ls", "tree", "glob"], *errors: ResultError) -> Rows[EntryRow]: ...
+
+
+@overload
+def refused(
+    op: Literal["write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"],
+    *errors: ResultError,
+) -> Rows[Change]: ...
+
+
+@overload
+def refused(op: Literal["mkedge", "rmedge"], *errors: ResultError) -> Rows[EdgeChange]: ...
+
+
+@overload
 def refused(op: str, *errors: ResultError, answer: type[A]) -> A: ...
 
 
 @overload
-def refused(op: str, *errors: ResultError) -> Rows[Observation]: ...
+def refused(op: str, *errors: ResultError) -> Rows[Any]: ...
 
 
 def refused(op: str, *errors: ResultError, answer: type[Outcome] | None = None) -> Outcome:

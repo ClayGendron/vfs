@@ -103,3 +103,13 @@ def test_the_envelope_rebases_its_errors_and_survives_the_payload() -> None:
     assert back.model_extra == {"note": "kept"}
     assert Outcome.from_payload("no payload").success is False
     assert str(answer) == answer.to_str()
+
+
+def test_a_rebase_by_no_mount_and_a_validation_of_an_answer_hand_back_the_answer() -> None:
+    """Breaks if an empty mount copies or restamps the answer, or an answer handed to its own type is rebuilt."""
+    answer = Outcome(ops=("ls",), errors=[_fact(ErrorKind.not_found, path="/a")])
+    assert answer.with_mount("") is answer
+    assert answer.without_mount("") is answer
+    assert answer.without_mount("/") is answer
+    assert answer.with_mount("/").errors[0].source == "/"
+    assert Outcome.model_validate(answer) is answer

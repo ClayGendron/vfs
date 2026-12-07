@@ -19,7 +19,7 @@ import pytest
 from pydantic import ValidationError
 
 from vfs.exceptions import VFSError, exception_for_kind
-from vfs.models import Observation
+from vfs.models import Change, EntryRow, Observation
 from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import (
     KIND_CONTRACTS,
@@ -37,6 +37,10 @@ from vfs.results.envelope import _QUARANTINE_CLIP
 
 def obs(path: str, **kwargs: object) -> Observation:
     return Observation.model_validate({"path": path, **kwargs})
+
+
+def entry(path: str, **kwargs: object) -> EntryRow:
+    return EntryRow.model_validate({"path": path, **kwargs})
 
 
 def err(kind: ErrorKind | str = ErrorKind.timeout, message: str = "slow", **kwargs: object) -> ResultError:
@@ -60,15 +64,15 @@ LONG_MOUNT = "/" + "m" * 30
 
 class TestAlgebraLaws:
     def test_l1_union_is_associative(self) -> None:
-        a = Rows[Observation](ops=("glob",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
+        a = Rows[Observation](ops=("search",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
         b = Rows[Observation](ops=("grep",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
         c = Rows[Observation](
-            ops=("glob",), rows=[obs("/z.md")], errors=[err(kind=ErrorKind.not_found, message="gone")]
+            ops=("search",), rows=[obs("/z.md")], errors=[err(kind=ErrorKind.not_found, message="gone")]
         )
         assert (a | b) | c == a | (b | c)
 
     def test_l2_union_is_idempotent_over_path_distinct_rows(self) -> None:
-        a = Rows[Observation](ops=("ls",), rows=[obs("/a.md"), obs("/b.md")], errors=[err()])
+        a = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md"), entry("/b.md")], errors=[err()])
         assert a | a == a
 
     def test_l2_empty_result_is_the_identity(self) -> None:
@@ -84,8 +88,8 @@ class TestAlgebraLaws:
             assert (left | right).success == (left.success and right.success)
 
     def test_l4_rebase_distributes_over_merge(self) -> None:
-        a = Rows[Observation](ops=("glob",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
-        b = Rows[Observation](ops=("glob",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
+        a = Rows[Observation](ops=("search",), rows=[obs("/x.md", score=0.9)], errors=[err(message="a down")])
+        b = Rows[Observation](ops=("search",), rows=[obs("/x.md", size_bytes=42), obs("/y.md")])
         left = (a | b).with_mount("/m")
         right = a.with_mount("/m") | b.with_mount("/m")
         assert left.rows == right.rows
@@ -119,7 +123,7 @@ class TestAlgebraLaws:
         b = refused("ls", err(message="b slow"))
         union = a | b
         in_process = (union & b).errors
-        hopped = (Rows[Observation].from_payload(union.to_payload()) & b).errors
+        hopped = (Rows[EntryRow].from_payload(union.to_payload()) & b).errors
         assert err_multiset(in_process) == err_multiset(hopped)
         assert len(hopped) == 2
 
@@ -152,10 +156,10 @@ class TestKindContracts:
         assert (mark.retryable, mark.path) == (False, None)
         alone = refused("write", mark)
         assert alone.success is True
-        merged = Rows[Observation].merge([alone, Rows[Observation](ops=("write",))], op="write")
+        merged = Rows[Change].merge([alone, Rows[Change](ops=("write",))], op="write")
         assert merged.success is True
         assert [e.kind for e in merged.errors] == [ErrorKind.replayed]
-        assert [e.kind for e in (alone | Rows[Observation](ops=("write",))).errors] == [ErrorKind.replayed]
+        assert [e.kind for e in (alone | Rows[Change](ops=("write",))).errors] == [ErrorKind.replayed]
 
     def test_every_kind_is_its_own_family(self) -> None:
         for kind in ErrorKind:
@@ -254,7 +258,7 @@ class TestProvenance:
     def test_without_mount_inverts_with_mount(self) -> None:
         e = err(path="/x")
         assert e.with_mount("/m").without_mount("/m") == e
-        r = Rows[Observation](ops=("ls",), rows=[obs("/a.md")], errors=[err(path="/a.md")])
+        r = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")], errors=[err(path="/a.md")])
         assert r.with_mount("/m").without_mount("/m") == r
 
     def test_source_overflow_clamps_to_the_hop_mount(self) -> None:
@@ -270,7 +274,7 @@ class TestProvenance:
 
 class TestRebaseOverflow:
     def test_overflow_row_becomes_unaddressable_warning_and_rows_survive(self) -> None:
-        rebased = Rows[Observation](ops=("glob",), rows=[obs(DEEP_LOCAL), obs("/ok.py")]).with_mount(LONG_MOUNT)
+        rebased = Rows[EntryRow](ops=("glob",), rows=[entry(DEEP_LOCAL), entry("/ok.py")]).with_mount(LONG_MOUNT)
         assert rebased.success is True
         assert rebased.paths == (f"{LONG_MOUNT}/ok.py",)
         [warning] = rebased.errors
@@ -469,7 +473,7 @@ class TestWireLeniency:
         assert len(item) <= _QUARANTINE_CLIP + 1
 
     def test_malformed_envelope_field_salvages_validated_items(self) -> None:
-        r = Rows[Observation].from_payload(
+        r = Rows[EntryRow].from_payload(
             {
                 "ops": "glob",
                 "rows": [{"path": "/a.md"}, {"path": "/b.md"}],
@@ -485,7 +489,7 @@ class TestWireLeniency:
         payload = refused("read", err()).to_payload()
         payload["errors"][0]["trace_id"] = "abc"
         payload["peer_note"] = "from a newer peer"
-        hopped = Rows[Observation].from_payload(payload).to_payload()
+        hopped = Rows[EntryRow].from_payload(payload).to_payload()
         assert hopped["errors"][0]["trace_id"] == "abc"
         assert hopped["peer_note"] == "from a newer peer"
 
@@ -502,6 +506,11 @@ class TestWireLeniency:
 def masked(path: str, populated: set[str], **kwargs: object) -> Observation:
     """A row with an explicit mask — fetched-and-null is representable."""
     return Observation.model_validate({"path": path, "populated": frozenset(populated) | {"path"}, **kwargs})
+
+
+def masked_entry(path: str, populated: set[str], **kwargs: object) -> EntryRow:
+    """The same row as a listing holds it."""
+    return EntryRow.model_validate({"path": path, "populated": frozenset(populated) | {"path"}, **kwargs})
 
 
 class TestMaskedMerge:
@@ -589,12 +598,12 @@ class TestMaskedMerge:
         # (updated_at is the fill field: a directory lawfully carries it,
         # while the Observation invariant nulls its content metrics.)
         stamp = datetime(2026, 7, 22, tzinfo=UTC)
-        owner = Rows[Observation](rows=[masked("/data", {"kind", "version"}, kind="directory", version=41)])
+        owner = Rows[EntryRow](rows=[masked_entry("/data", {"kind", "version"}, kind="directory", version=41)])
         child_fields = {"kind", "updated_at", "version"}
-        child_root = Rows[Observation](
-            rows=[masked("/data", child_fields, kind="directory", updated_at=stamp, version=3)]
+        child_root = Rows[EntryRow](
+            rows=[masked_entry("/data", child_fields, kind="directory", updated_at=stamp, version=3)]
         )
-        decorated = Rows[Observation].merge([owner, child_root], op="ls").one()
+        decorated = Rows[EntryRow].merge([owner, child_root], op="ls").one()
         assert decorated.updated_at == stamp
         assert decorated.version is None
         assert {"kind", "updated_at", "version"} <= decorated.populated

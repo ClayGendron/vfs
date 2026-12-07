@@ -61,11 +61,7 @@ from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
-from vfs.models import (
-    Edge,
-    Entry,
-    Observation,
-)
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
 from vfs.mounts import (
     EdgeLocation,
     Kernel,
@@ -120,7 +116,7 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
-from vfs.results import ErrorKind, ResultError, Rows, Run, classified, refused, validation_message
+from vfs.results import ANSWERS, ErrorKind, ResultError, Rows, Run, classified, refused, validation_message
 from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
@@ -196,7 +192,7 @@ class _HopGrant(NamedTuple):
     """
 
     token: Token[int | None] | None
-    refusal: Rows[Observation] | None
+    refusal: Rows[Any] | None
 
 
 class _Ranked(NamedTuple):
@@ -220,7 +216,7 @@ class _FanoutPlan(NamedTuple):
     scoped: dict[Path, tuple[Mount, list[Path]]]
     unscoped: dict[Path, Mount]
     skips: list[ResultError]
-    refusal: Rows[Observation] | None = None
+    refusal: Rows[Any] | None = None
 
 
 class _Dispatches(NamedTuple):
@@ -230,16 +226,12 @@ class _Dispatches(NamedTuple):
     ``settle`` takes the answers of the probes and of the mounts, and returns the answers of the probes to merge.
     """
 
-    probes: list[Coroutine[Any, Any, Rows[Observation]]]
-    branches: list[tuple[Path, Coroutine[Any, Any, Rows[Observation]]]]
+    probes: list[Coroutine[Any, Any, Rows[Any]]]
+    branches: list[tuple[Path, Coroutine[Any, Any, Rows[Any]]]]
     skips: list[ResultError]
-    settle: (
-        Callable[
-            [list[Rows[Observation]], list[tuple[Path, Rows[Observation]]]],
-            Coroutine[Any, Any, list[Rows[Observation]]],
-        ]
-        | None
-    ) = None
+    settle: Callable[[list[Rows[Any]], list[tuple[Path, Rows[Any]]]], Coroutine[Any, Any, list[Rows[Any]]]] | None = (
+        None
+    )
 
 
 class AsyncVirtualFileSystem(Kernel):
@@ -869,7 +861,7 @@ class AsyncVirtualFileSystem(Kernel):
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         """Read the content of one file, or of each file in ``paths``.
 
         Pass ``path``, or pass ``paths``, such as the ``paths`` of an earlier answer, and never both.
@@ -902,7 +894,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         """Return what is stored about one :term:`entry`, or about each entry in ``paths``.
 
         The arguments are those of :meth:`read`. The call returns a :class:`Rows` with one
@@ -926,7 +918,7 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         """List what is directly inside one directory, or inside each directory in ``paths``.
 
         The arguments are those of :meth:`read`. The call returns a :class:`Rows` with one
@@ -963,7 +955,7 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         """List every :term:`entry` beneath ``path``, down to ``max_depth`` levels.
 
         If ``max_depth`` is ``None``, the whole subtree is listed. A :term:`mount` beneath ``path`` is
@@ -1010,7 +1002,7 @@ class AsyncVirtualFileSystem(Kernel):
         executable: bool | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Write one file, or a batch of entries.
 
         Pass ``entries``, or pass ``path`` with ``content`` or ``data``. ``content`` is a text body and
@@ -1137,7 +1129,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Replace text in one file, or in each file in ``paths``.
 
         Pass ``path`` or ``paths`` for the files, as :meth:`read` takes them. Pass ``edits``, or
@@ -1200,7 +1192,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Delete the :term:`entry` at ``path``, or at each path in ``paths``. A delete can be undone.
 
         A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
@@ -1259,7 +1251,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Bring back the newest deleted :term:`entry` at a path, at that path.
 
         ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
@@ -1302,7 +1294,7 @@ class AsyncVirtualFileSystem(Kernel):
         path: str = "/.vfs/trash",
         *,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
         ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
@@ -1347,7 +1339,7 @@ class AsyncVirtualFileSystem(Kernel):
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Make a directory at ``path``.
 
         If ``parents`` is false, every directory above ``path`` must already exist. If ``parents`` is true, the
@@ -1379,7 +1371,7 @@ class AsyncVirtualFileSystem(Kernel):
         provenance: Literal["user", "agent", "system"] = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EdgeChange]:
         """Make typed edges between entries, or refresh the ones that exist.
 
         Pass ``edges``, or pass ``source``, ``target`` and ``edge_type``, and never both. ``edges`` is a
@@ -1426,7 +1418,7 @@ class AsyncVirtualFileSystem(Kernel):
         edge_type: str | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EdgeChange]:
         """Remove typed edges, each named exactly as it was made.
 
         The arguments are those of :meth:`mkedge`, without ``provenance``. The reserved edge type
@@ -1470,7 +1462,7 @@ class AsyncVirtualFileSystem(Kernel):
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Move one :term:`entry`, or each pair in ``moves``, to a new path.
 
         Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
@@ -1517,7 +1509,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
 
         The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
@@ -1543,7 +1535,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         executable: bool,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Set or clear the executable bit of the file at ``path``, or of each file in ``paths``.
 
         The bit is the one mode bit a file stores: set, the file is marked as meant to be run by naming
@@ -1591,7 +1583,7 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         """Find entries whose path matches ``pattern``. A call with no ``paths`` reaches every :term:`mount`.
 
         In a pattern, ``*`` matches inside one segment of a path, ``**`` matches across segments, and
@@ -2106,7 +2098,7 @@ class AsyncVirtualFileSystem(Kernel):
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Send a verb that names one path, or a batch of paths, to the storage that holds it.
 
         Exactly one of ``path`` and ``paths`` arrives, because the verb's check of its arguments
@@ -2172,7 +2164,7 @@ class AsyncVirtualFileSystem(Kernel):
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Send a batch of paths to the mounts that hold them, and merge the answers.
 
         Each path is checked once. It finds the :term:`mount`, and is then rewritten as that mount's
@@ -2197,7 +2189,7 @@ class AsyncVirtualFileSystem(Kernel):
             groups.setdefault(mount.path, (mount, []))[1].append(local)
             sites[resolved.path] = Site(mount.path, local)
         if not groups and not required:
-            return Rows[Observation](ops=(op,))
+            return _answer_of(op)(ops=(op,))
 
         # All gates run before any dispatch, so a batch touching a bad
         # entry is rejected whole per the facts visible in this table.
@@ -2225,7 +2217,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        return Rows[Observation].merge(results, op=op)
+        return _answer_of(op).merge(results, op=op)
 
     async def _route_grant(
         self, op: Op, path: str, *, request_key: str | None = None, authority: Authority | None, **kwargs: Any
@@ -2264,7 +2256,7 @@ class AsyncVirtualFileSystem(Kernel):
         cursor: Cursor | None = None,
         authority: Authority | None = None,
         **kwargs: object,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Send a search to every mount, or to the mounts under some paths.
 
         ``kwargs`` reach the storage unchanged, with one exception. For ``search``, which sets
@@ -2336,7 +2328,7 @@ class AsyncVirtualFileSystem(Kernel):
                 ]
                 skips = plan.skips
             if not named_coros and not branches:
-                return self._with_skips(Rows[Observation](ops=(op,)), skips)
+                return self._with_skips(_answer_of(op)(ops=(op,)), skips)
             results = await gather_settled([*named_coros, *(coro for _, coro in branches)])
             named = results[: len(named_coros)]
             branch_results = list(zip((path for path, _ in branches), results[len(named_coros) :], strict=True))
@@ -2461,7 +2453,7 @@ class AsyncVirtualFileSystem(Kernel):
         cap = cast("int | None", kwargs.get("max_count"))
         probes, unverifiable = listing.root_probes(self._call_storage, roots, gates, kind, columns, authority)
         points = listing.matched(roots, filters, kind)
-        branches: list[tuple[Path, Coroutine[Any, Any, Rows[Observation]]]] = [
+        branches: list[tuple[Path, Coroutine[Any, Any, Rows[Any]]]] = [
             (
                 key,
                 listing.called(
@@ -2540,7 +2532,7 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not self._mounts:
             return None  # a close() landed during a hop: no table read, no dispatch
-        branches: list[tuple[Path, Coroutine[Any, Any, Rows[Observation]]]] = []
+        branches: list[tuple[Path, Coroutine[Any, Any, Rows[Any]]]] = []
         for key, mount in capable.items():
             if key not in scope.members:
                 continue
@@ -2569,11 +2561,11 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _merge_fanout(
-        named: list[Rows[Observation]],
-        branch_results: list[tuple[Path, Rows[Observation]]],
+        named: list[Rows[Any]],
+        branch_results: list[tuple[Path, Rows[Any]]],
         scoped_keys: frozenset[Path],
         op: Op,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Merge the answers of a search over several mounts.
 
         A mount that the caller named is merged plainly, even when it was asked whole because a region
@@ -2583,8 +2575,8 @@ class AsyncVirtualFileSystem(Kernel):
         """
         pinned = [r for p, r in branch_results if p in scoped_keys]
         demotable = [r for p, r in branch_results if p not in scoped_keys]
-        branches = Rows[Observation].merge_branches(demotable, op=op)
-        return Rows[Observation].merge([*named, *pinned, branches], op=op)
+        branches = _answer_of(op).merge_branches(demotable, op=op)
+        return _answer_of(op).merge([*named, *pinned, branches], op=op)
 
     async def _route_two_path(
         self,
@@ -2595,7 +2587,7 @@ class AsyncVirtualFileSystem(Kernel):
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Send the pairs of a move or a copy to the mounts that hold them, after checking every pair.
 
         The pairs arrive as :class:`TwoPathOperation` and reach the storage as :class:`ResolvedPair`,
@@ -2612,7 +2604,7 @@ class AsyncVirtualFileSystem(Kernel):
         if not self._mounts:
             return self._closed_error(op)
         if not operations and not required:
-            return Rows[Observation](ops=(op,))
+            return Rows[Change](ops=(op,))
 
         groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
         sources: dict[Path, Site] = {}
@@ -2648,9 +2640,9 @@ class AsyncVirtualFileSystem(Kernel):
         mounts = {mount.path: mount for mount, _ in groups.values()}
         keyed = routed_vids(required or {}, sources, mounts, noun="a source in moves")
         if isinstance(keyed, ResultError):
-            return refused(op, keyed)
+            return refused(op, keyed, answer=Rows[Change])
         if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
-            return refused(op, unkept)
+            return refused(op, unkept, answer=Rows[Change])
         results = await gather_settled(
             self._dispatch_entry(
                 mount,
@@ -2663,7 +2655,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        return Rows[Observation].merge(results, op=op)
+        return Rows[Change].merge(results, op=op)
 
     @staticmethod
     def _coerce_two_path(item: object) -> TwoPathOperation | None:
@@ -2692,7 +2684,7 @@ class AsyncVirtualFileSystem(Kernel):
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Turn the arguments of a move or a copy into a list of pairs, and send the pairs on.
 
         The verb's check of its arguments has already made sure that ``src`` and ``dest`` arrived, or
@@ -2729,7 +2721,7 @@ class AsyncVirtualFileSystem(Kernel):
         parents: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Change]:
         """Send a batch of entries to the mounts that hold them, after checking every entry.
 
         Every :term:`entry` has its path checked and passes the gate before any storage is called. Each
@@ -2752,7 +2744,7 @@ class AsyncVirtualFileSystem(Kernel):
             detail = f"write entries must be an iterable of Entry, got {type(entries).__name__}"
             return self._error(ErrorKind.invalid, op="write", detail=detail)
         if not rows and not if_vids:
-            return Rows[Observation](ops=("write",))
+            return Rows[Change](ops=("write",))
 
         groups: dict[Path, tuple[Mount, list[Entry]]] = {}
         files: dict[Path, Site] = {}
@@ -2797,7 +2789,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        return Rows[Observation].merge(results, op="write")
+        return Rows[Change].merge(results, op="write")
 
     async def _route_edge_batch(
         self,
@@ -2810,7 +2802,7 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
         provenance: str | None = None,
         request_key: str | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[EdgeChange]:
         """Send a batch of edges to the mounts that hold them, after checking every edge.
 
         Both ends of every edge are checked, and the gate must allow a write at both, before any
@@ -2829,7 +2821,7 @@ class AsyncVirtualFileSystem(Kernel):
             if listed is None or not all(isinstance(edge, Edge) for edge in listed):
                 return self._error(ErrorKind.invalid, op=op, detail=f"{op} edges must be an iterable of Edge")
             if not listed:
-                return Rows[Observation](ops=(op,))
+                return Rows[EdgeChange](ops=(op,))
             rows = [(str(e.source), str(e.target), e.edge_type, e.weight, e.distance) for e in listed]
 
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
@@ -2889,7 +2881,7 @@ class AsyncVirtualFileSystem(Kernel):
             self._dispatch_entry(mount, op, edges=group, authority=authority, **extra)
             for mount, group in groups.values()
         )
-        return Rows[Observation].merge(results, op=op)
+        return Rows[EdgeChange].merge(results, op=op)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected
@@ -2977,7 +2969,7 @@ class AsyncVirtualFileSystem(Kernel):
     # gates — capability snapshot, then composed permissions
     # -------------------------------------------------------------------
 
-    def _gate_params(self, op: Op, /, **params: object) -> Rows[Observation] | None:
+    def _gate_params(self, op: Op, /, **params: object) -> Rows[Any] | None:
         """Check the arguments of a verb, and return the refusal for one that is wrong, or ``None``.
 
         The rules for each verb are in the table in ``vfs.params``. A wrong argument is refused with
@@ -3005,7 +2997,7 @@ class AsyncVirtualFileSystem(Kernel):
         write_rels: Sequence[Path] = (),
         read_rels: Sequence[Path] = (),
         subtree: bool = False,
-    ) -> Rows[Observation] | None:
+    ) -> Rows[Any] | None:
         """Ask the gate whether ``op`` may run on ``mount``, and return the refusal, or ``None``.
 
         The capability check comes first. If the :term:`mount` does not have ``op`` among its
@@ -3071,7 +3063,7 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="a mount change")
         return await require_mount_rights(self._mounts, mount_path, who, change)
 
-    def _busy_guard(self, op: Op, full: Path, *, subtree: bool) -> Rows[Observation] | None:
+    def _busy_guard(self, op: Op, full: Path, *, subtree: bool) -> Rows[Any] | None:
         """Return a ``busy`` refusal when ``full`` is a mount point, or ``None``.
 
         A path that holds a :term:`mount` may not be deleted or moved out from under it. If
@@ -3090,7 +3082,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _dispatch_entry(
         self, mount: Mount, op: Op, *, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Call ``op`` on the storage of ``mount``, and return its result with the kernel's own paths.
 
         The storage is called, the mount's path is put back in front of each path in the result, and
@@ -3101,7 +3093,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _dispatch_read(
         self, mount: Mount, op: Op, listing: MountListing | None = None, ask: AskStorage | None = None, /, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Send ``op`` to ``mount`` as :meth:`_dispatch_entry` does, and let the listing verbs read the mount table.
 
         ``ls``, ``stat`` and ``tree`` show the mounts beneath a directory, so each takes one hop of the
@@ -3128,7 +3120,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         authority: Authority | None = None,
         **kwargs: Any,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Call the method of the storage that carries out ``op``, and return its result.
 
         The code above carries ``op`` as a value, and this is where it meets a typed method. There is
@@ -3157,7 +3149,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _storage_answer(
         self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Await the method of ``storage`` that carries out ``op``, for :meth:`_call_storage`."""
         try:
             match op:
@@ -3232,8 +3224,8 @@ class AsyncVirtualFileSystem(Kernel):
                 case "exec":
                     if not isinstance(storage, SupportsExec):
                         return self._backend_unsupported(op)
-                    # A Run, which this hop carries untyped until each helper names its answer's type.
-                    return cast("Rows[Observation]", await storage.exec(authority=authority, **kwargs))
+                    # A Run: the one answer of this funnel that is no answer of rows.
+                    return cast("Rows[Any]", await storage.exec(authority=authority, **kwargs))
                 case "grant":
                     if not isinstance(storage, SupportsGrants):
                         return self._backend_unsupported(op)
@@ -3263,7 +3255,7 @@ class AsyncVirtualFileSystem(Kernel):
         except TransportError as exc:
             return self._error(ErrorKind.backend_unavailable, op=op, path=ROOT, detail=f"the transport failed: {exc}")
 
-    def _backend_unsupported(self, op: Op) -> Rows[Observation]:
+    def _backend_unsupported(self, op: Op) -> Rows[Any]:
         """Return the ``unsupported`` refusal for a storage that lacks the methods ``op`` needs.
 
         The refusal names the root of the mount as the storage sees it, as :meth:`_call_storage`
@@ -3276,7 +3268,7 @@ class AsyncVirtualFileSystem(Kernel):
     # -------------------------------------------------------------------
 
     @staticmethod
-    def _with_skips(result: Rows[Observation], skips: list[ResultError]) -> Rows[Observation]:
+    def _with_skips(result: Rows[Any], skips: list[ResultError]) -> Rows[Any]:
         """Return ``result`` with the records of skipped mounts added after the merge.
 
         They are added last, so a skipped mount is never counted as one that failed.
@@ -3305,7 +3297,7 @@ class AsyncVirtualFileSystem(Kernel):
         return merged.model_copy(update=update)
 
     @staticmethod
-    def _cap_rows(result: Rows[Observation], op: Op, row_cap: int | None) -> Rows[Observation]:
+    def _cap_rows(result: Rows[Any], op: Op, row_cap: int | None) -> Rows[Any]:
         """Return ``result`` cut to the caller's limit of ``row_cap`` rows, after a merge.
 
         The rows keep merge order, which is the mounts the caller named first and then table order.
@@ -3330,7 +3322,7 @@ class AsyncVirtualFileSystem(Kernel):
         detail: str | None = None,
         severity: Severity = Severity.error,
         data: dict[str, Any] | None = None,
-    ) -> Rows[Observation]:
+    ) -> Rows[Any]:
         """Return a failed :class:`Rows` that carries one error.
 
         A verb never raises for a refusal. It returns a result, and the caller turns that into an
@@ -3343,7 +3335,7 @@ class AsyncVirtualFileSystem(Kernel):
         fact = classified(kind, path, target=target, detail=detail, severity=severity, data=data)
         return refused(op, fact)
 
-    def _invalid_path(self, resolved: ResolvedPath, raw: str, op: Op) -> Rows[Observation]:
+    def _invalid_path(self, resolved: ResolvedPath, raw: str, op: Op) -> Rows[Any]:
         """Return the ``invalid`` refusal for a path that did not pass the path check.
 
         Every such refusal is made here, with the path check's words. ``raw`` is the path as the caller
@@ -3353,7 +3345,7 @@ class AsyncVirtualFileSystem(Kernel):
         detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
         return self._error(ErrorKind.invalid, op=op, path=resolve_path(raw).path, detail=detail, data=data)
 
-    def _closed_error(self, op: Op) -> Rows[Observation]:
+    def _closed_error(self, op: Op) -> Rows[Any]:
         """Return the ``backend_unavailable`` refusal for a verb called after ``close()``."""
         return self._error(ErrorKind.backend_unavailable, op=op, detail="the filesystem is closed")
 
@@ -3361,6 +3353,11 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _answer_of(op: Op) -> type[Rows[Any]]:
+    """The type ``op`` answers with, by the table: a helper that serves verbs of several rows names none."""
+    return cast("type[Rows[Any]]", ANSWERS[op])
 
 
 def _gated(op: Op, rel: Path) -> Path:

@@ -27,7 +27,7 @@ from tests.support.base_doubles import (
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import MountError
-from vfs.models import Entry, Observation
+from vfs.models import Change, Entry, EntryRow, Observation
 from vfs.mounts import Mount, normalize_mount_path
 from vfs.paths import Path
 from vfs.permissions import read_only
@@ -51,21 +51,21 @@ class GhostStorage(BindableStorage):
     def __init__(self, *, mount_path: str, ghost_path: str, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._mount = Path(mount_path)
-        self._ghost = Observation(path=Path(ghost_path), kind="file")
+        self._ghost = EntryRow(path=Path(ghost_path), kind="file")
 
     async def ls(
         self, *, path: Path | None = None, authority: Authority | None = None, **kwargs: Any
-    ) -> Rows[Observation]:
+    ) -> Rows[EntryRow]:
         self.calls.append(("ls", {"path": path, **kwargs}))
         if path == self._mount:
-            return Rows[Observation](ops=("ls",), rows=[])
-        rows = [Observation(path=self._mount, kind="directory"), self._ghost]
-        return Rows[Observation](ops=("ls",), rows=rows)
+            return Rows[EntryRow](ops=("ls",), rows=[])
+        rows = [EntryRow(path=self._mount, kind="directory"), self._ghost]
+        return Rows[EntryRow](ops=("ls",), rows=rows)
 
-    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Observation]:
+    async def tree(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[EntryRow]:
         self.calls.append(("tree", kwargs))
-        rows = [Observation(path=self._mount, kind="directory"), self._ghost]
-        return Rows[Observation](ops=("tree",), rows=rows)
+        rows = [EntryRow(path=self._mount, kind="directory"), self._ghost]
+        return Rows[EntryRow](ops=("tree",), rows=rows)
 
 
 # ----------------------------------------------------------------------
@@ -91,8 +91,8 @@ def test_init_holds_the_given_backend() -> None:
 
 def test_init_rejects_backend_missing_the_read_family() -> None:
     class StatOnly:
-        async def stat(self, **kwargs: Any) -> Rows[Observation]:
-            return Rows[Observation](ops=("stat",), rows=[])
+        async def stat(self, **kwargs: Any) -> Rows[EntryRow]:
+            return Rows[EntryRow](ops=("stat",), rows=[])
 
     with pytest.raises(TypeError, match="read family"):
         AsyncVirtualFileSystem(storage=StatOnly())  # ty: ignore[invalid-argument-type]
@@ -181,11 +181,11 @@ async def test_attach_mount_step_racing_close_refuses_cleanly(held: str) -> None
                 self.entered.set()
                 await self.release.wait()
 
-        async def stat(self, **kwargs: Any) -> Rows[Observation]:
+        async def stat(self, **kwargs: Any) -> Rows[EntryRow]:
             await self._gate("stat")
             return await super().stat(**kwargs)
 
-        async def ls(self, **kwargs: Any) -> Rows[Observation]:
+        async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
             await self._gate("ls")
             return await super().ls(**kwargs)
 
@@ -207,7 +207,7 @@ class GateDeleteStorage(InMemoryStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def delete(self, **kwargs: Any) -> Rows[Observation]:
+    async def delete(self, **kwargs: Any) -> Rows[Change]:
         self.entered.set()
         await self.release.wait()
         return await super().delete(**kwargs)
@@ -238,7 +238,7 @@ class GateListStorage(GateDeleteStorage):
         self.listed = asyncio.Event()
         self.resume = asyncio.Event()
 
-    async def ls(self, **kwargs: Any) -> Rows[Observation]:
+    async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
         answer = await super().ls(**kwargs)
         if self.armed:
             self.armed = False
@@ -354,7 +354,7 @@ async def test_a_removal_that_fails_to_delete_its_directory_leaves_the_path_free
     await root.add_mount(InMemoryStorage(name="old"), "/data")
     backend.release.set()
 
-    async def refuse(**kwargs: Any) -> Rows[Observation]:
+    async def refuse(**kwargs: Any) -> Rows[Change]:
         raise RuntimeError("the storage failed")
 
     backend.delete = refuse  # ty: ignore[invalid-assignment]
@@ -1221,7 +1221,7 @@ async def test_match_mount_is_none_only_when_closed() -> None:
 
 async def test_attach_mount_step_advises_mkdir_when_stat_answers_without_the_row() -> None:
     # The private attach step's probe reads a stat that omits the site row as "nothing stored".
-    root = AsyncVirtualFileSystem(storage=CannedStorage({"stat": Rows[Observation](ops=("stat",), rows=[])}))
+    root = AsyncVirtualFileSystem(storage=CannedStorage({"stat": Rows[EntryRow](ops=("stat",), rows=[])}))
     with pytest.raises(ValueError, match="no directory stored"):
         await root._attach_mount(RecorderStorage(), "/m")
 
@@ -1229,7 +1229,7 @@ async def test_attach_mount_step_advises_mkdir_when_stat_answers_without_the_row
 async def test_attach_mount_step_surfaces_a_failed_mount_point_listing() -> None:
     # The private attach step's probe passes a failed ls on as the refusal.
     answers = {
-        "stat": Rows[Observation](ops=("stat",), rows=[Observation(path=Path("/m"), kind="directory")]),
+        "stat": Rows[EntryRow](ops=("stat",), rows=[EntryRow(path=Path("/m"), kind="directory")]),
         "ls": refused("ls", ResultError(kind=ErrorKind.internal, message="listing broke")),
     }
     root = AsyncVirtualFileSystem(storage=CannedStorage(answers))

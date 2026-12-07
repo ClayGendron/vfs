@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from vfs.models import RENDERED_STATUSES, Observation
+from vfs.models import RENDERED_STATUSES, EntryRow
 from vfs.models.media import FAILURE_STATUSES
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
@@ -78,7 +78,7 @@ async def read_rows(
     mint: VidMint,
     check: BodyCheck | None = None,
     span: ByteRange | None = None,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """Each target's row and body; a *span* serves each body's slice with its two range fields.
 
     A *span* beside a projection of both bodies, or of neither, is refused
@@ -112,7 +112,7 @@ async def read_rows(
     if span is not None:
         # An empty rendering is supplied after the cut; it is a delivered body, so it carries its bounds.
         rows = [cut_row(row, span) if row.content == "" and "range_start" not in row.populated else row for row in rows]
-    return Rows[Observation](ops=("read",), rows=rows, errors=errors)
+    return Rows[EntryRow](ops=("read",), rows=rows, errors=errors)
 
 
 async def stat_rows(
@@ -125,12 +125,12 @@ async def stat_rows(
     view: Visibility | None = None,
     *,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     fetched = effective_columns(columns, content=False)
     rows, errors = await _point_rows(
         session, tables, profile, membership_budget, targets, fetched, content_only=False, view=view, mint=mint
     )
-    return Rows[Observation](ops=("stat",), rows=rows, errors=errors)
+    return Rows[EntryRow](ops=("stat",), rows=rows, errors=errors)
 
 
 async def _point_rows(
@@ -146,7 +146,7 @@ async def _point_rows(
     mint: VidMint,
     check: BodyCheck | None = None,
     span: ByteRange | None = None,
-) -> tuple[list[Observation], list[ResultError]]:
+) -> tuple[list[EntryRow], list[ResultError]]:
     """Fetch, classify, and observe *targets* one row at a time, in order.
 
     A road directory answers as a bare name to ``stat`` and as a
@@ -169,7 +169,7 @@ async def _point_rows(
         span=span,
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
-    rows: list[Observation] = []
+    rows: list[EntryRow] = []
     errors: list[ResultError] = []
     passed: list[tuple[str, RowMapping]] = []
     for target in targets:
@@ -204,7 +204,7 @@ async def _point_rows(
     return rows, [*errors, *notes]
 
 
-def render_notes(rows: Sequence[Observation]) -> tuple[list[Observation], list[ResultError]]:
+def render_notes(rows: Sequence[EntryRow]) -> tuple[list[EntryRow], list[ResultError]]:
     """What a read says about a bytes-sourced row's text, by its render status.
 
     The text is a rendering, so a status that left no content row is
@@ -213,7 +213,7 @@ def render_notes(rows: Sequence[Observation]) -> tuple[list[Observation], list[R
     naming its reason, and an empty rendering is the empty string. A
     cut rendering is served with an info note. Text rows pass untouched.
     """
-    shown: list[Observation] = []
+    shown: list[EntryRow] = []
     notes: list[ResultError] = []
     for row in rows:
         status = row.render_status
@@ -254,12 +254,12 @@ def _cut_rows(
     view: Visibility | None,
     mint: VidMint,
     errors: list[ResultError],
-) -> list[Observation]:
+) -> list[EntryRow]:
     """Each admitted row with its body's slice; a source text window that is not UTF-8 is refused into *errors*.
 
     A rendering that is not UTF-8 is served without its text and with a warning, as a whole read serves it.
     """
-    rows: list[Observation] = []
+    rows: list[EntryRow] = []
     for target, mapping in passed:
         values: dict[str, Any] = dict(mapping)
         delivered = mapping[BODY_PRESENT] is not None

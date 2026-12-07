@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from vfs.chain import judge_in_hand
 from vfs.deadline import Deadline
-from vfs.models import Observation
+from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.pattern_matching import compile_gates
 
 
-def _row(path: str) -> Observation:
+def _row(path: str) -> EntryRow:
     """A row as a call holds it: its path alone."""
-    return Observation(path=Path(path), populated=frozenset({"path"}))
+    return EntryRow(path=Path(path), populated=frozenset({"path"}))
 
 
 async def test_judging_in_hand_keeps_order_and_duplicates() -> None:

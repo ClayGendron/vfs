@@ -43,7 +43,7 @@ from vfs import listing as listing_module
 from vfs.authority import EVERYONE_NAME, Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
-from vfs.models import Entry, Observation
+from vfs.models import Entry, EntryRow, Observation
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import composed_pattern
 from vfs.pattern_matching import glob as glob_module
@@ -550,7 +550,7 @@ async def test_one_large_root_stops_inside_its_walk(monkeypatch: pytest.MonkeyPa
 
     async def recorded_glob(**kwargs: Any) -> Any:
         root_globs.append(kwargs)
-        return Rows[Observation](ops=("glob",))
+        return Rows[EntryRow](ops=("glob",))
 
     fs = AsyncVirtualFileSystem(storage=root)
     mounts = [RecorderStorage() for _ in range(20)]
@@ -739,7 +739,7 @@ async def test_both_prefilters_answer_alike(
     """Guards: any row, refusal or record that differs between prefiltering a scope
     with its root clauses and with its roots composed under its arms, or a side
     that takes the other plan than the limit names."""
-    answers: list[Rows[Observation]] = []
+    answers: list[Rows[Any]] = []
     plans: list[set[bool]] = []
     real = reads_module.AdmittedScope.composed
     for limit in (0, 10**9):
@@ -782,7 +782,9 @@ def _private(world: GrantWorld, path: str) -> bool:
     return everyone_rank(world, path) == LEVEL_RANK["none"]
 
 
-async def _ask_the_view(fs: AsyncVirtualFileSystem, verb: str, authority: Authority) -> Rows[Observation]:
+async def _ask_the_view(
+    fs: AsyncVirtualFileSystem, verb: str, authority: Authority
+) -> Rows[EntryRow] | Rows[Observation]:
     """The one scoped call of *verb* whose root is the view ancestor and whose arm enters the trash view."""
     if verb == "glob":
         return await fs.glob(_VIEW_ARM, paths=(_VIEW_ROOT,), authority=authority)

@@ -11,24 +11,27 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import pytest
 from sqlalchemy import event
 
 from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
-from vfs.models import Entry, Observation
+from vfs.models import Entry, EntryRow
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Outcome, Rows
 from vfs.storage.backends.database import reads as reads_module
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
     from vfs.storage.backends.database import DatabaseStorage
+
+A = TypeVar("A", bound=Outcome)
+"""The answer a helper is handed and gives back as the type it came."""
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -41,7 +44,7 @@ LIVE_PATHS = "ix_vfs_entries_live_path"
 class Page(NamedTuple):
     """One page and the statements it issued, statistics left out."""
 
-    result: Rows[Observation]
+    result: Rows[EntryRow]
     statements: list[tuple[str, Any]]
 
 
@@ -49,7 +52,7 @@ def files(root: str, count: int) -> list[Entry]:
     return [Entry(path=Path(f"{root}/f{index:05d}.txt"), content="x") for index in range(count)]
 
 
-def ok(result: Rows[Observation]) -> Rows[Observation]:
+def ok(result: A) -> A:
     assert result.success is True, result.error_message
     return result
 
@@ -72,7 +75,7 @@ def recorded(storage: DatabaseStorage) -> Iterator[list[tuple[str, Any]]]:
 
 
 async def drain(
-    storage: DatabaseStorage, call: Callable[..., Awaitable[Rows[Observation]]], limit: int, **kwargs: Any
+    storage: DatabaseStorage, call: Callable[..., Awaitable[Rows[EntryRow]]], limit: int, **kwargs: Any
 ) -> tuple[list[str], list[Page]]:
     """Every row of a storage listing read ``limit`` at a time, and every page with its statements."""
     pages: list[Page] = []

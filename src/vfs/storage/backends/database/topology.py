@@ -37,7 +37,7 @@ from ulid import ULID
 
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
-from vfs.models import Observation, encoded_at_creation
+from vfs.models import Change, encoded_at_creation
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
@@ -136,7 +136,7 @@ async def transfer_rows(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Adjudicate and apply a batch of moves or copies, pair by pair.
 
     Batch-shape refusals — duplicate move sources, a source inside
@@ -269,7 +269,7 @@ async def transfer_rows(
         return refused(op, *errors)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in pending]
-    return Rows[Observation](ops=(op,), rows=rows)
+    return Rows[Change](ops=(op,), rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +280,7 @@ async def transfer_rows(
 def _pending(
     dest: Path, status: Literal["created", "unchanged"], carried: RowMapping, version: int, landed: str
 ) -> PendingRow:
-    """The captured observation of a pair: the carried row's kind, size and recorded hash at *dest*."""
+    """The captured change of a pair: the carried row's kind, size and recorded hash at *dest*."""
     return PendingRow(dest, status, carried["kind"], version, carried["size_bytes"], landed, carried["content_hash"])
 
 

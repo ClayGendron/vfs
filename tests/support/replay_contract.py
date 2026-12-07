@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
 from pydantic import BaseModel
@@ -28,7 +28,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Edge, Entry
 from vfs.ops import KEYED_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity
+from vfs.results import ErrorKind, Outcome, ResultError, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import replays as replays_module
@@ -40,7 +40,11 @@ if TYPE_CHECKING:
     from sqlalchemy import Table
 
     from tests.support.statements import Recorded
-    from vfs.models import Observation
+    from vfs.models import Change
+    from vfs.results import Rows
+
+A = TypeVar("A", bound=Outcome)
+"""The answer a helper is handed and gives back as the type it came."""
 
 SYSTEM = Authority.system()
 ALICE = Authority.of(Principal("alice"))
@@ -104,7 +108,7 @@ def same_answer(first: object, second: object) -> bool:
     return type(first) is type(second) and first == second
 
 
-def replayed_apart(result: Rows[Observation]) -> tuple[Rows[Observation], list[ResultError]]:
+def replayed_apart(result: A) -> tuple[A, list[ResultError]]:
     """*result* without its ``vfs.replayed`` records, and those records."""
     marks = [error for error in result.errors if error.kind == ErrorKind.replayed]
     kept = [error for error in result.errors if error.kind != ErrorKind.replayed]
@@ -256,7 +260,7 @@ CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]
 _ECHOES = {"principal_id", "level", "granted_by"}
 
 
-def _echoed(result: Rows[Observation]) -> list[object]:
+def _echoed(result: Outcome) -> list[object]:
     """Every echoed caller value in *result*'s ``grants`` extra and its errors' data."""
     values: list[object] = []
     for row in (result.model_extra or {}).get("grants") or []:
@@ -304,8 +308,8 @@ class ReplayContract:
             [kept] = (plain.model_extra or {})["grants"]
             assert type(kept["granted_at"]) is datetime and kept["granted_at"] == row["granted_at"]
         if case == "mkedge-not-finite":
-            [observation] = plain.rows
-            assert math.isnan(observation.edge_weight or 0.0) and observation.edge_distance == math.inf
+            [change] = plain.rows
+            assert math.isnan(change.weight or 0.0) and change.distance == math.inf
 
     async def test_a_changed_call_under_a_live_key_is_refused_and_reveals_nothing(
         self, storage: DatabaseStorage
@@ -315,7 +319,7 @@ class ReplayContract:
         assert (await storage.write(entries=[entry], request_key=KEY, authority=ALICE)).success
         before = await world_counts(storage)
         other = Entry(path=Path("/b.txt"), content="beta\n")
-        changed: dict[str, Callable[[], Awaitable[Rows[Observation]]]] = {
+        changed: dict[str, Callable[[], Awaitable[Rows[Change]]]] = {
             "verb": lambda: storage.mkdir(path=Path("/a.txt"), request_key=KEY, authority=ALICE),
             "path": lambda: storage.write(entries=[_file("/z.txt", "alpha\n")], request_key=KEY, authority=ALICE),
             "body": lambda: storage.write(entries=[_file("/a.txt", "omega\n")], request_key=KEY, authority=ALICE),

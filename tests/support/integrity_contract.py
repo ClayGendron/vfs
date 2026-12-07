@@ -18,7 +18,7 @@ from sqlalchemy import delete, insert, literal, select, update
 from tests.support.statements import recorded
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -30,7 +30,8 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from vfs.results import ResultError, Rows
+    from vfs.models import Change
+    from vfs.results import Outcome, ResultError, Rows
     from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
@@ -450,7 +451,7 @@ def _sha(body: str | bytes) -> str:
     return hashlib.sha256(body.encode() if isinstance(body, str) else body).hexdigest()
 
 
-async def _assert_recorded(storage: DatabaseStorage, result: Rows[Observation]) -> None:
+async def _assert_recorded(storage: DatabaseStorage, result: Rows[Change]) -> None:
     """Each returned file's hash and mask equal a stat of its path; a directory reports none."""
     for row in result.rows:
         (stat,) = (await storage.stat(path=row.path)).rows
@@ -468,7 +469,7 @@ def _body_statements(statements: list[str]) -> int:
     )
 
 
-def _integrity(result: Rows[Observation]) -> list[ResultError]:
+def _integrity(result: Outcome) -> list[ResultError]:
     return [error for error in result.errors if error.kind == ErrorKind.integrity]
 
 
@@ -477,10 +478,10 @@ def _data(error: ResultError) -> Mapping[str, Any]:
     return error.data
 
 
-def _kinds(result: Rows[Observation]) -> list[ErrorKind | str]:
+def _kinds(result: Outcome) -> list[ErrorKind | str]:
     return [error.kind for error in result.errors]
 
 
-def _answer(result: Rows[Observation]) -> tuple[ErrorKind | str, str, object]:
+def _answer(result: Outcome) -> tuple[ErrorKind | str, str, object]:
     (error,) = result.errors
     return error.kind, error.message, error.data

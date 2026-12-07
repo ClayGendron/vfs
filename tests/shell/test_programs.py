@@ -25,6 +25,7 @@ from .test_host import AGENT, _cases, _known_failures, _seeded, _stream, ok
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from vfs.models import EntryRow
     from vfs.results import ResultError
 
 SYSTEM = Authority.system()
@@ -577,7 +578,7 @@ async def test_a_served_grep_leaves_out_a_file_the_caller_may_list_but_not_read(
 def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.MonkeyPatch) -> None:
     original: Callable[..., Any] = getattr(fs, verb)
 
-    async def truncated(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def truncated(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
         answer = await original(*args, **kwargs)
         cut = classified(ErrorKind.truncated, detail="the stage's time budget", severity=Severity.warning)
         return answer.model_copy(update={"rows": answer.rows[:1], "errors": [*answer.errors, cut]})
@@ -1011,7 +1012,7 @@ async def test_a_served_grep_that_cannot_answer_a_list_ends_with_its_reason(
 
     real_glob = fs.glob
 
-    async def noted_beneath(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def noted_beneath(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         answer = await real_glob(*args, **kwargs)
         note = classified(ErrorKind.unavailable, detail="a mount was skipped", severity=Severity.info)
         return answer.model_copy(update={"errors": [note]})
@@ -1071,11 +1072,11 @@ async def test_a_step_whose_answer_was_cut_short_says_so_and_exits_2(
     said = f"{verb}: the answer is incomplete: {words}\n"
     real = getattr(fs, verb)
 
-    async def some(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def some(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
         answer = await real(*args, **kwargs)
         return answer.model_copy(update={"rows": answer.rows[:1], "errors": [cut]})
 
-    async def nothing(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def nothing(*args: Any, **kwargs: Any) -> Rows[EntryRow] | Rows[Observation]:
         return refused(verb, cut)
 
     with monkeypatch.context() as patched:
@@ -1192,7 +1193,7 @@ async def test_a_list_from_a_file_is_one_read_of_the_bound(monkeypatch: pytest.M
     reads: list[dict[str, Any]] = []
     real = fs.read
 
-    async def spy(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def spy(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         reads.append({"path": args[0], **kwargs})
         return await real(*args, **kwargs)
 

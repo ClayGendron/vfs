@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from sqlalchemy import update
 
-from vfs.models import CONTENT_KINDS, Observation
+from vfs.models import CONTENT_KINDS, Change
 from vfs.models.rows import vid_at
 from vfs.results import ErrorKind, ResultError, Rows, classified, refused, wrong_kind
 from vfs.storage.backends.database.descent import hinted, tombstone_side
@@ -68,7 +68,7 @@ async def chmod_rows(
     executable: bool,
     gate: WriteGate,
     mint: VidMint,
-) -> Rows[Observation]:
+) -> Rows[Change]:
     """Set every target's executable bit to *executable*, or refuse the whole call.
 
     The live rows at the targets are locked first, in sorted chunks, so
@@ -96,12 +96,12 @@ async def chmod_rows(
     await seam("chmod:before-update")
     changing = sorted(row["entry_id"] for row in locked.values() if row["executable"] != executable)
     landed = await _set_bits(session, entry, profile, membership_budget, changing, executable)
-    rows: list[Observation] = []
+    rows: list[Change] = []
     for target in ordered:
         row = locked[str(target)]
         version = landed.get(row["entry_id"], row["version"])
         rows.append(
-            Observation(
+            Change(
                 path=target,
                 kind=row["kind"],
                 executable=executable,
@@ -110,7 +110,7 @@ async def chmod_rows(
                 status="updated" if row["entry_id"] in landed else "unchanged",
             )
         )
-    return Rows[Observation](ops=("chmod",), rows=rows)
+    return Rows[Change](ops=("chmod",), rows=rows)
 
 
 # ---------------------------------------------------------------------------

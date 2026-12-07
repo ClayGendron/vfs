@@ -15,7 +15,11 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.
-- [`Observation`](entry.md#vfs.Observation): what a call returns about one entry.
+- [`EntryRow`](results.md#vfs.EntryRow): what a `read`, `stat`, `ls`, `tree` or `glob` returns about one entry.
+- [`Change`](results.md#vfs.Change): an entry a verb changed, and what the change was.
+- [`ChangeStatus`](results.md#vfs.ChangeStatus): what a changing verb did to an entry.
+- [`EdgeChange`](results.md#vfs.EdgeChange): an edge a verb made or removed.
+- [`Observation`](entry.md#vfs.Observation): what a `grep`, `search` or `traverse` returns about one entry.
 - [`Match`](entry.md#vfs.Match): one region of an entry that a search found.
 - [`Edge`](entry.md#vfs.Edge): a typed link from one entry to another.
 - [`ObjectKind`](entry.md#vfs.ObjectKind): what an entry is, a file or a directory.

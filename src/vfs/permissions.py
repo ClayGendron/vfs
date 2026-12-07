@@ -97,7 +97,6 @@ from vfs.results import ErrorKind, classified, refused
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from vfs.models import Observation
     from vfs.ops import Op
     from vfs.results import Rows
 
@@ -262,9 +261,7 @@ class PermissionLayer(NamedTuple):
     mount_prefix: Path
 
 
-def check_writable_composed(
-    layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False
-) -> Rows[Observation] | None:
+def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtree: bool = False) -> Rows[Any] | None:
     """Gate *op* against every entry layer from ``/`` to the terminal.
 
     The most restrictive layer wins: the first denial (walking outermost
@@ -298,7 +295,7 @@ def check_writable(
     *,
     mount_prefix: Path = ROOT,
     subtree: bool = False,
-) -> Rows[Observation] | None:
+) -> Rows[Any] | None:
     """Return a classified error result if *op* mutates a read-only path.
 
     *rel* is the gated path in this map's mount-relative coordinates;

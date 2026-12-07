@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 
+from tests.support.base_doubles import answer_of, row_of
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Match, Observation
+from vfs.models import Change, EdgeChange, EntryRow, Match, Observation
 from vfs.ops import ALL_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows, Severity, refused, render
+from vfs.results import ANSWERS, ErrorKind, ResultError, Rows, Severity, refused, render
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
 from vfs.storage.backends.database import DatabaseStorage
@@ -23,6 +24,34 @@ SQLITE_MEMORY = "sqlite+aiosqlite:///:memory:"
 
 def obs(path: str, **kwargs: Any) -> Observation:
     return Observation(path=Path(path), **kwargs)
+
+
+def entry(path: str, **kwargs: Any) -> EntryRow:
+    return EntryRow(path=Path(path), **kwargs)
+
+
+def change(path: str, **kwargs: Any) -> Change:
+    return Change(path=Path(path), **kwargs)
+
+
+def answered(op: str | None, rows: list[Any] | None = None) -> Any:
+    """An answer of the type *op* answers with; a program's op and one no table names hold observations."""
+    if op is None or not _answers_rows(op):
+        return Rows[Observation](ops=() if op is None else (op,), rows=rows or [])
+    return answer_of(op, rows or [])
+
+
+def row_for(op: str | None, path: str, **facts: Any) -> Any:
+    """One row of the type *op* answers with; a program's op and one no table names hold an observation."""
+    if op is None or not _answers_rows(op):
+        return obs(path, **facts)
+    return row_of(op, Path(path), **facts)
+
+
+def _answers_rows(op: str) -> bool:
+    """Whether the table of answers names *op* and gives it rows."""
+    answer = ANSWERS.get(op)
+    return answer is not None and issubclass(answer, Rows)
 
 
 # ---------------------------------------------------------------------------
@@ -173,9 +202,9 @@ class TestErrorRendering:
         assert write == "write errors:\n  " + _error_section([_fanned(s) for s in ("/a", "/b", "/c")])
 
     def test_errors_append_after_body_on_partial_success(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("glob",),
-            rows=[obs("/a.md")],
+            rows=[entry("/a.md")],
             errors=[ResultError(kind=ErrorKind.unavailable, message="one mount down")],
         )
         assert str(result) == (
@@ -184,7 +213,7 @@ class TestErrorRendering:
         )
 
     def test_unpopulated_projection_note(self) -> None:
-        result = Rows[Observation](ops=("glob",), rows=[obs("/a.md")])
+        result = Rows[EntryRow](ops=("glob",), rows=[entry("/a.md")])
         out = result.to_str(projection=("path", "score"))
         assert "NOTE: score not populated for any observations." in out
 
@@ -204,9 +233,9 @@ class TestErrorRendering:
         assert out == "NOTE: matches, content not populated for any observations."
 
     def test_note_suppressed_for_renderers_that_ignore_projection(self) -> None:
-        tree = Rows[Observation](ops=("tree",), rows=[obs("/d/a.py")])
+        tree = Rows[EntryRow](ops=("tree",), rows=[entry("/d/a.py")])
         assert "NOTE:" not in tree.to_str(projection=("path", "score"))
-        action = Rows[Observation](ops=("delete",), rows=[obs("/d/a.py")])
+        action = Rows[Change](ops=("delete",), rows=[change("/d/a.py")])
         assert "NOTE:" not in action.to_str(projection=("path", "score"))
 
 
@@ -217,14 +246,12 @@ class TestErrorRendering:
 
 class TestPathListAndTable:
     def test_path_only_projection_is_sorted_lines(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[obs("/b.md"), obs("/a.md")])
+        result = Rows[EntryRow](ops=("ls",), rows=[entry("/b.md"), entry("/a.md")])
         assert str(result) == "/a.md\n/b.md"
 
     def test_wider_projection_renders_markdown_table(self) -> None:
-        result = Rows[Observation](
-            ops=("ls",),
-            rows=[obs("/b.md", score=0.25), obs("/a.md", score=0.5)],
-        )
+        # No verb is named: a listing's rows hold no score, and the table is the arrangement of any op unknown here.
+        result = Rows[Observation](rows=[obs("/b.md", score=0.25), obs("/a.md", score=0.5)])
         assert result.to_str(projection=("path", "score")) == (
             "| path  |  score |\n| ----- | -----: |\n| /a.md | 0.5000 |\n| /b.md | 0.2500 |"
         )
@@ -236,25 +263,22 @@ class TestPathListAndTable:
     def test_table_renders_match_list_as_spans(self) -> None:
         # A list-valued field (matches) rendered in a table formats each Match
         # as a start-end span via _format_field's list branch.
-        result = Rows[Observation](
-            ops=("ls",),
-            rows=[obs("/a.py", matches=[Match(start=1, end=3, match=1)])],
-        )
+        result = Rows[Observation](rows=[obs("/a.py", matches=[Match(start=1, end=3, match=1)])])
         out = result.to_str(projection=("path", "matches"))
         assert "1-3" in out
 
     def test_table_cells_escape_pipes_and_newlines(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("ls",),
-            rows=[obs("/a.md", kind="file", mime_type="x|y\nz")],
+            rows=[entry("/a.md", kind="file", mime_type="x|y\nz")],
         )
         out = result.to_str(projection=("path", "mime_type"))
         assert r"x\|y z" in out
 
     def test_table_cells_strip_carriage_returns(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("ls",),
-            rows=[obs("/a.md", kind="file", mime_type="one\r\ntwo\rthree")],
+            rows=[entry("/a.md", kind="file", mime_type="one\r\ntwo\rthree")],
         )
         out = result.to_str(projection=("path", "mime_type"))
         assert "one two three" in out
@@ -486,7 +510,7 @@ class TestSearchRendering:
             "| /z.md |   #1 |          7 |",
             "| /a.md |   #2 |          3 |",
         ]
-        listing = Rows[Observation](ops=("ls",), rows=[obs("/a.md")]).to_str(projection=("path", "rank"))
+        listing = Rows[EntryRow](ops=("ls",), rows=[entry("/a.md")]).to_str(projection=("path", "rank"))
         assert listing == (
             "| path  | rank |\n| ----- | ---: |\n| /a.md |      |\n\nNOTE: rank not populated for any observations."
         )
@@ -502,16 +526,16 @@ class TestSearchRendering:
 
 class TestEmptyMarkers:
     def test_the_five_listing_and_matching_ops_name_their_emptiness(self) -> None:
-        assert [Rows[Observation](ops=(op,)).to_str() for op in ("ls", "tree")] == ["(no entries)"] * 2
-        assert [Rows[Observation](ops=(op,)).to_str() for op in ("glob", "grep", "search")] == ["(no matches)"] * 3
+        assert [answered(op).to_str() for op in ("ls", "tree")] == ["(no entries)"] * 2
+        assert [answered(op).to_str() for op in ("glob", "grep", "search")] == ["(no matches)"] * 3
 
     def test_no_successful_result_renders_the_empty_string(self) -> None:
         ops = [*sorted(ALL_OPS), "zzz"]
         assert "exec" in ops and len(ALL_OPS) == 26
-        assert all(Rows[Observation](ops=(op,)).to_str() for op in ops)
-        assert Rows[Observation](ops=("ls", "grep")).to_str() == "(no rows)"
+        assert all(answered(op).to_str() for op in ops)
+        assert Rows[EntryRow](ops=("ls", "grep")).to_str() == "(no rows)"
         for op in ("read", "stat", "exec", "traverse", "zzz"):
-            assert Rows[Observation](ops=(op,)).to_str() == "(no rows)"
+            assert answered(op).to_str() == "(no rows)"
 
     def test_the_word_follows_the_rows_and_not_the_drawing(self) -> None:
         warning = ResultError(kind=ErrorKind.unavailable, message="slow", severity=Severity.warning)
@@ -530,21 +554,21 @@ class TestEmptyMarkers:
 
 class TestReadStatTree:
     def test_read_single_renders_content_verbatim(self) -> None:
-        result = Rows[Observation](ops=("read",), rows=[obs("/a.md", content="# Title\nbody")])
+        result = Rows[EntryRow](ops=("read",), rows=[entry("/a.md", content="# Title\nbody")])
         assert str(result) == "# Title\nbody"
 
     def test_read_multi_uses_headers(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("read",),
-            rows=[obs("/b.md", content="bee"), obs("/a.md", content="ay")],
+            rows=[entry("/b.md", content="bee"), entry("/a.md", content="ay")],
         )
         assert str(result) == "==> /a.md <==\nay\n\n==> /b.md <==\nbee"
 
     def test_stat_renders_block(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("stat",),
             rows=[
-                obs(
+                entry(
                     "/a.md",
                     kind="file",
                     size_bytes=12,
@@ -556,23 +580,23 @@ class TestReadStatTree:
 
     def test_stat_shows_the_bit_by_default(self) -> None:
         when = datetime(2026, 6, 1, tzinfo=UTC)
-        row = obs("/s.sh", kind="file", size_bytes=8, executable=True, updated_at=when)
-        assert str(Rows[Observation](ops=("stat",), rows=[row])) == (
+        row = entry("/s.sh", kind="file", size_bytes=8, executable=True, updated_at=when)
+        assert str(Rows[EntryRow](ops=("stat",), rows=[row])) == (
             "/s.sh\n  kind: file\n  size_bytes: 8\n  executable: True\n  updated_at: 2026-06-01 00:00:00+00:00"
         )
 
     def test_block_indents_multiline_field_value(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("stat",),
-            rows=[obs("/a", content="alpha\nbeta\ngamma", size_bytes=10)],
+            rows=[entry("/a", content="alpha\nbeta\ngamma", size_bytes=10)],
         )
         out = result.to_str(projection=("path", "content", "size_bytes"))
         assert out == "/a\n  content: alpha\n    beta\n    gamma\n  size_bytes: 10"
 
     def test_tree(self) -> None:
-        result = Rows[Observation](
+        result = Rows[EntryRow](
             ops=("tree",),
-            rows=[obs("/docs"), obs("/docs/a.md"), obs("/src/m.py")],
+            rows=[entry("/docs"), entry("/docs/a.md"), entry("/src/m.py")],
         )
         assert str(result) == ("├── docs\n│   └── a.md\n└── src\n    └── m.py")
 
@@ -589,16 +613,17 @@ class TestDirectorySlash:
         await fs.close()
 
     def test_the_slash_is_read_from_the_rows_own_kind(self) -> None:
-        rows = [obs("/", kind="directory"), obs("/d", kind="directory"), obs("/f.md", kind="file"), obs("/n")]
-        assert Rows[Observation](ops=("glob",), rows=rows).to_str() == "/\n/d/\n/f.md\n/n"
-        table = Rows[Observation](ops=("ls",), rows=rows).to_str(projection=("path", "kind")).split("\n")
+        rows = [entry("/", kind="directory"), entry("/d", kind="directory"), entry("/f.md", kind="file"), entry("/n")]
+        assert Rows[EntryRow](ops=("glob",), rows=rows).to_str() == "/\n/d/\n/f.md\n/n"
+        table = Rows[EntryRow](ops=("ls",), rows=rows).to_str(projection=("path", "kind")).split("\n")
         assert table[3].startswith("| /d/ ") and table[4].startswith("| /f.md ") and table[2].startswith("| /  ")
-        tree = [obs("/docs/sub", kind="directory"), obs("/docs/sub/a.md", kind="file"), obs("/x", kind=None)]
-        assert Rows[Observation](ops=("tree",), rows=tree).to_str() == "├── docs\n│   └── sub/\n│       └── a.md\n└── x"
+        tree = [entry("/docs/sub", kind="directory"), entry("/docs/sub/a.md", kind="file"), entry("/x", kind=None)]
+        assert Rows[EntryRow](ops=("tree",), rows=tree).to_str() == "├── docs\n│   └── sub/\n│       └── a.md\n└── x"
 
     def test_other_ops_print_paths_bare(self) -> None:
         row = obs("/d", kind="directory", matches=[Match(start=1, end=1)], score=1.0)
-        assert Rows[Observation](ops=("stat",), rows=[row]).to_str(projection=("path",)) == "/d"
+        stat = Rows[EntryRow](ops=("stat",), rows=[entry("/d", kind="directory")])
+        assert stat.to_str(projection=("path",)) == "/d"
         assert Rows[Observation](ops=("grep",), rows=[row]).to_str(projection=("path", "kind")).split("\n")[2] == (
             "| /d   | directory |"
         )
@@ -673,31 +698,34 @@ class TestTraverseRendering:
         assert Rows[Observation](ops=("traverse",), rows=[edge("/a", "/b")]).to_str() == "edges: 1 among 0 nodes"
 
     def test_depth_right_aligns_in_a_projected_table(self) -> None:
+        # No verb is named: a walk draws its own hierarchy, and a listing's rows hold no depth.
         rows = [node("/a.md", 0), node("/bb.md", 10)]
-        table = Rows[Observation](ops=("ls",), rows=rows).to_str(projection=("path", "depth"))
+        table = Rows[Observation](rows=rows).to_str(projection=("path", "depth"))
         assert "| ----:" in table or "| -----: |" in table or "---:" in table
 
 
 class TestActionRendering:
     def test_single_path_action(self) -> None:
-        result = Rows[Observation](ops=("delete",), rows=[obs("/a.md")])
+        result = Rows[Change](ops=("delete",), rows=[change("/a.md")])
         assert str(result) == "Deleted /a.md"
 
     def test_multi_path_action(self) -> None:
-        result = Rows[Observation](ops=("move",), rows=[obs("/a.md"), obs("/b.md")])
+        result = Rows[Change](ops=("move",), rows=[change("/a.md"), change("/b.md")])
         assert str(result) == "Moved 2 paths"
 
     def test_remaining_action_verbs(self) -> None:
-        assert str(Rows[Observation](ops=("copy",), rows=[obs("/a.md")])) == "Copied /a.md"
-        assert str(Rows[Observation](ops=("mkdir",), rows=[obs("/d")])) == "Created /d"
-        assert str(Rows[Observation](ops=("mkedge",), rows=[obs("/a.md")])) == "Connected /a.md"
-        assert str(Rows[Observation](ops=("rmedge",), rows=[obs("/a.md")])) == "Disconnected /a.md"
-        assert str(Rows[Observation](ops=("restore",), rows=[obs("/a.md")])) == "Restored /a.md"
-        assert str(Rows[Observation](ops=("destroy",), rows=[obs("/.vfs/trash/a.md")])) == "Destroyed /.vfs/trash/a.md"
+        made = EdgeChange(source=Path("/a.md"), type="imports", target=Path("/b.md"), status="created")
+        removed = made.model_copy(update={"status": "deleted"})
+        assert str(Rows[Change](ops=("copy",), rows=[change("/a.md")])) == "Copied /a.md"
+        assert str(Rows[Change](ops=("mkdir",), rows=[change("/d")])) == "Created /d"
+        assert str(Rows[EdgeChange](ops=("mkedge",), rows=[made])) == "Connected /a.md"
+        assert str(Rows[EdgeChange](ops=("rmedge",), rows=[removed])) == "Disconnected /a.md"
+        assert str(Rows[Change](ops=("restore",), rows=[change("/a.md")])) == "Restored /a.md"
+        assert str(Rows[Change](ops=("destroy",), rows=[change("/.vfs/trash/a.md")])) == "Destroyed /.vfs/trash/a.md"
 
     def test_chmod_renders_as_a_change_of_mode(self) -> None:
-        assert str(Rows[Observation](ops=("chmod",), rows=[obs("/work/s.sh")])) == "Changed the mode of /work/s.sh"
-        two = Rows[Observation](ops=("chmod",), rows=[obs("/a.sh"), obs("/b.sh")])
+        assert str(Rows[Change](ops=("chmod",), rows=[change("/work/s.sh")])) == "Changed the mode of /work/s.sh"
+        two = Rows[Change](ops=("chmod",), rows=[change("/a.sh"), change("/b.sh")])
         assert str(two) == "Changed the mode of 2 paths"
 
     def test_verb_for_write_and_unmapped_fallback(self) -> None:
@@ -709,79 +737,79 @@ class TestActionRendering:
         assert _verb_for("") == "Completed"
 
     def test_empty_action(self) -> None:
-        assert str(Rows[Observation](ops=("edit",))) == "No changes"
+        assert str(Rows[Change](ops=("edit",))) == "No changes"
 
     def test_write_empty_is_nothing_to_do(self) -> None:
-        assert str(Rows[Observation](ops=("write",))) == "write: nothing to do"
+        assert str(Rows[Change](ops=("write",))) == "write: nothing to do"
 
     def test_write_summary_counts_files_and_directories(self) -> None:
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
             rows=[
-                obs("/a.md", kind="file", status="created"),
-                obs("/docs", kind="directory", status="created"),
+                change("/a.md", kind="file", status="created"),
+                change("/docs", kind="directory", status="created"),
             ],
         )
         assert str(result) == "write success: 1 file, 1 directory\n\n  created /a.md"
 
     def test_write_breakdown_reconciles_with_file_count(self) -> None:
         # A file with no status reads as created; the buckets must sum to 3.
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
             rows=[
-                obs("/a.md", kind="file", status="created"),
-                obs("/b.md", kind="file", status="updated"),
-                obs("/c.md", kind="file"),
+                change("/a.md", kind="file", status="created"),
+                change("/b.md", kind="file", status="updated"),
+                change("/c.md", kind="file"),
             ],
         )
         assert str(result) == "write success: 3 files (2 created, 1 updated)"
 
     def test_write_reports_unchanged_files(self) -> None:
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
             rows=[
-                obs("/a.md", kind="file", status="created"),
-                obs("/b.md", kind="file", status="unchanged"),
+                change("/a.md", kind="file", status="created"),
+                change("/b.md", kind="file", status="unchanged"),
             ],
         )
         assert str(result) == "write success: 2 files (1 created, 1 unchanged)"
 
     def test_write_single_file_detail_line_uses_status(self) -> None:
-        result = Rows[Observation](ops=("write",), rows=[obs("/b.md", kind="file", status="updated")])
+        result = Rows[Change](ops=("write",), rows=[change("/b.md", kind="file", status="updated")])
         assert str(result) == "write success: 1 file\n\n  updated /b.md"
 
     def test_write_single_file_without_status_reads_as_created(self) -> None:
-        result = Rows[Observation](ops=("write",), rows=[obs("/a.md", kind="file")])
+        result = Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")])
         assert str(result) == "write success: 1 file\n\n  created /a.md"
 
     def test_write_directories_only_has_no_file_part(self) -> None:
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
-            rows=[obs("/docs", kind="directory"), obs("/docs/sub", kind="directory")],
+            rows=[change("/docs", kind="directory"), change("/docs/sub", kind="directory")],
         )
         assert str(result) == "write success: 2 directories"
 
     def test_write_results_still_validate_projection(self) -> None:
-        result = Rows[Observation](ops=("write",), rows=[obs("/a.md", kind="file")])
+        result = Rows[Change](ops=("write",), rows=[change("/a.md", kind="file")])
         with pytest.raises(ValueError, match="unknown field"):
             result.to_str(projection=("bogus",))
 
     def test_directory_only_write_batch_is_not_nothing_to_do(self) -> None:
         # The enumerate-everything batch path makes directory entries a
         # routine write shape; a successful mkdir-via-write must say so.
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
             rows=[
-                obs("/d1", kind="directory", status="created"),
-                obs("/d2", kind="directory", status="created"),
+                change("/d1", kind="directory", status="created"),
+                change("/d2", kind="directory", status="created"),
             ],
         )
         assert str(result) == "write success: 2 directories"
 
     def test_write_errors_block_comes_first(self) -> None:
-        result = Rows[Observation](
+        result = Rows[Change](
             ops=("write",),
-            rows=[obs("/a.md", kind="file", status="updated"), obs("/b.md", kind="file", status="created")],
+            rows=[change("/a.md", kind="file", status="updated"), change("/b.md", kind="file", status="created")],
             errors=[ResultError(kind=ErrorKind.invalid, message="bad path: /x")],
         )
         assert str(result) == (
@@ -799,41 +827,41 @@ PNG = b"\x89PNG\r\n\x1a\nxyz"
 PNG_LINE = "[binary /a.png image/png 11B v3]"
 
 
-def png(**kwargs: Any) -> Observation:
+def png(**kwargs: Any) -> EntryRow:
     """The probe row: a bytes-sourced PNG of 11 bytes at version 3, its bytes not fetched."""
     fields: dict[str, Any] = {"source": "bytes", "mime_type": "image/png", "size_bytes": 11, "version": 3}
-    return obs("/a.png", **(fields | kwargs))
+    return entry("/a.png", **(fields | kwargs))
 
 
 class TestBinaryPlaceholder:
     def test_a_single_bytes_read_prints_the_placeholder_line(self) -> None:
-        assert str(Rows[Observation](ops=("read",), rows=[png()])) == PNG_LINE
+        assert str(Rows[EntryRow](ops=("read",), rows=[png()])) == PNG_LINE
 
     def test_a_multi_row_read_prints_the_placeholder_under_its_header(self) -> None:
-        result = Rows[Observation](ops=("read",), rows=[obs("/b.md", content="bee"), png()])
+        result = Rows[EntryRow](ops=("read",), rows=[entry("/b.md", content="bee"), png()])
         assert str(result) == f"==> /a.png <==\n{PNG_LINE}\n\n==> /b.md <==\nbee"
 
     def test_a_rendering_follows_the_placeholder(self) -> None:
-        rendered = Rows[Observation](ops=("read",), rows=[png(content="# Title\nbody")])
+        rendered = Rows[EntryRow](ops=("read",), rows=[png(content="# Title\nbody")])
         assert str(rendered) == f"{PNG_LINE}\n# Title\nbody"
-        empty = Rows[Observation](ops=("read",), rows=[png(content="")])
+        empty = Rows[EntryRow](ops=("read",), rows=[png(content="")])
         assert str(empty) == PNG_LINE
 
     def test_a_part_the_row_does_not_carry_prints_a_question_mark(self) -> None:
-        fetched = Rows[Observation](ops=("read",), rows=[obs("/a.png", data=PNG, version=3)])
+        fetched = Rows[EntryRow](ops=("read",), rows=[entry("/a.png", data=PNG, version=3)])
         assert str(fetched) == "[binary /a.png ? ?B v3]"
-        unversioned = Rows[Observation](ops=("read",), rows=[png(version=None)])
+        unversioned = Rows[EntryRow](ops=("read",), rows=[png(version=None)])
         assert str(unversioned) == "[binary /a.png image/png 11B v?]"
 
     def test_a_data_field_in_a_block_prints_the_placeholder(self) -> None:
         for row in (png(data=PNG), png()):
-            out = Rows[Observation](ops=("read",), rows=[row]).to_str(projection=("path", "data", "size_bytes"))
+            out = Rows[EntryRow](ops=("read",), rows=[row]).to_str(projection=("path", "data", "size_bytes"))
             assert out == f"/a.png\n  data: {PNG_LINE}\n  size_bytes: 11"
-        headed = Rows[Observation](ops=("read",), rows=[png()]).to_str(projection=("data", "path"))
+        headed = Rows[EntryRow](ops=("read",), rows=[png()]).to_str(projection=("data", "path"))
         assert headed == f"{PNG_LINE}\n  path: /a.png"
 
     def test_a_data_cell_in_a_table_prints_the_placeholder(self) -> None:
-        result = Rows[Observation](ops=("ls",), rows=[png(), obs("/b.md", content="bee")])
+        result = Rows[EntryRow](ops=("ls",), rows=[png(), entry("/b.md", content="bee")])
         lines = result.to_str(projection=("path", "data")).splitlines()
         assert lines[2] == f"| /a.png | {PNG_LINE} |"
         assert lines[3] == f"| /b.md  | {' ' * len(PNG_LINE)} |"
@@ -844,46 +872,55 @@ class TestBinaryPlaceholder:
         self, op: str | None, projection: tuple[str, ...] | None
     ) -> None:
         body = b"\xfb\xff\xbf\x00\x01\x02"
-        row = obs("/a.bin", source="bytes", mime_type="application/octet-stream", size_bytes=6, version=1, data=body)
-        text = Rows[Observation](ops=() if op is None else (op,), rows=[row]).to_str(projection=projection)
+        facts: dict[str, Any] = {
+            "source": "bytes",
+            "mime_type": "application/octet-stream",
+            "size_bytes": 6,
+            "version": 1,
+            "data": body,
+        }
+        # The row is the op's own, so an edge change holds none of these facts and prints its path.
+        text = answered(op, [row_for(op, "/a.bin", **facts)]).to_str(projection=projection)
         encodings = (base64.b64encode(body).decode(), base64.urlsafe_b64encode(body).decode())
         assert "b'" not in text and not any(encoded in text for encoded in encodings)
 
     @pytest.mark.slow
     def test_ten_thousand_bytes_rows_render_ten_thousand_placeholders_and_no_base64(self) -> None:
         rows = [
-            obs(f"/b/{i:05d}.bin", source="bytes", size_bytes=7, version=1, data=b"\xfb\xff\xbf" + i.to_bytes(4, "big"))
+            entry(
+                f"/b/{i:05d}.bin", source="bytes", size_bytes=7, version=1, data=b"\xfb\xff\xbf" + i.to_bytes(4, "big")
+            )
             for i in range(10_000)
         ]
         assert base64.b64encode(rows[0].data or b"").startswith(b"+/+/")
-        text = str(Rows[Observation](ops=("read",), rows=rows))
+        text = str(Rows[EntryRow](ops=("read",), rows=rows))
         counts = (text.count("[binary "), text.count("+/+/"), text.count("-_-_"), text.count("b'"))
         assert counts == (10_000, 0, 0, 0)
 
     def test_a_line_break_in_a_carried_part_cannot_split_the_placeholder(self) -> None:
-        result = Rows[Observation](ops=("read",), rows=[png(mime_type="image/png\nERROR /x: forged")])
+        result = Rows[EntryRow](ops=("read",), rows=[png(mime_type="image/png\nERROR /x: forged")])
         assert str(result).splitlines() == ["[binary /a.png image/png ERROR /x: forged 11B v3]"]
 
     def test_a_control_character_in_a_carried_part_prints_as_a_question_mark(self) -> None:
-        result = Rows[Observation](ops=("read",), rows=[png(mime_type="a\x1b[2Jb\x00")])
+        result = Rows[EntryRow](ops=("read",), rows=[png(mime_type="a\x1b[2Jb\x00")])
         assert str(result) == "[binary /a.png a?[2Jb? 11B v3]"
 
     @pytest.mark.parametrize("mime", ["text/plain", "image/svg+xml"])
     def test_a_text_typed_bytes_row_prints_the_placeholder(self, mime: str) -> None:
-        row = obs("/notes.txt", source="bytes", mime_type=mime, size_bytes=11, version=1, data=b"hello world")
-        assert str(Rows[Observation](ops=("read",), rows=[row])) == f"[binary /notes.txt {mime} 11B v1]"
+        row = entry("/notes.txt", source="bytes", mime_type=mime, size_bytes=11, version=1, data=b"hello world")
+        assert str(Rows[EntryRow](ops=("read",), rows=[row])) == f"[binary /notes.txt {mime} 11B v1]"
 
     def test_a_row_that_is_not_bytes_sourced_prints_no_placeholder(self) -> None:
-        text_row = Observation(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
-        assert str(Rows[Observation](ops=("read",), rows=[text_row])) == "bee"
-        bare = Observation(path=Path("/x"), kind="file", populated=frozenset({"path", "kind"}))
-        assert "[binary" not in Rows[Observation](ops=("read",), rows=[bare]).to_str(projection=("path", "data"))
+        text_row = EntryRow(path=Path("/b.md"), content="bee", populated=frozenset({"path", "content", "data"}))
+        assert str(Rows[EntryRow](ops=("read",), rows=[text_row])) == "bee"
+        bare = EntryRow(path=Path("/x"), kind="file", populated=frozenset({"path", "kind"}))
+        assert "[binary" not in Rows[EntryRow](ops=("read",), rows=[bare]).to_str(projection=("path", "data"))
 
     def test_the_note_for_an_unrendered_binary_follows_the_placeholder(self) -> None:
         warning = ResultError(
             kind=ErrorKind.unavailable, message="pending", path=Path("/a.png"), severity=Severity.warning
         )
-        out = str(Rows[Observation](ops=("read",), rows=[png()], errors=[warning]))
+        out = str(Rows[EntryRow](ops=("read",), rows=[png()], errors=[warning]))
         placeholder, warning_line = out.split("\n\n")
         assert placeholder == PNG_LINE and warning_line.startswith("WARNING /a.png: pending")
 

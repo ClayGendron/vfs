@@ -31,8 +31,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from vfs.models import Observation
-    from vfs.results import Rows
+    from vfs.models import Change, EntryRow, Observation
+    from vfs.results import A, Rows
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -49,7 +49,7 @@ ENVIRONMENT = (
 )
 
 
-def ok(result: Rows[Observation]) -> Rows[Observation]:
+def ok(result: A) -> A:
     assert result.success is True, result.error_message
     return result
 
@@ -183,7 +183,7 @@ async def test_a_command_that_only_prints_writes_its_file_once(monkeypatch: pyte
     writes: list[dict[str, Any]] = []
     real_write = fs.write
 
-    async def spy(**kwargs: Any) -> Rows[Observation]:
+    async def spy(**kwargs: Any) -> Rows[Change]:
         writes.append(kwargs)
         return await real_write(**kwargs)
 
@@ -370,7 +370,7 @@ def _counted_reads(monkeypatch: pytest.MonkeyPatch, fs: AsyncVirtualFileSystem, 
     reads: list[str] = []
     real_read = fs.read
 
-    async def counted(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def counted(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         result = await real_read(*args, **kwargs)
         reads.append(args[0] if args else kwargs.get("path", ""))
         if after is not None:
@@ -556,7 +556,7 @@ async def test_rm_ri_keeps_a_directory_a_child_arrived_in(monkeypatch: pytest.Mo
     ok(await fs.grant("/", "ada", "read_write", authority=SYSTEM))
     real_ls = fs.ls
 
-    async def arriving(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def arriving(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
         result = await real_ls(*args, **kwargs)
         if (args[0] if args else kwargs.get("path")) == "/w/d":
             ok(await fs.write(path="/w/d/new.txt", content="new\n", authority=SYSTEM))
@@ -913,7 +913,7 @@ async def test_chmod_is_one_verb_call_as_the_caller_for_each_operand(monkeypatch
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     chmod = fs.chmod
 
-    async def spied(*args: Any, **kwargs: Any) -> Rows[Observation]:
+    async def spied(*args: Any, **kwargs: Any) -> Rows[Change]:
         calls.append((args, kwargs))
         return await chmod(*args, **kwargs)
 

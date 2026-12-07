@@ -9,7 +9,7 @@ import pytest
 
 from tests.base.test_authority import CALLS
 from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
-from vfs.models import Observation
+from vfs.models import Change, EdgeChange, EntryRow, Observation
 from vfs.ops import ALL_OPS, FRONT_METHODS
 from vfs.results import ANSWERS, ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.storage import protocol
@@ -18,7 +18,15 @@ from vfs.storage import protocol
 _UNROUTED = frozenset({"rebuild", "refresh", "install_extensions", "holds"})
 _FACES = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session)
 # The names a return annotation may be written in: the answer types and the rows they hold.
-_NAMES: dict[str, Any] = {"Outcome": Outcome, "Rows": Rows, "Run": Run, "Observation": Observation}
+_NAMES: dict[str, Any] = {
+    "Outcome": Outcome,
+    "Rows": Rows,
+    "Run": Run,
+    "EntryRow": EntryRow,
+    "Change": Change,
+    "EdgeChange": EdgeChange,
+    "Observation": Observation,
+}
 
 # ---------------------------------------------------------------------------
 # The table
@@ -30,8 +38,15 @@ def test_every_verb_has_one_answer_type() -> None:
     assert set(ANSWERS) == ALL_OPS | FRONT_METHODS | _UNROUTED
     assert all(issubclass(answer, Outcome) for answer in ANSWERS.values())
     assert ANSWERS["cli"] is ANSWERS["exec"] is Run
-    rows = {op for op, answer in ANSWERS.items() if answer is Rows[Observation]}
-    assert rows == set(ANSWERS) - {"cli", "exec"}
+    by_row = {
+        Rows[EntryRow]: {"read", "stat", "ls", "tree", "glob"},
+        Rows[Change]: {"write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"},
+        Rows[EdgeChange]: {"mkedge", "rmedge"},
+    }
+    for answer, ops in by_row.items():
+        assert {op for op, named in ANSWERS.items() if named is answer} == ops
+    rest = {op for op, answer in ANSWERS.items() if answer is Rows[Observation]}
+    assert rest == set(ANSWERS) - {"cli", "exec"} - set().union(*by_row.values())
     # No verb answers with an unparametrized Rows: read by it, a row is its path alone.
     assert Rows not in ANSWERS.values()
 
@@ -75,7 +90,7 @@ def test_a_refusal_built_by_hand_is_the_tables_type_or_the_one_it_is_handed() ->
     missing = classified(ErrorKind.not_found, detail="gone")
     denied = classified(ErrorKind.permission_denied, detail="no")
     answer = refused("read", missing, denied)
-    assert type(answer) is Rows[Observation]
+    assert type(answer) is Rows[EntryRow]
     assert (answer.ops, answer.errors, answer.rows, answer.success) == (("read",), [missing, denied], (), False)
     ran = refused("exec", missing)
     assert type(ran) is Run

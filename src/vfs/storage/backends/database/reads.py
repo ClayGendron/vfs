@@ -1,7 +1,7 @@
 """Read-family and glob statement builders for ``DatabaseStorage``.
 
 Column selects narrowed by the caller's projection, reconstructed into
-:class:`~vfs.models.Observation` rows with an explicit populated mask
+:class:`~vfs.models.EntryRow` rows with an explicit populated mask
 (``populated == (requested and servable) + {path, kind, version}``,
 fetched-and-null included; a requested field with no backing column is
 dropped from the mask, never reported as fetched). Every function takes
@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import CONTENT_KINDS, Observation
+from vfs.models import CONTENT_KINDS, EntryRow
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
@@ -107,7 +107,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
-# Observation fields served directly by entries-table columns (the two
+# Entry-row fields served directly by entries-table columns (the two
 # vocabularies share these names by construction). A file's current version
 # label IS its version (one per-entry sequence); version_number surfaces
 # only on Version rows, never from the entries table.
@@ -116,15 +116,15 @@ ENTRY_OBSERVATION_FIELDS: Final[frozenset[str]] = frozenset(
     | {"source", "render_status", "created_at", "updated_at", "deleted_at"},
 )
 
-# The Observation fields homed in a body table, served only by the verbs
+# The entry-row fields homed in a body table, served only by the verbs
 # that carry bodies: ``content`` by default, ``data`` only when projected.
 BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"})
 
-# Observation fields worked out from a fetched row, with no column of their own: the
+# Entry-row fields worked out from a fetched row, with no column of their own: the
 # vid is minted from the entry id, selected as its stored bytes, and the version.
 DERIVED_FIELDS: Final[frozenset[str]] = frozenset({"vid"})
 
-# Identity fields every observation carries regardless of projection.
+# Identity fields every entry row carries regardless of projection.
 ALWAYS_ON_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "version", "vid"})
 
 # The label the entry id's stored bytes are selected under, for the mint.
@@ -144,7 +144,7 @@ ROAD_FIELDS: Final = LIST_FIELDS
 
 
 def effective_columns(columns: frozenset[str] | None, *, content: bool) -> frozenset[str]:
-    """The Observation fields this op fetches — also the populated mask.
+    """The entry-row fields this op fetches — also the populated mask.
 
     ``None`` means no push-down: every entry-backed field (plus content
     when the verb carries it; never the bytes, which only an explicit
@@ -273,15 +273,15 @@ async def screen(
     return shown, road, misses
 
 
-def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Observation:
+def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:
     """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``."""
     if view is None or view.reads(mapping):
         return observe(mapping, fetched, mint)
     return bare_observation(reported_path(mapping), mapping["kind"])
 
 
-def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Observation:
-    """The fetched row as an observation, its mask the fields fetched; a deleted row adds ``deleted_at``.
+def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:
+    """The fetched row as an entry row, its mask the fields fetched; a deleted row adds ``deleted_at``.
 
     A deleted row reports its trash path, the address it is read at.
     """
@@ -294,7 +294,7 @@ def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Obse
     if "vid" in fetched:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = fetched
-    return Observation.model_validate(values)
+    return EntryRow.model_validate(values)
 
 
 def vid_of(mint: VidMint, mapping: RowMapping) -> Vid:
@@ -369,7 +369,7 @@ async def glob_rows(
     limit: int | None = None,
     mint: VidMint,
     fold: bool = False,
-) -> Rows[Observation]:
+) -> Rows[EntryRow]:
     """Rows matching **any** pattern, one snapshot, statements chunked by budget; or one page of them.
 
     Scoping arrives in one shape. *patterns* and *globs_not* are the
@@ -486,14 +486,14 @@ async def glob_rows(
     twinned += [False] * len(builders)
     builders = [*arm_builders, *builders]
 
-    # name and ext ride for the row-fact gate; the observation mask stays
+    # name and ext ride for the row-fact gate; the row's mask stays
     # the caller's `fetched`, so a narrow columns= never leaks the ride.
     queried = fetched | ROW_GATE_FIELDS | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     finished = [True]
     # The first path the batch judged last left unjudged at the wall, on either side: where a page's fill stops.
     cut: list[str | None] = [None]
 
-    async def judged(candidates: Sequence[RowMapping]) -> list[Observation]:
+    async def judged(candidates: Sequence[RowMapping]) -> list[EntryRow]:
         """The candidates the compiled patterns and the view admit, in path order, roads included."""
         cut[0] = None
         matched: dict[str, RowMapping] = {}
@@ -531,7 +531,7 @@ async def glob_rows(
         served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
         served = served if max_count is None else served[:max_count]
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
-    return Rows[Observation](ops=("glob",), rows=served, errors=errors, next_after=key)
+    return Rows[EntryRow](ops=("glob",), rows=served, errors=errors, next_after=key)
 
 
 # ---------------------------------------------------------------------------
@@ -929,14 +929,14 @@ def _side_gates(
     )
 
 
-def road_observation(path: str) -> Observation:
+def road_observation(path: str) -> EntryRow:
     """A directory shown only because a row the caller may name lies beneath it: path and kind."""
     return bare_observation(path, "directory")
 
 
-def bare_observation(path: str, kind: str) -> Observation:
+def bare_observation(path: str, kind: str) -> EntryRow:
     """A row the caller holds ``list`` on: its path and kind, nothing else populated."""
-    return Observation.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
+    return EntryRow.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
 
 
 def _arms_where(

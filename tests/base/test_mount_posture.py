@@ -20,7 +20,7 @@ from tests.support.base_doubles import (
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.exceptions import MountError
-from vfs.models import Observation
+from vfs.models import EntryRow, Observation
 from vfs.mounts import Mount, MountPayload, everyone_holds, mount_table_refusal, validate_posture
 from vfs.ops import GRANT_OPS, RUNGS
 from vfs.paths import Path
@@ -118,7 +118,7 @@ class WaitingLsStorage(InMemoryStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def ls(self, **kwargs: Any) -> Rows[Observation]:
+    async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
         answer = await super().ls(**kwargs)
         if kwargs.get("path") == "/work":
             self.entered.set()
@@ -134,7 +134,7 @@ class SlowProbeStorage(BindableStorage):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def ls(self, **kwargs: Any) -> Rows[Observation]:
+    async def ls(self, **kwargs: Any) -> Rows[EntryRow]:
         self.entered.set()
         await self.release.wait()
         return await super().ls(**kwargs)

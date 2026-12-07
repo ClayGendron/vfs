@@ -15,7 +15,7 @@ import pytest
 from tests.support.base_doubles import EchoStorage, RecorderStorage
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Change, Entry
 from vfs.ops import ALL_OPS, Op
 from vfs.paths import Path
 from vfs.results import ErrorKind, Rows
@@ -158,6 +158,6 @@ def test_the_sync_facade_and_its_session_serve_chmod() -> None:
         assert _bits(blocking.chmod("/s.sh", executable=False)) == [("unchanged", False, 2)]
 
 
-def _bits(result: Rows[Observation]) -> list[tuple[str | None, bool | None, int | None]]:
+def _bits(result: Rows[Change]) -> list[tuple[str | None, bool | None, int | None]]:
     assert result.success is True, result.errors
     return [(row.status, row.executable, row.version) for row in result.rows]

@@ -51,7 +51,7 @@ from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy import Connection, Table
 
+    from vfs.models import Change
     from vfs.results import Rows
 
 
@@ -402,7 +403,7 @@ def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
     return inserts
 
 
-async def _one_increment_race(storage: DatabaseStorage) -> Rows[Observation]:
+async def _one_increment_race(storage: DatabaseStorage) -> Rows[Change]:
     """Stage a rival one increment ahead inside the guard's window.
 
     The rival lands through the write path's declared seam — after the
@@ -494,7 +495,7 @@ class ConcurrentFileWrites:
             assert await _version(storage, "/r") == before + callers
 
 
-async def _burst(storage: DatabaseStorage, paths: list[str], *, parents: bool) -> list[Rows[Observation]]:
+async def _burst(storage: DatabaseStorage, paths: list[str], *, parents: bool) -> list[Rows[Change]]:
     """One write per path, all started together."""
     calls = (storage.write(entries=[Entry(path=Path(path), content=path)], parents=parents) for path in paths)
     return list(await asyncio.gather(*calls))
@@ -562,7 +563,7 @@ async def _purge_leaves_no_row_beside_a_mid_purge_rival(env_var: str) -> None:
         assert (await storage.mkdir(path=Path("/d"))).success
         assert (await storage.write(entries=[Entry(path=Path("/d/base.txt"), content="x")])).success
         assert (await storage.delete(path=Path("/d"))).success is True
-        rival_results: list[Rows[Observation]] = []
+        rival_results: list[Rows[Change]] = []
 
         async def rival() -> None:
             seams.clear("purge:post-collect")
@@ -592,7 +593,7 @@ async def _serialization_point_blocks_a_rival_topology_verb(env_var: str) -> Non
     """
     async with _server_storage(env_var) as storage:
         assert (await storage.write(entries=[Entry(path=Path("/x.txt"), content="x")])).success
-        tasks: list[asyncio.Task[Rows[Observation]]] = []
+        tasks: list[asyncio.Task[Rows[Change]]] = []
 
         async def rival() -> None:
             seams.clear("delete:post-snapshot")
@@ -622,7 +623,7 @@ _WAITING = text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid")
 
 
 async def _waits_on_a_lock_or_ends(
-    storage: DatabaseStorage, backends: list[int], task: asyncio.Task[Rows[Observation]]
+    storage: DatabaseStorage, backends: list[int], task: asyncio.Task[Rows[Change]]
 ) -> None:
     """Return once *task* has ended or the server backend it writes on waits for a lock, whichever comes first."""
     async with storage._host.engine.connect() as probe:

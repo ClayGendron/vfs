@@ -44,7 +44,7 @@ from tests.support.statements import is_statistics_statement, sqlite_steps
 from tests.support.vids import TEST_MINT, vid_in, vids_in
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
-from vfs.models import MEASURED_BODY, BodyMetrics, Entry, Observation, measure_bytes
+from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, measure_bytes
 from vfs.models.rows import build_vfs_tables, vid_at
 from vfs.paths import ObjectKind, Path
 from vfs.results import ErrorKind, ResultError
@@ -2077,7 +2077,7 @@ async def _label_world_with_bob(storage: DatabaseStorage) -> None:
 
 def _mints(
     storage: DatabaseStorage, who: str, minter: Authority | None, files: int
-) -> dict[str, Callable[[], Awaitable[Rows[Observation]]]]:
+) -> dict[str, Callable[[], Awaitable[Rows[Change]]]]:
     """Each call that creates a row, by *minter*: one file, a batch with parents, a move and a copy."""
     one, moved, copied = (Path(f"/p/{name}-{who}.txt") for name in ("one", "moved", "copied"))
     batch = [Entry(path=Path(f"/p/b-{who}/d{n % 100}/f{n}.txt"), content="x") for n in range(files)]

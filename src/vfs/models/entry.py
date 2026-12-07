@@ -14,11 +14,13 @@ The central pair:
   each model the single door for its rows); ``Entry`` carries no factories
   for them, because no pipeline caller ever holds an ``Entry`` at minting
   time — the write path holds staged rows, the pack verb holds stored rows.
-- :class:`Observation` — the frozen, possibly-partial row every operation
-  returns about an entry: mirror fields held in type-lockstep with their
-  owning model by a drift test (most mirror ``Entry``; ``version`` mirrors
-  ``Version.number``, the ``edge_*`` trio mirrors ``Edge``), plus
-  query-relative fields (``score``, ``matches``, ...).
+- :class:`EntryRow` — the frozen, possibly-partial row an operation returns
+  about an entry: mirror fields held in type-lockstep with their owning
+  model by a drift test (most mirror ``Entry``; ``version`` mirrors
+  ``Version.number``). :class:`Change` adds what a changing verb did, and
+  :class:`Observation` adds what a search or a walk found (``score``,
+  ``matches``, ``depth``, and the ``edge_*`` trio that mirrors ``Edge``).
+  :class:`EdgeChange` is the row of an edge a verb made or removed.
 
 Persistence is a separate artifact entirely. The row definitions — columns,
 lengths, indexes, the id backbone — live beside the repository, the only
@@ -36,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, fiel
 from vfs.models.edge import Edge
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
 from vfs.models.version import BodyMetrics, Version, measure_bytes, measure_text
-from vfs.paths import ObjectKind, Path, is_reserved_directory
+from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory
 from vfs.vid import Vid  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 
 # Stored kinds whose rows carry text content; everything else refuses
@@ -291,7 +293,6 @@ class Entry(BaseModel):
         self,
         *,
         score: float | None = None,
-        status: Literal["created", "updated", "unchanged", "deleted"] | None = None,
         matches: list[Match] | None = None,
     ) -> Observation:
         """Project this entry to a frozen :class:`Observation`.
@@ -305,9 +306,7 @@ class Entry(BaseModel):
         should not carry content (listings, search hits) are built from
         column-projected reads, not from entries.
         """
-        supplied = {
-            name for name, value in (("score", score), ("status", status), ("matches", matches)) if value is not None
-        }
+        supplied = {name for name, value in (("score", score), ("matches", matches)) if value is not None}
         return Observation(
             path=self.path,
             kind=self.kind,
@@ -323,7 +322,6 @@ class Entry(BaseModel):
             updated_at=self.updated_at,
             deleted_at=self.deleted_at,
             score=score,
-            status=status,
             matches=matches,
             populated=ENTRY_OWNED_MIRRORS | supplied,
         )
@@ -421,7 +419,7 @@ class Row(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Observation — one row of what an operation returned
+# The rows of an entry — what an operation returned about it
 # ---------------------------------------------------------------------------
 
 
@@ -474,32 +472,27 @@ class Match(BaseModel):
         return self
 
 
-class Observation(Row):
-    """One frozen row describing what an operation returned about an entry.
+class EntryRow(Row):
+    """One frozen row of an entry: its path and the stored facts a call fetched.
 
-    The read-side counterpart of the domain models: operations construct
-    observations; callers never do. **A null field means "not populated by
-    this call" — never "absent on the entry."** Mirror fields project
-    persisted fields and are held in type-lockstep with their owning model by
-    a drift test — most mirror :class:`Entry`; ``version`` mirrors
-    :class:`~vfs.models.version.Version`'s ``number`` (one per-entry sequence:
-    a stat's ``version`` is the entry's current value, a version row's is its
-    label) and the ``edge_*`` fields mirror :class:`~vfs.models.edge.Edge`
-    (see ``OBSERVATION_MIRROR_OWNERS``). ``vid`` sits beside ``version``:
-    twenty characters a storage mints from the entry and the version the
-    row reports, which name that entry at that version and nothing else.
-    It is filled wherever ``version`` is, shares its mask, is stored
-    nowhere, and is compared and never taken apart. Query fields are
-    facts about
-    *(entry, operation)* — a score, the matched regions, a walk's depth,
-    a write status, where ``destroyed`` is a deleted row a destroy removed
-    for good and ``deleted`` one a restore can bring back, the byte
-    interval a ranged read served (``range_start`` and ``range_length``,
-    in bytes of the served body's UTF-8 or raw form) — and are never
-    persisted. ``executable`` mirrors the entry's executable bit; a
-    directory's row, like its ``size_bytes``, carries none. ``name`` /
-    ``ext`` / ``parent_dir`` need no mirrors:
-    ``path`` is a :class:`Path`, so they come free (``obs.path.name``).
+    The row ``read``, ``stat``, ``ls``, ``tree`` and ``glob`` answer with,
+    and the row every other row of an entry is built on. Operations build
+    rows; callers never do. **A null field means "not populated by this
+    call" — never "absent on the entry."** Mirror fields project persisted
+    fields and are held in type-lockstep with their owning model by a drift
+    test — most mirror :class:`Entry`; ``version`` mirrors
+    :class:`~vfs.models.version.Version`'s ``number`` (one per-entry
+    sequence: a stat's ``version`` is the entry's current value, a version
+    row's is its label). ``vid`` sits beside ``version``: twenty characters
+    a storage mints from the entry and the version the row reports, which
+    name that entry at that version and nothing else. It is filled wherever
+    ``version`` is, shares its mask, is stored nowhere, and is compared and
+    never taken apart. ``range_start`` and ``range_length`` are the byte
+    interval a ranged read served, in bytes of the served body's UTF-8 or
+    raw form, and are never persisted. ``executable`` mirrors the entry's
+    executable bit; a directory's row, like its ``size_bytes``, carries
+    none. ``name`` / ``ext`` / ``parent_dir`` need no mirrors: ``path`` is
+    a :class:`Path`, so they come free (``row.path.name``).
 
     ``populated`` is the explicit field mask: the names this call actually
     fetched or supplied. It is what distinguishes "fetched, and null" from
@@ -508,6 +501,10 @@ class Observation(Row):
     when a constructor omits it, it defaults to the non-None supplied
     fields. The mask itself is not a column: it never renders and cannot
     be projected.
+
+    A row holds no fact about what a verb found or did. A change adds its
+    ``status`` (:class:`Change`), and a hit adds what was found in it
+    (:class:`Observation`).
     """
 
     # Bytes cross the wire as base64 both ways; utf8 would garble a body.
@@ -527,22 +524,12 @@ class Observation(Row):
     executable: bool | None = None
     version: int | None = None
     vid: Vid | None = None
-    edge_type: str | None = None
-    edge_target: Path | None = None
-    edge_weight: float | None = None
-    edge_distance: float | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     deleted_at: datetime | None = None
 
-    # --- Query-relative ------------------------------------------------------
+    # --- What a ranged read served --------------------------------------------
 
-    score: float | None = None
-    matches: list[Match] | None = None
-    in_degree: int | None = None
-    out_degree: int | None = None
-    depth: int | None = None
-    status: Literal["created", "updated", "unchanged", "deleted", "destroyed"] | None = None
     range_start: int | None = None
     range_length: int | None = None
 
@@ -574,28 +561,6 @@ class Observation(Row):
         if "populated" not in data:
             data["populated"] = frozenset(k for k, v in data.items() if v is not None and k in cls.model_fields)
         return data
-
-    # -----------------------------------------------------------------------
-    # Mount rebasing
-    # -----------------------------------------------------------------------
-
-    def with_mount(self, mount: str) -> Self:
-        """Frozen copy re-rooted under *mount* — the router's outbound rebase.
-
-        ``edge_target`` names the same mount-local namespace as ``path``,
-        so a populated one rebases alongside it.
-        """
-        update: dict[str, Any] = {"path": self.path.with_mount(mount)}
-        if self.edge_target is not None:
-            update["edge_target"] = self.edge_target.with_mount(mount)
-        return self.model_copy(update=update)
-
-    def without_mount(self, mount: str) -> Self:
-        """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
-        update: dict[str, Any] = {"path": self.path.without_mount(mount)}
-        if self.edge_target is not None:
-            update["edge_target"] = self.edge_target.without_mount(mount)
-        return self.model_copy(update=update)
 
     # -----------------------------------------------------------------------
     # Joining two rows of one path, and leaving the bytes behind
@@ -643,6 +608,120 @@ class Observation(Row):
         return self.model_copy(update={"data": None, "populated": self.populated - {"data"}})
 
 
+ChangeStatus = Literal["created", "updated", "unchanged", "deleted", "destroyed"]
+"""What a changing verb did to an entry; ``deleted`` can be restored and ``destroyed`` cannot."""
+
+
+class Change(EntryRow):
+    """One entry a changing verb acted on: an entry row with what was done to it.
+
+    The row ``write``, ``edit``, ``chmod``, ``delete``, ``restore``,
+    ``destroy``, ``mkdir``, ``move`` and ``copy`` answer with. ``status``
+    says what the verb did: ``created``, ``updated``, ``unchanged``,
+    ``deleted`` for a row a restore can bring back, and ``destroyed`` for
+    one removed for good. It rides the mask like any other field, so two
+    changes of one path joined in a merge keep the first one's status.
+    """
+
+    status: ChangeStatus | None = None
+
+
+class Observation(EntryRow):
+    """One entry with what a search or a walk found in it.
+
+    The row ``grep``, ``search`` and ``traverse`` answer with. ``score``
+    and ``matches`` are what a search found, ``depth`` is a walk's hops
+    from its nearest start, and the ``edge_*`` fields, which mirror
+    :class:`~vfs.models.edge.Edge` (see ``OBSERVATION_MIRROR_OWNERS``),
+    make the row an edge of a walk whose ``path`` is the edge's source.
+    None of them is persisted.
+    """
+
+    # --- Model mirrors -------------------------------------------------------
+
+    edge_type: str | None = None
+    edge_target: Path | None = None
+    edge_weight: float | None = None
+    edge_distance: float | None = None
+
+    # --- Query-relative ------------------------------------------------------
+
+    score: float | None = None
+    matches: list[Match] | None = None
+    in_degree: int | None = None
+    out_degree: int | None = None
+    depth: int | None = None
+
+    # -----------------------------------------------------------------------
+    # Mount rebasing
+    # -----------------------------------------------------------------------
+
+    def with_mount(self, mount: str) -> Self:
+        """Frozen copy re-rooted under *mount* — the router's outbound rebase.
+
+        ``edge_target`` names the same mount-local namespace as ``path``,
+        so a populated one rebases alongside it.
+        """
+        update: dict[str, Any] = {"path": self.path.with_mount(mount)}
+        if self.edge_target is not None:
+            update["edge_target"] = self.edge_target.with_mount(mount)
+        return self.model_copy(update=update)
+
+    def without_mount(self, mount: str) -> Self:
+        """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
+        update: dict[str, Any] = {"path": self.path.without_mount(mount)}
+        if self.edge_target is not None:
+            update["edge_target"] = self.edge_target.without_mount(mount)
+        return self.model_copy(update=update)
+
+
+class EdgeChange(Row):
+    """One edge ``mkedge`` or ``rmedge`` acted on, addressed by its source.
+
+    ``source``, ``type`` and ``target`` name the edge, and ``weight`` and
+    ``distance`` are its measures as the call left them. ``status`` is
+    ``created``, ``updated`` for an edge whose measures the call replaced,
+    or ``deleted``. ``path`` is the ``source``, so an answer of edge
+    changes keys, counts and hands on its rows by the entry each edge
+    leaves. A row built with a ``path`` that is not its ``source`` is
+    refused.
+    """
+
+    # Never read: a row built without a path takes its source's, and one with another path is refused.
+    path: Path = ROOT
+    source: Path
+    type: str
+    target: Path
+    weight: float | None = None
+    distance: float | None = None
+    status: Literal["created", "updated", "deleted"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _addressed_by_its_source(cls, data: Any) -> Any:
+        """Fill ``path`` from ``source`` when the row is built without one."""
+        if isinstance(data, dict) and "path" not in data and "source" in data:
+            return {**data, "path": data["source"]}
+        return data
+
+    @model_validator(mode="after")
+    def _path_is_the_source(self) -> Self:
+        if self.path != self.source:
+            msg = f"an edge change is addressed by its source: path {self.path} is not source {self.source}"
+            raise ValueError(msg)
+        return self
+
+    def with_mount(self, mount: str) -> Self:
+        """Frozen copy with the source, the target and the path re-rooted under *mount*."""
+        source = self.source.with_mount(mount)
+        return self.model_copy(update={"path": source, "source": source, "target": self.target.with_mount(mount)})
+
+    def without_mount(self, mount: str) -> Self:
+        """Frozen copy with the *mount* prefix stripped from the source, the target and the path."""
+        source = self.source.without_mount(mount)
+        return self.model_copy(update={"path": source, "source": source, "target": self.target.without_mount(mount)})
+
+
 # Mirror/query partition of Observation's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
@@ -653,7 +732,6 @@ OBSERVATION_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
         "in_degree",
         "out_degree",
         "depth",
-        "status",
         "range_start",
         "range_length",
         "populated",

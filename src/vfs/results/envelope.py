@@ -594,13 +594,15 @@ class Rows(Outcome, Generic[R]):
         return out
 
     def __and__(self, other: Rows[R]) -> Rows[R]:
-        """Intersection — rows present on both sides, left wins by mask."""
+        """Intersection — rows present on both sides, left wins by mask; ``TypeError`` between two row types."""
+        self._one_row_type(other, "&")
         right = other._as_dict()
         merged = tuple(row.fused_with(right[row.path]) for row in self.rows if row.path in right)
         return self._plain(self._merged_ops(other), merged, self._combined_errors(other))
 
     def __or__(self, other: Rows[R]) -> Rows[R]:
-        """Union — all rows; left wins by mask on overlap."""
+        """Union — all rows; left wins by mask on overlap; ``TypeError`` between two row types."""
+        self._one_row_type(other, "|")
         right = other._as_dict()
         left_paths = {row.path for row in self.rows}
         merged = [row.fused_with(right[row.path]) if row.path in right else row for row in self.rows]
@@ -611,11 +613,29 @@ class Rows(Outcome, Generic[R]):
         """Difference — rows in left whose path is not in right.
 
         Only the right side's *paths* are consumed; its errors do not
-        propagate (subtracting a failed answer is not a failure).
+        propagate (subtracting a failed answer is not a failure). The
+        right side may hold any row, since no row of it is joined to one
+        of the left.
         """
         right_paths = set(other.paths)
         remaining = tuple(row for row in self.rows if row.path not in right_paths)
         return self._plain(self.ops, remaining, self.errors)
+
+    def _one_row_type(self, other: Rows[Any], sign: str) -> None:
+        """Raise ``TypeError`` unless *other* is an answer of this answer's row.
+
+        Two rows of one path are joined field by field, and a row of
+        another verb holds fields this one has no place for: joined, one
+        side's would be dropped without a word.
+        """
+        mine = self._row_type()
+        theirs = other._row_type() if isinstance(other, Rows) else type(other)
+        if mine is not theirs:
+            msg = (
+                f"{sign} joins answers of one row type, and these hold two row types, "
+                f"{mine.__name__} and {theirs.__name__}; use - to keep the left side's rows whole"
+            )
+            raise TypeError(msg)
 
     def _plain(self, ops: tuple[str, ...], rows: tuple[R, ...], errors: list[ResultError]) -> Rows[R]:
         """A plain answer of this answer's row, which carries no field a subclass adds."""

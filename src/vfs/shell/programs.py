@@ -36,10 +36,9 @@ from vfs.shell.served import find, grep
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
-    from vfs.models import Observation
     from vfs.ops import Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Rows
+    from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Invocation
 
 USAGE: Final[dict[str, str]] = {
@@ -442,7 +441,7 @@ async def _edge(caller: Caller, name: str, asked: Invocation) -> Ran:
     return _acted(caller, name, result, typed)
 
 
-def _acted(caller: Caller, name: str, result: Rows[Observation], typed: dict[str, str]) -> Ran:
+def _acted(caller: Caller, name: str, result: Outcome, typed: dict[str, str]) -> Ran:
     """An action program's end: silent and 0 when the verb acted, its refusal and 1 when not."""
     out = Out(name)
     return out.done(1 if report(caller, out, name, result, typed) else 0)

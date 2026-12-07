@@ -25,10 +25,9 @@ from vfs import InMemoryStorage, Mount, VirtualFileSystem
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem, Location
 from vfs.exceptions import MountError
-from vfs.models import Observation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
-from vfs.results import ErrorKind, ResultError, Rows, refused
+from vfs.results import ErrorKind, ResultError, refused
 
 if TYPE_CHECKING:
     from vfs.ops import Op
@@ -626,11 +625,11 @@ async def test_locate_with_exists_asks_the_owning_storage_directly() -> None:
 class _DeadStorage(RecorderStorage):
     """A storage whose every answer is a transport failure."""
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Rows[Observation]:
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
         dead = ResultError(kind=ErrorKind.backend_unavailable, message="connection refused")
-        return refused(op, dead, answer=Rows[Observation])
+        return refused(op, dead)
 
 
 async def test_locate_with_exists_reports_a_storage_that_cannot_answer() -> None:

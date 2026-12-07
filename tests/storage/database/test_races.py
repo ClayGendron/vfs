@@ -26,7 +26,7 @@ import random
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeVar
 
 import pytest
 from sqlalchemy import event as sqlalchemy_event
@@ -58,9 +58,9 @@ from tests.support.oracles.postings import decode_postings
 from tests.support.server_schemas import ENGINE_LEGS, server_storage, sibling
 from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, Observation
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
@@ -71,6 +71,12 @@ from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.revision import hold_revision
 from vfs.storage.grants import LEVEL_RANK, Posture
 from vfs.storage.replace import EditOperation
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+# The answer of whichever verb a helper is handed.
+A = TypeVar("A", bound=Outcome)
 
 # Kinds that may lawfully surface from a lost race; anything else — above
 # all ``unavailable`` with raw driver text — is a classification defect.
@@ -102,10 +108,12 @@ async def _audit(storage: DatabaseStorage) -> None:
     assert not leaked, f"orphan content rows: {leaked}"
 
 
-def _self_clearing(name: str, storage_call):
-    """A seam handler that uninstalls itself, then drives the rival verb."""
+def _self_clearing(
+    name: str, storage_call: Callable[[], Awaitable[A]]
+) -> tuple[Callable[[], Awaitable[None]], list[A]]:
+    """A seam handler that uninstalls itself, then drives the rival verb; its answers are the rival verb's own."""
 
-    results: list[Rows[Observation]] = []
+    results: list[A] = []
 
     async def handler() -> None:
         seams.clear(name)
@@ -129,7 +137,7 @@ class TestForwardOrdering:
             assert (await storage.mkdir(path=Path("/d"), parents=True)).success
             gates = attempts(monkeypatch, storage)
 
-            async def rival() -> Rows[Observation]:
+            async def rival() -> Rows[Change]:
                 if carrier == "delete":
                     return await storage.delete(path=Path("/d"))
                 if carrier == "move":
@@ -206,7 +214,7 @@ class TestMkedgeEndpointLocks:
         async with server_storage(env_var) as storage:
             entries = [Entry(path=Path("/src.py"), content="x"), Entry(path=Path("/dst.py"), content="x")]
             assert (await storage.write(entries=entries)).success is True
-            pending: dict[str, asyncio.Task[Rows[Observation]]] = {}
+            pending: dict[str, asyncio.Task[Rows[Change]]] = {}
 
             async def handler() -> None:
                 pending["delete"] = asyncio.ensure_future(storage.delete(path=Path("/dst.py")))
@@ -248,11 +256,11 @@ class TestMkedgeEndpointLocks:
                     entries = [Entry(path=hub, content="h")] + [Entry(path=spoke, content="s") for spoke in spokes]
                     assert (await writer.write(entries=entries)).success
 
-                    async def edge_burst(edges: list[Edge]) -> Rows[Observation]:
+                    async def edge_burst(edges: list[Edge]) -> Rows[EdgeChange]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         return await writer.mkedge(edges=edges)
 
-                    async def topology_hit(path: Path) -> Rows[Observation]:
+                    async def topology_hit(path: Path) -> Rows[Change]:
                         await asyncio.sleep(rng.uniform(0, 0.05))
                         return await rival.delete(path=path)
 
@@ -383,7 +391,7 @@ class TestCascadeAfterALateCreate:
                 seeded.append(Entry(path=Path("/0/x.md"), content="x"))
             assert (await storage.write(entries=seeded, parents=True)).success
             made = "/a/b/new.md" if create == "write" else "/a/b/c/d/new.md"
-            rivals: list[asyncio.Future[Rows[Observation]]] = []
+            rivals: list[asyncio.Future[Rows[Change]]] = []
             bump = writes_module._bump_parents
 
             async def cascade_waits_on_the_bump(*args: Any, **kwargs: Any) -> list[ResultError]:
@@ -664,7 +672,7 @@ class TestRequiredVidRivals:
             target = Path("/a.txt")
             assert (await storage.write(entries=[Entry(path=target, content="one")])).success
             gates = attempts(monkeypatch, storage)
-            rivals: list[Rows[Observation]] = []
+            rivals: list[Rows[Change]] = []
             inside: list[bool] = []
 
             async def rival() -> None:
@@ -995,7 +1003,7 @@ class TestNaturalTimingStorm:
                     base = f"/storm{round_no}"
                     assert (await writer.mkdir(path=Path(base), parents=True)).success
 
-                    async def write_burst(base: str = base, round_no: int = round_no) -> Rows[Observation]:
+                    async def write_burst(base: str = base, round_no: int = round_no) -> Rows[Change]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         entries = [
                             Entry(path=Path(f"{base}/f{i:04d}.txt"), content=f"body {round_no}/{i}")
@@ -1003,7 +1011,7 @@ class TestNaturalTimingStorm:
                         ]
                         return await writer.write(entries=entries)
 
-                    async def topology_hit(base: str = base) -> Rows[Observation]:
+                    async def topology_hit(base: str = base) -> Rows[Change]:
                         await asyncio.sleep(rng.uniform(0, 0.02))
                         return await rival.delete(path=Path(base))
 
@@ -1084,8 +1092,8 @@ class TestExhaustionClassification:
                     # Two attempts, not four: a write that loses twice has exhausted, so every storm has conflicts.
                     instance._host._retry_attempts = 2
 
-                async def hammer(instance: DatabaseStorage, tag: int) -> list[Rows[Observation]]:
-                    outcomes = []
+                async def hammer(instance: DatabaseStorage, tag: int) -> list[Rows[Change]]:
+                    outcomes: list[Rows[Change]] = []
                     for n in range(per_writer):
                         entries = [Entry(path=Path("/hot.txt"), content=f"{tag}-{n}")]
                         outcomes.append(await instance.write(entries=entries))
@@ -1143,7 +1151,7 @@ class TestGrepEpochConsistency:
                 assert (await storage.write(entries=[Entry(path=Path(path), content=content)])).success
             assert (await storage.rebuild()).success is True
 
-            async def demote() -> Rows[Observation]:
+            async def demote() -> Rows[Change]:
                 entries = [Entry(path=Path("/b.txt"), content="needle beta v2")]
                 return await storage.write(entries=entries)
 
@@ -1202,7 +1210,7 @@ class TestSearchChunkConsistency:
             assert (await storage.write(entries=entries, parents=True)).success
             assert (await storage.rebuild()).success is True
 
-            async def commit_rival() -> Rows[Observation]:
+            async def commit_rival() -> Rows[Change] | Rows[Observation]:
                 if rival == "destroy":
                     return await purge(storage, "/notes.txt")
                 rewritten = [Entry(path=Path("/notes.txt"), content="A stream of tokens, rewritten.\n")]
@@ -1529,16 +1537,16 @@ class TestLeaseFence:
             attempts = _counted(monkeypatch, "chunk_dirty" if phase == "chunk" else "publish_epoch")
             relabels: list[int] = []
             holding = asyncio.Event()
-            started: list[asyncio.Task[Rows[Observation]]] = []
+            started: list[asyncio.Task[Rows[Change]]] = []
 
-            async def relabel(session: Any) -> Rows[Observation]:
+            async def relabel(session: Any) -> Rows[Change]:
                 relabels.append(len(relabels))
                 tables = writer._host.tables
                 await hold_revision(session, tables)
                 holding.set()
                 stmt = update(tables.entry).where(tables.entry.c.entry_id == target).values(everyone_level=level)
                 await session.execute(stmt)
-                return Rows[Observation](ops=("set_posture",))
+                return Rows[Change](ops=("set_posture",))
 
             real_flip = indexing._flip_flags
 
@@ -1577,16 +1585,16 @@ class TestLeaseFence:
             passes = _counted(monkeypatch, "chunk_dirty")
             writes: list[int] = []
             holding = asyncio.Event()
-            started: list[asyncio.Task[Rows[Observation]]] = []
+            started: list[asyncio.Task[Rows[Change]]] = []
 
-            async def crossing(session: Any) -> Rows[Observation]:
+            async def crossing(session: Any) -> Rows[Change]:
                 writes.append(len(writes))
                 entry = writer._host.tables.entry
                 relabelled = update(entry).values(everyone_level=level)
                 await session.execute(relabelled.where(entry.c.entry_id == ids["/y.txt"]))
                 holding.set()
                 await session.execute(relabelled.where(entry.c.entry_id == ids["/x.txt"]))
-                return Rows[Observation](ops=("write",))
+                return Rows[Change](ops=("write",))
 
             real_flip = indexing._flip_flags
 
@@ -2020,7 +2028,7 @@ async def _liveness(storage: DatabaseStorage) -> dict[str, bool]:
         return {row.path: row.deleted_at is None for row in found}
 
 
-def _kinds_and_paths(result: Rows[Observation]) -> list[tuple[str, str | None]]:
+def _kinds_and_paths(result: Outcome) -> list[tuple[str, str | None]]:
     return [(error.kind, error.path) for error in result.errors]
 
 
@@ -2102,7 +2110,7 @@ async def _stored_labels(storage: DatabaseStorage, paths: tuple[str, ...]) -> di
 
 
 async def _minted_under_the_standing_posture(
-    storage: DatabaseStorage, result: Rows[Observation], minted: tuple[str, ...], target: str, level: int
+    storage: DatabaseStorage, result: Rows[Change], minted: tuple[str, ...], target: str, level: int
 ) -> bool:
     """Whether *result* minted: refused lawfully and left no row, or every row carries the standing posture's label."""
     leg = storage._host.profile.name
@@ -2192,7 +2200,7 @@ class TestRightsAtCommit:
             body = "alice text\n" if verb == "edit-matching" else "alice"
             alices = [Entry(path=Path(target), content=body)]
 
-            async def rival() -> Rows[Observation]:
+            async def rival() -> Rows[Change]:
                 if verb != "write":
                     assert (await purge(storage, target)).success is True
                 return await storage.write(entries=alices, authority=ALICE)
@@ -2540,8 +2548,8 @@ class TestRightsAtCommit:
             admin, callers = sibling(env_var, storage), sibling(env_var, storage)
             existing, other = Path("/p/d/f.txt"), Path("/p/d/sub/g.txt")
             created = ("/p/new-system.txt", "/p/new-granted.txt")
-            creates: list[asyncio.Future[Rows[Observation]]] = []
-            returned: list[Rows[Observation]] = []
+            creates: list[asyncio.Future[Rows[Change]]] = []
+            returned: list[Rows[EntryRow] | Rows[Observation] | Rows[Change]] = []
             still_waiting: list[bool] = []
 
             async def beside_the_open_posture_write() -> Rows[Observation]:
@@ -2600,7 +2608,7 @@ class TestRightsAtCommit:
             outcomes: set[tuple[str, bool]] = set()
             landed: list[bool] = []
 
-            def tally(result: Rows[Observation]) -> None:
+            def tally(result: Rows[Change] | Rows[Observation]) -> None:
                 outcomes.update((error.kind, error.retryable) for error in result.errors)
 
             async def writer(index: int) -> None:
