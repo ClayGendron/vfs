@@ -126,7 +126,7 @@ A key that breaks this rule, or is not a path, is refused with `invalid`, and no
 
 Each page is a new read. VFS keeps no snapshot between pages. A file added or removed before the key does not change the pages after it. A file added after the key shows on a later page, and a file removed after the key does not. So a file moved from before the key to after it shows twice, under both names, and a file moved from after the key to before it is not listed at all. Each page is also checked against what the caller may see at that moment. A file the caller may not see is never on a page.
 
-Some calls take no page. `ls` of a batch of `observations` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `observations` or with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many results it returns, not a page.
+Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many results it returns, not a page.
 
 ## Policy
 

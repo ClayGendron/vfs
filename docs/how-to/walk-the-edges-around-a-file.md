@@ -73,13 +73,10 @@ assert {str(o.path) for o in subtree.rows if o.edge_target is None} == {
 
 ## Join two files
 
-`meet` walks out from every seed until they share one component and returns the subgraph that joins them. Seeds come as observations.
+`meet` walks out from every seed until they share one component and returns the subgraph that joins them. Seeds come as paths.
 
 ```python
-from vfs.models import Observation
-
-seeds = [Observation(path="/docs/setup.md"), Observation(path="/src/app.py")]
-joined = await fs.traverse("meet", observations=seeds, depth=None)
+joined = await fs.traverse("meet", paths=["/docs/setup.md", "/src/app.py"], depth=None)
 assert {str(o.path) for o in joined.rows if o.edge_target is None} == {
     "/docs/setup.md", "/src/app.py", "/src/config.py",
 }

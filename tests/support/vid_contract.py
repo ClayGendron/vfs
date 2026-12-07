@@ -61,7 +61,7 @@ class VidBackend(
 # Each call the contract makes, unpaged and paged, on the world `_world` seeds; each returns rows with a version.
 CALLS: dict[str, Callable[[VidBackend], Awaitable[Rows[Observation]]]] = {
     "read": lambda s: s.read(path=Path("/d/a.txt")),
-    "stat": lambda s: s.stat(observations=None, path=Path("/d")),
+    "stat": lambda s: s.stat(paths=None, path=Path("/d")),
     "ls": lambda s: s.ls(path=Path("/d")),
     "tree": lambda s: s.tree(path=Path("/d")),
     "glob": lambda s: s.glob(patterns=("/d/**",)),
@@ -379,8 +379,7 @@ class VidContract:
         assert (await storage.write(entries=entries)).success is True
         seen = {Path(path): await _vid(storage, path) for path in ("/a.txt", "/b.txt")}
         assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="alpha again")])).success is True
-        rows = [Observation(path=Path("/a.txt")), Observation(path=Path("/b.txt"))]
-        edited = await storage.edit(observations=rows, edits=[EditOperation("alpha", "beta")], if_vids=seen)
+        edited = await storage.edit(paths=list(seen), edits=[EditOperation("alpha", "beta")], if_vids=seen)
         assert [(error.kind, error.path) for error in edited.errors] == [(ErrorKind.conflict, "/b.txt")]
         bodies = [(await storage.read(path=Path(path))).one().content for path in ("/a.txt", "/b.txt")]
         assert bodies == ["alpha", "alpha again"]
@@ -433,9 +432,9 @@ class VidContract:
         assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
         seen = {Path(p): await _vid(storage, p) for p in paths}
         assert (await storage.write(entries=[Entry(path=Path("/d/c.txt"), content="y")])).success is True
-        rows = [Observation(path=Path(p)) for p in ("/a.txt", "/b.txt", "/d", "/d/c.txt")]
+        targets = [Path(p) for p in ("/a.txt", "/b.txt", "/d", "/d/c.txt")]
         # /d/c.txt is covered by /d's cascade, and its key is judged all the same.
-        deleted = await storage.delete(observations=rows, if_vids=seen)
+        deleted = await storage.delete(paths=targets, if_vids=seen)
         assert [(error.kind, error.path) for error in deleted.errors] == [(ErrorKind.conflict, "/d/c.txt")]
         assert len((await storage.glob(patterns=("/**/*.txt",))).rows) == 3
 
@@ -498,8 +497,7 @@ class VidContract:
         for path in paths:
             assert (await storage.delete(path=Path(path))).success is True
         keys = {Path("/a.txt"): await _vid(storage, "/.vfs/trash/a.txt"), Path("/b.txt"): "0" * 20}
-        rows = [Observation(path=Path(p)) for p in paths]
-        restored = await storage.restore(observations=rows, if_vids=keys)
+        restored = await storage.restore(paths=list(keys), if_vids=keys)
         assert [(error.kind, error.path) for error in restored.errors] == [(ErrorKind.conflict, "/b.txt")]
         assert (await storage.stat(path=Path("/a.txt"))).success is False
 

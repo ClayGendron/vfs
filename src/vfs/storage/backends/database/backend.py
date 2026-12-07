@@ -93,7 +93,7 @@ from vfs.storage.ranking import Ranker
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy.engine import URL
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -306,12 +306,12 @@ class DatabaseStorage:
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
     ) -> Rows[Observation]:
-        targets, host, check = targets_of(path, observations), self._host, BodyCheck(offload_pool())
+        targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool())
         return await self._execute(
             "read",
             self._viewed(
@@ -337,11 +337,11 @@ class DatabaseStorage:
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations)
+        targets = targets_of(path, paths)
         host = self._host
         return await self._execute(
             "stat",
@@ -359,13 +359,13 @@ class DatabaseStorage:
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         after: Path | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations, default=ROOT)
+        targets = targets_of(path, paths, default=ROOT)
         if (unpaged := page_refused("ls", targets, after=after, limit=limit)) is not None:
             return unpaged
         host = self._host
@@ -434,7 +434,7 @@ class DatabaseStorage:
         *,
         method: str,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
         edge_types_not: tuple[str, ...] = (),
@@ -458,7 +458,7 @@ class DatabaseStorage:
                 f"at most {host.membership_budget // 2}"
             )
             return refused("traverse", classified(ErrorKind.invalid, detail=detail))
-        seeds = [path] if path is not None else [row.path for row in observations or []]
+        seeds = targets_of(path, paths)
         request = GraphRequest(
             method,
             depth,
@@ -510,7 +510,7 @@ class DatabaseStorage:
         # Smart case reads the caller's own text: the patterns and the scope's arms, never its roots.
         fold = folds(case_mode, "".join((*patterns, *(() if scope is None else scope.arms))))
         anonymous = self._named(authority).is_anonymous
-        gate = scoped_gate(anonymous, patterns, admitted, (), self._glob_wall_seconds, fold=fold)
+        gate = scoped_gate(anonymous, patterns, admitted, self._glob_wall_seconds, fold=fold)
         return await self._execute(
             "glob",
             self._viewed(
@@ -569,7 +569,7 @@ class DatabaseStorage:
         except PatternError as exc:
             return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
         host = self._host
-        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, (), self._grep_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, self._grep_wall_seconds)
         return await self._execute(
             "grep",
             self._viewed(
@@ -620,7 +620,6 @@ class DatabaseStorage:
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
@@ -631,17 +630,16 @@ class DatabaseStorage:
             return refused("search", classified(ErrorKind.invalid, detail=str(exc)))
         if (refusal := await self._host.ensure_ready()) is not None:
             return refused("search", refusal)
-        scoped = bool(ext or ext_not or globs or globs_not or observations or scope)
+        scoped = bool(ext or ext_not or globs or globs_not or scope)
         vector, records = await self._vector_leg_for(query, scoped=scoped)
         host = self._host
-        piped = tuple(str(row.path) for row in observations or ())
-        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, piped, self._search_wall_seconds)
+        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, self._search_wall_seconds)
         return await self._execute(
             "search",
             self._viewed(
                 "search",
                 authority,
-                [*addressed_by(globs), *piped] if gate is None else (),
+                addressed_by(globs) if gate is None else (),
                 lambda session, view: search_rows(
                     session,
                     host.tables,
@@ -656,7 +654,6 @@ class DatabaseStorage:
                     ext_not=ext_not,
                     globs=globs,
                     globs_not=globs_not,
-                    observations=observations,
                     columns=columns,
                     wall_seconds=self._search_wall_seconds,
                     dialect_name=self._host.profile.name,
@@ -830,10 +827,10 @@ class DatabaseStorage:
         *,
         executable: bool,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations)
+        targets = targets_of(path, paths)
         host = self._host
 
         async def run(session: AsyncSession) -> Rows[Observation]:
@@ -859,12 +856,12 @@ class DatabaseStorage:
         *,
         edits: list[EditOperation],
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations)
+        targets = targets_of(path, paths)
         host = self._host
         call = {"targets": targets, "edits": edits, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("edit", request_key, authority, call), Rows):
@@ -896,13 +893,13 @@ class DatabaseStorage:
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         cascade: bool = True,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations)
+        targets = targets_of(path, paths)
         call = {"targets": targets, "cascade": cascade, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("delete", request_key, authority, call), Rows):
             return keyed
@@ -937,12 +934,12 @@ class DatabaseStorage:
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        targets = targets_of(path, observations)
+        targets = targets_of(path, paths)
         call = {"targets": targets, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("restore", request_key, authority, call), Rows):
             return keyed

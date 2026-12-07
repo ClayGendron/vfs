@@ -165,8 +165,8 @@ class TestReadFamily:
         assert result.errors[0].data == {"kind": "directory"}
 
     async def test_read_batch_keeps_good_rows_and_classifies_misses(self, storage: DatabaseStorage) -> None:
-        targets = [Observation(path=Path("/docs/a.txt")), Observation(path=Path("/missing.txt"))]
-        result = await storage.read(observations=targets)
+        targets = [Path("/docs/a.txt"), Path("/missing.txt")]
+        result = await storage.read(paths=targets)
         assert result.success is False
         assert [o.path for o in result.rows] == ["/docs/a.txt"]
         assert result.errors[0].kind == ErrorKind.not_found
@@ -200,8 +200,8 @@ class TestReadFamily:
             assert result.errors[0].path == "/top.txt"
 
     async def test_sibling_misses_under_one_dead_ancestor_stay_distinct(self, storage: DatabaseStorage) -> None:
-        targets = [Observation(path=Path("/dead/x")), Observation(path=Path("/dead/y"))]
-        result = await storage.stat(observations=targets)
+        targets = [Path("/dead/x"), Path("/dead/y")]
+        result = await storage.stat(paths=targets)
         assert len(result.errors) == 2
         assert {e.path for e in result.errors} == {"/dead"}
         assert {(e.data or {}).get("vfs.target") for e in result.errors} == {"/dead/x", "/dead/y"}
@@ -669,8 +669,8 @@ class TestNamespaceScopes:
         # One batch, every liveness class: the meta target serves its
         # children (the trash view among them), the non-meta parent's
         # listing stays meta-free, and the view lists the deleted roots.
-        batch = [Observation(path=Path("/")), Observation(path=Path("/.vfs")), Observation(path=Path("/.vfs/trash"))]
-        listing = await storage.ls(observations=batch)
+        batch = [Path("/"), Path("/.vfs"), Path("/.vfs/trash")]
+        listing = await storage.ls(paths=batch)
         assert listing.success is True
         listed = ["/real.txt", "/.vfs/docs", "/.vfs/trash", "/.vfs/trash/gone.txt"]
         assert [str(o.path) for o in listing.rows] == listed

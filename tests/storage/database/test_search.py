@@ -423,11 +423,13 @@ class TestScope:
         assert _paths(await storage.search(query="tokens", globs=("/.vfs/**",))) == ["/.vfs/hidden.txt"]
         await storage.close()
 
-    async def test_piped_rows_admit_their_own_paths(self, tmp_path: Any) -> None:
+    async def test_a_found_files_own_path_as_the_glob_admits_that_file_alone(self, tmp_path: Any) -> None:
+        # A second search narrowed to one file an earlier answer found names it by its exact path.
         storage = await _indexed(tmp_path)
-        rows = (await storage.search(query="tokens", globs=("docs/**", "notes.txt"))).rows
-        piped = await storage.search(query="tokens", observations=list(rows[:1]))
-        assert _paths(piped) == [str(rows[0].path)]
+        found = (await storage.search(query="tokens", globs=("docs/**", "notes.txt"))).paths
+        assert len(found) == 2
+        narrowed = await storage.search(query="tokens", globs=(str(found[0]),))
+        assert _paths(narrowed) == [str(found[0])]
         await storage.close()
 
     async def test_the_same_scope_answers_identically_before_and_after_rebuild(self, tmp_path: Any) -> None:

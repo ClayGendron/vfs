@@ -203,7 +203,7 @@ class CursorContract:
     async def test_an_ls_page_reads_around_its_tombstones(self, storage: DatabaseStorage, deleted: str) -> None:
         ok(await storage.write(entries=files("/d", 1_000), parents=True, authority=SYSTEM))
         gone = range(900) if deleted == "the first nine tenths" else [i for i in range(1_000) if i % 10]
-        ok(await storage.delete(observations=[Observation(path=Path(f"/d/f{i:05d}.txt")) for i in gone]))
+        ok(await storage.delete(paths=[Path(f"/d/f{i:05d}.txt") for i in gone]))
         rows, pages = await drain(storage, storage.ls, 10, path=Path("/d"), authority=SYSTEM)
         assert len(rows) == len(set(rows)) == 100
         assert len(pages) == 10
@@ -218,7 +218,7 @@ class CursorContract:
     ) -> None:
         ok(await storage.write(entries=files("/d", 1_000), parents=True, authority=SYSTEM))
         await storage._host.settle_statistics()
-        ok(await storage.delete(observations=[Observation(path=Path(f"/d/f{i:05d}.txt")) for i in range(900)]))
+        ok(await storage.delete(paths=[Path(f"/d/f{i:05d}.txt") for i in range(900)]))
         await storage._host.settle_statistics()
         for call, index in ((storage.ls, LIVE_CHILDREN), (storage.tree, LIVE_PATHS)):
             _rows, pages = await drain(storage, call, 10, path=Path("/d"), authority=SYSTEM)
@@ -231,7 +231,7 @@ class CursorContract:
     async def test_the_trash_head_and_the_meta_root_page_too(self, storage: DatabaseStorage) -> None:
         ok(await storage.write(entries=files("/t", 9), parents=True, authority=SYSTEM))
         ok(await storage.write(entries=files("/.vfs/notes", 3), parents=True, authority=SYSTEM))
-        ok(await storage.delete(observations=[Observation(path=Path(f"/t/f{i:05d}.txt")) for i in range(0, 9, 2)]))
+        ok(await storage.delete(paths=[Path(f"/t/f{i:05d}.txt") for i in range(0, 9, 2)]))
         for target in ("/.vfs/trash", "/.vfs"):
             whole = list(ok(await storage.ls(path=Path(target), authority=SYSTEM)).paths)
             for limit in (1, 2, 50):
@@ -279,8 +279,8 @@ class CursorContract:
 
     async def test_a_tree_page_reads_around_its_tombstones(self, storage: DatabaseStorage) -> None:
         ok(await storage.write(entries=files("/s", 500), parents=True, authority=SYSTEM))
-        gone = [Observation(path=Path(f"/s/f{i:05d}.txt")) for i in range(500) if i % 10]
-        ok(await storage.delete(observations=gone))
+        gone = [Path(f"/s/f{i:05d}.txt") for i in range(500) if i % 10]
+        ok(await storage.delete(paths=gone))
         rows, pages = await drain(storage, storage.tree, 10, path=Path("/s"), authority=SYSTEM)
         assert len(rows) == 50
         for page in pages:
@@ -458,7 +458,7 @@ class CursorContract:
     ) -> None:
         # One fan statement holds the live and the trash-view arm, and a batch is judged a side at a time.
         ok(await storage.write(entries=files("/t", 60), parents=True, authority=SYSTEM))
-        ok(await storage.delete(observations=[Observation(path=Path(f"/t/f{i:05d}.txt")) for i in range(0, 60, 2)]))
+        ok(await storage.delete(paths=[Path(f"/t/f{i:05d}.txt") for i in range(0, 60, 2)]))
         patterns = ("/t/*.txt", "/.vfs/trash/t/*.txt")
         whole = list(ok(await storage.glob(patterns=patterns, authority=SYSTEM)).paths)
         assert len(whole) == 60
@@ -482,7 +482,7 @@ class CursorContract:
     ) -> None:
         # Every stored path holds a live file and a deleted one, so a page can end between the two.
         ok(await storage.write(entries=files("/t", 4), parents=True, authority=SYSTEM))
-        ok(await storage.delete(observations=[Observation(path=e.path) for e in files("/t", 4)], authority=SYSTEM))
+        ok(await storage.delete(paths=[e.path for e in files("/t", 4)], authority=SYSTEM))
         ok(await storage.write(entries=files("/t", 4), parents=True, authority=SYSTEM))
         if split:
             # One fan statement for each side, so the twins come from two streams.
@@ -560,7 +560,7 @@ class CursorContract:
         ("op", "kwargs"),
         [
             ("ls", {"path": Path("/d"), "limit": 0}),
-            ("ls", {"observations": [Observation(path=Path("/d")), Observation(path=Path("/e"))], "limit": 2}),
+            ("ls", {"paths": [Path("/d"), Path("/e")], "limit": 2}),
             ("ls", {"path": Path("/d"), "after": Path("/e/x")}),
             ("ls", {"path": Path("/d"), "after": Path("/d/sub/x")}),
             ("ls", {"path": Path("/d"), "after": Path("/d")}),
@@ -582,7 +582,7 @@ class CursorContract:
     async def test_a_trash_listing_resumes_by_path_and_repeats_none(self, storage: DatabaseStorage) -> None:
         for _ in range(3):
             ok(await storage.write(entries=files("/t", 5), parents=True, authority=SYSTEM))
-            ok(await storage.delete(observations=[Observation(path=e.path) for e in files("/t", 5)], authority=SYSTEM))
+            ok(await storage.delete(paths=[e.path for e in files("/t", 5)], authority=SYSTEM))
         rows, pages = await drain(storage, storage.ls, 2, path=Path("/.vfs/trash"), authority=SYSTEM)
         assert rows == [f"/.vfs/trash/t/f{index:05d}.txt" for index in range(5)]
         assert len(pages) == 3

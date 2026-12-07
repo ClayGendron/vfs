@@ -36,7 +36,6 @@ from tests.conftest import (
     hang_grace,
 )
 from vfs import base as base_module
-from vfs import chain as chain_module
 from vfs import fanout as fanout_module
 from vfs import listing as listing_module
 from vfs.base import AsyncVirtualFileSystem
@@ -337,9 +336,7 @@ def test_every_budget_a_test_does_not_name_is_unbounded(
         assert {name: defaults[name] for name in UNBOUNDED_ARGUMENTS & defaults.keys()} == dict.fromkeys(
             UNBOUNDED_ARGUMENTS & defaults.keys(), math.inf
         )
-    assert [module.WALL_TIME_BUDGET for module in (base_module, chain_module, fanout_module, listing_module)] == [
-        math.inf
-    ] * 4
+    assert [module.WALL_TIME_BUDGET for module in (base_module, fanout_module, listing_module)] == [math.inf] * 3
     assert RenderLimits().seconds == math.inf
 
 

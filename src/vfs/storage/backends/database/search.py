@@ -89,8 +89,8 @@ from vfs.models.lexical import (
     tokenize,
 )
 from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_truncation
-from vfs.paths import ROOT, TRASH_ROOT, Path
-from vfs.pattern_matching import PatternError, compile_gates, escape_glob
+from vfs.paths import Path
+from vfs.pattern_matching import PatternError, compile_gates
 from vfs.pattern_matching.grep import split_lines
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.results.preview import select_preview
@@ -168,9 +168,6 @@ SCOPE_ID_BUDGET: Final = 5_000
 
 PROBE_DEEPEN: Final = 4
 """The wide rung's second probe scores this many times the fusion depth."""
-
-HEAD_ROWS: Final = frozenset({ROOT, TRASH_ROOT})
-"""Rows in hand that name no file: the storage's root and the trash view's head, left out as directories are."""
 
 
 class _Gates(NamedTuple):
@@ -253,7 +250,6 @@ async def search_rows(
     ext_not: tuple[str, ...],
     globs: tuple[str, ...],
     globs_not: tuple[str, ...],
-    observations: list[Observation] | None,
     columns: frozenset[str] | None,
     wall_seconds: float = WALL_TIME_BUDGET,
     dialect_name: str = "sqlite",
@@ -270,9 +266,7 @@ async def search_rows(
     entry-wide and the roots beside the arms as *scope*, in the same one
     call and snapshot, read by the allow-list, the pushdown, the
     overlay's fan and the gates exactly as grep reads them, under the
-    prefilter the scope's side chose; piped
-    *observations* are rows in entry coordinates and admit their own
-    paths literally. *limit* counts entries. *wall_seconds* is the
+    prefilter the scope's side chose. *limit* counts entries. *wall_seconds* is the
     caller-configured wall-clock budget; the declared default keeps
     direct callers honest. *vector* is the embedded query and its tier,
     or ``None`` for a lexical-only answer; *ranker* names the fusion;
@@ -292,11 +286,6 @@ async def search_rows(
     if not terms:
         detail = f"search query {query!r} has no searchable term after folding"
         return refused("search", classified(ErrorKind.invalid, detail=detail))
-    if observations:
-        held = tuple(escape_glob(str(row.path)) for row in observations if str(row.path) not in HEAD_ROWS)
-        if not held and not globs:
-            return Rows[Observation](ops=("search",))
-        globs = (*globs, *held)
     try:
         admissions, trashed = trash_scope(globs, scope)
         exclusions = scope_exclusions(globs_not, trashed=trashed)

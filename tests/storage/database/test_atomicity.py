@@ -66,9 +66,7 @@ SCENARIOS: dict[str, Scenario] = {
     "mkdir": Scenario(_nothing, lambda s: s.mkdir(path=Path("/f"))),
     "move": Scenario(_nothing, lambda s: s.move(operations=[ResolvedPair(src=A, dest=Path("/e/a.txt"))])),
     "copy": Scenario(_nothing, lambda s: s.copy(operations=[ResolvedPair(src=A, dest=Path("/e/a.txt"))])),
-    "chmod": Scenario(
-        _nothing, lambda s: s.chmod(observations=[Observation(path=A), Observation(path=B)], executable=True)
-    ),
+    "chmod": Scenario(_nothing, lambda s: s.chmod(paths=[A, B], executable=True)),
     "mkedge": Scenario(_nothing, lambda s: s.mkedge(edges=[EDGE])),
     "rmedge": Scenario(lambda s: s.mkedge(edges=[EDGE]), lambda s: s.rmedge(edges=[EDGE])),
     "delete": Scenario(_nothing, lambda s: s.delete(path=A)),

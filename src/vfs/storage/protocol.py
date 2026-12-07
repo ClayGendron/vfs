@@ -14,7 +14,7 @@ method surface.
         description = "Read-only rows from a frozen snapshot"
 
         def capabilities(self): return frozenset({"read", "stat", "ls", "tree"})
-        async def read(self, *, path=None, observations=None, columns=None, authority=None): ...
+        async def read(self, *, path=None, paths=None, columns=None, authority=None): ...
         async def stat(self, ...): ...
         async def ls(self, ...): ...
         async def tree(self, ...): ...
@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get
 from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from sqlalchemy.engine import URL
 
@@ -220,7 +220,7 @@ class SupportsRead(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
@@ -230,7 +230,7 @@ class SupportsRead(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]: ...
@@ -239,7 +239,7 @@ class SupportsRead(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         after: Path | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
@@ -285,7 +285,7 @@ class SupportsMutation(Protocol):
         *,
         edits: list[EditOperation],
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]: ...
@@ -294,7 +294,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         cascade: bool = True,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
@@ -304,7 +304,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]: ...
@@ -375,7 +375,7 @@ class SupportsModes(Protocol):
         *,
         executable: bool,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]: ...
 
@@ -454,8 +454,7 @@ class SupportsRankedSearch(Protocol):
     channels entry-wide, every root strictly beneath the entry beside
     the arms (*scope*), the law read from the scope and the prefilter
     the backend's own — in the same one call and snapshot, with the
-    ``ext`` channels verbatim; piped rows arrive as ``observations`` in
-    entry coordinates.
+    ``ext`` channels verbatim.
     """
 
     async def search(
@@ -467,7 +466,6 @@ class SupportsRankedSearch(Protocol):
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         columns: frozenset[str] | None = None,
         scope: ScopeChannel | None = None,
         authority: Authority | None = None,
@@ -483,7 +481,7 @@ class SupportsTraversal(Protocol):
         *,
         method: str,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
         edge_types_not: tuple[str, ...] = (),
@@ -831,15 +829,15 @@ class SupportsRecordPlace(Protocol):
 
 def targets_of(
     path: Path | None,
-    observations: list[Observation] | None,
+    paths: Sequence[Path] | None,
     *,
     default: Path | None = None,
 ) -> list[Path]:
-    """The paths an op addresses: the single path, the rows', or *default*."""
+    """The paths an op addresses: the single path, the batch's paths, or *default*."""
     if path is not None:
         return [path]
-    if observations is not None:
-        return [o.path for o in observations]
+    if paths is not None:
+        return list(paths)
     return [default] if default is not None else []
 
 

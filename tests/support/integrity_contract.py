@@ -113,7 +113,7 @@ class IntegrityContract:
         entries = [Entry(path=path, content=f"body {path}") for path in paths]
         assert (await storage.write(entries=entries, parents=True)).success is True
         await plant_rewrite(storage, "/d/c.txt", PLANTED)
-        result = await storage.read(observations=[Observation(path=path) for path in paths])
+        result = await storage.read(paths=paths)
         assert [row.path for row in result.rows] == ["/d/a.txt", "/d/b.txt", "/d/d.txt"]
         assert [(error.kind, error.path) for error in result.errors] == [(ErrorKind.integrity, "/d/c.txt")]
 
@@ -147,8 +147,8 @@ class IntegrityContract:
         await plant_rewrite(storage, "/dt.txt", PLANTED)
         await plant_blob_rewrite(storage, "/db.bin", b"\x00rotten")
         projection = None if columns is None else frozenset(columns)
-        targets = [Observation(path=entry.path) for entry in entries]
-        result = await storage.read(observations=targets, columns=projection)
+        targets = [entry.path for entry in entries]
+        result = await storage.read(paths=targets, columns=projection)
         served = {str(row.path): (row.content, row.data) for row in result.rows}
         content, data = projection is None or "content" in projection, projection is not None and "data" in projection
         want = {

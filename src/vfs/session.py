@@ -95,34 +95,32 @@ class AsyncSession:
     async def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Rows[Observation]:
-        return await self._fs.read(path, observations, columns=columns, authority=self._authority, range=range)
+        return await self._fs.read(path, paths, columns=columns, authority=self._authority, range=range)
 
     async def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
     ) -> Rows[Observation]:
-        return await self._fs.stat(path, observations, columns=columns, authority=self._authority)
+        return await self._fs.stat(path, paths, columns=columns, authority=self._authority)
 
     async def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[Observation]:
-        return await self._fs.ls(
-            path, observations, after=after, limit=limit, columns=columns, authority=self._authority
-        )
+        return await self._fs.ls(path, paths, after=after, limit=limit, columns=columns, authority=self._authority)
 
     async def tree(
         self,
@@ -173,35 +171,33 @@ class AsyncSession:
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         request_key: str | None = None,
     ) -> Rows[Observation]:
         return await self._fs.edit(
-            path, old, new, edits, observations, replace_all, request_key=request_key, authority=self._authority
+            path, old, new, edits, paths, replace_all, request_key=request_key, authority=self._authority
         )
 
     async def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         request_key: str | None = None,
     ) -> Rows[Observation]:
-        return await self._fs.delete(
-            path, observations, cascade=cascade, request_key=request_key, authority=self._authority
-        )
+        return await self._fs.delete(path, paths, cascade=cascade, request_key=request_key, authority=self._authority)
 
     async def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         request_key: str | None = None,
     ) -> Rows[Observation]:
-        return await self._fs.restore(path, observations, request_key=request_key, authority=self._authority)
+        return await self._fs.restore(path, paths, request_key=request_key, authority=self._authority)
 
     async def destroy(self, path: str = "/.vfs/trash") -> Rows[Observation]:
         return await self._fs.destroy(path, authority=self._authority)
@@ -274,16 +270,16 @@ class AsyncSession:
     async def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
     ) -> Rows[Observation]:
-        """Set or clear the executable bit of a file, or of each file in ``observations``, as the session's caller.
+        """Set or clear the executable bit of a file, or of each file in ``paths``, as the session's caller.
 
         The same as the router's ``chmod``: the rung of an edit, or the file's owner; one more version when the
         bit changes, ``unchanged`` when it does not; ``unsupported`` where the storage keeps no bit.
         """
-        return await self._fs.chmod(path, observations, executable=executable, authority=self._authority)
+        return await self._fs.chmod(path, paths, executable=executable, authority=self._authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -294,7 +290,6 @@ class AsyncSession:
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -308,7 +303,6 @@ class AsyncSession:
         return await self._fs.glob(
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -326,7 +320,6 @@ class AsyncSession:
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -345,7 +338,6 @@ class AsyncSession:
         return await self._fs.grep(
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -369,7 +361,6 @@ class AsyncSession:
         *,
         limit: int = 10,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -380,7 +371,6 @@ class AsyncSession:
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -393,7 +383,7 @@ class AsyncSession:
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -405,7 +395,7 @@ class AsyncSession:
         return await self._fs.traverse(
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,

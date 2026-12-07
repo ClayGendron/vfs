@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from tests.support.database_helpers import _SqliteError, _url, purge
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind
@@ -630,25 +630,25 @@ class TestMembershipChunking:
             entries=[Entry(path=p, content=f"row {i}") for i, p in enumerate(paths)], parents=True
         )
         assert written.success is True, written.errors
-        stats = await storage.stat(observations=list(written.rows))
+        stats = await storage.stat(paths=list(written.paths))
         assert {str(o.path) for o in stats.rows} >= {str(p) for p in paths}
         edited = await storage.edit(
             edits=[EditOperation(old="row", new="line")],
-            observations=[o for o in written.rows if o.path in paths],
+            paths=[p for p in written.paths if p in paths],
         )
         assert edited.success is True, edited.errors
         reread = await storage.read(path=paths[0])
         assert reread.rows[0].content == "line 0"
         # Misses beyond the budget still classify per-target, and glob's
         # pattern fan chunks: 60 composed arms across many statements.
-        misses = await storage.stat(observations=[Observation(path=Path(f"/ghost/g{i}.txt")) for i in range(40)])
+        misses = await storage.stat(paths=[Path(f"/ghost/g{i}.txt") for i in range(40)])
         assert len(misses.errors) == 40
         assert {e.kind for e in misses.errors} == {ErrorKind.not_found}
         scoped = await storage.glob(patterns=tuple(f"{p.parent_dir}/**/*.txt" for p in paths))
         assert len(scoped.rows) == 60
         # Batch ls spans chunk boundaries: 60 anchors at 16 per statement,
         # each parent's single child arriving whole through the merge.
-        listing = await storage.ls(observations=[Observation(path=p.parent_dir) for p in paths])
+        listing = await storage.ls(paths=[p.parent_dir for p in paths])
         assert listing.success is True
         assert sorted(str(o.path) for o in listing.rows) == sorted(str(p) for p in paths)
         await storage.close()
@@ -701,7 +701,7 @@ class TestMembershipChunking:
         moved = await storage.move(operations=pairs)
         assert moved.success is True, moved.errors
         assert all(o.status == "created" for o in moved.rows)
-        deleted = await storage.delete(observations=[Observation(path=p) for p in files])
+        deleted = await storage.delete(paths=files)
         assert deleted.success is True, deleted.errors
         assert len(deleted.rows) == 40
         assert (await storage.ls(path=Path("/src"))).rows == ()
@@ -724,7 +724,7 @@ class TestMembershipChunking:
         assert len(created) == batch
         assert all(o.status == "created" for o in created)
         assert inserts() >= 2  # the batch paged the bulk insert; one page would prove nothing
-        stats = await storage.stat(observations=created)
+        stats = await storage.stat(paths=[o.path for o in created])
         assert stats.success is True, stats.errors[:3]
         assert len(stats.rows) == batch
         await storage.close()

@@ -20,7 +20,7 @@ from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, refused
 from vfs.storage import TransportError, storage_ops
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
@@ -303,11 +303,11 @@ class DictStorage(RecorderStorage):
         self,
         *,
         path: Path | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
         **_: Any,
     ) -> Rows[Observation]:
-        wanted = [path] if path is not None else [o.path for o in observations or []]
+        wanted = [path] if path is not None else list(paths or ())
         rows = [Observation(path=Path(p), kind=self._entries[p]) for p in wanted if p in self._entries]
         if path is not None and not rows:
             return _failed("stat", ErrorKind.not_found, f"Not found: {path}", path=Path(path))

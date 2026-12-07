@@ -39,7 +39,6 @@ import pytest
 from sqlalchemy import Engine, create_engine, event
 
 from vfs import base as base_module
-from vfs import chain as chain_module
 from vfs import fanout as fanout_module
 from vfs import listing as listing_module
 from vfs.base import AsyncVirtualFileSystem
@@ -82,7 +81,7 @@ _BUDGETED_INITS: Final = tuple(
         VirtualFileSystem,
     )
 )
-_STAGE_MODULES: Final = (base_module, chain_module, fanout_module, listing_module)
+_STAGE_MODULES: Final = (base_module, fanout_module, listing_module)
 """The router's modules whose matching stages read ``WALL_TIME_BUDGET`` at each call."""
 
 

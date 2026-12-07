@@ -392,7 +392,7 @@ class TestCascadeAfterALateCreate:
                 if not rivals:
                     if rival == "delete":
                         named = [Path("/0"), Path("/a")] if targets == "two" else [Path("/a")]
-                        call = storage.delete(observations=[Observation(path=path) for path in named])
+                        call = storage.delete(paths=named)
                     else:
                         call = storage.move(operations=[ResolvedPair(src=Path("/a"), dest=Path("/z"))])
                     rivals.append(asyncio.ensure_future(call))
@@ -578,9 +578,9 @@ class TestRequiredVidRivals:
             handler, rivals = _self_clearing(
                 seam, lambda: storage.write(entries=[Entry(path=covered, content="rival")])
             )
-            rows = [Observation(path=Path("/d")), Observation(path=covered)]
+            batch = [Path("/d"), covered]
             with seams.installed(seam, handler):
-                victim = await storage.delete(observations=rows, if_vids={covered: seen})
+                victim = await storage.delete(paths=batch, if_vids={covered: seen})
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=covered))}
             assert [(e.kind, e.path, e.data) for e in victim.errors] == [(ErrorKind.conflict, "/d/f.txt", now)]

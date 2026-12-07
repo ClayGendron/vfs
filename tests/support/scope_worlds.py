@@ -174,8 +174,7 @@ async def _fill_main_world(fs: AsyncVirtualFileSystem) -> None:
     rows += _files((META_LOOKALIKE,), ("k.txt",))
     rows += _files((NESTED_MOUNT,), NESTED_FILES)
     assert (await fs.write(entries=rows, parents=True, authority=_SYSTEM)).success is True
-    gone = [Observation(path=Path(path)) for path in TRASHED]
-    assert (await fs.delete(observations=gone, authority=_SYSTEM)).success is True
+    assert (await fs.delete(paths=list(TRASHED), authority=_SYSTEM)).success is True
 
 
 async def _fill_posture_world(fs: AsyncVirtualFileSystem, *, private_roots: bool) -> None:

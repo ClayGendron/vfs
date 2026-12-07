@@ -380,7 +380,7 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
     assert mkdir == found["mkdir"]
 
 
-# The methods whose path and observations are one argument to the fingerprint, and what no fingerprint names.
+# The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
 _TARGETED = {"edit", "delete", "restore"}
 _NOT_FINGERPRINTED = {"self", "authority", "request_key"}
 
@@ -428,7 +428,7 @@ async def test_every_keyed_method_fingerprints_every_argument(monkeypatch: pytes
     for op in _KEYED_CALLS:
         parameters = set(inspect.signature(getattr(DatabaseStorage, op)).parameters) - _NOT_FINGERPRINTED
         if op in _TARGETED:
-            parameters = (parameters - {"path", "observations"}) | {"targets"}
+            parameters = (parameters - {"path", "paths"}) | {"targets"}
         assert seen[op] == parameters, op
 
 

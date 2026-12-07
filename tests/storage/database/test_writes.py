@@ -1727,7 +1727,7 @@ async def test_an_edit_call_matches_in_one_hop_with_a_budget_per_match(
         assert (await storage.write(entries=entries, parents=True)).success is True
         monkeypatch.setattr(writes_module, "call_offloaded", counted)
         edit = EditOperation(old="a\n" + "x" * 706 + "y" + "\nb", new="done")
-        result = await storage.edit(edits=[edit], observations=[e.to_observation() for e in entries])
+        result = await storage.edit(edits=[edit], paths=[e.path for e in entries])
         assert result.success is True, result.errors
         assert len(hops) == 1
         for entry in entries:
@@ -2224,12 +2224,11 @@ class TestRequiredVid:
         seen = vids_in(await storage.glob(patterns=("/k/*.txt",)))
         await storage._host.settle_statistics()
         statements = _statements_of(storage)
-        rows = [Observation(path=Path(f"/p/f{i:05}.txt")) for i in range(10_000)]
-        assert (await storage.edit(observations=rows, edits=[EditOperation("alpha", "beta")])).success is True
+        plain = [Path(f"/p/f{i:05}.txt") for i in range(10_000)]
+        assert (await storage.edit(paths=plain, edits=[EditOperation("alpha", "beta")])).success is True
         without = [statement.split()[0] for statement in _own(statements)]
         statements.clear()
-        keyed = [Observation(path=path) for path in seen]
-        edited = await storage.edit(observations=keyed, edits=[EditOperation("alpha", "beta")], if_vids=seen)
+        edited = await storage.edit(paths=list(seen), edits=[EditOperation("alpha", "beta")], if_vids=seen)
         assert edited.success is True, edited.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
         await storage.close()
@@ -2492,7 +2491,7 @@ class TestDeletedNames:
             assert (await storage.mkdir(path=Path("/d"))).success is True
             if deleted:
                 assert (await storage.write(entries=files)).success is True
-                gone = await storage.delete(observations=[Observation(path=entry.path) for entry in files])
+                gone = await storage.delete(paths=[entry.path for entry in files])
                 assert gone.success is True
             await storage._host.settle_statistics()
             seen = _with_parameters(storage)

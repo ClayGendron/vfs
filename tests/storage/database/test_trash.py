@@ -203,8 +203,8 @@ class TestTombstone:
         assert [str(o.path) for o in found.rows] == ["/d/sub/b.txt"]
         found = await storage.search(query="needle")
         assert [str(o.path) for o in found.rows] == ["/d/sub/b.txt"]
-        # A row the caller sends with the batch form answers the same way.
-        batch = await storage.read(observations=[Observation(path=target), Observation(path=Path("/keep.txt"))])
+        # A path the caller sends with the batch form answers the same way.
+        batch = await storage.read(paths=[target, Path("/keep.txt")])
         assert [str(o.path) for o in batch.rows] == ["/keep.txt"]
         assert _hinted(batch)[TRASHED_KEY] is True
         # The name is free: a directory is made there, beside the deleted file.
@@ -248,12 +248,12 @@ class TestTombstone:
         storage = DatabaseStorage(url=_url(tmp_path))
         await storage.mkdir(path=Path("/d"))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")])
-        reverse = [Observation(path=Path("/d")), Observation(path=Path("/d/f.txt"))]
-        refused = await storage.delete(observations=reverse, cascade=False)
+        reverse = [Path("/d"), Path("/d/f.txt")]
+        refused = await storage.delete(paths=reverse, cascade=False)
         assert refused.success is False
         assert [(e.kind, e.path) for e in refused.errors] == [(ErrorKind.not_empty, "/d")]
         assert all(r.deleted_at is None for r in (await _rows(storage)).values())
-        assert (await storage.delete(observations=list(reversed(reverse)), cascade=False)).success is True
+        assert (await storage.delete(paths=list(reversed(reverse)), cascade=False)).success is True
         assert set(await _rows(storage)) == {"/", "/d", "/d/f.txt"}
         assert all(r.deleted_at is not None for p, r in (await _rows(storage)).items() if p != "/")
         await storage.close()
@@ -262,8 +262,8 @@ class TestTombstone:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
-        targets = [Observation(path=Path("/d/sub/b.txt")), Observation(path=Path("/d")), Observation(path=Path("/d"))]
-        result = await storage.delete(observations=targets)
+        targets = [Path("/d/sub/b.txt"), Path("/d"), Path("/d")]
+        result = await storage.delete(paths=targets)
         assert result.success is True
         assert [str(o.path) for o in result.rows] == ["/d/sub/b.txt", "/d", "/d"]
         assert all(o.status == "deleted" and o.deleted_at is not None for o in result.rows)
@@ -271,7 +271,7 @@ class TestTombstone:
         rows = await _rows(storage)
         assert rows["/d"].deleted_at is not None
         assert (await storage.restore(path=Path("/d"))).success is True
-        again = await storage.delete(observations=[Observation(path=Path("/d/a.txt")), Observation(path=Path("/d"))])
+        again = await storage.delete(paths=[Path("/d/a.txt"), Path("/d")])
         assert _hinted(again) and again.errors[0].path == "/d/a.txt"
         assert (await _rows(storage))["/d"].deleted_at is None
         await storage.close()
@@ -338,8 +338,8 @@ class TestRestore:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
-        twice = [Observation(path=Path("/d")), Observation(path=Path("/d"))]
-        result = await storage.restore(observations=twice)
+        twice = [Path("/d"), Path("/d")]
+        result = await storage.restore(paths=twice)
         assert result.success is False
         assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.exists, "/d")]
         assert (await _rows(storage))["/d"].deleted_at is not None  # a failed batch never commits
@@ -351,8 +351,8 @@ class TestRestore:
         await _tree(storage)
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
         assert (await storage.delete(path=Path("/d"))).success is True
-        both = [Observation(path=Path("/d")), Observation(path=Path("/d/a.txt"))]
-        result = await storage.restore(observations=both)
+        both = [Path("/d"), Path("/d/a.txt")]
+        result = await storage.restore(paths=both)
         assert result.success is True, result.errors
         assert (await _rows(storage))["/d/a.txt"].deleted_at is None
         listed = await storage.ls(path=Path("/d"))
@@ -395,8 +395,8 @@ class TestRestore:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d/a.txt"))).success is True
-        targets = [Observation(path=Path("/d/a.txt")), Observation(path=Path("/ghost.txt"))]
-        result = await storage.restore(observations=targets)
+        targets = [Path("/d/a.txt"), Path("/ghost.txt")]
+        result = await storage.restore(paths=targets)
         assert result.success is False
         assert (await _rows(storage))["/d/a.txt"].deleted_at is not None
         await storage.close()
@@ -1243,15 +1243,14 @@ class TestScale:
         async def statements_for(count: int) -> tuple[int, int]:
             paths = [Path(f"/d{count}/f{i:04}.txt") for i in range(count)]
             assert (await storage.write(entries=[Entry(path=p, content="x") for p in paths], parents=True)).success
-            targets = [Observation(path=p) for p in paths]
             seen: list[str] = []
             record = _spy(storage, seen)
             event.listen(engine, "before_cursor_execute", record)
             try:
-                assert (await storage.delete(observations=targets)).success is True
+                assert (await storage.delete(paths=paths)).success is True
                 deleted = len(seen)
                 seen.clear()
-                assert (await storage.restore(observations=targets)).success is True
+                assert (await storage.restore(paths=paths)).success is True
                 restored = len(seen)
             finally:
                 event.remove(engine, "before_cursor_execute", record)
@@ -1275,7 +1274,7 @@ class TestScale:
             record = _spy(storage, seen)
             event.listen(engine, "before_cursor_execute", record)
             try:
-                result = await storage.delete(observations=[Observation(path=folder) for folder in folders])
+                result = await storage.delete(paths=folders)
             finally:
                 event.remove(engine, "before_cursor_execute", record)
             assert result.success is True, result.errors
@@ -1293,7 +1292,7 @@ class TestScale:
         async def statements_for(count: int) -> int:
             paths = [Path(f"/d{count}/f{i:04}.txt") for i in range(count)]
             assert (await storage.write(entries=[Entry(path=p, content="x") for p in paths], parents=True)).success
-            assert (await storage.delete(observations=[Observation(path=p) for p in paths])).success is True
+            assert (await storage.delete(paths=paths)).success is True
             seen: list[str] = []
             record = _spy(storage, seen)
             event.listen(engine, "before_cursor_execute", record)
@@ -1321,7 +1320,7 @@ class TestScale:
             return chain(path)
 
         monkeypatch.setattr(trash_module, "ancestor_chain", counting)
-        assert (await storage.delete(observations=[Observation(path=p) for p in paths])).success is True
+        assert (await storage.delete(paths=paths)).success is True
         assert len(walks) == count
         await storage.close()
 
@@ -1337,15 +1336,14 @@ class TestScale:
             record = _spy(storage, seen)
             event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
             try:
-                result = await storage.read(observations=[Observation(path=p) for p in targets])
+                result = await storage.read(paths=targets)
             finally:
                 event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
             assert all(e.kind == ErrorKind.not_found for e in result.errors)
             return len(seen)
 
         live = await statements_for(paths)
-        half = [Observation(path=p) for p in paths[::2]]
-        assert (await storage.delete(observations=half)).success is True
+        assert (await storage.delete(paths=paths[::2])).success is True
         # The misses ask the deleted side for their hint: one driven statement for 5,000 of them.
         assert await statements_for(paths) == live + 1
         await storage.close()
@@ -1453,8 +1451,8 @@ class TestClaimRows:
         host = storage._host
         # No sane aggregate: the ladder must land on per-row rowcounts.
         monkeypatch.setattr(host.engine.sync_engine.dialect, "supports_sane_multi_rowcount", False)
-        both = [Observation(path=Path("/a.txt")), Observation(path=Path("/b.txt"))]
-        assert (await storage.delete(observations=both)).success is True
+        both = [Path("/a.txt"), Path("/b.txt")]
+        assert (await storage.delete(paths=both)).success is True
         rows = await _rows(storage)
         assert rows["/a.txt"].deleted_at is not None and rows["/b.txt"].deleted_at is not None
         entry = host.tables.entry
@@ -1490,8 +1488,8 @@ class TestClaimRows:
         if claim == "root":
             result = await storage.delete(path=Path("/d/a.txt"))
         else:
-            rows = [Observation(path=Path("/d")), Observation(path=Path("/d/a.txt"))]
-            result = await storage.delete(observations=rows, if_vids={Path("/d/a.txt"): seen})
+            batch = [Path("/d"), Path("/d/a.txt")]
+            result = await storage.delete(paths=batch, if_vids={Path("/d/a.txt"): seen})
         assert result.success is False and result.errors[0].kind == ErrorKind.unsupported
         assert (await _rows(storage))["/d/a.txt"].deleted_at is None
         await storage.close()
@@ -1819,17 +1817,17 @@ class TestRequiredVid:
         await storage._host.settle_statistics()
         statements = recorded(storage)
 
-        def rows(twin: str) -> list[Observation]:
-            return [Observation(path=Path(path)) for path in (f"/{twin}", f"/{twin}/a.txt", f"/{twin}/b.txt")]
+        def batch(twin: str) -> list[Path]:
+            return [Path(path) for path in (f"/{twin}", f"/{twin}/a.txt", f"/{twin}/b.txt")]
 
-        assert (await storage.delete(observations=rows("p"))).success is True
+        assert (await storage.delete(paths=batch("p"))).success is True
         without = statements.verbs()
         statements.clear()
-        assert (await storage.delete(observations=rows("r"), if_vids={Path("/r"): root})).success is True
+        assert (await storage.delete(paths=batch("r"), if_vids={Path("/r"): root})).success is True
         assert statements.verbs() == without
         statements.clear()
         keyed = {Path(f"/k/{name}.txt"): vid for name, vid in seen.items()}
-        assert (await storage.delete(observations=rows("k"), if_vids=keyed)).success is True
+        assert (await storage.delete(paths=batch("k"), if_vids=keyed)).success is True
         assert Counter(statements.verbs()) - Counter(without) == Counter({"UPDATE": 1})
         assert len(statements.verbs()) == len(without) + 1
         await storage.close()
@@ -1883,11 +1881,10 @@ class TestRequiredVid:
         seen = vids_in(await storage.glob(patterns=("/k/*.txt",)))
         await storage._host.settle_statistics()
         statements = recorded(storage)
-        plain = [Observation(path=Path(f"/p/f{i:05}.txt")) for i in range(10_000)]
-        assert (await storage.delete(observations=plain)).success is True
+        plain = [Path(f"/p/f{i:05}.txt") for i in range(10_000)]
+        assert (await storage.delete(paths=plain)).success is True
         without = statements.verbs()
         statements.clear()
-        keyed = [Observation(path=path) for path in seen]
-        assert (await storage.delete(observations=keyed, if_vids=seen)).success is True
+        assert (await storage.delete(paths=list(seen), if_vids=seen)).success is True
         assert statements.verbs() == without
         await storage.close()

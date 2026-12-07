@@ -293,10 +293,10 @@ class TestStatements:
             monkeypatch.setattr(EngineHost, "profile", property(lambda _self: narrowed))
         chunk = storage._host.membership_budget
         cap = storage._host.parameter_budget
-        rows = [Observation(path=Path(path)) for path in seeds]
+        batch = [Path(path) for path in seeds]
         for depth, frontiers, unexpanded in ((1, [count], count), (2, [count, count], 0)):
             with recording(storage) as recorded:
-                result = await storage.traverse(method="outbound", observations=rows, depth=depth, limit=None)
+                result = await storage.traverse(method="outbound", paths=batch, depth=depth, limit=None)
             assert result.success is True and len(_nodes(result)) == 2 * count
             expected_hops = sum(math.ceil(size / chunk) for size in frontiers) + math.ceil(unexpanded / chunk)
             assert len(recorded.seeds()) == math.ceil(count / chunk)
@@ -330,9 +330,9 @@ class TestStatements:
         edges = [Edge(source=Path(seeds[n]), target=Path(middles[n]), edge_type="r") for n in range(count)]
         edges += [Edge(source=Path(middles[n]), target=Path("/q/hub.md"), edge_type="r") for n in range(count)]
         assert (await storage.mkedge(edges=edges)).success is True
-        rows = [Observation(path=Path(path)) for path in seeds]
+        batch = [Path(path) for path in seeds]
         with recording(storage) as recorded:
-            result = await storage.traverse(method="meet", observations=rows, depth=None, limit=None)
+            result = await storage.traverse(method="meet", paths=batch, depth=None, limit=None)
         assert result.success is True and result.errors == []
         assert len(_nodes(result)) == 2 * count + 1 and len(_edges(result)) == 2 * count
         # two hops by two directions by one chunk, plus the induced fetch of the one unexpanded node (two directions)
@@ -364,9 +364,7 @@ async def _agree(seed: int) -> None:
         method = rng.choice(("outbound", "inbound", "neighborhood"))
         depth = rng.choice((1, 2, 3, None))
         start = rng.sample(nodes, rng.choice((1, 2)))
-        walked = await storage.traverse(
-            method=method, observations=[Observation(path=Path(p)) for p in start], depth=depth, limit=None
-        )
+        walked = await storage.traverse(method=method, paths=[Path(p) for p in start], depth=depth, limit=None)
         expected = graph_walk.walk(edges, start, method, depth)
         assert _nodes(walked) == expected, (seed, method, depth, start)
         assert _edges(walked) == graph_walk.induced(edges, expected), (seed, method, depth, start)
@@ -374,7 +372,7 @@ async def _agree(seed: int) -> None:
         for minimal in (False, True):
             met = await storage.traverse(
                 method="meet",
-                observations=[Observation(path=Path(p)) for p in meeters],
+                paths=[Path(p) for p in meeters],
                 depth=None,
                 limit=None,
                 minimal=minimal,
@@ -416,9 +414,9 @@ async def test_minimal_strips_the_leaf_a_removal_leaves_behind(storage: InMemory
     edges = [("a", "n"), ("n", "o"), ("o", "m"), ("m", "b"), ("a", "x"), ("x", "c"), ("x", "m")]
     rows = [Edge(source=Path(nodes[s]), target=Path(nodes[t]), edge_type="r") for s, t in edges]
     assert (await storage.mkedge(edges=rows)).success is True
-    seeds = [Observation(path=Path(nodes[name])) for name in "abc"]
-    both = await storage.traverse(method="meet", observations=seeds, depth=None, limit=None)
-    minimal = await storage.traverse(method="meet", observations=seeds, depth=None, limit=None, minimal=True)
+    seeds = [Path(nodes[name]) for name in "abc"]
+    both = await storage.traverse(method="meet", paths=seeds, depth=None, limit=None)
+    minimal = await storage.traverse(method="meet", paths=seeds, depth=None, limit=None, minimal=True)
     assert set(_nodes(both)) == set(nodes.values())
     assert set(_nodes(minimal)) == {nodes[name] for name in "abcmx"}
     triples = [(nodes[s], nodes[t], "r") for s, t in edges]
@@ -432,13 +430,12 @@ async def test_minimal_strips_the_leaf_a_removal_leaves_behind(storage: InMemory
 # ---------------------------------------------------------------------------
 
 
-async def test_an_observation_seed_contributes_its_path_and_columns_narrow_the_rows(storage: InMemoryStorage) -> None:
-    # An edge row from a previous answer seeds from its source; columns
+async def test_a_seed_in_paths_starts_the_walk_and_columns_narrow_the_rows(storage: InMemoryStorage) -> None:
+    # A path in the batch form seeds the walk as the single path does; columns
     # select the fields a whole node carries, never a body.
     await _chain(storage)
-    seed = Observation(path=Path(CHAIN[0]), edge_target=Path(CHAIN[1]), edge_type="imports")
     result = await storage.traverse(
-        method="outbound", observations=[seed], columns=frozenset({"size_bytes", "content"})
+        method="outbound", paths=[Path(CHAIN[0])], columns=frozenset({"size_bytes", "content"})
     )
     assert _nodes(result) == {CHAIN[0]: 0, CHAIN[1]: 1}
     rows = [o for o in result.rows if o.edge_target is None]

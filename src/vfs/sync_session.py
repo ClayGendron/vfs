@@ -66,32 +66,32 @@ class Session:
     def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Rows[Observation]:
-        return self._result("read", self._session.read, path, observations, columns=columns, range=range)
+        return self._result("read", self._session.read, path, paths, columns=columns, range=range)
 
     def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
     ) -> Rows[Observation]:
-        return self._result("stat", self._session.stat, path, observations, columns=columns)
+        return self._result("stat", self._session.stat, path, paths, columns=columns)
 
     def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[Observation]:
-        return self._result("ls", self._session.ls, path, observations, after=after, limit=limit, columns=columns)
+        return self._result("ls", self._session.ls, path, paths, after=after, limit=limit, columns=columns)
 
     def tree(
         self,
@@ -141,35 +141,33 @@ class Session:
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         request_key: str | None = None,
     ) -> Rows[Observation]:
         return self._result(
-            "edit", self._session.edit, path, old, new, edits, observations, replace_all, request_key=request_key
+            "edit", self._session.edit, path, old, new, edits, paths, replace_all, request_key=request_key
         )
 
     def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         request_key: str | None = None,
     ) -> Rows[Observation]:
-        return self._result(
-            "delete", self._session.delete, path, observations, cascade=cascade, request_key=request_key
-        )
+        return self._result("delete", self._session.delete, path, paths, cascade=cascade, request_key=request_key)
 
     def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         request_key: str | None = None,
     ) -> Rows[Observation]:
-        return self._result("restore", self._session.restore, path, observations, request_key=request_key)
+        return self._result("restore", self._session.restore, path, paths, request_key=request_key)
 
     def destroy(self, path: str = "/.vfs/trash") -> Rows[Observation]:
         return self._result("destroy", self._session.destroy, path)
@@ -244,7 +242,7 @@ class Session:
     def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
     ) -> Rows[Observation]:
@@ -253,7 +251,7 @@ class Session:
         The session's own ``chmod``, run on the filesystem's loop: the rung of an edit or the file's owner,
         ``unchanged`` when the file already holds the bit, ``unsupported`` where the storage keeps none.
         """
-        return self._result("chmod", self._session.chmod, path, observations, executable=executable)
+        return self._result("chmod", self._session.chmod, path, paths, executable=executable)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -264,7 +262,6 @@ class Session:
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -280,7 +277,6 @@ class Session:
             self._session.glob,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -297,7 +293,6 @@ class Session:
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -318,7 +313,6 @@ class Session:
             self._session.grep,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -341,7 +335,6 @@ class Session:
         *,
         limit: int = 10,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -354,7 +347,6 @@ class Session:
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -366,7 +358,7 @@ class Session:
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -380,7 +372,7 @@ class Session:
             self._session.traverse,
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,

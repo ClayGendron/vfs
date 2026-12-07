@@ -452,7 +452,7 @@ async def test_every_batch_form_is_refused_beneath_the_meta_root(target: str) ->
     plain = "/m/a.txt" if target.startswith("/m/") else "/a.txt"
     pairs = [TwoPathOperation(plain, plain + ".bak"), TwoPathOperation(target, plain + ".2")]
     forms = {
-        "observations": lambda: fs.delete(observations=[Observation(path=Path(plain)), Observation(path=Path(target))]),
+        "paths": lambda: fs.delete(paths=[plain, target]),
         "entries": lambda: fs.write(
             entries=[Entry(path=Path(plain), content="a"), Entry(path=Path(target), content="b")]
         ),
@@ -545,7 +545,7 @@ GATE_FAILURES = [
     ("single/read-only", lambda r: r.write(path="/ro/x.txt", content="c"), ErrorKind.read_only, "/ro/x.txt"),
     (
         "grouped/read-only",
-        lambda r: r.delete(observations=[Observation(path=Path("/ro/f.txt"))]),
+        lambda r: r.delete(paths=["/ro/f.txt"]),
         ErrorKind.read_only,
         "/ro/f.txt",
     ),
@@ -560,7 +560,7 @@ GATE_FAILURES = [
     ("single/incapable", lambda r: r.write(path="/dim/x.txt", content="c"), ErrorKind.unsupported, "/dim"),
     (
         "grouped/incapable",
-        lambda r: r.stat(observations=[Observation(path=Path("/dim/f.txt"))]),
+        lambda r: r.stat(paths=["/dim/f.txt"]),
         ErrorKind.unsupported,
         "/dim",
     ),
@@ -716,14 +716,14 @@ async def test_a_child_mounts_read_rule_gates_a_subtree_op() -> None:
     assert refused.errors[0].path == Path("/m/d")
 
 
-async def test_an_observation_delete_honours_a_read_rule_beneath() -> None:
+async def test_a_batch_delete_honours_a_read_rule_beneath() -> None:
     fs, plain = await _ruled_faces("/proj/locked")
-    refused = await fs.delete(observations=[Observation(path=Path("/proj"))], authority=BOB)
+    refused = await fs.delete(paths=["/proj"], authority=BOB)
     assert refused.errors[0].kind == ErrorKind.read_only
     assert refused.errors[0].data == {"rule_prefix": "/proj/locked"}
     assert refused.errors[0].path == Path("/proj")
     assert await _content(plain, LOCKED) == "ORIGINAL"
-    strict = await fs.delete(observations=[Observation(path=Path("/proj/open.txt"))], cascade=False, authority=BOB)
+    strict = await fs.delete(paths=["/proj/open.txt"], cascade=False, authority=BOB)
     assert strict.success is True
 
 
@@ -805,11 +805,9 @@ _MISSING_TRAIT_SHAPES: list[tuple[str, tuple[int, int], Any]] = [
         ),
     ),
     (
-        "delete-observations",
+        "delete-paths",
         (1, 1),
-        lambda fs, **kw: fs.delete(
-            observations=[Observation(path=Path("/f.txt")), Observation(path=Path("/b/f.txt"))], **kw
-        ),
+        lambda fs, **kw: fs.delete(paths=["/f.txt", "/b/f.txt"], **kw),
     ),
     ("move-batch", (1, 1), lambda fs, **kw: fs.move(moves=[("/a", "/c"), ("/b/a", "/b/c")], **kw)),
     (

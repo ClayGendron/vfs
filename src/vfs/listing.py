@@ -234,7 +234,7 @@ class MountListing:
         op: Literal["ls", "stat", "tree"],
         *,
         path: Path | None = None,
-        observations: Sequence[Observation] | None = None,
+        paths: Sequence[Path] | None = None,
         max_depth: int | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
@@ -254,21 +254,21 @@ class MountListing:
             assert path is not None
             return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
         held = self.held.get(mount.path, {})
-        targets = [path] if path is not None else [row.path for row in observations or ()]
+        targets = [path] if path is not None else list(paths or ())
         special = dict.fromkeys(target for target in targets if target in held)
-        target: dict[str, Any] = {"path": path} if path is not None else {"observations": observations}
+        target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
             answer = await self.called(ask, mount, op, columns=columns, authority=authority, **target)
             roads = [held[rel] for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
             return await self._directory(ask, mount, path, held[path], columns, authority)
-        plain = [row for row in observations or () if row.path not in special]
+        plain = [rel for rel in paths or () if rel not in special]
         calls: list[Coroutine[Any, Any, Rows[Observation]]] = [
             self._directory(ask, mount, rel, held[rel], columns, authority) for rel in special
         ]
         if plain:
-            calls.append(self.called(ask, mount, op, observations=plain, columns=columns, authority=authority))
+            calls.append(self.called(ask, mount, op, paths=plain, columns=columns, authority=authority))
         answers = await gather_settled(calls)
         answered = dict(zip(special, answers, strict=False))
         rest = answers[len(special) :]
@@ -520,8 +520,8 @@ class MountListing:
         starts when the judging starts. If the hop does not finish, only the rows it judged are
         returned, with one warning.
         """
-        probe = [Observation(path=rel) for rel in dict.fromkeys(rels)]
-        result = await self.listed(ask, mount, "stat", observations=probe, columns=columns, authority=authority)
+        probe = list(dict.fromkeys(rels))
+        result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority)
         kept: list[Observation] = []
         records: list[ResultError] = []
         if gates is not None:

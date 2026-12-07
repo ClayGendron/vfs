@@ -1187,7 +1187,7 @@ async def test_grouped_and_single_delete_agree_on_a_stored_directory() -> None:
     root = AsyncVirtualFileSystem()
     await root.mkdir("/data/sub", parents=True)
     single = await root.delete("/data", cascade=False)
-    grouped = await root.delete(observations=[Observation(path=Path("/data"))], cascade=False)
+    grouped = await root.delete(paths=["/data"], cascade=False)
     assert single.success is False
     assert grouped.success is False
     assert single.errors[0].kind is grouped.errors[0].kind is ErrorKind.not_empty

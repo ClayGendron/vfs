@@ -182,7 +182,7 @@ class GrantsContract:
         listings = [await storage.ls(path=Path("/.vfs/trash"), authority=who) for who in (ANN, BOB)]
         assert [[str(o.path) for o in listing.rows] for listing in listings] == [[str(trash)]] * 2
         [listed] = listings[0].rows
-        handed = await storage.restore(observations=[listed], authority=ANN)
+        handed = await storage.restore(paths=[listed.path], authority=ANN)
         assert _kind(handed) == ErrorKind.permission_denied
         assert listed.vid is not None
         guarded = await storage.restore(path=own, if_vids={own: listed.vid}, authority=ANN)

@@ -67,7 +67,7 @@ def required_by_mount(
     """Each key of *if_vids* resolved, matched to its target in *sites*, and keyed as its mount sees it.
 
     *noun* names what a key must be, in the refusal of one that is not:
-    ``"a file in entries"``, ``"a row in observations"``. A key that is
+    ``"a file in entries"``, ``"a path in paths"``. A key that is
     no valid path names no target either, so it answers the same way.
     """
     required: Required = {}

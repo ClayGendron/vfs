@@ -285,30 +285,28 @@ class VirtualFileSystem(Kernel):
     def read(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
     ) -> Rows[Observation]:
-        return self._result(
-            "read", self._fs.read, path, observations, columns=columns, authority=authority, range=range
-        )
+        return self._result("read", self._fs.read, path, paths, columns=columns, authority=authority, range=range)
 
     def stat(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        return self._result("stat", self._fs.stat, path, observations, columns=columns, authority=authority)
+        return self._result("stat", self._fs.stat, path, paths, columns=columns, authority=authority)
 
     def ls(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         after: str | None = None,
         limit: int | None = None,
@@ -316,7 +314,7 @@ class VirtualFileSystem(Kernel):
         authority: Authority | None = None,
     ) -> Rows[Observation]:
         return self._result(
-            "ls", self._fs.ls, path, observations, after=after, limit=limit, columns=columns, authority=authority
+            "ls", self._fs.ls, path, paths, after=after, limit=limit, columns=columns, authority=authority
         )
 
     def tree(
@@ -376,7 +374,7 @@ class VirtualFileSystem(Kernel):
         old: str | None = None,
         new: str | None = None,
         edits: list[EditOperation] | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         replace_all: bool = False,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
@@ -391,7 +389,7 @@ class VirtualFileSystem(Kernel):
             old,
             new,
             edits,
-            observations,
+            paths,
             replace_all,
             if_vid=if_vid,
             if_vids=if_vids,
@@ -402,7 +400,7 @@ class VirtualFileSystem(Kernel):
     def delete(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         cascade: bool = True,
         if_vid: Vid | Literal["absent"] | None = None,
@@ -414,7 +412,7 @@ class VirtualFileSystem(Kernel):
             "delete",
             self._fs.delete,
             path,
-            observations,
+            paths,
             cascade=cascade,
             if_vid=if_vid,
             if_vids=if_vids,
@@ -425,7 +423,7 @@ class VirtualFileSystem(Kernel):
     def restore(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
@@ -436,7 +434,7 @@ class VirtualFileSystem(Kernel):
             "restore",
             self._fs.restore,
             path,
-            observations,
+            paths,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
@@ -546,18 +544,18 @@ class VirtualFileSystem(Kernel):
     def chmod(
         self,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         executable: bool,
         authority: Authority | None = None,
     ) -> Rows[Observation]:
-        """Set or clear the executable bit of a file, or of each file in ``observations``, blocking until it is done.
+        """Set or clear the executable bit of a file, or of each file in ``paths``, blocking until it is done.
 
         The router's ``chmod``: ``True`` sets the bit and ``False`` clears it; the rung of an edit, or the file's
         owner; one more version when the bit changes and ``unchanged`` when it does not; ``unsupported`` where
         the storage keeps no bit.
         """
-        return self._result("chmod", self._fs.chmod, path, observations, executable=executable, authority=authority)
+        return self._result("chmod", self._fs.chmod, path, paths, executable=executable, authority=authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -568,7 +566,6 @@ class VirtualFileSystem(Kernel):
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
@@ -585,7 +582,6 @@ class VirtualFileSystem(Kernel):
             self._fs.glob,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs_not=globs_not,
@@ -603,7 +599,6 @@ class VirtualFileSystem(Kernel):
         pattern: str,
         *,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -625,7 +620,6 @@ class VirtualFileSystem(Kernel):
             self._fs.grep,
             pattern,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -649,7 +643,6 @@ class VirtualFileSystem(Kernel):
         *,
         limit: int = 10,
         paths: tuple[str, ...] = (),
-        observations: list[Observation] | None = None,
         ext: tuple[str, ...] = (),
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
@@ -663,7 +656,6 @@ class VirtualFileSystem(Kernel):
             query,
             limit=limit,
             paths=paths,
-            observations=observations,
             ext=ext,
             ext_not=ext_not,
             globs=globs,
@@ -676,7 +668,7 @@ class VirtualFileSystem(Kernel):
         self,
         method: str,
         path: str | None = None,
-        observations: list[Observation] | None = None,
+        paths: Sequence[str] | None = None,
         *,
         depth: int | None = TRAVERSE_DEPTH_DEFAULT,
         edge_types: tuple[str, ...] = (),
@@ -691,7 +683,7 @@ class VirtualFileSystem(Kernel):
             self._fs.traverse,
             method,
             path,
-            observations,
+            paths,
             depth=depth,
             edge_types=edge_types,
             edge_types_not=edge_types_not,

@@ -168,7 +168,7 @@ async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_p
         expected[family] += split
     assert counts == expected
     reopened = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
-    bits = await reopened.stat(observations=[Observation(path=Path(p)) for p in ("/d0/f0.txt", "/d1/f1.txt")])
+    bits = await reopened.stat(paths=[Path(p) for p in ("/d0/f0.txt", "/d1/f1.txt")])
     assert [o.executable for o in bits.rows] == [False, True]
     await reopened.close()
 

@@ -200,8 +200,8 @@ class TestTopologyMirror:
         # Two targets under distinct roots in one call: every accumulated
         # posting delta must flush, never just the batch's last one.
         await self._tree(storage)
-        targets = [Observation(path=Path("/a/x")), Observation(path=Path("/a/y"))]
-        assert (await storage.delete(observations=targets)).success is True
+        targets = [Path("/a/x"), Path("/a/y")]
+        assert (await storage.delete(paths=targets)).success is True
         await _assert_mirror(storage)
 
     async def test_a_batch_move_mirrors_every_pair(self, storage: DatabaseStorage) -> None:
@@ -217,9 +217,9 @@ class TestTopologyMirror:
 
     async def test_a_batch_restore_returns_every_targets_postings(self, storage: DatabaseStorage) -> None:
         await self._tree(storage)
-        targets = [Observation(path=Path("/a/x")), Observation(path=Path("/a/y"))]
-        assert (await storage.delete(observations=targets)).success is True
-        restored = await storage.restore(observations=targets)
+        targets = [Path("/a/x"), Path("/a/y")]
+        assert (await storage.delete(paths=targets)).success is True
+        restored = await storage.restore(paths=targets)
         assert restored.success is True
         await _assert_mirror(storage)
 
@@ -261,13 +261,13 @@ class TestRandomizedMirror:
             elif verb == "copy" and source != dest:
                 await storage.copy(operations=[ResolvedPair(src=Path(source), dest=Path(dest))])
             elif verb == "delete":
-                targets = [Observation(path=Path(source))]
+                targets = [Path(source)]
                 if rng.random() < 0.4 and dest != source:
-                    targets.append(Observation(path=Path(dest)))
-                await storage.delete(observations=targets)
+                    targets.append(Path(dest))
+                await storage.delete(paths=targets)
             elif verb == "restore":
                 if rng.random() < 0.4 and dest != source:
-                    await storage.restore(observations=[Observation(path=Path(source)), Observation(path=Path(dest))])
+                    await storage.restore(paths=[Path(source), Path(dest)])
                 else:
                     await storage.restore(path=Path(source))
             await _assert_mirror(storage)

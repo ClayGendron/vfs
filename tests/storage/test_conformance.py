@@ -676,10 +676,10 @@ async def _segment_cascades_hold_the_mirror(env_var: str) -> None:
         await _segment_postings_mirror(storage)
         assert (await storage.copy(operations=[ResolvedPair(src=Path("/b/x"), dest=Path("/c"))])).success is True
         await _segment_postings_mirror(storage)
-        targets = [Observation(path=Path("/b")), Observation(path=Path("/b2"))]
-        assert (await storage.delete(observations=targets)).success is True
+        targets = [Path("/b"), Path("/b2")]
+        assert (await storage.delete(paths=targets)).success is True
         await _segment_postings_mirror(storage)
-        assert (await storage.restore(observations=targets)).success is True
+        assert (await storage.restore(paths=targets)).success is True
         await _segment_postings_mirror(storage)
         assert (await purge(storage, "/c")).success is True
         await _segment_postings_mirror(storage)

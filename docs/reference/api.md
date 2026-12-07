@@ -29,9 +29,9 @@ Every verb takes a keyword-only `authority: Authority | None = None`. An explici
 
 ## traverse
 
-`AsyncVirtualFileSystem.traverse(method, path=None, observations=None, *, depth=1, edge_types=(), edge_types_not=(), minimal=False, limit=128, columns=None, authority=None) -> Rows[Observation]`
+`AsyncVirtualFileSystem.traverse(method, path=None, paths=None, *, depth=1, edge_types=(), edge_types_not=(), minimal=False, limit=128, columns=None, authority=None) -> Rows[Observation]`
 
-A frontier walk over the edges `mkedge` authored, one seed path or many seed observations (an observation contributes its `path`). Each hop is one chunked statement per frontier chunk; the application keeps the visited set, so `depth=None` ends when nothing new is reached.
+A frontier walk over the edges `mkedge` authored, one seed path or many seed paths. Each hop is one chunked statement per frontier chunk; the application keeps the visited set, so `depth=None` ends when nothing new is reached.
 
 | Method | Follows |
 |---|---|

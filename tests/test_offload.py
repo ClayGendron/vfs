@@ -24,12 +24,11 @@ import pytest
 
 from tests.support.database_helpers import _url
 from tests.support.loop_ticks import LoopTicker
-from vfs import chain as chain_module
 from vfs import deadline as deadline_module
 from vfs import offload as offload_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import Deadline
-from vfs.models import MEASURE_OFFLOAD_BYTES, Entry, Observation
+from vfs.models import MEASURE_OFFLOAD_BYTES, Entry
 from vfs.offload import (
     OFFLOAD_WORKERS,
     VerifyOffload,
@@ -658,10 +657,6 @@ def _trace_verifiers(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[str]:
     return threads
 
 
-def _held(path: str, content: str) -> Observation:
-    return Observation(path=Path(path), kind="file", content=content)
-
-
 async def _needle_storage(tmp_path: Any) -> DatabaseStorage:
     storage = DatabaseStorage(url=_url(tmp_path))
     assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a needle body")])).success is True
@@ -689,7 +684,6 @@ def test_the_process_pool_is_lazy_shared_and_reminted(fresh_process_pool: None) 
 async def test_every_hop_rides_the_process_pool(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Guards: a hop left on a pool its owner makes, on the loop's default executor, or inline."""
     storage_threads = _trace_verifiers(monkeypatch, grep_module)
-    router_threads = _trace_verifiers(monkeypatch, chain_module)
     measure_threads: list[str] = []
     real_measure = offload_module.measure_text
 
@@ -702,11 +696,9 @@ async def test_every_hop_rides_the_process_pool(tmp_path: Any, monkeypatch: pyte
     found = await storage.grep(pattern="needle", allow_scan=True)
     assert [str(row.path) for row in found.rows] == ["/a.txt"]
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    chained = await fs.grep("needle", observations=[_held("/b.txt", "a needle")])
-    assert [str(row.path) for row in chained.rows] == ["/b.txt"]
     assert (await fs.write(path="/big.txt", content="x" * MEASURE_OFFLOAD_BYTES)).success is True
     await fs.close()
-    for stage, threads in (("storage", storage_threads), ("router", router_threads), ("measure", measure_threads)):
+    for stage, threads in (("storage", storage_threads), ("measure", measure_threads)):
         assert len(threads) == 1 and threads[0].startswith("vfs-offload"), (stage, threads)
 
 
@@ -726,7 +718,7 @@ async def test_close_leaves_the_process_pool_alone(tmp_path: Any, fresh_process_
     assert pool.submit(_thread_name).result().startswith("vfs-offload")
 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
-    assert len((await fs.grep("needle", observations=[_held("/b.txt", "a needle")])).rows) == 1
+    assert (await fs.write(path="/big.txt", content="x" * MEASURE_OFFLOAD_BYTES)).success is True
     await fs.close()
     assert offload_pool() is pool
     assert pool.submit(_thread_name).result().startswith("vfs-offload")

@@ -41,7 +41,7 @@ from tests.support.statistics_store import CROSSING_ROOTS, SCHEMA_RELOAD, fail_a
 from vfs import sync as sync_module
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.models import Entry, Observation
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.pattern_matching import composed_pattern
 from vfs.results import ErrorKind, Severity
@@ -501,7 +501,7 @@ class TestPlannerStatistics:
 
         assert (await storage.stat(path=Path("/d00000/a/f00.py"))).success is True
         assert forced["pending"] is False and invalidations == []
-        read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
+        read = await storage.read(paths=[entry.path for entry in entries])
         assert read.success is True and {o.content for o in read.rows} == {"x"}
         assert len(read.rows) == len(entries)
         traced = _trace(engine)
@@ -518,7 +518,7 @@ class TestPlannerStatistics:
         failing["armed"] = False
         assert failing["seen"] == 2
         assert invalidations == []
-        read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
+        read = await storage.read(paths=[entry.path for entry in entries])
         assert read.success is True and len(read.rows) == len(entries)
         await storage.close()
 
@@ -648,7 +648,7 @@ class TestPlannerStatistics:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        read = await storage.read(observations=[Observation(path=entry.path) for entry in entries])
+        read = await storage.read(paths=[entry.path for entry in entries])
         assert read.success is True and len(read.rows) == len(entries)
         await storage._host.settle_statistics()
         rows = len(entries) + CROSSING_ROOTS * 3 + 1
@@ -1127,7 +1127,7 @@ class TestPlannerStatistics:
         assert _count(traced, f"ROLLBACK TO {STATISTICS_NAME}") == 1
         assert _count(traced, f"RELEASE {STATISTICS_NAME}") == 1
         assert _count(traced, PASS_BEGIN) == 0
-        read = await storage.read(observations=[Observation(path=Path("/one.txt"))])
+        read = await storage.read(paths=[Path("/one.txt")])
         assert read.success is True and read.rows[0].content == "x"
         failing["armed"] = False
         again = await storage.write(entries=[Entry(path=Path("/two.txt"), content="x")])

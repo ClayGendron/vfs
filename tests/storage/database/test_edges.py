@@ -27,7 +27,7 @@ from ulid import ULID
 from tests.support.commit_worlds import BOB, EVE, SYSTEM, attempts, authored_edges, clearing, drop_world, row_at
 from tests.support.commit_worlds import replace as replace_row
 from tests.support.database_helpers import _url, _waits_out_every_lock, begin_as_writer, purge
-from vfs.models import Edge, Entry, Observation
+from vfs.models import Edge, Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage import ResolvedPair
@@ -465,10 +465,10 @@ class TestRandomizedMirror:
             elif verb == "copy" and source != dest:
                 await storage.copy(operations=[ResolvedPair(src=Path(source), dest=Path(dest))])
             elif verb == "delete":
-                targets = [Observation(path=Path(source))]
+                targets = [Path(source)]
                 if rng.random() < 0.4 and dest != source:
-                    targets.append(Observation(path=Path(dest)))
-                await storage.delete(observations=targets)
+                    targets.append(Path(dest))
+                await storage.delete(paths=targets)
             elif verb == "restore":
                 await storage.restore(path=Path(source))
             await _assert_mirror(storage)

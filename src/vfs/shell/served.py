@@ -31,11 +31,11 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from vfs.models import Observation
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered, named_paths, quoted, reason
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
 if TYPE_CHECKING:
+    from vfs.models import Observation
     from vfs.ops import GrepOutputMode
     from vfs.paths import ObjectKind
     from vfs.results import ResultError
@@ -195,10 +195,10 @@ async def _grep_roots(
 
     A path the path gate refuses is not there, as it was when each operand had a ``stat`` of its own.
     """
-    rows = [Observation(path=path) for path in dict.fromkeys(one.path for one in named if one.path is not None)]
+    paths = list(dict.fromkeys(one.path for one in named if one.path is not None))
     kinds: dict[str, str | None] = {}
-    if rows:
-        stat = await caller.fs.stat(None, rows, authority=caller.authority)
+    if paths:
+        stat = await caller.fs.stat(None, paths, authority=caller.authority)
         kinds = {str(row.path): row.kind for row in stat.rows}
     roots: list[_GrepRoot] = []
     trouble = False

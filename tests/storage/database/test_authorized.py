@@ -696,7 +696,7 @@ async def _tombstone_history(storage: DatabaseStorage) -> None:
     """``/a/b`` holds 2,000 deleted files and 10 live ones."""
     gone = [Entry(path=Path(f"/a/b/t{n}.md"), content="t") for n in range(2_000)]
     assert (await storage.write(entries=gone, parents=True)).success is True
-    assert (await storage.delete(observations=[Observation(path=entry.path) for entry in gone])).success is True
+    assert (await storage.delete(paths=[entry.path for entry in gone])).success is True
     live = [Entry(path=Path(f"/a/b/f{n}.md"), content="f") for n in range(10)]
     assert (await storage.write(entries=live)).success is True
 

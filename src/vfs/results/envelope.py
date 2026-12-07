@@ -9,11 +9,12 @@ an answer of rows says what it found.
 :class:`Rows` is the answer of rows. It carries ``rows`` —
 the frozen :class:`vfs.models.Observation` rows uniform across grep, glob,
 search, graph queries, read/stat/ls, and writes — beside the envelope.
-Chaining (set algebra, ``.filter``) operates in-memory, and an answer's
-rows are the standard input when operations chain:
+Set algebra and ``.filter`` operate in memory. One step hands the next
+its paths, and never its rows, so no answer depends on what an earlier
+step fetched:
 
     found = await vfs.glob("**/*.py")
-    hits = await vfs.grep("auth", observations=list(found.rows))
+    hits = await vfs.grep("auth", paths=found.paths)
     print(hits)                             # CLI text render
     obs = hits.first()                      # Observation | None
 
@@ -147,12 +148,7 @@ class Outcome(BaseModel):
 
     Each verb answers with an ``Outcome`` or a subclass that adds the verb's
     own data: rows, a graph, what a program printed. Success and failure
-    share this one envelope, so a caller asks any answer the same questions:
-
-        answer = await fs.read("/reports/q2.md")
-        answer.success          # no fatal error: the call did not fail
-        answer.errors           # the classified facts, fatal or not
-        answer.op               # "read"
+    share this one envelope, so a caller asks any answer the same questions.
 
     ``success`` is derived from ``errors`` and never stored, so a verdict
     that disagrees with its evidence cannot be built. ``bool()`` of an
@@ -161,6 +157,13 @@ class Outcome(BaseModel):
 
     The model is open (``extra='allow'``), so a field a newer peer sends
     rides through a hop instead of being stripped.
+
+    ```python
+    answer = await fs.read("/reports/q2.md")
+    answer.success  # no fatal error: the call did not fail
+    answer.errors  # the classified facts, fatal or not
+    answer.op  # "read"
+    ```
     """
 
     model_config = ConfigDict(extra="allow")

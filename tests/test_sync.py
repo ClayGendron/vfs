@@ -224,8 +224,7 @@ def test_the_facade_forwards_an_edits_required_vids() -> None:
         assert fs.write(path="/a.txt", content="alpha").success is True
         stale = "0" * 20
         single = fs.edit("/a.txt", old="alpha", new="beta", if_vid=stale)
-        rows = [vfs.Observation(path=vfs.Path("/a.txt"))]
-        batch = fs.edit(observations=rows, old="alpha", new="beta", if_vids={"/a.txt": stale})
+        batch = fs.edit(paths=["/a.txt"], old="alpha", new="beta", if_vids={"/a.txt": stale})
         assert [error.kind for error in (*single.errors, *batch.errors)] == [vfs.ErrorKind.conflict] * 2
         assert fs.read(path="/a.txt").one().content == "alpha"
     finally:
@@ -241,12 +240,12 @@ def test_the_facade_forwards_each_verbs_required_vid(verb: str) -> None:
         if verb == "restore":
             assert fs.delete(path="/a.txt").success is True
         stale = "0" * 20
-        rows = [vfs.Observation(path=vfs.Path("/a.txt"))]
+        paths = ["/a.txt"]
         keyed = {"/a.txt": stale}
         calls = {
             "delete": (
                 lambda: fs.delete("/a.txt", if_vid=stale),
-                lambda: fs.delete(observations=rows, if_vids=keyed),
+                lambda: fs.delete(paths=paths, if_vids=keyed),
             ),
             "move": (
                 lambda: fs.move("/a.txt", "/b.txt", if_vid=stale),
@@ -254,7 +253,7 @@ def test_the_facade_forwards_each_verbs_required_vid(verb: str) -> None:
             ),
             "restore": (
                 lambda: fs.restore("/a.txt", if_vid=stale),
-                lambda: fs.restore(observations=rows, if_vids=keyed),
+                lambda: fs.restore(paths=paths, if_vids=keyed),
             ),
         }
         for call in calls[verb]:
@@ -881,15 +880,16 @@ def test_the_sync_faces_forward_a_request_key() -> None:
                 assert all("request_key" in kwargs for _op, kwargs in storage.calls) is (key is not None)
 
 
-def test_the_sync_face_and_a_session_filter_rows_in_hand() -> None:
+def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
     # Mutant: a face that drops ext on its way to the router.
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         for path in ("/a.md", "/b.txt"):
             assert fs.write(path=path, content="a lantern").success is True
-        rows = list(fs.glob("/*").rows)
-        assert fs.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
+        found = fs.glob("/*").paths
+        assert found == ("/a.md", "/b.txt")
+        assert fs.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
         s = fs.session(ALICE)
-        assert s.search("lantern", observations=rows, ext=("md",)).paths == ("/a.md",)
+        assert s.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from vfs.models import Observation
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
@@ -37,6 +36,7 @@ from vfs.shell.served import find, grep
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
+    from vfs.models import Observation
     from vfs.ops import Rung
     from vfs.paths import ObjectKind
     from vfs.results import Rows
@@ -188,7 +188,7 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
     roots = await _roots(caller, out, asked, options, starts)
     if not isinstance(roots, _Roots):
         return roots
-    starting = [Observation(path=path) for path in roots.named]
+    starting = list(roots.named)
     result = await caller.fs.traverse(
         method,
         None,
@@ -203,7 +203,7 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
     # The walk's one cut is at the limit its line set, so the rows are the answer asked for.
     trouble = report(caller, out, "traverse", result, roots.named, cuts="limit") or roots.refused
     nodes = {str(row.path) for row in result.rows if row.edge_type is None}
-    absent = [row for row in starting if str(row.path) not in nodes]
+    absent = [path for path in starting if path not in nodes]
     if absent and result.success:
         there = await caller.fs.stat(None, absent, authority=caller.authority)
         trouble = report(caller, out, "traverse", there, roots.named) or trouble

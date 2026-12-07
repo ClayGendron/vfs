@@ -110,9 +110,8 @@ async def layout() -> tuple[AsyncVirtualFileSystem, Spied]:
 
 
 REFUSED = [
-    ("a batch ls", lambda fs: fs.ls(observations=[Observation(path=Path("/d"))], limit=10)),
+    ("a batch ls", lambda fs: fs.ls(paths=["/d"], limit=10)),
     ("a glob with max_count", lambda fs: fs.glob("*", max_count=5, limit=5)),
-    ("a glob over rows in hand", lambda fs: fs.glob("*", observations=[Observation(path=Path("/d"))], limit=5)),
     ("a zero limit", lambda fs: fs.ls("/d", limit=0)),
     ("a limit that is not an int", lambda fs: fs.tree("/d", limit="5")),
     ("a key that is no path", lambda fs: fs.ls("/d", after="/d/a\x00b")),

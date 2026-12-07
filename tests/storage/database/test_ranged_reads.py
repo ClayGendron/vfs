@@ -188,18 +188,10 @@ async def test_a_ranged_batch_keeps_the_membership_chunks(env_var: str | None, t
         paths = [f"/m/f{i}.txt" for i in range(7)]
         for path in paths:
             assert (await root.write(path=path, content="héllo")).success
-        held = await _stats(root, paths)
         moved.clear()
-        batch = await root.read(observations=held, range=(1, 2))
+        batch = await root.read(paths=paths, range=(1, 2))
         assert [(row.content, row.range_start) for row in batch.rows] == [("é", 1)] * 7
         assert len(moved) == 1 and moved[0] <= 7 * (2 + 6)
-
-
-async def _stats(root: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
-    rows = []
-    for path in paths:
-        rows.extend((await root.stat(path)).rows)
-    return rows
 
 
 async def test_a_window_that_is_not_utf8_is_refused_for_text_and_warned_for_a_rendering(tmp_path) -> None:
@@ -332,13 +324,12 @@ async def test_a_reduced_budget_chunks_a_ranged_batch_as_a_whole_read(env_var: s
         paths = [f"/m/f{i:02}.txt" for i in range(25)]
         for path in paths:
             assert (await root.write(path=path, content="héllo")).success
-        held = await _stats(root, paths)
         storage._host._profile = replace(storage._host.profile, in_list_budget=10)
         statements = recorded(storage)
-        whole = await root.read(observations=held)
+        whole = await root.read(paths=paths)
         whole_sent = list(statements)
         statements.clear()
-        ranged = await root.read(observations=held, range=(1, 2))
+        ranged = await root.read(paths=paths, range=(1, 2))
         assert whole.success and ranged.success and len(ranged.rows) == 25
         sliced = [sql for sql in statements if "substr" in sql]
         assert len(sliced) == -(-27 // storage._host.membership_budget) and len(list(statements)) == len(whole_sent)

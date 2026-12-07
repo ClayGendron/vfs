@@ -97,7 +97,7 @@ class Router(Protocol):
     ) -> Rows[Observation]: ...
 
     async def stat(
-        self, path: str | None = ..., observations: list[Observation] | None = ..., *, authority: Authority | None
+        self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
     ) -> Rows[Observation]: ...
 
     async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[Observation]: ...
@@ -136,7 +136,7 @@ class Router(Protocol):
         self,
         method: str,
         path: str | None = ...,
-        observations: list[Observation] | None = ...,
+        paths: Sequence[str] | None = ...,
         *,
         depth: int | None,
         edge_types: tuple[str, ...],

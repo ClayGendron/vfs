@@ -255,11 +255,11 @@ async def test_a_directory_above_a_mount_that_the_caller_may_see_keeps_its_own_r
 
 async def test_a_batch_answers_for_a_directory_above_a_mount_and_keeps_the_error_of_a_missing_one() -> None:
     fs = await deep_mount()
-    batch = [Observation(path="/a"), Observation(path="/nope")]
-    stat = await fs.stat(observations=batch, authority=ADA)
+    batch = ["/a", "/nope"]
+    stat = await fs.stat(paths=batch, authority=ADA)
     assert [(row.path, row.populated) for row in stat.rows] == [("/a", BARE)]
     assert [(error.kind, error.path) for error in stat.errors] == [(ErrorKind.not_found, "/nope")]
-    listed = await fs.ls(observations=batch, authority=ADA)
+    listed = await fs.ls(paths=batch, authority=ADA)
     assert listed.paths == ("/a/b",)
     assert [(error.kind, error.path) for error in listed.errors] == [(ErrorKind.not_found, "/nope")]
 
@@ -386,8 +386,7 @@ async def test_a_batch_lists_a_directory_once_for_each_time_it_is_named() -> Non
     ok(await fs.write(path="/z.md", content="z"))
     ok(await fs.write(path="/plain/p.md", content="p", parents=True))
     await fs.add_mount(InMemoryStorage(), "/data")
-    batch = [Observation(path=path) for path in ("/", "/plain", "/", "/missing")]
-    listed = await fs.ls(observations=batch)
+    listed = await fs.ls(paths=["/", "/plain", "/", "/missing"])
     assert listed.paths == ("/plain/p.md", "/data", "/plain", "/z.md", "/data", "/plain", "/z.md")
     assert [(error.kind, error.path) for error in listed.errors] == [(ErrorKind.not_found, "/missing")]
 
@@ -447,14 +446,10 @@ async def test_stat_of_a_batch_makes_one_storage_call_however_many_directories_l
     for road in roads:
         await fs.add_mount(BindableStorage(), f"{road}/m", parents=True)
     parent.calls.clear()
-    stat = ok(await fs.stat(observations=[Observation(path=road) for road in roads]))
+    stat = ok(await fs.stat(paths=roads))
     assert set(roads) <= set(stat.paths)
     ok(await fs.glob("*", paths=tuple(roads)))
     assert [op for op, _kwargs in parent.calls if op == "stat"] == ["stat", "stat"]
-
-
-def batch_of(*paths: str) -> list[Observation]:
-    return [Observation(path=path) for path in paths]
 
 
 def misses(result: Rows[Observation]) -> list[tuple[ErrorKind | str, str | None, object]]:
@@ -473,14 +468,14 @@ async def roads_world() -> AsyncVirtualFileSystem:
 
 async def test_a_batch_keeps_the_miss_of_the_path_that_is_missing_beside_directories_above_mounts() -> None:
     fs = await roads_world()
-    stat = await fs.stat(observations=batch_of("/a/x", "/a/nope", "/a/y"), authority=GRACE)
+    stat = await fs.stat(paths=["/a/x", "/a/nope", "/a/y"], authority=GRACE)
     assert [(row.path, row.populated) for row in stat.rows] == [("/a/x", BARE), ("/a/y", BARE)]
     assert misses(stat) == [(ErrorKind.not_found, "/a", "/a/nope")]
 
 
 async def test_a_batch_that_names_directories_above_mounts_twice_returns_each_row_twice_with_no_error() -> None:
     fs = await roads_world()
-    stat = ok(await fs.stat(observations=batch_of("/a/x", "/a/x", "/a/y", "/b/z", "/b/z"), authority=GRACE))
+    stat = ok(await fs.stat(paths=["/a/x", "/a/x", "/a/y", "/b/z", "/b/z"], authority=GRACE))
     assert stat.paths == ("/a/x", "/a/x", "/a/y", "/b/z", "/b/z")
     assert stat.errors == []
 
@@ -488,7 +483,7 @@ async def test_a_batch_that_names_directories_above_mounts_twice_returns_each_ro
 async def test_a_batch_keeps_each_miss_beneath_a_directory_above_a_mount() -> None:
     fs = await roads_world()
     names = ("/a/x", "/a/x/n", "/a/y", "/a/x", "/b/z", "/b/z/n", "/b/z/q")
-    stat = await fs.stat(observations=batch_of(*names), authority=GRACE)
+    stat = await fs.stat(paths=names, authority=GRACE)
     assert stat.paths == ("/a/x", "/a/y", "/a/x", "/b/z")
     assert misses(stat) == [
         (ErrorKind.not_found, "/a", "/a/x/n"),
@@ -511,7 +506,7 @@ class Targetless(BindableStorage):
 async def test_a_miss_that_names_no_target_is_kept_and_recovers_nothing() -> None:
     fs = AsyncVirtualFileSystem(storage=Targetless())
     await fs.add_mount(BindableStorage(), "/a/m", parents=True)
-    stat = await fs.stat(observations=batch_of("/a", "/a/missing"))
+    stat = await fs.stat(paths=["/a", "/a/missing"])
     assert [(row.path, row.populated) for row in stat.rows] == [("/a", BARE)]
     assert misses(stat) == [(ErrorKind.not_found, None, None)]
 
@@ -544,7 +539,7 @@ async def test_a_batch_keeps_its_records_beside_a_directory_above_a_mount(
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(BindableStorage(), "/a/m", parents=True)
     parent.errors = errors
-    stat = await fs.stat(observations=batch_of("/a", "/a/missing"))
+    stat = await fs.stat(paths=["/a", "/a/missing"])
     assert stat.paths == paths
     assert [error.kind for error in stat.errors] == [error.kind for error in errors]
 
@@ -557,7 +552,7 @@ class Missing(BindableStorage):
     ) -> Rows[Observation]:
         if path is not None:
             return await super().stat(path=path, authority=authority, **kwargs)
-        errors = [classified(ErrorKind.not_found, row.path) for row in kwargs["observations"]]
+        errors = [classified(ErrorKind.not_found, asked) for asked in kwargs["paths"]]
         return refused("stat", *errors)
 
 
@@ -578,7 +573,7 @@ async def test_the_misses_of_a_batch_are_matched_to_directories_above_mounts_in_
         await fs.add_mount(BindableStorage(), f"{road}/m", parents=True)
     names = [*roads, *(f"/f{index}" for index in range(1_000))]
     monkeypatch.setattr(listing_module, "_target", counted)
-    stat = await fs.stat(observations=batch_of(*names))
+    stat = await fs.stat(paths=names)
     assert stat.paths == tuple(roads)
     assert len(stat.errors) == 1_000
     assert checks <= len(names)
@@ -589,7 +584,7 @@ async def test_a_batch_that_names_a_directory_above_a_mount_twice_lists_it_once(
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(BindableStorage(), "/a/m", parents=True)
     parent.calls.clear()
-    ok(await fs.ls(observations=[Observation(path="/a"), Observation(path="/a")]))
+    ok(await fs.ls(paths=["/a", "/a"]))
     assert parent.calls == [("ls", {"path": "/a", "columns": None})]
 
 
@@ -614,7 +609,7 @@ async def _path_checks(mounts: int, call: Callable[[AsyncVirtualFileSystem], Awa
 
 async def test_the_containment_checks_of_a_listing_do_not_grow_with_mounts_times_rows() -> None:
     async def stat(fs: AsyncVirtualFileSystem) -> Rows[Observation]:
-        return await fs.stat(observations=[Observation(path=f"/f{index}") for index in range(1_000)])
+        return await fs.stat(paths=[f"/f{index}" for index in range(1_000)])
 
     assert await _path_checks(50, stat) == await _path_checks(1, stat)
 
@@ -1008,7 +1003,7 @@ async def test_a_miss_beneath_a_directory_above_a_mount_is_a_miss_like_any_other
 async def test_a_failed_listing_never_returns_the_directory_beneath_a_mount() -> None:
     covered = Observation(path="/road/m", kind="directory", version=77)
     fs = await answered([covered, KEPT], [classified(ErrorKind.backend_unavailable, Path("/road/gone.md"))])
-    for listing in (fs.ls("/road"), fs.tree("/road"), fs.ls(observations=batch_of("/road", "/road"))):
+    for listing in (fs.ls("/road"), fs.tree("/road"), fs.ls(paths=["/road", "/road"])):
         refused = await listing
         assert set(refused.paths) == {"/road/kept.md"}
         assert {(error.kind, error.path) for error in refused.errors} == {
@@ -1103,7 +1098,7 @@ async def test_a_storage_that_cannot_answer_gets_no_row_made_up_for_a_directory_
     parent.down = True
     for answer in (
         fs.stat("/box/road"),
-        fs.stat(observations=batch_of("/box/road", "/box/road")),
+        fs.stat(paths=["/box/road", "/box/road"]),
         fs.ls("/box/road"),
         fs.tree("/box/road"),
         fs.glob("road", paths=("/box/road",)),
@@ -1129,10 +1124,10 @@ class Halved(BindableStorage):
 async def test_a_batch_fills_only_the_rows_its_storage_did_not_give_for_a_directory_above_a_mount() -> None:
     fs = AsyncVirtualFileSystem(storage=Halved())
     await fs.add_mount(BindableStorage(), "/road/m", parents=True)
-    twice = ok(await fs.stat(observations=batch_of("/road", "/road")))
+    twice = ok(await fs.stat(paths=["/road", "/road"]))
     assert [(row.path, row.version) for row in twice.rows] == [("/road", MARK), ("/road", None)]
     assert twice.errors == []
-    once = ok(await fs.stat(observations=batch_of("/road")))
+    once = ok(await fs.stat(paths=["/road"]))
     assert [(row.path, row.version) for row in once.rows] == [("/road", MARK)]
     assert once.errors == []
 
@@ -1147,7 +1142,7 @@ class Judged(BindableStorage):
     ) -> Rows[Observation]:
         if self.errors is None:
             return await super().stat(path=path, authority=authority, **kwargs)
-        asked = [path] if path is not None else [row.path for row in kwargs["observations"]]
+        asked = [path] if path is not None else list(kwargs["paths"])
         return refused("stat", *self.errors(asked))
 
 
@@ -1166,7 +1161,7 @@ def each_on_its_own(asked: list[Path]) -> list[ResultError]:
 async def test_each_target_of_a_batch_is_judged_on_its_own_errors() -> None:
     fs, parent = await judged_world()
     parent.errors = each_on_its_own
-    stat = await fs.stat(observations=batch_of("/road", "/offline"))
+    stat = await fs.stat(paths=["/road", "/offline"])
     assert [(row.path, row.populated) for row in stat.rows] == [("/road", BARE)]
     assert [(error.kind, error.path) for error in stat.errors] == [(ErrorKind.backend_unavailable, "/offline")]
     found = await fs.glob("m", paths=("/road", "/offline"))
@@ -1178,7 +1173,7 @@ async def test_each_target_of_a_batch_is_judged_on_its_own_errors() -> None:
 async def test_a_failure_no_target_can_claim_withholds_every_bare_row(where: Path | None) -> None:
     fs, parent = await judged_world()
     parent.errors = lambda _asked: [classified(ErrorKind.backend_unavailable, where)]
-    stat = await fs.stat(observations=batch_of("/road", "/other"))
+    stat = await fs.stat(paths=["/road", "/other"])
     assert stat.rows == ()
     assert [error.kind for error in stat.errors] == [ErrorKind.backend_unavailable]
 
@@ -1201,7 +1196,7 @@ async def test_a_single_path_and_a_batch_of_that_path_give_the_same_answer(made:
         rows = [(row.path, row.populated) for row in result.rows]
         return rows, [(error.kind, error.path, error.severity) for error in result.errors]
 
-    assert shape(await fs.stat("/road")) == shape(await fs.stat(observations=batch_of("/road")))
+    assert shape(await fs.stat("/road")) == shape(await fs.stat(paths=["/road"]))
 
 
 class BadRoad(BindableStorage):
@@ -1392,7 +1387,7 @@ async def test_no_storage_is_called_once_a_close_lands_beside_a_call(verb: str) 
     calls = {
         "ls": lambda: fs.ls("/"),
         "tree": lambda: fs.tree("/"),
-        "stat of a batch": lambda: fs.stat(observations=batch_of("/m", "/")),
+        "stat of a batch": lambda: fs.stat(paths=["/m", "/"]),
         "glob": lambda: fs.glob("/*"),
     }
     answer, _closed = await asyncio.gather(calls[verb](), fs.close())
