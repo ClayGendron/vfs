@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from vfs.models import Observation
 from vfs.paths import Path
@@ -113,3 +114,7 @@ def test_a_rebase_by_no_mount_and_a_validation_of_an_answer_hand_back_the_answer
     assert answer.without_mount("/") is answer
     assert answer.with_mount("/").errors[0].source == "/"
     assert Outcome.model_validate(answer) is answer
+    # What is no mapping reaches pydantic as it came, and an answer of another type is no answer of this one.
+    for other in ("no payload", answer):
+        with pytest.raises(ValidationError):
+            Run.model_validate(other)
