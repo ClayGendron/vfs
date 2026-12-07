@@ -10,14 +10,14 @@ included, so a caller reads ``exit_code`` without asking what came back:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
 from pydantic import Field
 
 from vfs.result_errors import ErrorKind, kind_family
 from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
-from vfs.results.render import render_output
+from vfs.results.render import fit_output
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -124,9 +124,46 @@ class Run(Outcome):
         ``stdout``, ``stderr`` and the errors of the run are unchanged.
         """
         validate_projection(projection)
-        errors = self._errors_rolled_beyond(max_errors).errors
-        hint = LINE_HINT if self.op == "cli" else None
-        return render_output(self.stdout + self.stderr, errors, budget=budget, hint=hint)
+        return fit_run(self, budget=budget, max_errors=max_errors).text
+
+
+# ---------------------------------------------------------------------------
+# What a run's text shows
+# ---------------------------------------------------------------------------
+
+
+class FittedRun(NamedTuple):
+    """What :func:`fit_run` drew of a run: its text, the head of each stream the text shows, and what it left out."""
+
+    text: str
+    """The text :meth:`Run.to_str` returns for the same budget and error budget."""
+    stdout: str
+    """The head of ``stdout`` the text shows: all of it when nothing was cut."""
+    stderr: str
+    """The head of ``stderr`` the text shows, empty unless all of ``stdout`` is shown."""
+    characters_removed: int
+    """The characters of the joined streams the text leaves out, as its marker counts them: 0 when nothing was cut."""
+    rows_remaining: int
+    """The printed lines the text leaves out, as its marker counts them: 0 when nothing was cut."""
+    hint: str | None
+    """The hint the marker of a cut text gives: :data:`LINE_HINT` for ``cli``, and ``None`` for ``exec``."""
+
+
+def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRun:
+    """:meth:`Run.to_str`'s text, with the head of each stream it shows and the counts of what it left out.
+
+    The text keeps a head of ``stdout + stderr``, whole printed lines, so
+    the head is split where ``stdout`` ends: a line that joins the last of
+    ``stdout`` to the first of ``stderr`` is shown in both or in neither.
+    The errors are rolled as *max_errors* rolls them in ``to_str``.
+    """
+    errors = run._errors_rolled_beyond(max_errors).errors
+    hint = LINE_HINT if run.op == "cli" else None
+    output = run.stdout + run.stderr
+    fitted = fit_output(output, errors, budget=budget, hint=hint)
+    stdout = run.stdout[: fitted.shown]
+    stderr = run.stderr[: max(0, fitted.shown - len(run.stdout))]
+    return FittedRun(fitted.text, stdout, stderr, len(output) - fitted.shown, fitted.rows_remaining, hint)
 
 
 # ---------------------------------------------------------------------------

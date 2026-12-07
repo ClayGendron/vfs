@@ -1334,6 +1334,27 @@ class TestRenderBudget:
         deleted = answered("delete", [row_for("delete", long)])
         assert deleted.to_str(budget=200) == "[output truncated: 308 characters removed, 1 row remaining]"
 
+    def test_fit_output_counts_what_it_shows(self) -> None:
+        """Breaks if ``shown`` or ``rows_remaining`` is not what the marker prints, or the kept text is no head.
+
+        Each count is read from the text the cut drew: the text before the marker, and the marker's numbers.
+        """
+        printed = "".join(f"printed line {i}\n" for i in range(60))
+        outputs = [printed, "x\n" * 80 + "end", "a\n\n\nb\n" * 20, "one line with no newline " * 8, ""]
+        for output in outputs:
+            for errors, hint in (([], None), (_warnings(2), "narrow it")):
+                whole = render.render_output(output, errors)
+                for budget in range(1, len(whole) + 2):
+                    fitted = render.fit_output(output, errors, budget=budget, hint=hint)
+                    assert fitted.text == render.render_output(output, errors, budget=budget, hint=hint)
+                    found = _MARKER.search(fitted.text)
+                    if found is None:
+                        assert (fitted.shown, fitted.rows_remaining) == (len(output), 0)
+                        continue
+                    assert output[: fitted.shown] == fitted.text[: found.start()]
+                    assert len(output) - fitted.shown == int(found.group(1))
+                    assert fitted.rows_remaining == int(found.group(2))
+
     def test_every_hint_argument_is_a_parameter_of_its_op(self) -> None:
         narrowing = render._NARROWING
         assert set(narrowing) == {"ls", "tree", "glob", "grep", "search", "traverse", "read"}

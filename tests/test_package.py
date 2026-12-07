@@ -107,3 +107,8 @@ def test_the_serving_package_names_its_extra_when_the_library_is_missing() -> No
     printed = _fresh_interpreter_prints(probe)
     assert printed.startswith("ImportError ") and "install vfs-py[mcp]" in printed
     assert printed.endswith("| ModuleNotFoundError")
+
+
+def test_importing_vfs_loads_no_mcp_types() -> None:
+    """The wire's models load only with the module that projects a reply, never with the package."""
+    assert _fresh_interpreter_prints("import sys, vfs; print('mcp_types' in sys.modules)") == "False"
