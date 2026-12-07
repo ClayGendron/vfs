@@ -158,7 +158,7 @@ Reason: ruling 40 and the first cut's decision 10, which promised the refusal at
 
 ### 6. The refusal is `vfs.exists`, and it is not hidden
 
-- **The answer.** A checked verb returns `Result(ops=(op,), errors=[taken_refusal(id)])`. Nothing is dispatched and no mount is called.
+- **The answer.** A checked verb returns `refused(op, taken_refusal(id))`, its own answer type with that one error. Nothing is dispatched and no mount is called.
 - **The error.** `taken_refusal(id) -> ResultError` is `classified(ErrorKind.exists, detail=...)` with the detail "the session id <repr of id> is in use; a session id is unique across the file system, so choose another, or fork the session to a new id when the people it acts for change". It carries no `path` and no data: it names no owner, no time and nothing stored. The id's repr is bounded by its 255 bytes. Its retry class is `never` (`src/vfs/result_errors.py:200-205`). A caller that must raise it, as spec 4's `start_turn` does, raises `WriteConflictError`, the class `exception_for_kind` maps `vfs.exists` to (`src/vfs/exceptions.py:53`, `:75`).
 - **Not hidden.** The rule of hidden rows is that a path the caller may not see answers `not_found` exactly as an absent one (`src/vfs/storage/backends/database/rights.py:695-701`). It is a rule about entries on paths, and a changing call refused as `not_found` would name a file that may well exist. An id unique across the file system cannot be both held and answered as free: the caller's only remedy is another id, so it must be told the id is taken, as a name taken at sign-up is. What it learns is that the id is in use, which ruling 40 already makes knowable; it learns nothing of the session. Once a session has a folder under `/tmp`, the refusal also tells a caller that the folder of that id exists: the same fact as the id being in use, and the one place this departs from hidden-as-absent.
 - **`exists()` answers for the caller's own session** (decision 11): it is `False` for an id another owner holds, and the next changing call through the handle is refused.
@@ -359,7 +359,7 @@ Reason: ruling 11. Building the row's statement with its one caller keeps no cod
 | `fs.sessions(...)` | `SessionPage` | `ValidationError`, `vfs.invalid`, for a bad `after` or `limit`; `VFSError` with the store's fact |
 | `fs.remove_session(...)` | `bool` | `TypeError` or `ValidationError` for an unlawful id; `VFSError` with the store's fact |
 
-The store's fact is `KernelStoreUnavailable.error`, raised as `exception_for_kind` maps its kind (`src/vfs/exceptions.py:88`), with a `Result` that carries it. On the synchronous face each goes through `_await`, which raises `RuntimeError` on a closed facade. No error kind is added. These three ask the store for what they were asked about, so unlike a changing call (decision 5) they raise when it cannot answer.
+The store's fact is `KernelStoreUnavailable.error`, raised as `exception_for_kind` maps its kind (`src/vfs/exceptions.py:88`), with an `Outcome` that carries it. On the synchronous face each goes through `_await`, which raises `RuntimeError` on a closed facade. No error kind is added. These three ask the store for what they were asked about, so unlike a changing call (decision 5) they raise when it cannot answer.
 
 Reason: draft decision 28.
 
