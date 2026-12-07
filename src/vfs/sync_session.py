@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.results.execution import exec_result
 from vfs.session import CLOSED_SESSION_DETAIL, AsyncSession, closed_refusal
 from vfs.shell import refused_line
 
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from vfs.models import Edge, Entry, Observation
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Result
+    from vfs.results import ExecResult, Result
     from vfs.shell import LineResult
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -357,8 +358,19 @@ class Session:
             columns=columns,
         )
 
-    def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
-        return self._result("run", self._session.run, path, arguments=arguments)
+    def exec(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        """:meth:`AsyncSession.exec`, synchronous; the closed fact and the facade's refusals are lifted alike."""
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        return exec_result(self._result("exec", self._session.exec, path, args, **asked))
 
     def cli(
         self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None

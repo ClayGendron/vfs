@@ -1626,11 +1626,12 @@ async def test_every_guarded_funnel_arm_backstops_a_missing_family(op: str) -> N
     assert result.op == op
 
 
-async def test_run_dispatches_through_the_funnel_to_the_backend() -> None:
+async def test_exec_dispatches_through_the_funnel_to_the_backend() -> None:
     fs = RecorderFS()
-    result = await fs.run("/tool", arguments={"x": 1})
+    result = await fs.exec("/tool", arguments={"x": 1})
     assert result.success is True
-    assert fs.calls == [("run", {"path": "/tool", "arguments": {"x": 1}})]
+    handed = {"path": "/tool", "args": (), "arguments": {"x": 1}, "stdin": None, "cwd": "/", "env": None}
+    assert fs.calls == [("exec", handed)]
 
 
 async def test_funnel_fails_loud_on_an_unknown_op() -> None:
@@ -1953,7 +1954,7 @@ async def test_multiple_impl_bugs_raise_an_exception_group() -> None:
         ("move", lambda fs: fs.move("/a", "/b")),
         ("copy", lambda fs: fs.copy("/a", "/b")),
         ("traverse", lambda fs: fs.traverse("outbound", "/nope")),
-        ("run", lambda fs: fs.run("/nope")),
+        ("exec", lambda fs: fs.exec("/nope")),
         ("glob", lambda fs: fs.glob("*", paths=("/nope",))),
         ("grep", lambda fs: fs.grep("x", paths=("/nope",))),
         ("search", lambda fs: fs.search("q", paths=("/nope",))),

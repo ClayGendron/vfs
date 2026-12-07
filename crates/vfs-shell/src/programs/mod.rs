@@ -75,12 +75,13 @@ pub async fn run(
 
 /// Run a program the host runs: feed it standard input a chunk at a time, and write what it
 /// writes, until it exits. A host that answers a feed with anything else ends the program.
-pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey) -> Status {
+/// A program whose host says it reads no `input` is fed none: its input stays for the next reader.
+pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bool) -> Status {
     let mut prog = Prog {
         sh,
         name: name.to_owned(),
     };
-    let mut eof = false;
+    let mut eof = !input;
     loop {
         let data = if eof {
             Vec::new()

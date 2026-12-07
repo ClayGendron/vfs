@@ -53,14 +53,14 @@ def test_a_mounts_caps_are_its_declared_caps_less_its_mask() -> None:
     mount = Mount(
         path=Path("/m"),
         storage=InMemoryStorage(),
-        declared_caps=frozenset({"read", "write", "run"}),
-        deny_ops=frozenset({"run", "edit"}),
+        declared_caps=frozenset({"read", "write", "exec"}),
+        deny_ops=frozenset({"exec", "edit"}),
     )
     assert mount.caps == frozenset({"read", "write"})
-    assert mount.declared_caps == frozenset({"read", "write", "run"})
+    assert mount.declared_caps == frozenset({"read", "write", "exec"})
     assert Mount(path=Path("/m"), storage=InMemoryStorage()).caps == frozenset()
     # A changed mask is a new mount, and its caps are computed again.
-    assert replace(mount, deny_ops=frozenset()).caps == frozenset({"read", "write", "run"})
+    assert replace(mount, deny_ops=frozenset()).caps == frozenset({"read", "write", "exec"})
 
 
 def test_a_mount_is_frozen_and_its_caps_cannot_be_passed() -> None:
@@ -191,7 +191,7 @@ async def test_replay_round_trip_rebuilds_an_equal_table() -> None:
     await fs.add_mount(BindableStorage(name="masked"), "/m")
     await fs.add_mount(BindableStorage(name="plain"), "/p")
     await fs.add_mount(BindableStorage(name="nested"), "/m/deep", owned=False, no_overlay=True)
-    await fs.update_mount("/m", permissions=read_only(write=["/inbox"]), deny_ops={"edit", "run", "mkdir"})
+    await fs.update_mount("/m", permissions=read_only(write=["/inbox"]), deny_ops={"edit", "exec", "mkdir"})
     await fs.update_mount("/", permissions=read_write(read=["/frozen", "/frozen/deep"]), deny_ops={"mkedge"})
     mounts = fs.mounts()
 
@@ -388,26 +388,26 @@ async def test_no_overlay_update_on_root_seals_the_namespace() -> None:
 # ----------------------------------------------------------------------
 
 
-async def test_deny_run_is_noexec_for_a_tool_mount() -> None:
+async def test_deny_exec_is_noexec_for_a_tool_mount() -> None:
     runner = RunnerStorage()
-    # A run-less root, so the namespace-level capabilities assertion below
+    # An exec-less root, so the namespace-level capabilities assertion below
     # tests "no other entry declares it" honestly. It declares mkdir, which a mount needs.
-    runless: frozenset[Op] = frozenset({"read", "stat", "ls", "tree", "mkdir"})
-    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=runless))
-    await fs.add_mount(runner, "/tools", deny_ops={"run"})
+    execless: frozenset[Op] = frozenset({"read", "stat", "ls", "tree", "mkdir"})
+    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=execless))
+    await fs.add_mount(runner, "/tools", deny_ops={"exec"})
 
-    ran = await fs.run("/tools/x")
+    ran = await fs.exec("/tools/x")
     assert not ran.success
     assert ran.errors[0].kind is ErrorKind.unsupported
     assert str(ran.errors[0].path) == "/tools"
     read = await fs.read(path="/tools/x")
     assert read.success
-    assert "run" not in fs.capabilities()
+    assert "exec" not in fs.capabilities()
 
 
 async def test_masks_never_alter_fanout() -> None:
     masked_fs = AsyncVirtualFileSystem(storage=BindableStorage())
-    await masked_fs.add_mount(BindableStorage(name="entry"), "/e", deny_ops={"run"})
+    await masked_fs.add_mount(BindableStorage(name="entry"), "/e", deny_ops={"exec"})
     plain_fs = AsyncVirtualFileSystem(storage=BindableStorage())
     await plain_fs.add_mount(BindableStorage(name="entry"), "/e")
 
@@ -466,7 +466,7 @@ async def test_read_family_masks_are_rejected_at_every_intake() -> None:
 
 
 async def test_bare_string_deny_ops_is_rejected_not_char_splattered() -> None:
-    # frozenset("run") would silently store {'r','u','n'} — an inert mask
+    # frozenset("exec") would silently store {'e','x','c'} — an inert mask
     # that fails open and can even clear a working one via update_mount.
     with pytest.raises(TypeError, match="bare string"):
         AsyncVirtualFileSystem(deny_ops="read")  # ty: ignore[invalid-argument-type]
@@ -474,14 +474,14 @@ async def test_bare_string_deny_ops_is_rejected_not_char_splattered() -> None:
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     # The private attach step is an intake of its own, beneath add_mount's.
     with pytest.raises(TypeError, match="bare string"):
-        await fs._attach_mount(RecorderStorage(name="c1"), "/m", deny_ops="run")  # ty: ignore[invalid-argument-type]
+        await fs._attach_mount(RecorderStorage(name="c1"), "/m", deny_ops="exec")  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="bare string"):
-        await fs.add_mount(RecorderStorage(name="c2"), "/m", deny_ops="run")  # ty: ignore[invalid-argument-type]
+        await fs.add_mount(RecorderStorage(name="c2"), "/m", deny_ops="exec")  # ty: ignore[invalid-argument-type]
 
-    await fs.add_mount(RecorderStorage(name="c3"), "/m", deny_ops={"run"})
+    await fs.add_mount(RecorderStorage(name="c3"), "/m", deny_ops={"exec"})
     with pytest.raises(TypeError, match="bare string"):
         await fs.update_mount("/m", deny_ops="edit")  # ty: ignore[invalid-argument-type]
-    assert {str(r.path): r for r in fs.mounts()}["/m"].deny_ops == frozenset({"run"})  # the working mask survived
+    assert {str(r.path): r for r in fs.mounts()}["/m"].deny_ops == frozenset({"exec"})  # the working mask survived
 
 
 async def test_read_family_mask_with_refresh_never_resnapshots() -> None:
@@ -507,17 +507,17 @@ async def test_inert_mask_is_stored_and_bites_after_refresh() -> None:
     narrow: frozenset[Op] = frozenset({"read", "stat", "ls"})
     child = BindableStorage(name="child", caps=narrow)
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
-    await fs.add_mount(child, "/m", deny_ops={"run"})
+    await fs.add_mount(child, "/m", deny_ops={"exec"})
 
     row = {str(r.path): r for r in fs.mounts()}["/m"]
     assert row.caps == narrow  # inert: caps unchanged
-    assert row.deny_ops == frozenset({"run"})  # but the mask is still echoed
+    assert row.deny_ops == frozenset({"exec"})  # but the mask is still echoed
 
-    wider: frozenset[Op] = frozenset({"read", "stat", "ls", "run"})
+    wider: frozenset[Op] = frozenset({"read", "stat", "ls", "exec"})
     child._caps = wider
     await fs.update_mount("/m", refresh_caps=True)
     row = {str(r.path): r for r in fs.mounts()}["/m"]
-    assert "run" not in row.caps  # the stored mask started biting
+    assert "exec" not in row.caps  # the stored mask started biting
 
 
 async def test_constructor_deny_ops_masks_the_root_entry() -> None:
@@ -537,10 +537,10 @@ async def test_mask_replace_and_clear_recompute_without_storage_io() -> None:
     declared = child.capabilities()
     count = child.capabilities_calls
 
-    await fs.update_mount("/m", deny_ops={"run"})
+    await fs.update_mount("/m", deny_ops={"exec"})
     row = {str(r.path): r for r in fs.mounts()}["/m"]
     assert "edit" in row.caps  # restored from the stored snapshot
-    assert "run" not in row.caps
+    assert "exec" not in row.caps
     await fs.update_mount("/m", deny_ops=())
     assert {str(r.path): r for r in fs.mounts()}["/m"].caps == declared
     assert child.capabilities_calls == count  # neither call re-snapshotted

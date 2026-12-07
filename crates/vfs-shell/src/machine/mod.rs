@@ -216,11 +216,14 @@ pub enum Request {
         name: String,
     },
     /// Run the program `name`, which is no builtin, function or mounted library program. The host
-    /// resolves it: its own program, the library's, a refusal, or not found.
+    /// resolves it: its own program, the library's, a refusal, or not found. `piped` says the
+    /// program's standard input is directly connected: the simple command that starts it is a
+    /// pipeline's stage after the first, or redirects its own input from something to read.
     Start {
         name: String,
         args: Vec<String>,
         cwd: String,
+        piped: bool,
     },
     /// Give a program the host runs the next bytes of its standard input, `eof` once they end,
     /// and take what it has written since. `program` is the key of its `Start`.
@@ -281,8 +284,11 @@ pub enum Reply {
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
     Library,
-    /// To a `Start`: the host runs the program; feed it.
-    Started,
+    /// To a `Start`: the host runs the program; feed it. `input` says the program reads its
+    /// standard input: without it the machine reads none, and each feed says the input ended.
+    Started {
+        input: bool,
+    },
     /// To a `Feed`: what the program wrote since, and its status once it has exited.
     Output {
         stdout: Vec<u8>,

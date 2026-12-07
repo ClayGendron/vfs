@@ -309,6 +309,51 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
     assert result.exit_code == 2
 
 
+@pytest.mark.parametrize("program", ["glob '*.md' docs", "search alpha docs", "grep -rl alpha docs"])
+async def test_a_host_program_in_a_loop_leaves_the_loops_input(program: str) -> None:
+    fs = await _seeded(seed=True)
+    line = f"printf 'a\\nb\\nc\\n' | while read f; do {program} >/dev/null; echo \"$f\"; done"
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\nc\n"
+
+
+async def test_a_host_program_takes_none_of_a_pipe_it_does_not_read() -> None:
+    fs = await _seeded(seed=True)
+    line = "printf 'a\\nb\\n' | { grep -rl alpha docs >/dev/null; cat; }; seq 1 200000 | glob '*.md' docs >/dev/null"
+    result = await fs.cli(f"{line}; echo ${{PIPESTATUS[@]}}", cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.stdout == "a\nb\n141 0\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "piped"),
+    [
+        ("echo x | glob '*.md' docs", [True]),
+        ("glob '*.md' docs < docs/a.md", [True]),
+        ("glob '*.md' docs", [False]),
+        ("echo x | { glob '*.md' docs; }", [False]),
+        ("glob '*.md' docs </dev/null; echo x | glob '*.md' docs; glob '*.md' docs", [False, True, False]),
+    ],
+)
+async def test_a_start_tells_the_host_whether_its_input_is_piped(
+    monkeypatch: pytest.MonkeyPatch, line: str, piped: list[bool]
+) -> None:
+    fs = await _seeded(seed=True)
+    seen: list[object] = []
+    start = host_module._Host._start
+
+    async def spy(self: Any, args: dict[str, Any]) -> tuple[str, object]:
+        seen.append(args["piped"])
+        return await start(self, args)
+
+    monkeypatch.setattr(host_module._Host, "_start", spy)
+    result = await fs.cli(line, cwd="/work", authority=AGENT)
+    await fs.close()
+    assert result.exit_code == 0
+    assert seen == piped
+
+
 async def test_a_limit_that_is_no_ascii_number_is_a_misuse() -> None:
     result = await AsyncVirtualFileSystem().cli("search -n \u00b2 alpha; echo $?", authority=ADA)
     assert result.stdout == "2\n"

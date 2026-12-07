@@ -18,7 +18,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import ErrorKind, Result, classified
+from vfs.results import ErrorKind, ExecResult, Result, classified
+from vfs.results.execution import exec_result
 from vfs.shell import LineResult, refused_line
 
 if TYPE_CHECKING:
@@ -417,10 +418,21 @@ class AsyncSession:
             return refused_line(refusal.errors[0])
         return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
 
-    async def run(self, path: str, *, arguments: dict[str, Any] | None = None) -> Result:
-        if (refusal := self._refuse_closed("run")) is not None:
-            return refusal
-        return await self._fs.run(path, arguments=arguments, authority=self._authority)
+    async def exec(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResult:
+        """:meth:`AsyncVirtualFileSystem.exec` as this session's authority; a closed session answers status 2."""
+        if (refusal := self._refuse_closed("exec")) is not None:
+            return exec_result(refusal)
+        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
+        return await self._fs.exec(path, args, authority=self._authority, **asked)
 
     # -------------------------------------------------------------------
     # grants
