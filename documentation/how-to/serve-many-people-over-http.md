@@ -1,12 +1,12 @@
 # Serve Many People over HTTP
 
-This guide shows how to run one VFS server that a whole team's agents share. Each request carries a token from your identity provider, the server proves the token, and the call runs with the access of the person the token names. Use it when the agents are not all on one machine, or when the files belong to more than one person.
+This guide shows how to run one VFS server that a whole team's agents share. The tutorial served one person's folder to one agent on one machine. This server holds its files in a database, is reached over the network, and answers each person under that person's own access. Each request carries a token from your identity provider, the server proves the token, and the call runs with the access of the person the token names. Use it when the agents are not all on one machine, or when the files belong to more than one person.
 
 **The server does not decide who a person is, and it does not decide what they may do.** Your identity provider says who is calling, and the grants in the file system say what that person may see and change. The server stands between the two: it proves the token and passes the name on. So this guide has three parts. You set the grants, you tell the server how to prove a token, and you start it.
 
 ## Before You Begin
 
-You need `vfs-py[mcp]` installed, and you should have finished [Serve the File System over MCP](../tutorials/serve-the-file-system-over-mcp.md) and [Control Who Can Access Files](../tutorials/control-who-can-access-files.md). The file system should be on a database, as [Take VFS to Production](take-vfs-to-production.md) describes.
+You need `vfs-py` installed, and you should have finished [Serve a Folder over MCP](../tutorials/serve-a-folder-over-mcp.md) and [Control Who Can Access Files](../tutorials/control-who-can-access-files.md). The file system should be on a database, as [Take VFS to Production](take-vfs-to-production.md) describes.
 
 You also need an identity provider that issues access tokens as signed JWTs, such as Microsoft Entra, Okta, Auth0 or Keycloak. From it you need three facts.
 

@@ -6,17 +6,21 @@ A client needs to know one of two things. Over stdio it needs **the command that
 
 ## Before You Begin
 
-You need `vfs-py[mcp]` installed, and you should have finished [Serve the File System over MCP](../tutorials/serve-the-file-system-over-mcp.md). For the HTTP examples you need a running server and a token for it, as [Serve Many People over HTTP](serve-many-people-over-http.md) sets up.
+You need `vfs-py` installed, and you should have finished [Serve a Folder over MCP](../tutorials/serve-a-folder-over-mcp.md). For the HTTP examples you need a running server and a token for it, as [Serve Many People over HTTP](serve-many-people-over-http.md) sets up.
 
-The examples use a server named `notes`. The stdio examples serve the database at `/data/notes.db` as Ada. The HTTP examples reach a server at `https://files.example.com/mcp` with a token held in the environment variable `VFS_TOKEN`.
+The examples use a server named `files`. The stdio examples serve the folder `/home/ada/handbook`. The HTTP examples reach a server at `https://files.example.com/mcp` with a token held in the environment variable `VFS_TOKEN`.
 
 ## Step 1: Give the Client a Command It Can Find
 
-A client starts a stdio server from its own folder and with its own search path. So two things in the command must be full paths.
+A client starts a stdio server itself, from a folder of its choosing and with its own search path. So the command has to answer two questions for it.
 
-The first is the database. Write `/data/notes.db`, never `notes.db`.
+**Which folder is served?** `vfs serve` serves the folder it is started in. Claude Code and Codex start a server in the folder you launched them from, so in that folder `vfs serve` is the whole command. A client that starts its servers somewhere else, as a desktop application does, needs the folder named.
 
-The second is the `vfs` command, when it is installed in a virtual environment the client does not know about. Find its full path and use that.
+```bash
+vfs serve --dir /home/ada/handbook
+```
+
+**Where is `vfs`?** When it is installed in a virtual environment the client does not know about, the client cannot find it. Find its full path and use that.
 
 ```bash
 which vfs
@@ -29,39 +33,48 @@ which vfs
 If you use `uv`, you can skip the install. This command fetches VFS and runs it, and works from any folder.
 
 ```bash
-uvx --from "vfs-py[mcp]" vfs serve --db /data/notes.db --as ada
+uvx --from vfs-py vfs serve --dir /home/ada/handbook
 ```
 
-The sections below write the command as `vfs`. Put the full path or the `uvx` form in its place if your client cannot find it.
+The sections below write the command as `vfs serve --dir /home/ada/handbook`, which works in every client. Leave `--dir` out where the client starts the server in the folder you want, and put the full path of `vfs` or the `uvx` form in its place if your client cannot find it.
 
 ## Step 2: Add the Server to Your Client
 
 ### Claude Code
 
-Over stdio, everything after `--` is the command.
+Over stdio, everything after `--` is the command. Claude Code starts the server in the folder you launch it from, so `--dir` is only needed to serve a different one.
 
 ```bash
-claude mcp add notes -- vfs serve --db /data/notes.db --as ada
+claude mcp add files -- vfs serve --dir /home/ada/handbook
 ```
 
 Over HTTP, give the URL and the header that carries the token.
 
 ```bash
-claude mcp add --transport http notes https://files.example.com/mcp \
+claude mcp add --transport http files https://files.example.com/mcp \
   --header "Authorization: Bearer $VFS_TOKEN"
 ```
 
-To share the setup with everyone who works in a repository, put it in a file named `.mcp.json` at the repository's root.
+To share the setup with everyone who works in a repository, put it in a file named `.mcp.json` at the repository's root. It names no folder, so each person serves their own checkout.
 
 ```json
 {
   "mcpServers": {
-    "notes": {
+    "files": {
       "command": "vfs",
-      "args": ["serve", "--db", "/data/notes.db", "--as", "ada"]
+      "args": ["serve"]
     }
   }
 }
+```
+
+To run a session in which the VFS server is the agent's only tool, as the tutorial does, start Claude Code this way.
+
+```bash
+claude --strict-mcp-config \
+  --mcp-config '{"mcpServers":{"files":{"command":"vfs","args":["serve"]}}}' \
+  --tools "" \
+  --allowedTools "mcp__files__cli"
 ```
 
 ### Codex
@@ -69,15 +82,15 @@ To share the setup with everyone who works in a repository, put it in a file nam
 Codex reads `~/.codex/config.toml`. Over stdio:
 
 ```toml
-[mcp_servers.notes]
+[mcp_servers.files]
 command = "vfs"
-args = ["serve", "--db", "/data/notes.db", "--as", "ada"]
+args = ["serve", "--dir", "/home/ada/handbook"]
 ```
 
 Over HTTP, Codex takes the name of the environment variable that holds the token. It does not accept the token itself in the file.
 
 ```toml
-[mcp_servers.notes]
+[mcp_servers.files]
 url = "https://files.example.com/mcp"
 bearer_token_env_var = "VFS_TOKEN"
 ```
@@ -89,9 +102,9 @@ Gemini CLI reads `~/.gemini/settings.json`. Over stdio:
 ```json
 {
   "mcpServers": {
-    "notes": {
+    "files": {
       "command": "vfs",
-      "args": ["serve", "--db", "/data/notes.db", "--as", "ada"]
+      "args": ["serve", "--dir", "/home/ada/handbook"]
     }
   }
 }
@@ -102,7 +115,7 @@ Over HTTP:
 ```json
 {
   "mcpServers": {
-    "notes": {
+    "files": {
       "type": "http",
       "url": "https://files.example.com/mcp",
       "headers": { "Authorization": "Bearer <your token>" }
@@ -119,9 +132,9 @@ opencode calls a stdio server `local` and an HTTP server `remote`, and takes the
 {
   "mcp": {
     "servers": {
-      "notes": {
+      "files": {
         "type": "local",
-        "command": ["vfs", "serve", "--db", "/data/notes.db", "--as", "ada"]
+        "command": ["vfs", "serve", "--dir", "/home/ada/handbook"]
       }
     }
   }
@@ -134,7 +147,7 @@ Over HTTP, turn off opencode's own sign-in when you give it a fixed token, or it
 {
   "mcp": {
     "servers": {
-      "notes": {
+      "files": {
         "type": "remote",
         "url": "https://files.example.com/mcp",
         "headers": { "Authorization": "Bearer <your token>" },
@@ -147,7 +160,7 @@ Over HTTP, turn off opencode's own sign-in when you give it a fixed token, or it
 
 ### A Python Program
 
-The MCP SDK that comes with `vfs-py[mcp]` has a client. Over stdio it starts the server, as it did in the tutorial.
+The MCP SDK that comes with `vfs-py` has a client. Over stdio it starts the server, as it did in the tutorial.
 
 ```python
 from mcp import ClientSession
@@ -155,7 +168,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 SERVER = StdioServerParameters(
     command="vfs",
-    args=["serve", "--db", "/data/notes.db", "--as", "ada"],
+    args=["serve", "--dir", "/home/ada/handbook"],
 )
 
 async with (
@@ -206,12 +219,12 @@ response = client.beta.messages.create(
     mcp_servers=[
         {
             "type": "url",
-            "name": "notes",
+            "name": "files",
             "url": "https://files.example.com/mcp",
             "authorization_token": os.environ["VFS_TOKEN"],
         }
     ],
-    tools=[{"type": "mcp_toolset", "mcp_server_name": "notes"}],
+    tools=[{"type": "mcp_toolset", "mcp_server_name": "files"}],
     messages=[{"role": "user", "content": "What is our MFA policy?"}],
 )
 ```
@@ -231,7 +244,7 @@ claude mcp list
 ```
 
 ```text
-notes: vfs serve --db /data/notes.db --as ada - ✓ Connected
+files: vfs serve --dir /home/ada/handbook - ✓ Connected
 ```
 
 Then ask the agent something only the files can answer, and watch for a call to `cli`.
@@ -241,11 +254,11 @@ When a connection fails, the cause is nearly always one of these.
 | What you see | The cause | The fix |
 |---|---|---|
 | The server fails to start, or "command not found" | The client cannot find `vfs` | Use the full path, as in Step 1 |
-| The server starts, and every file is missing | A relative database path opened a new, empty database in the client's folder | Use the full path of the database |
-| The server exits at once with a message about the caller | Neither `--as` nor `--anonymous` was given | Name the caller with `--as` |
+| The agent sees the wrong files, or a `.vfs` folder appears somewhere you did not expect | The client started the server in a folder of its own | Name the folder with `--dir` |
+| The agent can read and cannot write | The folder's `.vfs/config.toml` gives `read` at that path, or the server was started with `--read-only` | Change the posture in the config file |
 | 401 over HTTP | The token is missing, expired, or made for another service | Send a current token whose audience is the server's address |
 | The client opens a sign-in page you did not expect | The client sent no token and is trying to sign in by itself | Set the `Authorization` header |
-| The agent sees an empty file system | The caller is named, and holds no grant | Grant the caller access, as in [Control Who Can Access Files](../tutorials/control-who-can-access-files.md) |
+| Over HTTP, the agent sees an empty file system | The caller is named, and holds no grant | Grant the caller access, as in [Control Who Can Access Files](../tutorials/control-who-can-access-files.md) |
 | A slow command fails in the client, not in the server | The client waits less time for a tool than the server allows a line | Raise the client's tool timeout above 30 seconds |
 
 ## What You Did

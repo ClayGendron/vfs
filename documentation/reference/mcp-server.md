@@ -1,18 +1,19 @@
 # The MCP Server
 
-VFS serves a file system to any client that speaks the Model Context Protocol. The `vfs serve` command starts the server from a terminal, and `vfs.mcp.serve` starts it from Python. Every call a client makes runs as a caller the server can name, and that caller's access decides what the call may see and change.
+VFS serves files to any client that speaks the Model Context Protocol. The `vfs serve` command serves the folder it is run in, and `vfs.mcp.serve` serves any file system from Python. Every call a client makes runs as a caller the server can name, and that caller's access decides what the call may see and change.
 
 ```bash
-vfs serve --db notes.db --as ada
+cd handbook
+vfs serve
 ```
 
 ```python
 from vfs.mcp import serve
 
-await serve(fs, transport="stdio", authority=ada)
+await serve(fs, transport="stdio")
 ```
 
-Both need the MCP extra, installed with `pip install "vfs-py[mcp]"`. A plain `import vfs` never loads it.
+Both come with `pip install vfs-py`. There is no extra to install.
 
 ## The Two Transports
 
@@ -20,7 +21,7 @@ A transport is how a client reaches the server. VFS serves two.
 
 | Transport | How a client reaches it | Who the caller is |
 |---|---|---|
-| `stdio` | The client starts the server as a program and speaks to it over its standard input and output. | One caller, named when the server starts. |
+| `stdio` | The client starts the server as a program and speaks to it over its standard input and output. | One caller, `local_mcp` unless the server is started with another. |
 | `http` | The client sends each request to a URL. | The caller the request's token names, decided again for every request. |
 
 Use `stdio` for one person's agent on that person's machine. Use `http` for a server many people share. Nothing else differs: the tools, the replies and the access rules are the same on both.
@@ -28,26 +29,31 @@ Use `stdio` for one person's agent on that person's machine. Use `http` for a se
 ## The `vfs serve` Command
 
 ```text
-vfs serve [APP] [--db DATABASE] [--transport stdio|http]
+vfs serve [--dir FOLDER] [--read-only] [--tools cli|verbs] [--as NAME]
+
+vfs serve (--db DATABASE | APP) [--transport stdio|http]
           [--as NAME] [--anonymous] [--tools cli|verbs]
           [--host HOST] [--port PORT] [--public-url URL]
           [--issuer URL] [--audience NAME] [--jwks-url URL] [--public-key FILE]
           [--authorization-server URL] [--allow-host HOST] [--allow-origin ORIGIN]
 ```
 
-The command serves one file system. It is named in one of two ways, and giving both or neither is an error.
+The command serves one of three things.
 
-| Way | Meaning |
-|---|---|
-| `--db DATABASE` | A database the command opens itself. A file path is a SQLite database, and a URL such as `postgresql+asyncpg://…` is passed to `DatabaseStorage`. |
-| `APP` | A file system your own code builds, written `module:name`. The name is an `AsyncVirtualFileSystem`, or a function that takes no arguments and returns one. Use this for mounts, an embedder or any other setup. |
+| What | Written | Meaning |
+|---|---|---|
+| A folder | nothing, or `--dir FOLDER` | The folder the command is run in, or the one named. [Serving a Folder](#serving-a-folder) describes it. This is what the command does when it is given nothing else. |
+| A database | `--db DATABASE` | A database the command opens and serves as it is. A file path is a SQLite database, and a URL such as `postgresql+asyncpg://…` is passed to `DatabaseStorage`. |
+| A file system your code builds | `APP` | Written `module:name`. The name is an `AsyncVirtualFileSystem`, or a function that takes no arguments and returns one. Use this for mounts, an embedder or any other setup. |
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--transport` | `stdio` | The transport. |
-| `--as NAME` | none | Over stdio, the person every call is made for. |
-| `--anonymous` | off | Admit a caller with no name. See [Callers with No Name](#callers-with-no-name). |
+| `--dir FOLDER` | the current folder | The folder to serve, for a client that does not start the server in it. |
+| `--read-only` | off | Serve the folder with no writing at all, whatever its config file says. |
 | `--tools` | `cli` | Over stdio, which tool list is served. Over HTTP both are served, each at its own address. |
+| `--as NAME` | `local_mcp` | Over stdio, the caller every call is made for. |
+| `--transport` | `stdio` | The transport. |
+| `--anonymous` | off | Over HTTP, admit a request that carries no token. See [Callers with No Name](#callers-with-no-name). |
 | `--host` | `127.0.0.1` | The network address the HTTP server listens on. |
 | `--port` | `8000` | The port the HTTP server listens on. |
 | `--public-url` | none | The URL clients reach the HTTP server by, when that differs from the host and port, as it does behind a proxy. |
@@ -57,14 +63,58 @@ The command serves one file system. It is named in one of two ways, and giving b
 | `--authorization-server` | the issuer | The server a client signs in at, named in the document a client reads to find it. |
 | `--allow-host`, `--allow-origin` | none | A further `Host` or `Origin` header value the HTTP server accepts. Each may be given more than once. |
 
-The command writes one line to standard error when it starts, naming the transport, the tools and who is admitted, and it writes its log there too. Over stdio, standard output carries the protocol and nothing else.
+The command writes to standard error when it starts, naming what it serves, the transport, the tools, the caller and what everyone holds, and it writes its log there too. Over stdio, standard output carries the protocol and nothing else.
 
 ```text
-vfs: serving the cli tool over stdio, as ada through service:mcp
-vfs: serving http://127.0.0.1:8000/mcp (cli) and /mcp/verbs (verbs), callers named by tokens from https://login.example.com/
+vfs: indexed 3 files from /home/ada/handbook into .vfs/vfs.db
+vfs: serving the cli tool over stdio, as local_mcp; everyone holds read_write
 ```
 
 A setting that cannot work is refused before the server listens or reads its input, with a message that names the setting. The command exits with status 2.
+
+## Serving a Folder
+
+Run with no database and no `APP`, the command serves a folder on the disk. The folder is `/` to a client, and nothing above it can be reached. A symbolic link that points out of the folder is not followed.
+
+**The folder is kept in a database beside it.** The command makes a folder named `.vfs` inside the served folder. It holds `vfs.db`, a SQLite database with a row for each file, and a `.gitignore` that keeps the database out of version control. The database is what makes a search fast and what holds the access rules. The files on the disk stay where they are.
+
+**The disk and the database are kept in step, in both directions.**
+
+| When | What happens |
+|---|---|
+| The first start | Every file is read into the database. |
+| A later start | The database is checked against the folder. Files that are new, changed or deleted on the disk are brought in, and nothing else is read again. |
+| A file changes on the disk while the server runs | The server watches the folder and brings the change in within moments. |
+| A client writes, moves or deletes a file | The change is made in the database and on the disk. |
+
+The command reads every file under the folder except three kinds: the `.vfs` folder itself, a `.git` folder, and whatever a `.gitignore` file in the folder leaves out. The config file can leave out more. A file that is text is kept as text, and any other file is kept as bytes.
+
+A folder is served to one caller, `local_mcp`, a principal of kind `service` that holds no grant. So it holds exactly what everyone holds, which is the [posture](access-levels.md#who-holds-a-level) at each path, and the posture is what the config file sets.
+
+### The Config File
+
+`.vfs/config.toml` says what a served folder allows. It is optional. With no config file, everyone holds `read_write` at `/`.
+
+```toml
+[posture]
+"/" = "read"
+"/runbooks" = "read_write"
+"/policies/private" = "none"
+
+[files]
+exclude = ["*.log", "build/"]
+```
+
+| Key | Meaning |
+|---|---|
+| `[posture]` | The access everyone holds at each path. A key is a path in the served folder and a value is one of the six [access levels](access-levels.md). A path left out takes the level of the nearest folder above it that is named. With no entry for `/`, the root is `read_write`. |
+| `[files] exclude` | Further files to leave out of the database, in the patterns a `.gitignore` file uses. |
+
+**A change to the config file takes effect on a running server.** The server watches the file, and a saved change applies to the next call. A file that does not parse, or names a level that does not exist, changes nothing: the server keeps the settings it had and logs the error.
+
+The posture in the config file is the whole posture of a served folder. Each time the file changes, the server sets the postures it lists and removes any it no longer lists.
+
+`--read-only` is stronger than any posture. It serves the folder with every verb that changes something turned off, so no entry in the config file can open a path to writing.
 
 ## `serve`
 
@@ -86,15 +136,15 @@ async def serve(
 ) -> None
 ```
 
-`serve` runs until its transport closes, then releases what it opened. It does not close `fs`, which stays with the code that made it.
+`serve` runs until its transport closes, then releases what it opened. It does not close `fs`, which stays with the code that made it. It serves the file system it is given and reads no folder: serving a folder from the disk, with its database and its config file, is what the command adds.
 
 | Argument | Meaning |
 |---|---|
 | `fs` | The file system to serve. |
 | `transport` | `"stdio"` or `"http"`. |
-| `authority` | Over stdio, the caller. Its subjects are the people every call is made for. It is refused over HTTP, where each request names its own caller. |
+| `authority` | Over stdio, the caller. Left out, it is `local_mcp`. It is refused over HTTP, where each request names its own caller. |
 | `token_verifier` | Over HTTP, what proves a request's token. It is refused over stdio, which carries no token. |
-| `allow_anonymous` | Admit a caller with no name. |
+| `allow_anonymous` | Over HTTP, admit a request that carries no token. |
 | `tools` | The tools served. `"cli"` is the `cli` tool alone, `"verbs"` is every verb the file system offers, and a collection names tools one by one. Left out, stdio serves `"cli"` and HTTP serves both lists at their two addresses. |
 | `host`, `port` | Where the HTTP server listens. |
 | `public_url` | The URL clients reach the HTTP server by. Left out, it is `http://` followed by the host and port. |
@@ -103,7 +153,6 @@ async def serve(
 
 `serve` raises `ValueError`, naming the argument, before it listens or reads its input when the arguments cannot work together. These are the cases.
 
-- Stdio with neither `authority` nor `allow_anonymous=True`, or with both.
 - HTTP with neither `token_verifier` nor `allow_anonymous=True`.
 - An `authority` that is the system actor, or a file system whose `default_authority` is the system actor.
 - A `tools` string other than `"cli"` and `"verbs"`. One tool is written `{"read"}`.
@@ -114,7 +163,7 @@ Every call a client makes runs under an [authority](python-api/authority.md), an
 
 **A call over MCP is always made on behalf of its subjects.** A person does not type an MCP call. An agent or a client makes it for them, so the server never builds an authority that says the person acted alone.
 
-Over stdio, the caller is the `authority` argument or the `--as` name. Its subjects are kept, and the actor is `service:mcp`, a principal of kind `service`. An authority built with `Authority.on_behalf_of` keeps the actor it names.
+Over stdio, the caller is `local_mcp` unless the server was started with another. `local_mcp` is a principal of kind `service` that stands for the server itself, working for whoever started it. With `--as ada`, or an `authority` argument, the subjects are the ones named and the actor is `local_mcp`. An authority built with `Authority.on_behalf_of` keeps the actor it names.
 
 Over HTTP, the caller comes from the request's token. The verifier proves the token, and the server reads these claims from what it proved.
 
@@ -165,9 +214,9 @@ Exactly one of `jwks_url`, `jwks` and `public_key` is given. A token is signed w
 
 A caller with no name is the anonymous caller. It holds exactly what everyone holds, which is the [posture](access-levels.md#who-holds-a-level) at each path, and nothing a grant gives.
 
-**The server admits the anonymous caller only when it is told to**, with `allow_anonymous=True` or `--anonymous`. Over stdio, that makes every call anonymous. Over HTTP, it makes a request that carries no `Authorization` header anonymous. A request that carries a token the verifier rejects is refused with or without it. A failed proof is never treated as no proof.
+Over stdio there is no such caller, because a stdio server always has a name for its caller. Over HTTP, **the server admits the anonymous caller only when it is told to**, with `allow_anonymous=True` or `--anonymous`. A request that carries no `Authorization` header is then anonymous. A request that carries a token the verifier rejects is refused with or without it. A failed proof is never treated as no proof.
 
-No other rule applies to an anonymous caller. The server does not inspect the file system before it starts, and it does not refuse to serve one that is open. What an anonymous caller may do is what the posture says, as it is for every caller. **A new file system gives everyone `read_write`**, so an anonymous caller of a new file system can change and delete every file. Set the posture before you admit callers with no name.
+No other rule applies to an anonymous caller. The server does not inspect the file system before it starts, and it does not refuse to serve one that is open. What an anonymous caller may do is what the posture says, as it is for every caller. **A new file system gives everyone `read_write`**, so an anonymous caller of a new file system can change and delete every file. Set the posture before you admit callers with no name over a network.
 
 ```python
 await fs.set_posture("/", "read", authority=Authority.system())

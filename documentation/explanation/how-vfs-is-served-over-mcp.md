@@ -1,6 +1,6 @@
 # How VFS Is Served over MCP
 
-This page explains the choices behind the MCP server: why it offers an agent one tool, why every call names its caller, why it keeps no session, and what its access control does and does not protect. It is background for [The MCP Server](../reference/mcp-server.md), which lists what the server does.
+This page explains the choices behind the MCP server: why a served folder is kept in a database, why the server offers an agent one tool, why every call names its caller, why it keeps no session, and what its access control does and does not protect. It is background for [The MCP Server](../reference/mcp-server.md), which lists what the server does.
 
 **The short version is that the server adds nothing of its own.** It is a door into the file system, and the file system's rules are the only rules. Each choice below follows from that.
 
@@ -11,6 +11,16 @@ The Model Context Protocol is how an agent application reaches tools it does not
 There are two ways for a client to reach a server. Over stdio, the client starts the server as a program on the same machine and talks to it through its input and output. Over HTTP, the server is already running somewhere and the client sends it requests. VFS serves both, and the only thing that differs is how the server learns who is calling.
 
 Before MCP, giving an agent a file system meant writing a tool inside your own program, as [Give an AI Agent the File System](../tutorials/give-an-ai-agent-the-file-system.md) does. That still works, and it is the right choice when you write the agent yourself. The server is for the other case: the agent is a product someone else wrote, and MCP is the door it has.
+
+## Why a Served Folder Is Kept in a Database
+
+`vfs serve` serves a folder on your disk, and the first thing it does is read that folder into a database beside it, `.vfs/vfs.db`. That can look like a detour. The files are already on the disk, and an agent could read them there.
+
+The database is there for the two things a disk does not do. **It makes a search cost what it returns.** A `grep` across a disk opens every file, every time. A `grep` in VFS reads an index, so a search of ten thousand files is one call that touches the few files that match. **And it holds the access rules.** A disk knows which operating-system user owns a file. It has no way to say that an agent may read this folder, write that one, and not see a third. VFS judges every call against rules it keeps as rows, and rows need a database.
+
+The disk is still where your files live. An edit an agent makes is written to the database and to the file, and an edit you make in your editor is noticed and brought into the database. Neither side is a copy you have to refresh by hand. You go on using the folder as you always have, and the agent works in the same folder through a door that checks each step.
+
+The served folder is the whole of what the agent can reach. To a client the folder is `/`, and there is no path that leads above it. That boundary is not a rule the agent is asked to follow. The rest of the disk is not in the database, so there is nothing there to ask for.
 
 ## Why an Agent Gets One Tool
 
@@ -36,7 +46,7 @@ For the same reason, the server shows every caller the same list. It does not hi
 
 In VFS, nothing happens without an authority: a statement of who the call is for and who is making it. The server builds one for every call, and it never builds one from nothing.
 
-Over stdio there is one caller, named when the server starts. Over HTTP each request carries a token, and the server reads the caller from it. Either way, **the caller's access is the whole of what the call may do.** The server holds no access of its own that a call could borrow. This matters because of what the alternative looks like: a server that connects to a database as one powerful account, and trusts each tool to remember which rows the current person may see. Every tool is then a place to forget. In VFS the check is made beneath the tools, on every row, so there is no tool that can forget.
+Over stdio there is one caller, `local_mcp` unless the server is started with another. Over HTTP each request carries a token, and the server reads the caller from it. Either way, **the caller's access is the whole of what the call may do.** The server holds no access of its own that a call could borrow. This matters because of what the alternative looks like: a server that connects to a database as one powerful account, and trusts each tool to remember which rows the current person may see. Every tool is then a place to forget. In VFS the check is made beneath the tools, on every row, so there is no tool that can forget.
 
 An authority has two parts, and MCP needs both. The subjects are the people the call is made for, and their access decides what is allowed. The actor is the program making the call. **Over MCP the two are never the same**, because a person does not type an MCP call. An agent makes it. So the server always records the call as made on behalf of the person, by an actor: the client the token names, or `service:mcp` when the token names none. The file system's own record of a change then shows that an agent wrote the file for Ada, not that Ada wrote it.
 
@@ -82,11 +92,11 @@ Leaving these out is deliberate. Each one done halfway inside the server would b
 
 ## The Short Version
 
-The MCP server is a door, and the file system is the room. An agent gets one tool because it already knows bash. Every call names its caller because the caller's access is the only rule. Nothing is remembered between calls, so a revoke works at once and any copy can answer. An agent can do what its person can do, no more, and keeping that small is still the host's job.
+The MCP server is a door, and the file system is the room. A served folder is kept in a database because that is where a search is fast and where the rules live. An agent gets one tool because it already knows bash. Every call names its caller because the caller's access is the only rule. Nothing is remembered between calls, so a revoke works at once and any copy can answer. An agent can do what its person can do, no more, and keeping that small is still the host's job.
 
 ## Where to Go Next
 
-- [Serve the File System over MCP](../tutorials/serve-the-file-system-over-mcp.md) starts a server and connects an agent.
+- [Serve a Folder over MCP](../tutorials/serve-a-folder-over-mcp.md) serves a folder and connects an agent.
 - [Serve Many People over HTTP](../how-to/serve-many-people-over-http.md) sets up tokens for a shared server.
 - [The MCP Server](../reference/mcp-server.md) lists every option, reply and limit.
 - [Access Levels](../reference/access-levels.md) defines what each level of access allows.

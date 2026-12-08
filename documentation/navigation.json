@@ -24,7 +24,7 @@
             "/tutorials/keep-your-files-in-a-database",
             "/tutorials/give-an-ai-agent-the-file-system",
             "/tutorials/control-who-can-access-files",
-            "/tutorials/serve-the-file-system-over-mcp"
+            "/tutorials/serve-a-folder-over-mcp"
           ]
         }
       ]
