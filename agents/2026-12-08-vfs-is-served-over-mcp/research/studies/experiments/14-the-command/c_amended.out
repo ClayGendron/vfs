@@ -1,0 +1,206 @@
+python 3.13.18, COLUMNS=80, NO_COLOR=None, FORCE_COLOR=None
+== 1. vfs serve --help
+sha256 671cb55d6a3c, lines 53, widest 78, escape sequences 0
+  | usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  |                  [--as NAME]
+  |        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  |                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  |                  [--public-url URL] [--issuer URL] [--audience URL]
+  |                  [--jwks-url URL] [--public-key FILE]
+  |                  [--authorization-server URL] [--allow-host HOST]
+  |                  [--allow-origin ORIGIN]
+  | 
+  | Serve files to an MCP client. With no --db and no APP, serve the folder the
+  | command is run in, or the one --dir names, over stdio: the folder is read into
+  | .vfs/storage.db beside it and kept in step with the disk. With --db or APP,
+  | serve a database or a file system your code builds, over stdio or HTTP.
+  | 
+  | options:
+  |   -h, --help            show this help message and exit
+  | 
+  | a folder:
+  |   --dir FOLDER          the folder to serve (default: the current folder)
+  |   --read-only           refuse every change, whatever .vfs/config.toml says
+  |   --poll                compare the folder on a timer instead of watching it
+  | 
+  | a database or a file system your code builds:
+  |   --db DATABASE         a SQLite file, or a database URL such as
+  |                         postgresql+asyncpg://...
+  |   APP                   module:name, an AsyncVirtualFileSystem or a function
+  |                         that returns one
+  |   --transport stdio|http
+  |                         (default: stdio)
+  |   --anonymous           over http, admit a request that carries no token
+  | 
+  | both forms:
+  |   --tools cli|verbs     over stdio, the tool list served (default: cli); http
+  |                         serves both
+  |   --as NAME             over stdio, the caller every call is made for
+  |                         (default: local_mcp)
+  | 
+  | http:
+  |   --host HOST           the address to listen on (default: 127.0.0.1)
+  |   --port PORT           the port to listen on (default: 8000)
+  |   --public-url URL      the URL clients reach the server by (default:
+  |                         http://HOST:PORT)
+  |   --issuer URL          the issuer whose tokens are accepted
+  |   --audience URL        an address a token may be for; repeat for more
+  |                         (default: the address of each tool list served)
+  |   --jwks-url URL        where the issuer publishes its signing keys
+  |   --public-key FILE     a file holding the issuer's one signing key as PEM
+  |   --authorization-server URL
+  |                         where a client signs in; repeat for more (default: the
+  |                         issuer)
+  |   --allow-host HOST     a further Host header value to accept
+  |   --allow-origin ORIGIN
+  |                         a further Origin header value to accept
+== 2. --tools left out and given
+  serve app:fs --transport http: tools=None
+  serve app:fs --transport http --tools cli: tools='cli'
+== 3. a served folder's database
+  the folder's database by its path: served folder handbook, stat calls 6
+  the same, relative, from the folder: served folder handbook, stat calls 3
+  a symbolic link to it: served folder handbook, stat calls 9
+  a sqlite URL to it: served folder handbook, stat calls 6
+  a relative sqlite URL: served folder handbook, stat calls 3
+  another SQLite file: served folder None, stat calls 3
+  a .vfs directory with no lock: served folder None, stat calls 6
+  a postgres URL: served folder None, stat calls 0
+
+python 3.14.6, COLUMNS=80, NO_COLOR=1, FORCE_COLOR=1
+== 1. vfs serve --help
+sha256 671cb55d6a3c, lines 53, widest 78, escape sequences 0
+  | usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  |                  [--as NAME]
+  |        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  |                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  |                  [--public-url URL] [--issuer URL] [--audience URL]
+  |                  [--jwks-url URL] [--public-key FILE]
+  |                  [--authorization-server URL] [--allow-host HOST]
+  |                  [--allow-origin ORIGIN]
+  | 
+  | Serve files to an MCP client. With no --db and no APP, serve the folder the
+  | command is run in, or the one --dir names, over stdio: the folder is read into
+  | .vfs/storage.db beside it and kept in step with the disk. With --db or APP,
+  | serve a database or a file system your code builds, over stdio or HTTP.
+  | 
+  | options:
+  |   -h, --help            show this help message and exit
+  | 
+  | a folder:
+  |   --dir FOLDER          the folder to serve (default: the current folder)
+  |   --read-only           refuse every change, whatever .vfs/config.toml says
+  |   --poll                compare the folder on a timer instead of watching it
+  | 
+  | a database or a file system your code builds:
+  |   --db DATABASE         a SQLite file, or a database URL such as
+  |                         postgresql+asyncpg://...
+  |   APP                   module:name, an AsyncVirtualFileSystem or a function
+  |                         that returns one
+  |   --transport stdio|http
+  |                         (default: stdio)
+  |   --anonymous           over http, admit a request that carries no token
+  | 
+  | both forms:
+  |   --tools cli|verbs     over stdio, the tool list served (default: cli); http
+  |                         serves both
+  |   --as NAME             over stdio, the caller every call is made for
+  |                         (default: local_mcp)
+  | 
+  | http:
+  |   --host HOST           the address to listen on (default: 127.0.0.1)
+  |   --port PORT           the port to listen on (default: 8000)
+  |   --public-url URL      the URL clients reach the server by (default:
+  |                         http://HOST:PORT)
+  |   --issuer URL          the issuer whose tokens are accepted
+  |   --audience URL        an address a token may be for; repeat for more
+  |                         (default: the address of each tool list served)
+  |   --jwks-url URL        where the issuer publishes its signing keys
+  |   --public-key FILE     a file holding the issuer's one signing key as PEM
+  |   --authorization-server URL
+  |                         where a client signs in; repeat for more (default: the
+  |                         issuer)
+  |   --allow-host HOST     a further Host header value to accept
+  |   --allow-origin ORIGIN
+  |                         a further Origin header value to accept
+== 2. --tools left out and given
+  serve app:fs --transport http: tools=None
+  serve app:fs --transport http --tools cli: tools='cli'
+== 3. a served folder's database
+  the folder's database by its path: served folder handbook, stat calls 6
+  the same, relative, from the folder: served folder handbook, stat calls 3
+  a symbolic link to it: served folder handbook, stat calls 9
+  a sqlite URL to it: served folder handbook, stat calls 6
+  a relative sqlite URL: served folder handbook, stat calls 3
+  another SQLite file: served folder None, stat calls 3
+  a .vfs directory with no lock: served folder None, stat calls 6
+  a postgres URL: served folder None, stat calls 0
+
+python 3.14.6, COLUMNS=80, NO_COLOR=None, FORCE_COLOR=1
+== 1. vfs serve --help
+sha256 16f17a6d54ba, lines 53, widest 99, escape sequences 86
+  | [1;34musage: [0m[35mvfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  |                  [--as NAME]
+  |        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  |                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  |                  [--public-url URL] [--issuer URL] [--audience URL]
+  |                  [--jwks-url URL] [--public-key FILE]
+  |                  [--authorization-server URL] [--allow-host HOST]
+  |                  [--allow-origin ORIGIN][0m
+  | 
+  | Serve files to an MCP client. With no --db and no APP, serve the folder the
+  | command is run in, or the one --dir names, over stdio: the folder is read into
+  | .vfs/storage.db beside it and kept in step with the disk. With --db or APP,
+  | serve a database or a file system your code builds, over stdio or HTTP.
+  | 
+  | [1;34moptions:[0m
+  |   [1;32m-h[0m, [1;36m--help[0m            show this help message and exit
+  | 
+  | [1;34ma folder:[0m
+  |   [1;36m--dir[0m [1;33mFOLDER[0m          the folder to serve (default: the current folder)
+  |   [1;36m--read-only[0m           refuse every change, whatever .vfs/config.toml says
+  |   [1;36m--poll[0m                compare the folder on a timer instead of watching it
+  | 
+  | [1;34ma database or a file system your code builds:[0m
+  |   [1;36m--db[0m [1;33mDATABASE[0m         a SQLite file, or a database URL such as
+  |                         postgresql+asyncpg://...
+  |   [1;32mAPP[0m                   module:name, an AsyncVirtualFileSystem or a function
+  |                         that returns one
+  |   [1;36m--transport[0m [1;33mstdio|http[0m
+  |                         (default: stdio)
+  |   [1;36m--anonymous[0m           over http, admit a request that carries no token
+  | 
+  | [1;34mboth forms:[0m
+  |   [1;36m--tools[0m [1;33mcli|verbs[0m     over stdio, the tool list served (default: cli); http
+  |                         serves both
+  |   [1;36m--as[0m [1;33mNAME[0m             over stdio, the caller every call is made for
+  |                         (default: local_mcp)
+  | 
+  | [1;34mhttp:[0m
+  |   [1;36m--host[0m [1;33mHOST[0m           the address to listen on (default: 127.0.0.1)
+  |   [1;36m--port[0m [1;33mPORT[0m           the port to listen on (default: 8000)
+  |   [1;36m--public-url[0m [1;33mURL[0m      the URL clients reach the server by (default:
+  |                         http://HOST:PORT)
+  |   [1;36m--issuer[0m [1;33mURL[0m          the issuer whose tokens are accepted
+  |   [1;36m--audience[0m [1;33mURL[0m        an address a token may be for; repeat for more
+  |                         (default: the address of each tool list served)
+  |   [1;36m--jwks-url[0m [1;33mURL[0m        where the issuer publishes its signing keys
+  |   [1;36m--public-key[0m [1;33mFILE[0m     a file holding the issuer's one signing key as PEM
+  |   [1;36m--authorization-server[0m [1;33mURL[0m
+  |                         where a client signs in; repeat for more (default: the
+  |                         issuer)
+  |   [1;36m--allow-host[0m [1;33mHOST[0m     a further Host header value to accept
+  |   [1;36m--allow-origin[0m [1;33mORIGIN[0m
+  |                         a further Origin header value to accept
+== 2. --tools left out and given
+  serve app:fs --transport http: tools=None
+  serve app:fs --transport http --tools cli: tools='cli'
+== 3. a served folder's database
+  the folder's database by its path: served folder handbook, stat calls 6
+  the same, relative, from the folder: served folder handbook, stat calls 3
+  a symbolic link to it: served folder handbook, stat calls 9
+  a sqlite URL to it: served folder handbook, stat calls 6
+  a relative sqlite URL: served folder handbook, stat calls 3
+  another SQLite file: served folder None, stat calls 3
+  a .vfs directory with no lock: served folder None, stat calls 6
+  a postgres URL: served folder None, stat calls 0

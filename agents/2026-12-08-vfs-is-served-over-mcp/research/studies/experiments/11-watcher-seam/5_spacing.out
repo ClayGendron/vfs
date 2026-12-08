@@ -1,0 +1,13 @@
+1. a save every ten seconds for ten minutes:
+   60 takes for 60 saves; lag after each save, min 0.2 s, max 0.2 s
+   ticks taken 1320; last tick 2.20 s after the last save; remembered at the end 0, waiting False
+2. a write once a second for a day, then nothing for an hour:
+   takes in the day 725 (one read and at most one version row each); unspaced it would be 86400
+   first takes, seconds after the first write: [0.2, 2.2, 6.2, 14.2, 30.2, 62.2, 126.2, 246.2, 366.2]
+   distinct spacing between later takes, seconds: [120.0]
+   last take 7.20 s after the last write; last tick 127.20 s after it
+   ticks taken 865,262 (10.0 a second over the day); remembered at the end 0, waiting False
+3. one save, then a day with nothing:
+   takes 1, lag 0.2 s; ticks taken 22; last tick 2.20 s after the save; remembered at the end 0, waiting False
+4. no change for a day:
+   takes 0; ticks taken 0; waiting False

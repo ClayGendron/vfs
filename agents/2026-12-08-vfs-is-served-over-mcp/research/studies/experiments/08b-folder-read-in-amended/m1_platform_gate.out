@@ -1,0 +1,23 @@
+# 2026-12-08 on Linux 6.18.44-fc-v1401, ty 0.0.60, Coverage.py, version 7.13.3 with C extension
+== names absent on Linux: stat.IO_REPARSE_TAG_MOUNT_POINT, os.stat_result.st_reparse_tag
+False False
+== coverage, the guarded block, the exclusion rules of pyproject.toml [tool.coverage.report]
+first lock: True second lock: False
+junction: False
+Name                   Stmts   Miss  Cover   Missing
+----------------------------------------------------
+m1_platform_block.py      15      0   100%
+----------------------------------------------------
+TOTAL                     15      0   100%
+== ty check (host platform, as CI runs it) m1_platform_block.py
+All checks passed!
+== ty check (host platform, as CI runs it) m1_unguarded.py
+error[unresolved-attribute]: Module `msvcrt` has no member `locking`
+error[unresolved-attribute]: Module `msvcrt` has no member `LK_NBLCK`
+error[unresolved-attribute]: Object of type `stat_result` has no attribute `st_reparse_tag`
+error[unresolved-attribute]: Module `stat` has no member `IO_REPARSE_TAG_MOUNT_POINT`
+Found 4 diagnostics
+== ty check --python-platform win32 m1_platform_block.py
+All checks passed!
+== ty check --python-platform win32 m1_unguarded.py
+All checks passed!

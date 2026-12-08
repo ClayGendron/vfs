@@ -1,0 +1,13 @@
+platform linux, os.supports_dir_fd holds open: True
+-- drafted: every segment opened
+link to a directory outside: write /a/f.md answered [('unavailable', 2), ('unavailable', 2), ('unavailable', 2)]; outside unchanged
+link to a directory inside: write /a/f.md answered [('unavailable', 2), ('unavailable', 2), ('unavailable', 2)]; outside unchanged
+dangling link: write /a/f.md answered [('unavailable', 2), ('unavailable', 2), ('unavailable', 2)]; outside unchanged
+a real directory: write /a/f.md answered [('passes', 1), ('passes', 1), ('passes', 1)]; outside unchanged
+a real directory swapped for a link after its stat: first call ('unavailable', 2), retry ('unavailable', 2)
+-- amended: listed link refused symlink before the open
+link to a directory outside: write /a/f.md answered [('wrong_kind', 1), ('wrong_kind', 1), ('wrong_kind', 1)]; outside unchanged
+link to a directory inside: write /a/f.md answered [('wrong_kind', 1), ('wrong_kind', 1), ('wrong_kind', 1)]; outside unchanged
+dangling link: write /a/f.md answered [('wrong_kind', 1), ('wrong_kind', 1), ('wrong_kind', 1)]; outside unchanged
+a real directory: write /a/f.md answered [('passes', 1), ('passes', 1), ('passes', 1)]; outside unchanged
+a real directory swapped for a link after its stat: first call ('wrong_kind', 2), retry ('wrong_kind', 1)
