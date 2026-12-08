@@ -1,0 +1,42 @@
+python 3.13.18
+the page's example: parsed -> {'posture': {'/': 'read', '/runbooks': 'read_write', '/policies/private': 'none'}, 'files': {'exclude': ['*.log', 'build/']}}
+an empty file: parsed -> {}
+comments and blank lines alone: parsed -> {}
+an empty posture table: parsed -> {'posture': {}}
+a bare key that is no path: parsed -> {'posture': {'runbooks': 'read'}}
+a bare key with a slash: TOMLDecodeError 'Invalid statement (at line 2, column 1)' attrs={}
+a dotted bare key: parsed -> {'posture': {'a': {'b': 'read'}}}
+a quoted key with a dot: parsed -> {'posture': {'/a.b': 'read'}}
+a literal-quoted key: parsed -> {'posture': {'/runbooks': 'read'}}
+the same key twice: TOMLDecodeError 'Cannot overwrite a value (at line 3, column 14)' attrs={}
+two keys that normalise to one: parsed -> {'posture': {'/a': 'read', '/a/': 'none'}}
+the same table twice: TOMLDecodeError "Cannot declare ('posture',) twice (at line 3, column 9)" attrs={}
+a value that is not a string: parsed -> {'posture': {'/a': 2}}
+a value that is a table: parsed -> {'posture': {'/a': {'level': 'read'}}}
+posture as an array of tables: parsed -> {'posture': [{'/a': 'read'}]}
+posture as a string: parsed -> {'posture': 'read'}
+an unknown table: parsed -> {'server': {'port': 1}}
+an unknown key in files: parsed -> {'files': {'include': ['a']}}
+exclude as a string: parsed -> {'files': {'exclude': '*.log'}}
+exclude with a number: parsed -> {'files': {'exclude': ['*.log', 3]}}
+a top-level key: parsed -> {'version': 1}
+an unclosed string: TOMLDecodeError "Illegal character '\\n' (at line 2, column 13)" attrs={}
+a stray word: TOMLDecodeError "Expected '=' after a key in a key/value pair (at line 1, column 6)" attrs={}
+a NUL byte: TOMLDecodeError "Illegal character '\\x00' (at line 2, column 11)" attrs={}
+a multi-line key trick: parsed -> {'posture': {'/a\n/b': 'read'}}
+a unicode escape in a key: parsed -> {'posture': {'/café': 'read'}}
+a byte-order mark: TOMLDecodeError 'Invalid statement (at line 1, column 1)' attrs={}
+carriage returns: parsed -> {'posture': {'/a': 'read'}}
+a secret-looking key twice: TOMLDecodeError 'Cannot overwrite a value (at line 3, column 28)' attrs={}
+a redefined namespace: TOMLDecodeError 'Cannot overwrite a value (at line 4, column 22)' attrs={}
+
+bytes that are not UTF-8, read in binary as tomllib.load requires:
+  UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 13: invalid start byte
+
+key order is the file's: ['/z', '/a', '/m']
+
+parse time by size (one run each; a clock, for the cost section only):
+      20 entries,       530 bytes:     0.13 ms, 20 keys
+    1000 entries,    26,010 bytes:     5.07 ms, 1000 keys
+    5000 entries,   130,010 bytes:    18.92 ms, 5000 keys
+   20000 entries,   520,010 bytes:   112.61 ms, 20000 keys

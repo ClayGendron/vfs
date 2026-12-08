@@ -1,0 +1,36 @@
+python 3.11.18
+  a table declared twice under a quoted key: "Cannot declare ('posture', '/hr/layoffs-2027') twice (at line 3, column 28)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '28')
+  a value overwritten: 'Cannot overwrite a value (at line 3, column 14)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '14')
+  an unclosed string at the end: 'Unterminated string (at end of document)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=(None, None)
+  a stray word: "Expected '=' after a key in a key/value pair (at line 1, column 6)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('1', '6')
+python 3.12.3
+  a table declared twice under a quoted key: "Cannot declare ('posture', '/hr/layoffs-2027') twice (at line 3, column 28)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '28')
+  a value overwritten: 'Cannot overwrite a value (at line 3, column 14)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '14')
+  an unclosed string at the end: 'Unterminated string (at end of document)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=(None, None)
+  a stray word: "Expected '=' after a key in a key/value pair (at line 1, column 6)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('1', '6')
+python 3.13.18
+  a table declared twice under a quoted key: "Cannot declare ('posture', '/hr/layoffs-2027') twice (at line 3, column 28)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '28')
+  a value overwritten: 'Cannot overwrite a value (at line 3, column 14)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('3', '14')
+  an unclosed string at the end: 'Unterminated string (at end of document)'
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=(None, None)
+  a stray word: "Expected '=' after a key in a key/value pair (at line 1, column 6)"
+    attrs={'msg': None, 'lineno': None, 'colno': None} regex=('1', '6')
+python 3.14.6
+  a table declared twice under a quoted key: "Cannot declare ('posture', '/hr/layoffs-2027') twice (at line 3, column 28)"
+    attrs={'msg': "Cannot declare ('posture', '/hr/layoffs-2027') twice", 'lineno': 3, 'colno': 28} regex=('3', '28')
+  a value overwritten: 'Cannot overwrite a value (at line 3, column 14)'
+    attrs={'msg': 'Cannot overwrite a value', 'lineno': 3, 'colno': 14} regex=('3', '14')
+  an unclosed string at the end: 'Unterminated string (at end of document)'
+    attrs={'msg': 'Unterminated string', 'lineno': 2, 'colno': 13} regex=(None, None)
+  a stray word: "Expected '=' after a key in a key/value pair (at line 1, column 6)"
+    attrs={'msg': "Expected '=' after a key in a key/value pair", 'lineno': 1, 'colno': 6} regex=('1', '6')

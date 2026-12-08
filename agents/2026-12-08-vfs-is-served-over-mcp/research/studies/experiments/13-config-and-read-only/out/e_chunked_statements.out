@@ -1,0 +1,29 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+budgets on SQLite: parameter 32700
+
+1. The sketch against the single verb, the same five postures over 500 files
+  sketch: success True relabel rows=541 statements=10 transactions=5
+  sketch: the posture transaction is 8 statements: ['BEGIN', 'UPDATE', 'SELECT', 'UPDATE', 'DELETE', 'DELETE', 'INSERT', 'INSERT']
+  sketch: all statements 72 transactions 7
+  single verb, five calls: statements 124 transactions 15
+  stored rows equal: True {'/': 'read', '/bulk/d1': 'read_write', '/bulk/d2': 'none', '/bulk/d3/f3.md': 'list', '/not/there': 'add'}
+  labels equal: True  labels agree with the rows: True
+  marks left: 0
+  local_mcp at /bulk/d1/f1.md: read, write = (True, True)
+  local_mcp at /bulk/d2/f2.md: read, write = (False, False)
+  local_mcp at /bulk/d3/f3.md: read, write = (False, False)
+  local_mcp at /bulk/d4/f4.md: read, write = (True, False)
+  the two databases answer alike: True
+
+2. A second write that changes a level again, with a mark already cleared
+  success True relabel rows=540 statements=4 transactions=2  labels agree: True
+
+3. A caller reads while the relabels are pending: the new postures are in force at the commit
+  marks pending 3; read under /bulk/d1 False; read under /bulk/d4 True
+  marks pending 2; read under /bulk/d1 False; read under /bulk/d4 True
+
+4. Statements of the posture transaction against the number of postures, 10,000 files
+      1 postures: the posture transaction   8 statements; in all     24 statements,     3 transactions,   0.08 s; relabel rows=10052 statements=2 transactions=1; labels agree True
+      3 postures: the posture transaction   8 statements; in all     48 statements,     5 transactions,   0.06 s; relabel rows=402 statements=6 transactions=3; labels agree True
+     20 postures: the posture transaction   8 statements; in all    252 statements,    22 transactions,   0.27 s; relabel rows=11 statements=40 transactions=20; labels agree True
+   1000 postures: the posture transaction   8 statements; in all  12012 statements,  1002 transactions,  12.30 s; relabel rows=509 statements=2000 transactions=1000; labels agree True

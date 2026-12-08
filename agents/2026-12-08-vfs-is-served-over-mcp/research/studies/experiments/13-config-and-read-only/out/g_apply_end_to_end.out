@@ -1,4 +1,3 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
 1. No file: the default against a fresh database
   written (before, after): (0, 0) | 2 statements, 0 of them writes, 1 transactions | ['BEGIN', 'SELECT']
 
@@ -95,3 +94,4 @@ warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be remo
     Difference(narrowing={'/': 'list'}, widening={'/open': 'read_write'})
 
 10. 2,500 stored postures are read in pages
+  rows read: 2503 | 4 statements, 0 of them writes, 1 transactions
