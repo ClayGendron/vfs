@@ -1,0 +1,70 @@
+--- 1. tutorial, terminal, width 80
+'vfs: indexing /home/ada/handbook\n'
+'\r  ░░░░░░░░░░░░░░░░░░░░  0 of 3 files  0%'
+'\r  ████████████████████  3 of 3 files  100%'
+'\r  ████████████████████  3 of 3 files  100%\n'
+'\r  building the search index'
+'\r                            \r'
+'vfs: indexed 3 files into .vfs/storage.db in 0.2s\n'
+  what stays on the screen:
+  | vfs: indexing /home/ada/handbook
+  |   ████████████████████  3 of 3 files  100%
+  | vfs: indexed 3 files into .vfs/storage.db in 0.2s
+  | 
+--- 1. tutorial, off a terminal
+  | vfs: indexing /home/ada/handbook
+  | vfs: indexed 3 files into .vfs/storage.db in 0.2s
+--- 2. 98,210 files, terminal, width 80 (frames 0 to 6 and the last 4)
+'vfs: indexing /home/ada/handbook\n'
+'\r  ░░░░░░░░░░░░░░░░░░░░  0 of 98,210 files  0%'
+'\r  █░░░░░░░░░░░░░░░░░░░  5,000 of 98,210 files  5%  1,100 files/s'
+'\r  ██░░░░░░░░░░░░░░░░░░  10,000 of 98,210 files  10%  1,100 files/s'
+'\r  ███░░░░░░░░░░░░░░░░░  15,000 of 98,210 files  15%  1,100 files/s'
+'\r  ████░░░░░░░░░░░░░░░░  20,000 of 98,210 files  20%  1,100 files/s'
+'\r  █████░░░░░░░░░░░░░░░  25,000 of 98,210 files  25%  1,100 files/s'
+  what stays on the screen:
+  | vfs: indexing /home/ada/handbook
+  |   █████░░░░░░░░░░░░░░░  25,000 of 98,210 files  25%  1,100 files/s
+  ... and the last frames:
+'\r  ████████████████████  98,210 of 98,210 files  100%\n'
+'\r  building the search index'
+'\r                            \r'
+'vfs: indexed 98,210 files into .vfs/storage.db in 7m 55s\n'
+--- 2. 98,210 files, off a terminal
+  | vfs: indexing /home/ada/handbook
+  | vfs: indexing 5,000 of 98,210 files (5%)
+  | vfs: indexing 15,000 of 98,210 files (15%)
+  | vfs: indexing 25,000 of 98,210 files (25%)
+  | vfs: indexing 35,000 of 98,210 files (35%)
+  | vfs: indexing 45,000 of 98,210 files (45%)
+  | vfs: indexing 55,000 of 98,210 files (56%)
+  | vfs: indexing 65,000 of 98,210 files (66%)
+  | vfs: indexing 75,000 of 98,210 files (76%)
+  | vfs: indexing 85,000 of 98,210 files (86%)
+  | vfs: indexing 95,000 of 98,210 files (96%)
+  | (a ticker at 95s) vfs: building the search index
+  | vfs: indexed 98,210 files into .vfs/storage.db in 7m 55s
+--- 3. later start, terminal, width 80
+'vfs: checked 2,032 files against .vfs/storage.db: 3 changed, 1 new, 0 deleted\n'
+  what stays on the screen:
+  | vfs: checked 2,032 files against .vfs/storage.db: 3 changed, 1 new, 0 deleted
+  | 
+--- 3. later start, off a terminal
+  | vfs: checked 2,032 files against .vfs/storage.db: 3 changed, 1 new, 0 deleted
+--- 4. the bar line at each width, 60,000 of 98,210 files at 1,104 files/s
+  width 80, 66 characters: '  ████████████░░░░░░░░  60,000 of 98,210 files  61%  1,104 files/s'
+  width 40, 29 characters: '  60,000 of 98,210 files  61%'
+  width 24, 23 characters: '  60,000 of 98,210 file'
+  width 12, 11 characters: '  60,000 of'
+--- 4b. the page's sample figures, 1,240 of 2,032 at 318 files/s, width 80
+  '  ████████████░░░░░░░░  1,240 of 2,032 files  61%  318 files/s'
+--- 5. encodings
+  utf-8: encodes
+  cp1252: UnicodeEncodeError
+  ascii: UnicodeEncodeError
+--- durations
+  0.25 -> 0.2s
+  6.4 -> 6.4s
+  42.0 -> 42s
+  474.4 -> 7m 54s
+  39600.0 -> 11h 00m

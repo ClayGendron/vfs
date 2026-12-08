@@ -1,0 +1,117 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+python 3.13.18, COLUMNS=80
+$ vfs 
+  exit=2 stdout_bytes=0 stderr_bytes=98
+  stderr| usage: vfs [-h] [--version] COMMAND ...
+  stderr| vfs: error: the following arguments are required: COMMAND
+  widest line: 57 characters
+$ vfs --version
+  exit=0 stdout_bytes=11 stderr_bytes=0
+  stdout| vfs 0.0.22
+  widest line: 10 characters
+$ vfs serve
+  exit=0 stdout_bytes=0 stderr_bytes=0
+  parsed={'command': 'serve', 'transport': 'stdio', 'host': '127.0.0.1', 'port': 8000}
+  widest line: 0 characters
+$ vfs serve --dir /home/ada/handbook --read-only
+  exit=0 stdout_bytes=0 stderr_bytes=0
+  parsed={'command': 'serve', 'dir': '/home/ada/handbook', 'read_only': True, 'transport': 'stdio', 'host': '127.0.0.1', 'port': 8000}
+  widest line: 0 characters
+$ vfs serve app:fs --transport http --audience https://f/mcp --audience https://f/mcp/verbs
+  exit=0 stdout_bytes=0 stderr_bytes=0
+  parsed={'command': 'serve', 'app': 'app:fs', 'transport': 'http', 'host': '127.0.0.1', 'port': 8000, 'audience': ['https://f/mcp', 'https://f/mcp/verbs']}
+  widest line: 0 characters
+$ vfs serve --db files.db app:fs
+  exit=2 stdout_bytes=0 stderr_bytes=551
+  stderr| usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  stderr|                  [--as NAME]
+  stderr|        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  stderr|                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  stderr|                  [--public-url URL] [--issuer URL] [--audience URL]
+  stderr|                  [--jwks-url URL] [--public-key FILE]
+  stderr|                  [--authorization-server URL] [--allow-host HOST]
+  stderr|                  [--allow-origin ORIGIN]
+  stderr| vfs serve: error: argument APP: not allowed with argument --db
+  widest line: 78 characters
+$ vfs serve --pub https://f
+  exit=2 stdout_bytes=0 stderr_bytes=82
+  stderr| usage: vfs [-h] [--version] COMMAND ...
+  stderr| vfs: error: unrecognized arguments: --pub
+  widest line: 41 characters
+$ vfs serve --port eighty
+  exit=2 stdout_bytes=0 stderr_bytes=551
+  stderr| usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  stderr|                  [--as NAME]
+  stderr|        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  stderr|                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  stderr|                  [--public-url URL] [--issuer URL] [--audience URL]
+  stderr|                  [--jwks-url URL] [--public-key FILE]
+  stderr|                  [--authorization-server URL] [--allow-host HOST]
+  stderr|                  [--allow-origin ORIGIN]
+  stderr| vfs serve: error: argument --port: invalid int value: 'eighty'
+  widest line: 78 characters
+$ vfs serve --transport ftp
+  exit=2 stdout_bytes=0 stderr_bytes=580
+  stderr| usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  stderr|                  [--as NAME]
+  stderr|        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  stderr|                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  stderr|                  [--public-url URL] [--issuer URL] [--audience URL]
+  stderr|                  [--jwks-url URL] [--public-key FILE]
+  stderr|                  [--authorization-server URL] [--allow-host HOST]
+  stderr|                  [--allow-origin ORIGIN]
+  stderr| vfs serve: error: argument --transport: invalid choice: 'ftp' (choose from 'stdio', 'http')
+  widest line: 91 characters
+$ vfs serve --help
+  exit=0 stdout_bytes=2426 stderr_bytes=0
+  stdout| usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
+  stdout|                  [--as NAME]
+  stdout|        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
+  stdout|                  [--anonymous] [--tools cli|verbs] [--host HOST] [--port PORT]
+  stdout|                  [--public-url URL] [--issuer URL] [--audience URL]
+  stdout|                  [--jwks-url URL] [--public-key FILE]
+  stdout|                  [--authorization-server URL] [--allow-host HOST]
+  stdout|                  [--allow-origin ORIGIN]
+  stdout| 
+  stdout| Serve files to an MCP client. With no --db and no APP, serve the folder the
+  stdout| command is run in, or the one --dir names, over stdio: the folder is read into
+  stdout| .vfs/storage.db beside it and kept in step with the disk. With --db or APP,
+  stdout| serve a database or a file system your code builds, over stdio or HTTP.
+  stdout| 
+  stdout| options:
+  stdout|   -h, --help            show this help message and exit
+  stdout| 
+  stdout| a folder:
+  stdout|   --dir FOLDER          the folder to serve (default: the current folder)
+  stdout|   --read-only           refuse every change, whatever .vfs/config.toml says
+  stdout|   --poll                compare the folder on a timer instead of watching it
+  stdout| 
+  stdout| a database or a file system your code builds:
+  stdout|   --db DATABASE         a SQLite file, or a database URL such as
+  stdout|                         postgresql+asyncpg://...
+  stdout|   APP                   module:name, an AsyncVirtualFileSystem or a function
+  stdout|                         that returns one
+  stdout|   --transport {stdio,http}
+  stdout|                         the transport (default: stdio)
+  stdout|   --anonymous           over http, admit a request that carries no token
+  stdout| 
+  stdout| either:
+  stdout|   --tools {cli,verbs}   the tool list (default: cli over stdio, both over
+  stdout|                         http)
+  stdout|   --as NAME             over stdio, the caller every call is made for
+  stdout|                         (default: local_mcp)
+  stdout| 
+  stdout| http:
+  stdout|   --host HOST           the address to listen on (default: 127.0.0.1)
+  stdout|   --port PORT           the port to listen on (default: 8000)
+  stdout|   --public-url URL      the URL clients reach the server by
+  stdout|   --issuer URL          the issuer a token must name
+  stdout|   --audience URL        an audience a token may carry; repeat for more
+  stdout|   --jwks-url URL        where the issuer publishes its signing keys
+  stdout|   --public-key FILE     a file holding one signing key as PEM
+  stdout|   --authorization-server URL
+  stdout|                         where a client signs in
+  stdout|   --allow-host HOST     a further Host header to accept
+  stdout|   --allow-origin ORIGIN
+  stdout|                         a further Origin header to accept
+  widest line: 78 characters
