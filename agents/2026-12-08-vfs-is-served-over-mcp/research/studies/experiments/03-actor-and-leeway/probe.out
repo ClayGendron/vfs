@@ -1,0 +1,8 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+1. iat two seconds ahead -> ResultError: kind=<ErrorKind.unauthenticated: 'vfs.unauthenticated'> message='Unauthenticated' severity=<Severity.error: 'error'> path=None source=None data=None retryable=False
+1. iat on time           -> admitted
+2. signed by a second key -> ResultError: kind=<ErrorKind.unauthenticated: 'vfs.unauthenticated'> message='Unauthenticated' severity=<Severity.error: 'error'> path=None source=None data=None retryable=False
+3. client_id and azp, no act -> authority subjects=['alice'] actor='alice' actor_kind=user
+4. act as a string  -> ResultError: kind=<ErrorKind.invalid: 'vfs.invalid'> message='Invalid: invalid token identity' severity=<Severity.error: 'error'> path=None source=None data=None retryable=False
+4. act as an object -> authority subjects=['alice'] actor='agent-7' actor_kind=user
+5. act.sub of 300 characters -> ResultError: kind=<ErrorKind.invalid: 'vfs.invalid'> message='Invalid: invalid token identity' severity=<Severity.error: 'error'> path=None source=None data=None retryable=False
