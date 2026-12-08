@@ -27,6 +27,11 @@ async def main():
     show("copies onto a held file", await fs.copy(copies=[("/a/one.txt", "/a/two.txt")]))
     show("copy a directory onto a held one", await fs.copy("/a", "/a"))
     show("move onto a held file", await fs.move("/a/one.txt", "/a/two.txt"))
+    await fs.write([Entry(path="/b/one.txt", content="kept"), Entry(path="/c/one.txt", content="src"), Entry(path="/c/new.txt", content="n")], parents=True)
+    show("copy a directory onto another held", await fs.copy("/c", "/b"))
+    kept = await fs.read("/b/one.txt")
+    print("   /b/one.txt after it:", repr(kept.rows[0].content), "| /b/new.txt:", (await fs.stat("/b/new.txt")).success)
+    show("move a directory onto another held", await fs.move("/c", "/b"))
     show("copy to a free path", await fs.copy("/a/one.txt", "/a/three.txt"))
     await fs.delete("/a/three.txt")
     await fs.write(path="/a/three.txt", content="again")
@@ -63,8 +68,8 @@ async def main():
     print("continued: rows", len(rest.rows), "| first", rest.rows[0].path[-13:], "| total", k + len(rest.rows))
 
     print("== 3. a page with no key: the warning rides on the answer")
-    hits = await fs.grep("x", paths=["/deep"], max_count=1)
-    print("grep rows with max_count=1:", len(hits.rows))
+    hits = await fs.stat(paths=[row.path for row in answer.rows[:1000]])
+    print("stat rows:", len(hits.rows))
     warning = classified(ErrorKind.truncated, severity=Severity.warning,
                          detail="990 rows are not in this reply; narrow paths, or send fewer",
                          data={"vfs.elided": {"rows": 990, "first": hits.rows[10].path}})

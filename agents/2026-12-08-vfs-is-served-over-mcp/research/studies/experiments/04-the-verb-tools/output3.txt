@@ -6,6 +6,9 @@ copy onto a held file              success=False statuses=[] kinds=['vfs.exists'
 copies onto a held file            success=False statuses=[] kinds=['vfs.exists']
 copy a directory onto a held one   success=True statuses=['unchanged'] kinds=[]
 move onto a held file              success=False statuses=[] kinds=['vfs.exists']
+copy a directory onto another held success=False statuses=[] kinds=['vfs.exists']
+   /b/one.txt after it: 'kept' | /b/new.txt: False
+move a directory onto another held success=False statuses=[] kinds=['vfs.exists']
 copy to a free path                success=True statuses=['created'] kinds=[]
 restore onto a held path           success=False statuses=[] kinds=['vfs.exists']
 restore a live row                 success=False statuses=[] kinds=['vfs.exists']
@@ -22,21 +25,9 @@ page rows 503 | draws 2 | text 30756 | tail: 02.txt /  / more: after=/deep/ddddd
 payload rows 503 | next_after /deep/dddddddddddddddddddddddddddddddddddddddd/file-0502.txt | bytes 253638 | keys in order ['success', 'ops', 'errors', 'rows', 'next_after']
 continued: rows 497 | first file-0503.txt | total 1000
 == 3. a page with no key: the warning rides on the answer
-grep rows with max_count=1: 0
-Traceback (most recent call last):
-  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/04-the-verb-tools/probe3.py", line 77, in <module>
-    asyncio.run(main())
-    ~~~~~~~~~~~^^^^^^^^
-  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
-    return runner.run(main)
-           ~~~~~~~~~~^^^^^^
-  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
-    return self._loop.run_until_complete(task)
-           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
-  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
-    return future.result()
-           ~~~~~~~~~~~~~^^
-  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/04-the-verb-tools/probe3.py", line 70, in main
-    data={"vfs.elided": {"rows": 990, "first": hits.rows[10].path}})
-                                               ~~~~~~~~~^^^^
-IndexError: tuple index out of range
+stat rows: 1000
+success with a warning: True | text tail: '  updated_at: 2026-12-08 20:59:39.878436\n\nWARNING: Truncated: 990 rows are not in this reply; narrow paths, or send fewer — Narrow the pattern, add filters, or scope the call; the result was cut at a runtime budget. (retry: never)'
+/home/user/vfs/.venv/lib/python3.13/site-packages/pydantic/main.py:528: UserWarning: Pydantic serializer warnings:
+  PydanticSerializationUnexpectedValue(Expected `list[ResultError]` - serialized value may not be as expected [field_name='errors', input_value=(ResultError(kind=<ErrorK...t'}}, retryable=False),), input_type=tuple])
+  return self.__pydantic_serializer__.to_json(
+payload errors: [{"kind": "vfs.budget_exhausted.truncated", "message": "Truncated: 990 rows are not in this reply; narrow paths, or send fewer", "severity": "warning", "data": {"vfs.elided": {"rows": 990, "first": "/deep/dddddddddddddddddddddddddddddddddddddddd/file-0010.txt"}}, "retryable": false}]
