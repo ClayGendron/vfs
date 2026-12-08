@@ -1,0 +1,35 @@
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4
+
+## A record taken before the rename still matches the file after it
+  (inode, size, mtime_ns) recorded from the open temporary file: (1294631, 22, 1796760218811835398)
+  the same three fields of the target after the rename:           (1294631, 22, 1796760218811835398)
+  equal: True; ctime_ns moved by the rename: True
+
+## Which of the three fields each later change by someone else moves
+  an edit in place, same length: moved ['mtime_ns']; reads as the server's own write: False
+  an append: moved ['size', 'mtime_ns']; reads as the server's own write: False
+  a save through a temporary file and a rename: moved ['inode', 'mtime_ns']; reads as the server's own write: False
+  touch: moved ['mtime_ns']; reads as the server's own write: False
+  chmod: moved none; reads as the server's own write: True
+  nothing: moved none; reads as the server's own write: True
+
+## A same-length edit in place, made at once after the server's write, 2,000 times
+  edits whose three fields equal the server's record (a change that would be skipped): 0 of 2000
+  smallest and median step of mtime_ns between the two writes: 190757 ns, 333786 ns
+  two writes in place with a stat between them: equal mtime_ns in 0 of 1000 pairs
+
+## What the watcher is sent for the server's own write, by where the temporary file is
+  temporary file beside the target: 5 events, 5 of them outside .vfs
+    CREATE /notes/.a.txt.tmp
+    MODIFY /notes/.a.txt.tmp
+    CLOSE_WRITE /notes/.a.txt.tmp
+    MOVED_FROM /notes/.a.txt.tmp cookie=yes
+    MOVED_TO /notes/a.txt cookie=yes
+  temporary file under .vfs/tmp: 5 events, 1 of them outside .vfs
+    MOVED_TO /notes/a.txt cookie=yes
+
+## What the watcher is sent for 100 commits to .vfs/storage.db
+  journal_mode=wal: 162 events (MODIFY 162)
+    by file: {'storage-wal.db-wal': 162}; outside .vfs: 0
+  journal_mode=delete: 825 events (ATTRIB 100, CLOSE_WRITE 100, CREATE 100, DELETE 100, MODIFY 425)
+    by file: {'storage-delete.db': 107, 'storage-delete.db-journal': 718}; outside .vfs: 0

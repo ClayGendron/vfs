@@ -1,0 +1,46 @@
+Python 3.13.18; vfs supports CPython 3.11, 3.12, 3.13, 3.14
+
+## watchfiles 1.3.0 on PyPI (uploaded 2026-09-21)
+  requires_python: >=3.10; requires: ['anyio>=3.0.0']
+  licence: MIT
+  wheels: 32; sdist: 108,119 bytes
+  cp310-abi3: 14 platforms, 277,761 to 661,723 bytes
+  cp314-cp314t: 14 platforms, 270,863 to 653,724 bytes
+  pp311-pypy311_pp73: 4 platforms, 394,852 to 456,919 bytes
+  against the five platforms vfs builds for:
+    linux x86_64 (manylinux_2_28): watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (458,353 bytes; one wheel for every CPython it supports; glibc 2.17)
+    linux aarch64 (manylinux_2_28): watchfiles-1.3.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl (454,994 bytes; one wheel for every CPython it supports; glibc 2.17)
+    macOS arm64: watchfiles-1.3.0-cp310-abi3-macosx_11_0_arm64.whl (397,647 bytes; one wheel for every CPython it supports)
+    macOS x86_64: watchfiles-1.3.0-cp310-abi3-macosx_10_12_x86_64.whl (399,703 bytes; one wheel for every CPython it supports)
+    windows x64: watchfiles-1.3.0-cp310-abi3-win_amd64.whl (290,643 bytes; one wheel for every CPython it supports)
+  musllinux wheels: 4
+
+## watchdog 7.1.1 on PyPI (uploaded 2026-11-21)
+  requires_python: >=3.11; requires: ['PyYAML>=3.10; extra == "watchmedo"']
+  licence: Apache-2.0
+  wheels: 43; sdist: 256,722 bytes
+  cp311-cp311: 3 platforms, 125,494 to 133,054 bytes
+  cp312-cp312: 3 platforms, 125,510 to 133,123 bytes
+  cp313-cp313: 3 platforms, 125,425 to 132,951 bytes
+  cp314-cp314: 3 platforms, 125,564 to 134,588 bytes
+  cp314-cp314t: 3 platforms, 125,833 to 135,203 bytes
+  cp315-cp315: 3 platforms, 125,563 to 134,638 bytes
+  cp315-cp315t: 3 platforms, 125,829 to 135,272 bytes
+  pp311-pypy311_pp80: 2 platforms, 124,526 to 125,039 bytes
+  pp312-pypy312_pp80: 2 platforms, 124,678 to 125,136 bytes
+  py3-none: 18 platforms, 116,058 to 116,073 bytes
+  against the five platforms vfs builds for:
+    linux x86_64 (manylinux_2_28): watchdog-7.1.1-py3-none-manylinux2014_x86_64.whl (116,071 bytes; one wheel for every CPython it supports; glibc 2.17)
+    linux aarch64 (manylinux_2_28): watchdog-7.1.1-py3-none-manylinux2014_aarch64.whl (116,070 bytes; one wheel for every CPython it supports; glibc 2.17)
+    macOS arm64: watchdog-7.1.1-cp311-cp311-macosx_11_0_arm64.whl (126,011 bytes; 9 per-version wheels)
+    macOS x86_64: watchdog-7.1.1-cp311-cp311-macosx_10_9_x86_64.whl (125,494 bytes; 9 per-version wheels)
+    windows x64: watchdog-7.1.1-py3-none-win_amd64.whl (116,063 bytes; one wheel for every CPython it supports)
+  musllinux wheels: 0
+
+## What the scratch environment holds
+  watchfiles 1.3.0: 19 files, 1,249,520 bytes; _rust_notify.abi3.so 1,160,728 bytes; requires ['anyio>=3.0.0']
+  anyio 4.12.1: 51 files, 457,644 bytes; requires ['exceptiongroup>=1.0.2; python_version < "3.11"', 'idna>=2.8', 'typing_extensions>=4.5; python_version < "3.13"', 'trio>=0.32.0; python_version >= "3.10" and extra == "trio"', 'trio>=0.31.0; python_version < "3.10" and extra == "trio"']
+  idna 3.11: 15 files, 354,242 bytes; requires ['ruff >= 0.6.2 ; extra == "all"', 'mypy >= 1.11.2 ; extra == "all"', 'pytest >= 8.3.2 ; extra == "all"', 'flake8 >= 7.1.1 ; extra == "all"']
+  watchdog 7.1.1: 40 files, 407,059 bytes; requires ['PyYAML>=3.10; extra == "watchmedo"']
+  import watchfiles: 136 modules loaded, 84 ms on this machine
+  import watchdog.observers: 91 modules loaded, 43 ms on this machine

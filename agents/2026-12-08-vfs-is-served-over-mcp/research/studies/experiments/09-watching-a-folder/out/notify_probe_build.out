@@ -1,0 +1,16 @@
+cargo build --release, cold, on Linux 6.18.44-fc-v1362, cargo 1.97.0 (c980f4866 2026-06-30)
+   Compiling libc v0.2.191
+   Compiling inotify-sys v0.1.8
+   Compiling bitflags v2.13.2
+   Compiling same-file v1.0.6
+   Compiling log v0.4.35
+   Compiling notify-types v2.3.1
+   Compiling walkdir v2.5.1
+   Compiling mio v1.2.5
+   Compiling inotify v0.11.5
+   Compiling notify v8.2.1
+   Compiling notify_probe v0.0.0 (/tmp/claude-0/s/286915972956/scratchpad/study-09/notify_probe)
+    Finished `release` profile [optimized] target(s) in 10.80s
+crates in Cargo.lock (every platform): 19, the probe itself included
+bitflags inotify inotify-sys kqueue kqueue-sys libc log mio notify notify-types notify_probe objc2-core-foundation objc2-core-services same-file walkdir wasi winapi-util windows-link windows-sys 
+stripped release binary: 549632 bytes, the Rust standard library included

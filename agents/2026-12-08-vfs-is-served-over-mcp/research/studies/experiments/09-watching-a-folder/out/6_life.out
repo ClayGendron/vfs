@@ -4,3 +4,28 @@ threads at start: 1 Python, 1 in /proc
 ## awatch beside an event loop: threads, idle wake-ups, a stop through its event
   before awatch: 1 threads (python x1)
   while watching: 3 threads (notify-rs inoti x1, python x2)
+  idle for 5 s: thread 'notify-rs inoti' woke 0 times (0 a second)
+  idle for 5 s: the event loop's thread woke 489 times (98 a second)
+  idle for 5 s: thread 'python' woke 102 times (20 a second)
+  the event loop ran 489 of its 10 ms ticks in those 5 s
+  one write reached the loop as 1 batch
+  stop event set: the generator ended after 21 ms
+  after the stop: 2 threads (python x2)
+  inotify watches still held: 0
+
+## The consuming task is cancelled, as a server's shutdown does
+  cancel: the task ended with CancelledError after 0 ms
+  after the cancel: 2 threads (python x2)
+  inotify watches still held: 0
+
+## The default filter and the directories it names
+  directories in the tree: 525, of which under .git or node_modules: 503
+  inotify watches held with the default filter: 525
+  four files written (.git/objects/d000/blob, node_modules/d000/index.js, notes~, .gitignore); reported: ['/.gitignore']
+
+## The watched root is deleted while awatch runs, then made again
+  batches after the delete: [[('deleted', '/served'), ('deleted', '/served/sub'), ('deleted', '/served/sub/a.txt')]]
+  the generator is still running: True; raised: []; watches held: 0
+  batches after the root was made again and a file written: []
+  the generator is still running: True; raised: []; watches held: 0
+  watchdog on a second root deleted the same way: events ['DirDeleted', 'DirModified', 'DirDeleted']; observer alive True; emitters alive [False]

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SERVER = str(Path(__file__).with_name("c_stdio_server.py"))
+SERVER = str(Path(__file__).parent / "stop" / "c_stdio_server.py")
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "probe-client", "version": "3"}}}
 READY = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 CASES = {

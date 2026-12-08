@@ -1,0 +1,8 @@
+'destroy /a/note.md'             exit 127 kinds=[] stdout='' stderr='bash: line 1: destroy: command not found'
+'set_posture / none'             exit 127 kinds=[] stdout='' stderr='bash: line 1: set_posture: command not found'
+'add_member group:eng grace'     exit 127 kinds=[] stdout='' stderr='bash: line 1: add_member: command not found'
+'add_mount /m'                   exit 127 kinds=[] stdout='' stderr='bash: line 1: add_mount: command not found'
+'grant /a bob manage'            exit   2 kinds=[] stdout='' stderr="grant: invalid level: ‘manage’\nUsage: grant PATH PRINCIPAL LEVEL\nTry 'grant --help' for mo"
+'grants /a'                      exit   0 kinds=[] stdout='/\t*\tread_write' stderr=''
+'revoke /a bob'                  exit   0 kinds=[] stdout='' stderr=''
+'grants /a'                      exit   0 kinds=[] stdout='/\t*\tread_write' stderr=''
