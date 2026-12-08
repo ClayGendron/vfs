@@ -83,20 +83,30 @@ Each belongs to one spec, which takes the reversible side and lists it under "Ch
 | What the watcher is built on: a Python package, the `notify` crate inside `crates/vfs-core`, or a polling pass | 5 |
 | What two servers on one folder do | 4 |
 | What happens to a file that changed on the disk and through vfs between two passes | 6, with 4's record |
-| Whether a path newly left out by `[files] exclude` is removed from the database | 7 |
+| Whether a path newly left out by `.gitignore` or by `[files] exclude` is removed from the database | 4, which decided it for both; 7 supplies the lines |
 | Whether the first request waits for the read of the folder or is answered while it runs | 8 |
-| Whether `.vfs/` keeps itself out of version control | 8 |
+| Whether `.vfs/` keeps itself out of version control | 4, which owns the layout of `.vfs/` |
 | The names `--dir`, `--db` and the `module:name` form, which the pages chose with no ruling | 8 |
 | `local_mcp` as the name, over `mcp` | 1 |
 
 Two points of the research memo are superseded by the rulings above and are not open: its point 2, that a stdio server is refused without a named caller, and its point 15, the command's first shape.
+
+## Seams fixed between specs written at the same time
+
+Specs 5, 6 and 7 are written together, after spec 4. Three seams are fixed here so that they agree.
+
+- The watcher's product is a hint and nothing more: a set of paths, a set of subtrees, and one flag that says events were lost. It carries no kind of event. It is handed to spec 4's pass, which looks at the disk and decides what changed. Where spec 4's pass as decided cannot take what the watcher has, spec 5 names the change spec 4 needs, by spec 4's decision number, and does not edit spec 4.
+- vfs's own write is told from a person's by spec 4's record alone. After spec 6 writes a file it sets that file's record to what it wrote, so the pass finds the record equal to the disk and does nothing. Spec 5 needs no knowledge of spec 6. Spec 6 owns where a file is staged before it is renamed into place and what the watcher and the pass must leave out because of it.
+- The watcher is given one async callable that takes no argument. It awaits that callable after `.vfs/config.toml` is created, changed or removed, and it hands that path to no pass. Spec 7 supplies the callable and owns everything it does.
+
+Spec 8 is written after specs 5, 6 and 7, from their decided entry points.
 
 ## Earlier work each spec reads
 
 - Spec 1: [the earlier draft of serve](../2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount/spec.md), [the `cli` tool at the wire](../2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire/spec.md), the research memo, studies 01, 02, 03, 05, 06 and 07 under [research/studies](research/studies/), and [the spike](spike/).
 - Spec 2: [the wire adapter](../2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md) and its later landings, studies 04 and 05, and `src/vfs/mcp/adapter.py`.
 - Spec 3: [the verifier's key set and leeway](../2026-12-04-the-token-verifier-takes-a-set-of-keys-and-a-leeway-the-host-sets/spec.md), [a verified token becomes an authority](../2026-11-25-a-verified-token-becomes-an-authority-at-the-edge-and-nowhere-else/spec.md), study 03 and its experiment, and `src/vfs/mcp/auth.py`.
-- Specs 4 to 7: no earlier spec exists. `LocalStorage` is new. The storage protocol is `src/vfs/storage/protocol.py`, and the two storages served today are `src/vfs/storage/backends/sqlite.py` and `postgres.py`.
+- Specs 4 to 7: no earlier spec exists. `LocalStorage` is new. The storage protocol is `src/vfs/storage/protocol.py`, and the two storages served today are `src/vfs/storage/backends/sqlite.py` and `postgres.py`. Three studies were written for them: [08](research/studies/08-reading-a-folder-into-an-index-and-finding-what-changed.md) for spec 4, [09](research/studies/09-watching-a-folder-for-changes.md) for spec 5, and [10](research/studies/10-writing-a-change-to-a-database-and-to-a-file.md) for spec 6.
 - Every spec: [the folded directories of spec 1](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md). Each of the seven is either carried by one of these eight specs or named under its Scope as out, with where it stays.
 
 ## One line

@@ -1,0 +1,16 @@
+capabilities hold search: True | exec: False
+-- a caller that holds read_write at /a
+grace     'grant /a carol read'              exit   0 kinds=[] stdout='' stderr=''
+grace     'grants /a'                        exit   0 kinds=[] stdout='/\t*\tnone\n/a\tbob\tread\n/a\tcarol\tread\n/a\tgrace\tread_write' stderr=''
+carol     'cat /a/note.md'                   exit   0 kinds=[] stdout='the quarterly budget is late' stderr=''
+grace     'revoke /a carol'                  exit   0 kinds=[] stdout='' stderr=''
+carol     'cat /a/note.md'                   exit   1 kinds=['vfs.not_found/warning'] stdout='' stderr='cat: /a/note.md: No such file or directory'
+-- a caller that holds read at /a
+bob       'grant /a carol read'              exit   1 kinds=['vfs.permission_denied/warning'] stdout='' stderr='grant: /a: Permission denied'
+bob       'revoke /a grace'                  exit   1 kinds=['vfs.permission_denied/warning'] stdout='' stderr='revoke: /a: Permission denied'
+grace     'cat /a/note.md'                   exit   0 kinds=[] stdout='the quarterly budget is late' stderr=''
+-- the anonymous caller
+anonymous 'grant /a carol read'              exit   1 kinds=['vfs.unauthenticated/warning'] stdout='' stderr='grant: /a: Permission denied'
+-- search with no embedder
+grace     'search budget'                    exit   0 kinds=[] stdout='/a/note.md' stderr=''
+grace     'search --help | head -3'          exit   0 kinds=[] stdout='Usage: search [-n LIMIT] [--files-from=FILE] QUERY [PATH]...\nPrint the paths tha' stderr=''

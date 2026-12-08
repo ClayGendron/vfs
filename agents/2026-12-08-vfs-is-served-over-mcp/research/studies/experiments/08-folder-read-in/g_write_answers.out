@@ -37,6 +37,12 @@
    the entry was built with path '/ends-with-space/x.md'
    ok True rows [('/ends-with-space/x.md', 'created'), ('/good2.md', 'created')] errors []
    a control character raised ValidationError 1 validation error for Entry
+13 one refusal names every path of its class: two files where directories stand, then two paths the database does not hold
+   ok True rows [('/dir-one', 'created'), ('/dir-two', 'created')] errors []
+   ok False rows [] errors [(<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/dir-one', 'Wrong kind: directory'), (<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/dir-two', 'Wrong kind: directory')]
+   ok False rows [] errors [(<ErrorKind.not_found: 'vfs.not_found'>, '/gone-one.md', 'Not found'), (<ErrorKind.not_found: 'vfs.not_found'>, '/gone-two.md', 'Not found')]
+   a write beneath a file and a file where a directory stands, together:
+   ok False rows [] errors [(<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/run.sh', 'Wrong kind: file'), (<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/dir-one', 'Wrong kind: directory')]
 11 the engine's cap on one stored value, read two ways
    PRAGMA compile_options on the storage's connection: ['MAX_LENGTH=1000000000']
    getlimit(SQLITE_LIMIT_LENGTH) on a plain connection: 1000000000 sqlite 3.53.1

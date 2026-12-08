@@ -121,6 +121,13 @@ async def main(scratch: str) -> None:
     except Exception as failure:  # noqa: BLE001
         print("   a control character raised", type(failure).__name__, str(failure).splitlines()[0][:160])
 
+    print("13 one refusal names every path of its class: two files where directories stand, then two paths the database does not hold")
+    print("  ", shown(await write(storage, Entry(path="/dir-one", kind="directory"), Entry(path="/dir-two", kind="directory"))))
+    print("  ", shown(await write(storage, Entry(path="/dir-one", content="x\n"), Entry(path="/ok.md", content="ok\n"), Entry(path="/dir-two", content="y\n"))))
+    print("  ", shown(await storage.delete(paths=[VfsPath("/gone-one.md"), VfsPath("/run.sh"), VfsPath("/gone-two.md")], cascade=True, authority=SYSTEM)))
+    print("   a write beneath a file and a file where a directory stands, together:")
+    print("  ", shown(await write(storage, Entry(path="/run.sh/under.md", content="x\n"), Entry(path="/dir-one", content="x\n"))))
+
     print("11 the engine's cap on one stored value, read two ways")
     async with storage.engine.connect() as connection:
         options = [row[0] for row in await connection.execute(text("PRAGMA compile_options"))]
