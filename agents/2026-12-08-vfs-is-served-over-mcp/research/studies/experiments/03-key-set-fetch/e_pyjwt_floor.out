@@ -1,0 +1,6 @@
+2.10.1 RSAPublicKey {'alg': 'RS256', 'kid': 'k1', 'typ': 'JWT'}
+s
+unknown crit: admitted
+2.15.1 RSAPublicKey {'alg': 'RS256', 'kid': 'k1', 'typ': 'JWT'}
+s
+unknown crit: InvalidTokenError

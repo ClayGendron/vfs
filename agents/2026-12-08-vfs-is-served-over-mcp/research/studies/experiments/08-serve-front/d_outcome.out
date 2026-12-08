@@ -1,0 +1,13 @@
+write True
+grace 'cat /a/secret.md' exit 1 success True [('vfs.not_found', 'warning')] 'cat: /a/secret.md: No such file or directory\n'
+grace 'echo hi > /a/new.md' exit 1 success True [] 'bash: line 1: /a/new.md: No such file or directory\n'
+grace 'echo ok' exit 0 success True [] ''
+grace 'cat <' exit 2 success False [('vfs.invalid', 'error')] 'bash: line 1: syntax error: unexpected end of file\n'
+grace 'false' exit 1 success True [] ''
+anon 'cat /a/secret.md' exit 1 success True [('vfs.unauthenticated', 'warning')] 'cat: /a/secret.md: Permission denied\n'
+anon 'echo hi > /a/new.md' exit 1 success True [] 'bash: line 1: /a/new.md: Permission denied\n'
+anon 'echo ok' exit 0 success True [] ''
+anon 'cat <' exit 2 success False [('vfs.invalid', 'error')] 'bash: line 1: syntax error: unexpected end of file\n'
+anon 'false' exit 1 success True [] ''
+('grace',) service:mcp
+read posture write: 1 True [('vfs.permission_denied', 'warning')] 'bash: line 1: /a/new.md: Permission denied\n'

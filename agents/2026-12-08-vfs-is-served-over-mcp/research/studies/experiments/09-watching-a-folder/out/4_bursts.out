@@ -1,0 +1,127 @@
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4
+fs.inotify.max_queued_events = 16384
+
+## 10,000 files written into one existing directory
+  the burst: 10000 paths; the process that made it ran for 2306 ms
+  raw inotify: 30000 events (CLOSE_WRITE 10000, CREATE 10000, MODIFY 10000)
+    paths with no raw event: 0; Q_OVERFLOW events: 0
+  watchfiles: 2 batches, sizes [4207, 5793], 10000 changes
+    changes by kind: {'added': 10000}
+    paths never reported: 0; raised: None
+    first batch 1673 ms after the burst began, last batch 2366 ms
+  watchdog: 60000 events (DirModified 20000, FileClosed 10000, FileCreated 10000, FileModified 10000, FileOpened 10000)
+    paths never reported: 0; EventsLost events: 0
+
+## 10,000 files written into 1,000 new directories
+  the burst: 10000 paths; the process that made it ran for 6101 ms
+  raw inotify: 28239 events (CLOSE_WRITE 9109, CREATE 10031, MODIFY 9099)
+    paths with no raw event: 891; Q_OVERFLOW events: 0
+  watchfiles: 4 batches, sizes [2594, 2701, 2883, 2268], 10446 changes
+    changes by kind: {'added': 10421, 'modified': 25}
+    paths never reported: 557; raised: None
+    first batch 1671 ms after the burst began, last batch 6162 ms
+  watchdog: 53417 events (DirCreated 1000, DirModified 19743, FileClosed 7064, FileCreated 11679, FileModified 7054, FileOpened 6877)
+    paths never reported: 0; EventsLost events: 0
+
+## An archive of 1,000 directories and 10,000 files unpacked with tar
+  the burst: 10000 paths; the process that made it ran for 5739 ms
+  raw inotify: 40422 events (ATTRIB 12573, CLOSE_WRITE 7952, CREATE 8812, MODIFY 11085)
+    paths with no raw event: 2048; Q_OVERFLOW events: 0
+  watchfiles: 4 batches, sizes [2315, 3380, 3188, 1474], 10357 changes
+    changes by kind: {'added': 10327, 'modified': 30}
+    paths never reported: 649; raised: None
+    first batch 1655 ms after the burst began, last batch 5825 ms
+  watchdog: 57635 events (DirAttrib 1011, DirCreated 1000, DirModified 19311, FileAttrib 6085, FileClosed 6060, FileCreated 12206, FileModified 6129, FileOpened 5833)
+    paths never reported: 0; EventsLost events: 0
+
+## git checkout of a branch that changes 3,000 files
+  the burst: 3000 paths; the process that made it ran for 898 ms
+  raw inotify: 12014 events (CLOSE_WRITE 3003, CREATE 3002, DELETE 3000, MODIFY 3005, MOVED_FROM 2, MOVED_TO 2)
+    paths with no raw event: 0; Q_OVERFLOW events: 0
+  watchfiles: 1 batches, sizes [6007], 6007 changes
+    changes by kind: {'added': 3004, 'deleted': 3002, 'modified': 1}
+    paths never reported: 0; raised: None
+    first batch 984 ms after the burst began, last batch 984 ms
+  watchdog: 43269 events (DirModified 9007, FileClosed 3003, FileClosedNoWrite 9624, FileCreated 3002, FileDeleted 3000, FileModified 3004, FileMoved 2, FileOpened 12627)
+    paths never reported: 0; EventsLost events: 0
+    raw events under /.git: 14 of 12014
+    raw sequence for one checked-out file:
+      DELETE /d0000/f00000.txt
+      CREATE /d0000/f00000.txt
+      MODIFY /d0000/f00000.txt
+      CLOSE_WRITE /d0000/f00000.txt
+    watchfiles paths reported both added and deleted: 3000
+
+## rm -rf of 1,000 directories and 10,000 files
+  the burst: 10000 paths; the process that made it ran for 818 ms
+  raw inotify: 13003 events (DELETE 11001, DELETE_SELF 1001, IGNORED 1001)
+    paths with no raw event: 0; Q_OVERFLOW events: 0
+  watchfiles: 1 batches, sizes [11001], 11001 changes
+    changes by kind: {'deleted': 11001}
+    paths never reported: 0; raised: None
+    first batch 883 ms after the burst began, last batch 883 ms
+  watchdog: 22002 events (DirDeleted 1001, DirModified 11001, FileDeleted 10000)
+    paths never reported: 0; EventsLost events: 0
+
+## Four processes write 200,000 files at once: does a library fall behind, and does it say so
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+Inotify queue overflowed; filesystem events were lost
+Inotify queue overflowed; reconciling recursive watches below b'/tmp/claude-0/s/286915972956/scratchpad/study-09/work/flood-g1o0org2'
+  files written: 200000
+  raw reader (Python): 222435 events, Q_OVERFLOW seen 9 times
+  watchfiles: 3 batches, largest 91464, paths never reported 38500, raised None
+  watchdog: 91334 events, paths never reported 184778, EventsLost events 11
+
+## The notify crate (8.2.1) with a consumer that takes 200 microseconds an event
+  30,000 files written into one directory while the handler sleeps 200 microseconds an event
+    event kind=Access(Open(Any)) paths=["inbox"] rescan=false
+    event kind=Create(File) paths=["inbox/f00000.txt"] rescan=false
+    event kind=Access(Open(Any)) paths=["inbox/f00000.txt"] rescan=false
+    event kind=Modify(Data(Any)) paths=["inbox/f00000.txt"] rescan=false
+    event kind=Access(Close(Write)) paths=["inbox/f00000.txt"] rescan=false
+    event kind=Create(File) paths=["inbox/f00001.txt"] rescan=false
+    event kind=Other paths=[] rescan=true
+    tally events=22213 rescans=1 pathless=1 errors=0
+    tally kind=Access(Close(Write)) count=5552
+    tally kind=Access(Open(Any)) count=5552
+    tally kind=Create(File) count=5555
+    tally kind=Modify(Data(Any)) count=5553
+    tally kind=Other count=1
+
+## The same watcher driven through `watchfiles` with its debug output on
+  60,000 files written into one directory; debug output makes the handler print each raw event
+  files on the disk: 60000; watchfiles answered: batches=6 paths=48275
+  debug lines: 144118; lines carrying a Rescan flag: 3
+    raw-event=Event { kind: Other, paths: [], attr:tracker: None, attr:flag: Some(Rescan), attr:info: None, attr:source: None } no paths found
+    raw-event=Event { kind: Other, paths: [], attr:tracker: None, attr:flag: Some(Rescan), attr:info: None, attr:source: None } no paths found
+    raw-event=Event { kind: Other, paths: [], attr:tracker: None, attr:flag: Some(Rescan), attr:info: None, attr:source: None } no paths found
+
+# second form: repeat
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4
+fs.inotify.max_queued_events = 16384
+
+## The new-directory burst five more times: how many files `watchfiles` never reports
+  run 1: files 10000, never reported by watchfiles 561, new directories it reported 1000 of 1000, never reported by watchdog 0
+  run 2: files 10000, never reported by watchfiles 611, new directories it reported 1000 of 1000, never reported by watchdog 0
+  run 3: files 10000, never reported by watchfiles 573, new directories it reported 1000 of 1000, never reported by watchdog 0
+  run 4: files 10000, never reported by watchfiles 482, new directories it reported 1000 of 1000, never reported by watchdog 0
+  run 5: files 10000, never reported by watchfiles 403, new directories it reported 1000 of 1000, never reported by watchdog 0

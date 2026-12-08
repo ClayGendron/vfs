@@ -1,0 +1,7 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+1. a document of 5,243,317 bytes -> read whole, key found: k1
+2. a 302 -> not followed: PyJWKClientConnectionError
+3. held key, cache expired, endpoint answers 503 -> ['PyJWKClientConnectionError']
+4. ten look-ups in that state -> 10 HTTP requests
+5. one key with no kid, token with no kid -> PyJWKClientError: The JWKS endpoint did not contain any signing keys
+6. an RSA JWK that says alg PS256 -> PyJWK binds PS256

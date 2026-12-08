@@ -1,0 +1,48 @@
+# 1 mode: the target was 0755; mkstemp makes 0600
+  before: ino=1335319 mode=-rwxr-xr-x uid=0 gid=0 nlink=1 size=4
+  after plain replace: ino=1335334 mode=-rw------- uid=0 gid=0 nlink=1 size=4
+  after replace that copies the mode first: ino=1335350 mode=-rwxr-xr-x uid=0 gid=0 nlink=1 size=4
+  a file that did not exist, made by the routine: ino=1335319 mode=-rw------- uid=0 gid=0 nlink=1 size=4 (open() under umask 022 would give -rw-r--r--)
+# 2 owner and group: the target belonged to uid 1234 gid 4321; the writer is uid 0
+  before: ino=1335366 mode=-rw-r--r-- uid=1234 gid=4321 nlink=1 size=4
+  after: ino=1335382 mode=-rw-r--r-- uid=0 gid=0 nlink=1 size=4
+# 3 extended attributes
+  before: ['user.note']
+  after: []
+# 4 hard links: a second name for the target
+  before: ino=1335366 mode=-rw-r--r-- uid=0 gid=0 nlink=2 size=4 | ino=1335366 mode=-rw-r--r-- uid=0 gid=0 nlink=2 size=4
+  after: ino=1335412 mode=-rw-r--r-- uid=0 gid=0 nlink=1 size=4 b'new\n' | ino=1335366 mode=-rw-r--r-- uid=0 gid=0 nlink=1 size=4 b'old\n'
+# 5 a symlink at the target
+  target path is now: ino=1335460 mode=-rw------- uid=0 gid=0 nlink=1 size=4 islink= False
+  the file it pointed at: b'old\n'
+  an in-place open(path,'wb') instead: islink= True pointed-at file: b'written in place\n'
+  a dangling symlink replaced: islink= False nowhere.txt exists= False
+# 6 a reader that has the file open
+  open descriptor reads: b'old content\n' mmap holds: b'old content\n' its inode nlink is now 0
+  inode by name before/after: 1335492 1335524 | by the open descriptor: 1335492
+  in-place truncate+write instead: the open descriptor reads: b'short\n' same inode: True
+# 7 an editor that saves in place after the replace (it opened the old inode by name again)
+  result: b'from vfs\nappended by a tool\n'
+# 8 the errors the routine raises
+  target is a non-empty directory: IsADirectoryError errno=EISDIR (Is a directory)
+  target is an empty directory: IsADirectoryError errno=EISDIR (Is a directory)
+  a file where a directory is wanted: NotADirectoryError errno=ENOTDIR (Not a directory)
+  parent directory missing: FileNotFoundError errno=ENOENT (No such file or directory)
+  name of 255 bytes (the vfs limit): no error
+  name of 256 bytes: OSError errno=ENAMETOOLONG (File name too long)
+  a temporary name made as <name>.tmp for a 255-byte name: OSError errno=ENAMETOOLONG (File name too long)
+  a path of 4283 bytes: OSError errno=ENAMETOOLONG (File name too long)
+  a name holding a NUL: ValueError, not an OSError (replace: embedded null character in dst)
+  os.replace across file systems: OSError errno=EXDEV (Invalid cross-device link)
+# 9 as a caller without rights (child process, uid 65534)
+  replace in a directory the caller may not write (the file itself is 0666): PermissionError errno=EACCES (Permission denied)
+  in-place write of the same file: no error
+  in-place write of a 0444 file in the caller's own directory: PermissionError errno=EACCES (Permission denied)
+  replace of that 0444 file: no error
+  file after the child: b'in place by 65534\n'
+  the 0444 file after the child: b'replaced\n' ino=1336036 mode=-rw------- uid=65534 gid=65534 nlink=1 size=9
+# 10 leftovers: temporary files still in the directory
+   []
+# 11 a symlinked directory on the way to the target, pointing out of the folder
+  files now outside the served folder: ['note.txt']
+  realpath is inside the folder: False

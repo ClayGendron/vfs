@@ -1,0 +1,3 @@
+b_prototype.py was run again with: uv run --no-project --python <version> --with 'pyjwt[crypto]' python b_prototype.py
+Python 3.11.18: its 21 scenario lines are identical to b_prototype.out (Python 3.13.18)
+Python 3.14.6: its 21 scenario lines are identical to b_prototype.out (Python 3.13.18)

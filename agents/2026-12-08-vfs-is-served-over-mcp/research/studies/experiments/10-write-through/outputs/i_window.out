@@ -1,0 +1,12 @@
+# 1 compare, then rename: a change that lands between the two is replaced unseen
+  compare said unchanged=True; the file now holds b'from vfs\n'; the other body is on no path
+# 2 compare, then exchange the two names, then look at what came out
+  compare said unchanged=True; the target holds b'from vfs\n'
+  the file that came out equals the record: False; it holds b'written by another program in the window\n'
+  kept beside the target as exchange.txt.conflict
+# 3 a create that must not replace: a file appeared at the path after the database judged it absent
+  renameat2 with NOREPLACE: errno=EEXIST; the file holds b'made by another program a moment ago\n'
+  os.link(temporary, target), the portable form: FileExistsError errno=EEXIST
+# 4 exchange where it is not offered
+  tmpfs: exchanged
+  os has renameat2: False | os.rename takes flags: False

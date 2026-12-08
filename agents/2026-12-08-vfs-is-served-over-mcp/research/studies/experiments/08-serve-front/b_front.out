@@ -1,0 +1,40 @@
+-- the order of the gate, no authorization server named
+no header                                      -> 401 {'www-authenticate': 'Bearer'} '{"error":"vfs.unauthenticated"}'
+bad token                                      -> 401 {'www-authenticate': 'Bearer error="invalid_token"'} '{"error":"vfs.unauthenticated"}'
+Basic scheme                                   -> 401 {'www-authenticate': 'Bearer error="invalid_token"'} '{"error":"vfs.unauthenticated"}'
+bad Host, good token                           -> 421  'misdirected request'
+upper-case Host, good token                    -> 200  '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"_meta":{"anthropic/alwaysLoad":true},"annotations":{"destructiveHint":true,"idempotentHint":false,"openWo'
+bad Origin, good token                         -> 403  'origin not accepted'
+own Origin, good token                         -> 200  '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"_meta":{"anthropic/alwaysLoad":true},"annotations":{"destructiveHint":true,"idempotentHint":false,"openWo'
+bad Origin, no token                           -> 403  'origin not accepted'
+GET, good token                                -> 405 {'allow': 'POST'} 'method not allowed'
+DELETE, good token                             -> 405 {'allow': 'POST'} 'method not allowed'
+OPTIONS, no token                              -> 405 {'allow': 'POST'} 'method not allowed'
+POST /mcp/ (trailing slash)                    -> 404  'Not Found'
+POST /nope                                     -> 404  'Not Found'
+body one byte over the cap, no token           -> 401 {'www-authenticate': 'Bearer'} '{"error":"vfs.unauthenticated"}'
+body one byte over the cap, good token         -> 413  'Request body too large'
+content-type text/plain, good token            -> 400  'Invalid Content-Type header'
+accept text/html only, good token              -> 406  '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Not Acceptable: Client must accept application/json"}}'
+-- a request as curl sends it: Accept */*, no version header, no initialize
+tools/call                                     -> 200  '{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ran as ada","type":"text"}],"isError":false}}'
+tools/call boom (handler raises inside)        -> 200  '{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"cli: the server failed","type":"text"}],"isError":true}}'
+unknown tool, handshake era                    -> 200  '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: nope"}}'
+a notification                                 -> 202  ''
+-- the 2026-07-28 shape, raw
+tools/call                                     -> 200  '{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ran as ada","type":"text"}],"isError":false,"resultType":"complete","_meta":{"io.modelcontextpro'
+   list handler calls caused by that one call: 0
+unknown tool                                   -> 400  '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: nope"}}'
+   tools/list, 2026-07-28: 200 {"cacheScope": "private", "resultType": "complete", "tools": [{"_meta": {"anthropic/alwaysLoad": true}, "annotations": {"destructiveHint": true, "idempotentHint": false, "openWorldHint": false, "readOnlyHint": false}, "description": "Run one line.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}, "name": "cli"}], "ttlMs": 0, "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "vfs", "version": "0.0.22"}}}
+   server/discover: 200 {"cacheScope": "private", "capabilities": {"tools": {"listChanged": false}}, "instructions": "Files served by vfs. Use the cli tool.", "resultType": "complete", "supportedVersions": ["2026-07-28"], "ttlMs": 0, "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "vfs", "version": "0.0.22"}}}
+   tools/list, no version header: 200 {"tools": [{"_meta": {"anthropic/alwaysLoad": true}, "annotations": {"destructiveHint": true, "idempotentHint": false, "openWorldHint": false, "readOnlyHint": false}, "description": "Run one line.", "inputSchema": {"properties": {"command": {"type": "string"}}, "required": ["command"], "type": "object"}, "name": "cli"}]}
+initialize, 2025-06-18                         -> 200  '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"instructions":"Files served by vfs. Use the cli tool.","protocolVers'
+-- the SDK's own client, what a handler sees, and how many proofs one call costs
+   mode='legacy': negotiated=2025-11-25 text='ran as bob' again.is_error=False work={'verify': 5, 'list': 1, 'call': 2}
+   handler saw: [{'caller': 'bob', 'client': None, 'revision': '2025-11-25'}, {'caller': 'bob', 'client': None, 'revision': '2025-11-25'}]
+   mode='auto': negotiated=2026-07-28 text='ran as bob' again.is_error=False work={'verify': 4, 'list': 1, 'call': 2}
+   handler saw: [{'caller': 'bob', 'client': 'mcp/0.1.0', 'revision': '2026-07-28'}, {'caller': 'bob', 'client': 'mcp/0.1.0', 'revision': '2026-07-28'}]
+-- anonymous admitted, an authorization server named
+no header                                      -> 200  '{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ran as anon","type":"text"}],"isError":false}}'
+bad token                                      -> 401 {'www-authenticate': 'Bearer error="invalid_token", resource_metadata="http://127.0.0.1:37481/.well-known/oauth-protected-resource/mcp"'} '{"error":"vfs.unauthenticated"}'
+two Authorization headers                      -> 401 {'www-authenticate': 'Bearer error="invalid_token", resource_metadata="http://127.0.0.1:37481/.well-known/oauth-protected-resource/mcp"'} '{"error":"vfs.unauthenticated"}'

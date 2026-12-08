@@ -1,0 +1,26 @@
+v1=2d27fbdf v2=81db67b6
+# A. database first, then the file; stopped between the two
+  after the stop
+    record=2d27fbdf database=81db67b6 disk=2d27fbdf temporary files=0 -> only the database moved: write the file from the database
+# B. the file first, then the database; stopped between the two
+  after the stop
+    record=2d27fbdf database=2d27fbdf disk=81db67b6 temporary files=0 -> only the disk moved: bring the file into the database, as a change made on the disk
+# C. the file first, then the database refuses (a stale precondition)
+    the database answered: ['vfs.conflict']; the file already holds v2, and the body it replaced is gone from the disk
+  after the refusal, before any repair
+    record=ab20ea49 database=ab20ea49 disk=81db67b6 temporary files=0 -> only the disk moved: bring the file into the database, as a change made on the disk
+# D. a temporary file staged first, then the database, then the rename; stopped after the commit
+  after the stop
+    record=2d27fbdf database=81db67b6 disk=2d27fbdf temporary files=1 -> only the database moved: write the file from the database
+# E. the same, stopped before the commit
+  after the stop
+    record=2d27fbdf database=2d27fbdf disk=2d27fbdf temporary files=1 -> agree (the record is refreshed)
+# F. database first, and another program writes the file between the commit and the file write
+  before the file write runs
+    record=2d27fbdf database=81db67b6 disk=a23f7653 temporary files=0 -> both moved: a conflict
+# G. the disk has no room: a 2 MiB body onto a 1 MiB file system
+    OSError errno=ENOSPC raised by the write to the temporary file
+    target still holds: True; temporary files left: []
+# H. the folder is read-only (the same tmpfs remounted ro by the caller of this probe is not done here);
+#    a directory standing where the file is wanted
+    IsADirectoryError errno=EISDIR raised by the rename, after the temporary file was written and flushed

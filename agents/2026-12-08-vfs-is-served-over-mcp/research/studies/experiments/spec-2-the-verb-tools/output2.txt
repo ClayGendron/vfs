@@ -1,0 +1,23 @@
+read      Rows[EntryRow]         success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=546
+stat      Rows[EntryRow]         success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=509
+ls        Rows[EntryRow]         success=True keys=['errors', 'next_after', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 2} bytes=992
+tree      Rows[EntryRow]         success=True keys=['errors', 'next_after', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 2} bytes=872
+glob      Rows[EntryRow]         success=True keys=['errors', 'next_after', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 2} bytes=994
+grep      Rows[GrepHit]          success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1000} bytes=532942
+search    Ranking                success=True keys=['errors', 'legs', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 2} bytes=1462
+traverse  Graph                  success=False keys=['edges', 'errors', 'nodes', 'ops', 'success'] lists={'ops': 1, 'errors': 1, 'nodes': 0, 'edges': 0} bytes=246
+write     Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=326
+edit      Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=325
+mkdir     Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=199
+move      Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=325
+copy      Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=325
+delete    Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=286
+restore   Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=231
+chmod     Rows[Change]           success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=232
+mkedge    Rows[EdgeChange]       success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=160
+rmedge    Rows[EdgeChange]       success=True keys=['errors', 'ops', 'rows', 'success'] lists={'ops': 1, 'errors': 0, 'rows': 1} bytes=160
+exec      Run                    success=False keys=['errors', 'exit_code', 'fuel_used', 'ops', 'statuses', 'stderr', 'stdout', 'success'] lists={'ops': 1, 'errors': 1, 'statuses': 0} bytes=272
+refused text: 'ERROR: Invalid: unknown argument "file_path"; the arguments are path, paths, columns and range — Fix the flagged parameter and retry. (retry: never)'
+refused payload: {"success":false,"ops":["read"],"errors":[{"kind":"vfs.invalid","message":"Invalid: unknown argument \"file_path\"; the arguments are path, paths, columns and range","severity":"error","retryable":false}],"rows":[]}
+sizing 1,000 rows: json.dumps calls 1000 | bytes 456000 | profiled calls 10001
+to_payload of 1,000 rows: profiled calls 3025

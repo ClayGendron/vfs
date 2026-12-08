@@ -1,0 +1,21 @@
+ 1. 50 tokens at once, nothing held -> 1 fetch, 50 admitted
+ 2. a held key -> answered with no await, admitted=True, fetches 1
+ 3. unknown kid 10 s after a fetch -> admitted=False, fetches 1
+ 4. 50 tokens of a new kid, 31 s after the fetch -> fetches 2, 50 admitted, old kid admitted=True
+ 5. 1,000 tokens, each a different unknown kid, inside the 30 s -> 0 fetches, 0 admitted, 0 signature checks, kids held ['k1', 'k2']
+ 6. five minutes on, a held kid -> answered with no await, admitted=True; the refresh is in its thread (fetches +1) and a second held kid is admitted meanwhile: True
+ 7. the endpoint fails for 300 s, a call every 15 s -> held kid admitted 20 of 20, unknown kid never, fetches 10, failures ['status']
+ 8. an hour after the last good fetch, still failing -> held kid admitted=False
+ 9. the endpoint is back -> admitted=True
+10. a token with no kid -> one key: admitted=True; two keys: admitted=False, signature checks 0, fetches 1 after two such tokens
+11. an HS256 token with an unknown kid -> admitted=False, fetches 0
+12. a fetch that outlives its deadline -> waiter admitted=False; 31 s on, its thread still alive, admitted=False, fetches 1; thread ended -> admitted=True, fetches 2, failures ['deadline']
+13. the one waiter is cancelled mid-fetch -> the fetch still lands: keys held=True
+14. a 200 with two keys -> 842 bytes, 2 keys
+14. a 404 -> FetchFailed(status)
+14. a 302 to another path -> FetchFailed(status)
+14. a body one byte over the cap, length declared -> FetchFailed(too_large)
+14. a body one byte over the cap, no length declared -> FetchFailed(too_large)
+14. a body exactly at the cap -> 65,536 bytes, 2 keys
+15. nothing listening -> FetchFailed(network)
+16. a set of eight entries, one usable -> kids kept ['k1'], sole key set: True

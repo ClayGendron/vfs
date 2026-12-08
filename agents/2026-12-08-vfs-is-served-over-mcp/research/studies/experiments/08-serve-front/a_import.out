@@ -1,0 +1,8 @@
+import vfs                                 run 1: 0.78s modules=709 loaded=[]
+import vfs                                 run 2: 0.81s modules=709 loaded=[]
+import vfs.mcp (auth alone, as on dev)     run 1: 0.77s modules=782 loaded=['vfs.mcp', 'jwt', 'cryptography']
+import vfs.mcp (auth alone, as on dev)     run 2: 0.78s modules=782 loaded=['vfs.mcp', 'jwt', 'cryptography']
+import vfs.mcp.adapter                     run 1: 0.96s modules=790 loaded=['vfs.mcp', 'mcp_types', 'jwt', 'cryptography']
+import vfs.mcp.adapter                     run 2: 0.97s modules=790 loaded=['vfs.mcp', 'mcp_types', 'jwt', 'cryptography']
+the serving stack                          run 1: 1.40s modules=1079 loaded=['vfs.mcp', 'mcp', 'mcp_types', 'starlette', 'uvicorn', 'anyio', 'jwt', 'cryptography', 'httpx2', 'opentelemetry', 'sse_starlette', 'click']
+the serving stack                          run 2: 1.61s modules=1079 loaded=['vfs.mcp', 'mcp', 'mcp_types', 'starlette', 'uvicorn', 'anyio', 'jwt', 'cryptography', 'httpx2', 'opentelemetry', 'sse_starlette', 'click']

@@ -1,0 +1,30 @@
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4; load average 3.27
+
+## One write in place to an existing file, 20 times, 2.5 seconds apart; the clock starts before write()
+  raw inotify, write to CLOSE_WRITE read: min 0.1, median 0.2, max 0.9 ms over 20
+  watchdog, write to FileClosed handler: min 0.5, median 1.5, max 7.6 ms over 20
+  watchfiles, defaults (debounce 1600, step 50), write to batch: min 51.5, median 77.1, max 100.7 ms over 20; batches 20
+  watchfiles, step 10, write to batch: min 10.7, median 15.5, max 20.1 ms over 20; batches 20
+  watchfiles, step 200, write to batch: min 200.7, median 300.1, max 394.7 ms over 20; batches 20
+
+## One file written in 10 pieces 300 ms apart, then closed
+  the writer closed the file at 3003 ms; its final size is 10000 bytes
+  raw MODIFY events: 10, the first at 0 ms; raw CLOSE_WRITE events: 1, at 3003 ms
+  watchfiles batch at 51 ms: added; bytes the writer had written by then: 1000
+  watchfiles batch at 352 ms: modified; bytes the writer had written by then: 2000
+  watchfiles batch at 653 ms: modified; bytes the writer had written by then: 3000
+  watchfiles batch at 955 ms: modified; bytes the writer had written by then: 4000
+  watchfiles batch at 1256 ms: modified; bytes the writer had written by then: 5000
+  watchfiles batch at 1557 ms: modified; bytes the writer had written by then: 6000
+  watchfiles batch at 1858 ms: modified; bytes the writer had written by then: 7000
+  watchfiles batch at 2160 ms: modified; bytes the writer had written by then: 8000
+  watchfiles batch at 2461 ms: modified; bytes the writer had written by then: 9000
+  watchfiles batch at 2762 ms: modified; bytes the writer had written by then: 10000
+  watchfiles batches handed over before the writer closed: 10 of 10
+
+## A new file every 20 ms for 5 seconds (250 files): when batches are cut
+  watchfiles batch at 1657 ms: 80 changes
+  watchfiles batch at 3312 ms: 80 changes
+  watchfiles batch at 4973 ms: 82 changes
+  watchfiles batch at 5225 ms: 8 changes
+  gaps between batches: 1655, 1661, 252 ms

@@ -1,0 +1,99 @@
+
+== 1. op sets against the page
+ALL_OPS 26 ['add_member', 'chmod', 'copy', 'delete', 'destroy', 'edit', 'exec', 'glob', 'grant', 'grants', 'grep', 'ls', 'mkdir', 'mkedge', 'move', 'read', 'remove_member', 'restore', 'revoke', 'rmedge', 'search', 'set_posture', 'stat', 'traverse', 'tree', 'write']
+offered not in ALL_OPS: []
+page's never-served not in ALL_OPS: ['add_mount'] | in MANAGEMENT_METHODS: ['add_mount']
+ops neither offered nor excluded by the page: ['grants', 'remove_member']
+ALL_OPS - DEVELOPER_OPS: 22 | minus offered: ['grant', 'grants', 'revoke']
+FRONT_METHODS ['cli'] READ_OPS ['glob', 'grep', 'ls', 'read', 'search', 'stat', 'traverse', 'tree']
+
+== 2. capabilities of a default file system, no embedder
+type frozenset
+ops declared: 25 ['add_member', 'chmod', 'copy', 'delete', 'destroy', 'edit', 'glob', 'grant', 'grants', 'grep', 'ls', 'mkdir', 'mkedge', 'move', 'read', 'remove_member', 'restore', 'revoke', 'rmedge', 'search', 'set_posture', 'stat', 'traverse', 'tree', 'write']
+search declared: True | exec declared: False
+tools listed on the default file system: 18
+
+== 3. a schema derived from PARAMS, per tool
+read      schema   481 bytes, without descriptions   255,  4 arguments, withheld ['authority']
+stat      schema   339 bytes, without descriptions   190,  3 arguments, withheld ['authority']
+ls        schema   555 bytes, without descriptions   243,  5 arguments, withheld ['authority']
+tree      schema   551 bytes, without descriptions   243,  5 arguments, withheld ['authority']
+glob      schema  1339 bytes, without descriptions   583, 11 arguments, withheld ['authority']
+grep      schema  1791 bytes, without descriptions   798, 16 arguments, withheld ['authority']
+search    schema   955 bytes, without descriptions   447,  8 arguments, withheld ['authority']
+traverse  schema  1215 bytes, without descriptions   490,  9 arguments, withheld ['authority']
+write     schema  1417 bytes, without descriptions   598, 11 arguments, withheld ['authority']
+edit      schema  1118 bytes, without descriptions   531,  9 arguments, withheld ['authority']
+mkdir     schema   469 bytes, without descriptions   197,  4 arguments, withheld ['authority']
+move      schema   805 bytes, without descriptions   392,  6 arguments, withheld ['authority']
+copy      schema   563 bytes, without descriptions   313,  4 arguments, withheld ['authority']
+delete    schema   729 bytes, without descriptions   278,  6 arguments, withheld ['authority']
+restore   schema   693 bytes, without descriptions   249,  5 arguments, withheld ['authority']
+chmod     schema   396 bytes, without descriptions   195,  3 arguments, withheld ['authority']
+mkedge    schema   744 bytes, without descriptions   426,  5 arguments, withheld ['provenance', 'authority']
+rmedge    schema   744 bytes, without descriptions   426,  5 arguments, withheld ['authority']
+exec      schema   759 bytes, without descriptions   260,  6 arguments, withheld ['authority']
+whole list: 16880 characters, 16884 bytes; largest tool under 5,000: True
+param kinds among the offered verbs: ['authority', 'bool', 'bytes', 'dict', 'edges', 'edits', 'entries', 'int', 'pairs', 'path', 'path_seq', 'range', 'request_key', 'str', 'str_map', 'str_seq', 'str_set', 'vid', 'vids']
+offered parameters with no doc: 0 []
+
+== 4. tools/list and tools/call against each revision's wire model
+2024-11-05 | plain: ok keys=['annotations', 'description', 'inputSchema', 'name'] | with outputSchema: ok keys=['annotations', 'description', 'inputSchema', 'name', 'outputSchema']
+2025-03-26 | plain: ok keys=['annotations', 'description', 'inputSchema', 'name'] | with outputSchema: ok keys=['annotations', 'description', 'inputSchema', 'name', 'outputSchema']
+2025-06-18 | plain: ok keys=['annotations', 'description', 'inputSchema', 'name'] | with outputSchema: ok keys=['annotations', 'description', 'inputSchema', 'name', 'outputSchema']
+2025-11-25 | plain: ok keys=['annotations', 'description', 'inputSchema', 'name'] | with outputSchema: ok keys=['annotations', 'description', 'inputSchema', 'name', 'outputSchema']
+2026-07-28 | plain: ValidationError: 1 validation error for ListToolsResult
+resultType
+  Field required [type=missing, input_value={'tools': [{'name': 'ls',. | with outputSchema: ValidationError: 1 validation error for ListToolsResult
+resultType
+  Field required [type=missing, input_value={'tools': [{'name': 'ls',.
+
+== 5. ls of 10,000 files: the text against the payload
+seed write: True write success: 10000 files (10000 created)
+rows answered: 10000 | next_after: None
+text characters: 32761 | lines naming a file: 1633
+text tail: 1629.txt / /big/file-01630.txt / /big/file-01631.txt / /big/file-01632.txt / [output truncated: 167340 characters removed, 8367 rows remaining; set limit, or list a subdirectory]
+payload bytes, every row: 4630050 | bytes a row: 463
+payload bytes of the rows the text showed: 756087
+one row: {"path":"/big/file-00000.txt","kind":"file","source":"text","content_hash":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881","size_bytes":1,"executable":false,"version":1,"vid":"3d7076c1449917021af8","created_at":"2026-12-08T19:50:45.909306","updated_at":"2026-12-08T19:50:45.909306","populated":["path","deleted_at","created_at","render_status","updated_at","kind","executable","version","content_hash","vid","size_bytes","source","mime_type"]}
+ls with no limit: rows 10000 next_after None
+ls limit=1000: rows 1000 next_after /big/file-00999.txt | text 20032 | tail: ig/file-00994.txt / /big/file-00995.txt / /big/file-00996.txt / /big/file-00997.txt / /big/file-00998.txt / /big/file-00999.txt /  / more: after=/big/file-00999.txt
+ls limit=500: rows 500 next_after /big/file-00499.txt | text 10032 | tail: ig/file-00497.txt / /big/file-00498.txt / /big/file-00499.txt /  / more: after=/big/file-00499.txt | payload bytes 231585
+ls limit=500 columns={path}: payload bytes 65085 | one row: {"path":"/big/file-00000.txt","kind":"file","version":1,"vid":"3d7076c1449917021af8","populated":["kind","path","vid","version"]}
+batch read: success False rows 2 errors 1 | text: '==> /big/file-00000.txt <==\nx\n\n==> /big/file-00001.txt <==\nx\n\nERROR /nope.txt: Not found — Check the path with ls or glob, or create the entry first. (retry: never)'
+adapter today: structured_content is None: True
+2024-11-05 tools/call ok, keeps structuredContent: True
+2025-03-26 tools/call ok, keeps structuredContent: True
+2025-06-18 tools/call ok, keeps structuredContent: True
+2025-11-25 tools/call ok, keeps structuredContent: True
+2026-07-28 tools/call ValidationError 2 validation errors for union[CallToolResult,InputRequiredResult]
+CallToolResult.resultType
+  Field 
+
+== 6. a batch write's answer
+text: write success: 10000 files (10000 created)
+payload bytes: 2780053 | one row: {"path":"/w/f-00000.txt","kind":"file","content_hash":"a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa","size_bytes":1,"version":1,"vid":"88b5e7c9231e9ae6cb77","populated":["path","size_bytes","kind","status","version","vid","content_hash"],"status":"created"}
+request bytes for 10,000 one-character entries: 400013
+request bytes for 10,000 paths: 170011
+
+== 7. bytes in an error's data
+{} PydanticSerializationError Error serializing to JSON: invalid utf-8 sequence of 1 bytes from index 0
+{'include_bytes': True} PydanticSerializationError Error serializing to JSON: invalid utf-8 sequence of 1 bytes from index 0
+
+== 8. refusals and the gate
+gate, two targets: Exactly one of path or paths must be provided
+gate, wrong type: ls limit must be an integer >= 1 and <= 2147483647, got 'ten'
+gate, unknown name: None
+posture set: True | path_prefix | principal_id | level | granted_by | granted_at                       |
+| -----------
+anonymous read  success=False kinds=['vfs.unauthenticated'] text="ERROR /secret.txt: Unauthenticated — This mount's posture needs a name: pass an authority, or configure a default. (retry: never)"
+   payload: {"success":false,"ops":["read"],"errors":[{"kind":"vfs.unauthenticated","message":"Unauthenticated","severity":"error","path":"/secret.txt","source":"/","retryable":false}],"rows":[]}
+anonymous write success=False kinds=['vfs.unauthenticated'] text="write errors:\n  ERROR /n.txt: Unauthenticated — This mount's posture needs a name: pass an authority, or configure a default. (retry: never)"
+anonymous ls    success=False kinds=['vfs.unauthenticated'] text="ERROR /: Unauthenticated — This mount's posture needs a name: pass an authority, or configure a default. (retry: never)"
+named     read  success=False kinds=['vfs.not_found'] text='ERROR /secret.txt: Not found — Check the path with ls or glob, or create the entry first. (retry: never)'
+   payload: {"success":false,"ops":["read"],"errors":[{"kind":"vfs.not_found","message":"Not found","severity":"error","path":"/secret.txt","source":"/","retryable":false}],"rows":[]}
+named     write success=False kinds=['vfs.permission_denied'] text='write errors:\n  ERROR /n.txt: Permission denied — Target a path this caller may access, or request access. (retry: never)'
+named     ls    success=True kinds=[] text='(no entries)'
+missing file: 'ERROR /nope.txt: Not found — Check the path with ls or glob, or create the entry first. (retry: never)'
+exec on the default storage: False 126 "\nERROR /: Unsupported: operation 'exec' is not declared by the storage mounted here — This mount does not support the verb; target a mount that does. (retry: never)"
+exec reply: {'content': [{'type': 'text', 'text': "\nERROR /: Unsupported: operation 'exec' is not declared by the storage mounted here — This mount does not support the verb; target a mount that does. (retry: never)\n[exit status: 126]"}], 'structuredContent': {'success': False, 'ops': ['exec'], 'errors': [{'kind': 'vfs.unsupported', 'message': "Unsupported: operation 'exec' is not declared by the storage mounted here", 'severity': 'error', 'path': '/', 'retryable': False}], 'stdout': '', 'stderr': '', 'exit_code': 126, 'statuses': [], 'fuel_used': 0}, 'isError': True, 'resultType': 'complete'}

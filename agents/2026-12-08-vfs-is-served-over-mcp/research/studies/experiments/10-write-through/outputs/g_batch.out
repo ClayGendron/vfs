@@ -1,0 +1,15 @@
+pool width 4; 10000 files of 4096 bytes in 100 directories
+# fsync of each file: False
+  on the loop, no hop: hops=0 wall=2.29s longest loop stall=2294.1ms
+  one hop a file, one after another: hops=10000 wall=3.17s longest loop stall=43.9ms
+  one hop a file, all submitted at once: hops=10000 wall=2.49s longest loop stall=371.0ms
+  one hop for the batch: hops=1 wall=1.89s longest loop stall=5.1ms
+  chunks of 256 files, one thread: hops=40 wall=1.99s longest loop stall=5.0ms
+  chunks of 256 files, 4 threads: hops=40 wall=1.46s longest loop stall=11.7ms
+# fsync of each file: True
+  on the loop, no hop: hops=0 wall=4.11s longest loop stall=4105.3ms
+  one hop a file, one after another: hops=10000 wall=6.00s longest loop stall=5.9ms
+  one hop a file, all submitted at once: hops=10000 wall=4.07s longest loop stall=217.4ms
+  one hop for the batch: hops=1 wall=5.30s longest loop stall=7.2ms
+  chunks of 256 files, one thread: hops=40 wall=5.08s longest loop stall=4.0ms
+  chunks of 256 files, 4 threads: hops=40 wall=2.32s longest loop stall=2.3ms

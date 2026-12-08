@@ -1,0 +1,23 @@
+# 1 resolution: 5,000 files created one after another
+  distinct mtimes: 5000 of 5000; smallest step 23595 ns; equal neighbours: 0
+  low digits of five mtimes: [939739, 978056, 4309, 27904, 81990]
+# 2 one file written in place twice, same size, as fast as Python can
+  no stat between the two writes (stat, write, stat): mtime did not move in 0 of 2000
+  a stat between the two writes: mtime did not move in 0 of 2000
+# 3 the racy entry: vfs replaces a file and records its stat; a same-size in-place write follows at once
+  record taken by fstat before the rename still equals the file after the second write: 0 of 2000
+  record taken by a stat after the rename, same test: 0 of 2000
+# 4 the file clock against the wall clock
+  mtime earlier than time.time_ns() read before the write: 0 of 2000; worst by 0 ns
+# 5 which field moves for which act (size, mtime, ctime, inode, mode, nlink)
+  chmod +x: ['st_ctime_ns', 'st_mode']
+  rename to another name: ['st_ctime_ns']
+  a hard link added: ['st_ctime_ns', 'st_nlink']
+  same-size content change, then the old mtime put back (as cp -p, rsync -t or tar do): ['st_ctime_ns']
+  replaced whole by the same bytes: ['st_mtime_ns', 'st_ctime_ns', 'st_ino', 'st_mode']
+  read: ['nothing']
+# 6 the directory's own mtime
+  after an in-place write of a child: ['nothing']
+  after a replace of a child: ['st_mtime_ns', 'st_ctime_ns']
+# 7 the fstat of the temporary file, taken before the rename, against an lstat of the target after it
+  size, mtime, inode and mode equal: 2000 of 2000; ctime differs: 2000 of 2000

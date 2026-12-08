@@ -30,3 +30,12 @@ workers-oauth-provider d2949f30a5fc7d396bb2d922c8f0a6f9eab185a2 2026-12-08 https
 mcp-server-cloudflare a21972e219289337731a066befb5c66886b9ce7b 2026-12-08 https://github.com/cloudflare/mcp-server-cloudflare
 agentgateway cf3e0232bb75fbb7373667320c59c0f9a56ff754 2026-12-08 https://github.com/agentgateway/agentgateway
 mcp-gateway 0d24d9952de17563f231b7b0501ed595a98f7de9 2026-12-08 https://github.com/microsoft/mcp-gateway
+syncthing 4c7658921531133bfcb7f73679bf4263555d5332 2026-12-08 https://github.com/syncthing/syncthing
+rclone 7b2cb79d863b90b08da9dcf318e2cad4f1152959 2026-12-08 https://github.com/rclone/rclone
+mutagen 6ccfeaaf4dfd261e59ef9aac56e3c157b62e605b 2026-12-08 https://github.com/mutagen-io/mutagen
+watchfiles ebd3184788d87c801370a4fcb84303d5e033c138 2026-12-08 https://github.com/samuelcolvin/watchfiles
+notify 9f132899f6ddf160bb7e7753e0decdb71ac48e90 2026-12-08 https://github.com/notify-rs/notify
+watchman df4edfc9bb95c7dc50e67385b34a829f509fdbb2 2026-12-08 https://github.com/facebook/watchman
+watchdog 6009ffc6363f0b6b068fe3e2c5dbad3d0a72a815 2026-12-08 https://github.com/gorakhargosh/watchdog
+git dbf0ae4b031f87a2770f0f1c1d9c7db24354236f 2026-12-08 https://github.com/git/git
+ripgrep 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f 2026-12-08 https://github.com/BurntSushi/ripgrep

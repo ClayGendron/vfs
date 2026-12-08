@@ -1,0 +1,4 @@
+1. leeway=60 -> iat 2 s ahead: admitted, exp 30 s ago: admitted, exp 90 s ago: refused, nbf 30 s ahead: admitted, nbf 90 s ahead: refused
+2. leeway=0 -> iat 2 s ahead: refused, exp 30 s ago: refused, exp 90 s ago: refused, nbf 30 s ahead: refused, nbf 90 s ahead: refused
+3. a token of 630 characters -> header read 32 us, whole proof 70 us, import of one RSA JWK 5 us (medians)
+4. seven keys -> a document of 2,922 bytes; the dict of seven parsed keys is 272 bytes plus seven key objects of 40 bytes each on the Python side

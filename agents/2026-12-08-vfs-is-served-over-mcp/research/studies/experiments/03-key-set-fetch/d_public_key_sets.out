@@ -1,0 +1,4 @@
+https://login.microsoftonline.com/common/discovery/v2.0/keys -> 200, 9,677 bytes, 6 keys, kty ['RSA'], alg ['None'], use ['sig'], every key has a kid: True, modulus bits [2048]
+https://www.googleapis.com/oauth2/v3/certs -> 200, 1,033 bytes, 2 keys, kty ['RSA'], alg ['RS256'], use ['sig'], every key has a kid: True, modulus bits [2048]
+https://token.actions.githubusercontent.com/.well-known/jwks -> not reached: URLError
+https://gitlab.com/oauth/discovery/keys -> 200, 1,707 bytes, 3 keys, kty ['RSA'], alg ['RS256'], use ['sig'], every key has a kid: True, modulus bits [2048, 4096]

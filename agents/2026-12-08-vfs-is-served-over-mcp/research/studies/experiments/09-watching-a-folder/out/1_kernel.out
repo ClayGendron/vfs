@@ -1,0 +1,96 @@
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4
+
+## The three limits on this machine
+  fs/inotify/max_user_watches = 128421
+  fs/inotify/max_queued_events = 16384
+  fs/inotify/max_user_instances = 128
+  MemTotal:       16473388 kB
+
+## One watch per directory, none per file
+  tree: 30 directories under the root, 300 files
+  inotify_add_watch calls: 31
+  watches the kernel holds (/proc/self/fdinfo): 31
+
+## A watch on a directory does not cover its subdirectories
+  watched: the root alone. Written: /top.txt and /sub/inner.txt
+    CREATE /top.txt
+    MODIFY /top.txt
+    CLOSE_WRITE /top.txt
+  events naming inner.txt: 0
+
+## The queue limit: what a reader that falls behind is told
+  files created while nothing was read: 20000
+  events then read: 16385
+  CREATE events delivered: 16384
+  position of Q_OVERFLOW in the queue: 16384 (0-based), mask Q_OVERFLOW
+  path the overflow event names: <overflow>
+  creations with no event: 3616
+  events for a file created after the queue was drained: 1 (CREATE 1)
+
+## Identical events in a row are merged, so events cannot be counted
+  write() calls on one file while nothing was read: 1000
+  MODIFY events then read: 1
+
+## Renames and moves
+  a file renamed inside one directory: 2 events, 1 distinct cookies
+    MOVED_FROM /in/a.txt cookie=yes
+    MOVED_TO /in/b.txt cookie=yes
+  a file moved between two watched directories: 2 events, 1 distinct cookies
+    MOVED_FROM /in/a.txt cookie=yes
+    MOVED_TO /other/a.txt cookie=yes
+  a file moved out of the watched tree: 1 events, 1 distinct cookies
+    MOVED_FROM /in/a.txt cookie=yes
+  a file moved into the watched tree: 1 events, 1 distinct cookies
+    MOVED_TO /in/x.txt cookie=yes
+  a directory of 3 files renamed: 3 events, 1 distinct cookies
+    MOVED_FROM|ISDIR /in cookie=yes
+    MOVED_TO|ISDIR /renamed cookie=yes
+    MOVE_SELF /in
+  watches held after the rename: 3 (the watch follows the directory)
+  then /renamed/a.txt is written; a reader that kept its descriptor-to-path table reports:
+    MODIFY /in/a.txt
+    CLOSE_WRITE /in/a.txt
+  a directory of 3 files moved in from outside: 1 events, 1 distinct cookies
+    MOVED_TO|ISDIR /tree cookie=yes
+
+## A file written into a directory before its watch is placed
+  another process made 300 directories and wrote one file into each at once
+  CREATE events for the directories: 300
+  CREATE events for the files inside them: 290
+  files with no event: 10
+
+## The watched root is deleted, then made again
+    DELETE /a.txt
+    DELETE_SELF /
+    IGNORED /
+  watches the kernel still holds: 0
+  events after the root was made again and a file written: 0
+
+## The file system under the watched root is unmounted
+    MODIFY /a.txt
+    CLOSE_WRITE /a.txt
+    UNMOUNT|ISDIR /
+    IGNORED /
+  watches the kernel still holds: 0
+
+## A write through another mount of the same directory (a Linux bind mount)
+  watched: the bind mount. Written: a.txt through the original path
+    CREATE /a.txt
+    MODIFY /a.txt
+    CLOSE_WRITE /a.txt
+
+## A file system that sends no events: /proc
+  inotify_add_watch('/proc'): accepted
+  a process was started and ended; /proc/<pid> appeared: True; still there: False
+  events read: 0
+  file system types in /proc/self/mountinfo: cgroup, cgroup2, devpts, devtmpfs, ext4, proc, ramfs, squashfs, sysfs, tmpfs
+
+# second form, inside a new user namespace
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4
+
+## The watch limit: what the call that crosses it returns
+  user namespace limit lowered from 2147483647 to 40
+  watches placed before the refusal: 40
+  the refusal: errno 28 (No space left on device)
+  events for a file in a watched directory: 3
+  events for a file in a directory past the limit: 0

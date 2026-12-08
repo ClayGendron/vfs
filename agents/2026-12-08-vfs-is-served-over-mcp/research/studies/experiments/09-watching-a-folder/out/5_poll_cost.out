@@ -1,0 +1,33 @@
+machine: Linux 6.18.44-fc-v1362 x86_64, 4 CPUs; Python 3.13.18; scratch on ext4; load average 1.42
+watchfiles 1.3.0
+tree built in 14.3 s
+
+## One polling pass in Python (os.scandir, one stat a file)
+  directories listed: 11111; files statted: 100000
+  five warm passes: 545, 431, 393, 419, 404 ms
+  best pass: 393 ms, 254,137 files a second
+  system calls of one pass in a fresh interpreter (strace -c), interpreter start included:
+    lstat: 100012 calls
+    getdents64: 22244 calls
+    openat: 11190 calls
+    fstat: 11219 calls
+    stat: 99 calls
+    newfstatat: 4 calls
+  the snapshot held in memory: 31.8 MB for 100000 files, 318 bytes a file
+  after one edit in place, one new file and one delete: (added, changed, deleted) = (1, 1, 1)
+
+## Which changes move a directory's own modification time
+  a file edited in place: directories whose mtime moved: 0
+  a file appended to: directories whose mtime moved: 0
+  a file added: directories whose mtime moved: 1
+  a file deleted: directories whose mtime moved: 1
+  a file replaced by a rename over it: directories whose mtime moved: 1
+
+## Placing the watches on the same tree
+  raw inotify: 11111 inotify_add_watch calls, 11111 watches held, placed in 125 ms
+  watchfiles: 11111 inotify watches held by the process once the count stopped moving
+  watchfiles: one edit deep in the tree reached a batch of 1 after 90 ms
+
+## `watchfiles` told to poll (force_polling=True, its default delay of 300 ms)
+  with nothing changing: 4.45 CPU seconds used in 8.3 wall seconds (53% of one core)
+  one append deep in the tree reached a batch of 1 after 229 ms

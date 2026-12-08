@@ -1,0 +1,55 @@
+== single-file verbs ==
+write create: success=True statements=29 mutation_commits=1 rows=1 [('/a.txt', 'created', 1, 'file', '2c8b08da', None)] errors=[]
+write overwrite: success=True statements=23 mutation_commits=1 rows=1 [('/a.txt', 'updated', 2, 'file', '27dd8ed4', None)] errors=[]
+write same body: success=True statements=11 mutation_commits=1 rows=1 [('/a.txt', 'unchanged', 2, 'file', '27dd8ed4', None)] errors=[]
+write stale if_vid: success=False statements=17 mutation_commits=0 rows=0 [] errors=['vfs.conflict']
+   conflict data: {'version': '2', 'vid': 'aafa6a3ef076'}
+edit: success=True statements=20 mutation_commits=1 rows=1 [('/a.txt', 'updated', 3, 'file', '465a43c7', None)] errors=[]
+chmod +x: success=True statements=12 mutation_commits=1 rows=1 [('/a.txt', 'updated', 4, 'file', '', True)] errors=[]
+mkdir: success=True statements=19 mutation_commits=1 rows=1 [('/d', 'created', 1, 'directory', '', None)] errors=[]
+move: success=True statements=32 mutation_commits=1 rows=1 [('/d/b.txt', 'created', 5, 'file', '465a43c7', None)] errors=[]
+copy: success=True statements=30 mutation_commits=1 rows=1 [('/d/c.txt', 'created', 1, 'file', '465a43c7', None)] errors=[]
+   rows after move+copy (path, entry_id tail, version, executable):
+     ('/d/b.txt', b'\xcbjV|\x13U', 5, 1)
+     ('/d/c.txt', b'7\xe3s\xfbd\x08', 1, 1)
+delete: success=True statements=14 mutation_commits=1 rows=1 [('/d/b.txt', 'deleted', 5, 'file', '', None)] errors=[]
+   deleted row kept: [('/d/b.txt', 1, 1, 1, 4)]
+   version rows kept for it: [(1, 4), (2, 4)]
+   read through the trash view: True ['TWO\n']
+restore: success=True statements=22 mutation_commits=1 rows=1 [('/d/b.txt', 'created', 7, 'file', '', None)] errors=[]
+   restored row: [('/d/b.txt', 1, 7, 1)]
+move a directory of 3 files: success=True statements=34 mutation_commits=1 rows=1 [('/tree2', 'created', 2, 'directory', '', None)] errors=[]
+copy a directory of 3 files: success=True statements=30 mutation_commits=1 rows=1 [('/tree3', 'created', 1, 'directory', '', None)] errors=[]
+delete a directory of 3 files: success=True statements=18 mutation_commits=1 rows=1 [('/tree3', 'deleted', 1, 'directory', '', None)] errors=[]
+restore a directory of 3 files: success=True statements=19 mutation_commits=1 rows=1 [('/tree3', 'created', 3, 'directory', '', None)] errors=[]
+== what an override of write/edit is handed ==
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('created', 1, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=[]
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('updated', 2, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=[]
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('unchanged', 2, ['content_hash', 'kind', 'path', 'status', 'version', 'vid']) errors=[]
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=False rows=0 first=None errors=['vfs.conflict']
+   after super().edit: success=True row fields=['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid'] content on row=None
+   before super().write: 3 entries, body in hand=True
+   after super().write: success=True rows=3 first=('created', 1, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=[]
+== a request key sent twice ==
+keyed first: success=True statements=32 mutation_commits=1 rows=1 [('/k.txt', 'created', 1, 'file', '8e6ad3ff', None)] errors=[]
+keyed resend: success=True statements=11 mutation_commits=0 rows=1 [('/k.txt', 'created', 1, 'file', '8e6ad3ff', None)] errors=['vfs.replayed']
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('created', 1, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=[]
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('created', 1, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=['vfs.replayed']
+== a retry after a stale snapshot ==
+write retried once: success=True statements=27 mutation_commits=1 rows=1 [('/r.txt', 'created', 1, 'file', 'a167e68c', None)] errors=[]
+   body of the transaction ran 2 times; the override saw:
+   before super().write: 1 entries, body in hand=True
+   after super().write: success=True rows=1 first=('created', 1, ['content_hash', 'kind', 'path', 'size_bytes', 'status', 'version', 'vid']) errors=[]
+== a 10,000-entry batch ==
+write 10,000 creates: success=True statements=58 mutation_commits=1 rows=10000 [('/batch/d00/f00000.txt', 'created', 1, 'file', '41b3fbbe', None), ('/batch/d01/f00001.txt', 'created', 1, 'file', '5f5d584c', None), ('/batch/d02/f00002.txt', 'created', 1, 'file', '0b7e1391', None), ('/batch/d03/f00003.txt', 'created', 1, 'file', 'b90ae938', None)] errors=[]
+write 10,000 overwrites: success=True statements=33 mutation_commits=1 rows=10000 [('/batch/d00/f00000.txt', 'updated', 2, 'file', '2d80c4d4', None), ('/batch/d01/f00001.txt', 'updated', 2, 'file', '0cea28cf', None), ('/batch/d02/f00002.txt', 'updated', 2, 'file', '23c880da', None), ('/batch/d03/f00003.txt', 'updated', 2, 'file', 'e15c293c', None)] errors=[]
+write 9,999 good + 1 bad: success=False statements=13 mutation_commits=0 rows=0 [] errors=['vfs.wrong_kind']
+delete the directory of 10,000: success=True statements=18 mutation_commits=1 rows=1 [('/batch', 'deleted', 1, 'directory', '', None)] errors=[]
+restore it: success=True statements=19 mutation_commits=1 rows=1 [('/batch', 'created', 3, 'directory', '', None)] errors=[]
+   traits: {'version_encoding': 'per_entry64', 'arbitration': 'upsert', 'grep_tier': 'indexed', 'grep_staleness': 'overlay', 'search_signals': 'lexical', 'search_staleness': 'overlay', 'listing_cursor': 'keyset', 'vid': 'entry_version', 'read_check': 'content_hash', 'read_range': 'engine', 'durability': 'full', 'atomic_unit': 'call', 'replay': 'keyed'}

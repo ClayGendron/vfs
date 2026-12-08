@@ -1,0 +1,40 @@
+# vfs creates a file by the replace routine: 5 events
+    ./.vfs-tmp-* CREATE
+    ./.vfs-tmp-* MODIFY
+    ./.vfs-tmp-* CLOSE_WRITE
+    ./.vfs-tmp-* MOVED_FROM cookie=same
+    ./a.txt MOVED_TO cookie=same
+# vfs replaces it, copying a mode: 6 events
+    ./.vfs-tmp-* CREATE
+    ./.vfs-tmp-* MODIFY
+    ./.vfs-tmp-* ATTRIB
+    ./.vfs-tmp-* CLOSE_WRITE
+    ./.vfs-tmp-* MOVED_FROM cookie=same
+    ./a.txt MOVED_TO cookie=same
+# a tool writes it in place (open, truncate, write, close): 2 events
+    ./a.txt MODIFY
+    ./a.txt CLOSE_WRITE
+# a tool appends twice before closing: 2 events
+    ./a.txt MODIFY
+    ./a.txt CLOSE_WRITE
+# chmod +x: 1 events
+    ./a.txt ATTRIB
+# rename inside the directory: 2 events
+    ./a.txt MOVED_FROM cookie=same
+    ./b.txt MOVED_TO cookie=same
+# move to a subdirectory that is watched: 2 events
+    ./b.txt MOVED_FROM cookie=same
+    sub/b.txt MOVED_TO cookie=same
+# unlink: 1 events
+    sub/b.txt DELETE
+# mkdir, then a file inside it before any watch is added on it: 1 events
+    ./newdir CREATE|ISDIR
+# rename of a directory: 2 events
+    ./newdir MOVED_FROM|ISDIR cookie=same
+    ./renamed MOVED_TO|ISDIR cookie=same
+# an editor's save: rename the old file to a backup name, write a new one: 5 events
+    ./swap.txt MOVED_FROM cookie=same
+    ./swap.txt~ MOVED_TO cookie=same
+    ./swap.txt CREATE
+    ./swap.txt MODIFY
+    ./swap.txt CLOSE_WRITE

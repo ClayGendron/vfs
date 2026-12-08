@@ -1,0 +1,5 @@
+watchfiles 1.3.0
+replace by the routine: [('added', '.vfs-tmp-'), ('added', 'a.txt'), ('deleted', '.vfs-tmp-')]
+in-place write: [('modified', 'a.txt')]
+chmod +x: [('modified', 'a.txt')]
+unlink: [('deleted', 'a.txt')]

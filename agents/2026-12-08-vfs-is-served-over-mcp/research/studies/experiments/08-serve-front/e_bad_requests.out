@@ -1,0 +1,10 @@
+arguments is a string              -> {"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"Invalid request parameters","data":""}}
+arguments is a list                -> {"jsonrpc":"2.0","id":11,"error":{"code":-32602,"message":"Invalid request parameters","data":""}}
+arguments is null                  -> {"jsonrpc":"2.0","id":12,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}
+arguments left out                 -> {"jsonrpc":"2.0","id":13,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}
+name left out                      -> {"jsonrpc":"2.0","id":14,"error":{"code":-32602,"message":"Invalid request parameters","data":""}}
+name is a number                   -> {"jsonrpc":"2.0","id":15,"error":{"code":-32602,"message":"Invalid request parameters","data":""}}
+a key beside name and arguments    -> {"jsonrpc":"2.0","id":16,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}
+resources/list                     -> {"jsonrpc":"2.0","id":99,"error":{"code":-32601,"message":"Method not found","data":"resources/list"}}
+prompts/list                       -> {"jsonrpc":"2.0","id":100,"error":{"code":-32601,"message":"Method not found","data":"prompts/list"}}
+handler entries: 3
