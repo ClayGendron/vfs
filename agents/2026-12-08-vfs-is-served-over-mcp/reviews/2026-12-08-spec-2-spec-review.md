@@ -120,7 +120,24 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+- H1: fixed: decision 25 runs every verb call under the line's deadline, `fs.shell_budgets["deadline_ms"]`, with `Deadline.after` and `asyncio.timeout`; a call that passes it answers `vfs.timeout`, with `in_doubt` for a tool that is not read-only, and a write is whole or absent by the storage's cancellation contract. The decision names Article 5: met for cancellation over stdio, departed from for progress and for cancellation over HTTP. Three deadline tests are named, "What the docs must say" point 8 words line 362, and the fix differs from the review's text, which took no deadline; that side is choice 9.
+- H2: fixed: decisions 11 and 12 hint `mkedge` destructive; the hint is false for `mkdir`, `restore` and `copy` alone, each run against a row that exists (`04-the-verb-tools/output3.txt`, section 1), and `test_a_tool_hinted_not_destructive_changes_no_row_that_exists` holds it.
+- H3: fixed: decision 16 chooses a page of rows before anything is drawn, considers at most `REPLY_ROWS`, 10,000 rows, and converts the page only after its text fits; decision 18 serves `ls`, `tree` and `glob` at most `WIRE_PAGE_ROWS`, 1,000 rows, continued by `after`, and refuses a `limit` above it for `search`, `traverse` and `glob`'s `max_count`. The sentence on `grep` and `max_count` is corrected, Cost is counted again, and no bound is a cap on the corpus.
+- H4: fixed: decision 16 takes the other side: the structure holds exactly the rows of the page the text shows, with `next_after` before the rows. Choice 1 keeps both options.
+- M1: fixed: decision 15 gives the order and the words of every refusal inside an array of objects, catches the class's `ValidationError` as `<op>: <name>[<index>].<field> is not accepted`, and decision 7 makes `weight` a number; `test_call_args_refuses_what_an_elements_class_refuses_and_never_raises` holds it.
+- M2: fixed: decision 6 keeps `WITHHELD` and adds `test_the_arguments_offered_are_the_table_written_out`, a literal table of every tool's arguments that fails when a row is added.
+- M3: fixed: decision 14 checks the name first and raises `LookupError` for one outside `VERB_TOOLS`; `test_call_verb_refuses_a_name_outside_the_tuple` holds it.
+- M4: fixed: Tests names `test_a_write_of_ten_thousand_entries_is_one_call_and_returns_every_row`, marked `slow`.
+- M5: fixed: decision 10 writes out every reworded line, fourteen in all, and `limit` reads "most rows on one page" with the wire's suffix on the page of 1,000.
+- M6: fixed: decision 17 restates the four rules for bytes outside a row and owns them, with the change placed at `src/vfs/results/envelope.py:317-349` and two nodes in `tests/results/test_outcome.py`; the earlier draft is cited as a source only.
+- L1: fixed: Tests names the edited node `test_an_answer_of_rows_is_its_budgeted_text_and_its_verdict`, the adapter's docstring lines 17 and 18, and `scripts/docs.sh check`.
+- L2: fixed: decision 10 rewords `ABSENT`, the `Edge` models, the `EditOperation` list, the pairs and the `True` of `executable`.
+- L3: fixed: decision 7 gives the reason for the standard base64 alphabet.
+- L4: fixed: decision 21 says a single body over the cap is written in parts with `append`; decision 16 says one row that does not fit is a page of no row with its warning and a `read` in parts with `range`, and gives the record of a `Graph` left out.
+- L5: fixed: decision 5 says the four element shapes are written in `schemas.py`, and `test_each_element_shape_matches_its_class` ties each to its class.
+- L6: fixed: the line numbers of `src/vfs/ops.py` are corrected, and decision 15 says the probe's refused text lacks the verb's name that the decision adds.
+- L7: fixed: the last paragraph of Tests names `ENGINE_LEGS`, `server_storage` and the deselection in `tests/conftest.py:249-252`.
+- The notes outside the ranks: fixed: "Not checked" no longer holds the `copy` and `move` entry, which decision 12 closes with a probe; decision 19 names the kernel's kinds as the review's probe 3 saw them; and "Builds on" words spec 1's decision 17 with `info` skipped too.
 
 ## Verdict
 

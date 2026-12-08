@@ -1,0 +1,6 @@
+first add: (4, None); inotify watches held: 4
+second add of the same four: (4, None); inotify watches held: 4
+third add, the four and one new: (5, None); inotify watches held: 5
+pending before the write: paths=[] subtrees=['d']
+one write in a directory added three times is reported as: ['a/b/file.txt']
+an add that names a directory that does not exist: (1, 'gone'); inotify watches held: 5

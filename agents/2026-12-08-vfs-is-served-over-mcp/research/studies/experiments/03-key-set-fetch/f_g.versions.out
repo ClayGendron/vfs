@@ -1,0 +1,3 @@
+f_kept_five_minutes.py and g_bounded_fetch.py were each run again with: uv run --no-project --python <version> --with 'pyjwt[crypto]' python <file>
+Python 3.11: the 33 lines of f_kept_five_minutes.out and the 11 lines of g_bounded_fetch.out are identical to the Python 3.13.18 output kept here, exit status included
+Python 3.14: the 33 lines of f_kept_five_minutes.out and the 11 lines of g_bounded_fetch.out are identical to the Python 3.13.18 output kept here, exit status included

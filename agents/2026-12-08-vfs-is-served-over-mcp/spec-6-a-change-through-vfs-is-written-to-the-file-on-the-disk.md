@@ -1,0 +1,715 @@
+# A change made through vfs on a served folder is written to the file on the disk, so the database and the disk agree and a person's own tools see the change
+
+A draft, written on 2026-12-08. It is not reviewed, and nothing is built. It was checked against `dev` at `c6a16bb4`. It is spec 6 of [the plan](plan.md): a write, edit, move, copy, delete, restore, mkdir or mode change made through vfs on a `LocalStorage` lands in the database and in the file on the disk. It rests on [study 10](research/studies/10-writing-a-change-to-a-database-and-to-a-file.md), whose probes are kept under [experiments/10-write-through](research/studies/experiments/10-write-through/), on [study 09](research/studies/09-watching-a-folder-for-changes.md) and [study 08](research/studies/08-reading-a-folder-into-an-index-and-finding-what-changed.md), and on six probes of its own, kept with their outputs under [experiments/12-disk-write-seam](research/studies/experiments/12-disk-write-seam/). A bare `x.out` below is a file in that last folder, the output of the probe `x.py` beside it; `10/x.out` is the file `x.out` of study 10, under [experiments/10-write-through/outputs](research/studies/experiments/10-write-through/outputs/). It stands on [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), which is specified and not built, and it replaces one rule of spec 4, named under "Earlier decisions this reverses".
+
+## The outcome wanted
+
+A client calls `write` on `/policies/mfa.md` through a served folder. When the call answers, the row holds the new body and `policies/mfa.md` on the disk holds the same bytes. A person's editor, `git diff` and `cat` show the change. The next check of the folder against the database finds nothing to do.
+
+The same holds for the other seven changing verbs. An `edit` replaces the file whole. A `delete` removes the file, and the deleted row keeps its bytes. A `restore` writes the file back. A `move` renames the file or the directory. A `copy` writes the new files. A `mkdir` makes the directory. A `chmod` sets or clears the file's execute bits.
+
+A person saves the file in an editor a moment before the client's call. The call is refused once with `vfs.conflict`, the person's bytes are read into the database, and the client reads them and tries again. The person's bytes are never replaced unseen.
+
+The disk is full when the file is written. The call still answers success, because the database took the change, and the answer carries one warning that says the file was not written and why. The file is written by the next check of the folder, or by the next change to that path.
+
+The process is killed between the database's commit and the file's rename. At the next start the file is written from the row, unless a person changed the file in between, in which case the person's bytes are read in and vfs's body is the version beneath them.
+
+Three pages state the behaviour: [The MCP Server](../../documentation/reference/mcp-server.md) under "Serving a Folder", [the tutorial](../../documentation/tutorials/serve-a-folder-over-mcp.md) at step 4, and [the explanation](../../documentation/explanation/how-vfs-is-served-over-mcp.md) under "Why a Served Folder Is Kept in a Database". How it is seen: the tests under Tests, and the tutorial's step 4 run by hand once spec 8 lands.
+
+## Builds on
+
+- `DatabaseStorage` and `SQLiteStorage`, built on `dev`. Every changing method hands a closure to `DatabaseStorage._mutate`, which commits once on success (`src/vfs/storage/backends/database/backend.py:1634-1689`).
+- The process pool for blocking work, built on `dev`: `call_offloaded` and its laws (`src/vfs/offload.py:16-36`, `:134-148`, `:170-181`).
+- The classified error and the warning that leaves success as it was, built on `dev` (`src/vfs/result_errors.py:149-163`, `:556-602`).
+- `run_to_its_end`, built on `dev`: an awaited step that a cancelled caller cannot stop half way (`src/vfs/storage/backends/database/attempts.py:150-167`).
+- The named seam for a test that must stop a call at a point, built on `dev` (`src/vfs/storage/backends/database/seams.py:41-52`, `:64-71`).
+- [Spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), specified and not built. The shapes relied on, by spec 4's decision number:
+  - Decision 1: `LocalStorage` is a subclass of `SQLiteStorage` in the package `src/vfs/storage/backends/local/`.
+  - Decision 4: the constructor resolves the folder with `os.path.realpath`, makes the state directory, and takes the folder's lock, in that order.
+  - Decision 6: the state directory is `.vfs/`, with `storage.db`, `lock` and a `.gitignore` of two lines, `/storage.db*` and `/lock`, written when absent and never rewritten; the names are constants in `layout.py`.
+  - Decision 8: one process holds a folder at a time.
+  - Decision 10: `to_disk_path(folder, path) -> str` gives the disk path of a vfs path.
+  - Decision 11: the reasons a file is skipped, and their warning kinds.
+  - Decision 13: `LEFT_OUT_NAMES = {".vfs", ".git"}`, and `TEMPORARY_PREFIX = ".vfs-tmp-"`, a name prefix the read leaves out and reserves for this spec.
+  - Decision 18: text is strict UTF-8 with no NUL byte, read as bytes with the byte-order mark and the carriage returns kept; `executable` is `st_mode & 0o100`, and false on Windows.
+  - Decision 20: `scan(paths=None, *, index=True, progress=None) -> Scan`.
+  - Decision 21: the record table `vfs_local_files`, one row a path, with the columns `path`, `kind` (`f` or `d`), `size`, `mtime_ns`, `inode`, `executable`, `content_hash` and `settled`.
+  - Decision 23: the disk is compared with the record, never with the row; a record is trusted by its stat alone when it is settled; `file_system_now(lock_path)` reads the file system's own clock by touching `.vfs/lock`.
+  - Decision 26: a batch of the pass is `self.delete(...)`, then `self.write(..., authority=Authority.system())`, then the records.
+  - Decision 28: a recorded path gone from the disk is deleted through the storage's delete, which keeps the deleted row.
+  - Decision 29: one pass runs at a time under an `asyncio.Lock`, and no verb waits on that lock.
+  - Decision 30: a pass over given paths, and the judgement of whether a path is left out, read from the `.gitignore` files of its ancestors.
+  - Decision 32: `Scan.errors` holds at most `SCAN_WARNINGS = 100` warnings.
+  - Decision 34: record statements are built in `records.py` and run through `_rows` and `_execute_maintenance` (`backend.py:1511-1524`, `:1551-1558`); the table is made by the first pass that finds it absent.
+- Spec 4 is not edited by this spec. Nine of its decisions need a change for this spec to be built, and the build of spec 4 takes them or the build of this spec makes them:
+  - Decision 4: after taking the lock, the constructor makes `.vfs/tmp` and empties it (decision 14 here).
+  - Decision 6: the layout gains `.vfs/tmp/` and the constant `STAGING_DIRECTORY = "tmp"`, and the ignore file is written with a third line, `/tmp/` (decision 13 here).
+  - Decision 10: `to_disk_path` lists a parent directory only for a segment that holds a character outside ASCII, and takes an optional cache of listings that lives for one chunk. As written it lists the parent whenever a segment is not found under its own spelling, and every file a write creates is not found: 10,000 creates in one directory would list it 10,000 times (decision 11 here).
+  - Decision 20: `scan` begins, once it holds its lock, by settling the marks in its range, and the warnings of that step join `Scan.errors` (decision 28 here).
+  - Decision 26: the pass calls the inherited methods, `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)`, and not `self.write` and `self.delete`, which this spec overrides (decision 3 here).
+  - Decision 29: its sentence "No verb waits on that lock" stays true only because of decision 23 here, which never waits; the lock gains a reader, `LocalStorage._pass_running()`.
+  - Decision 30: the left-out judgement is one function of `ignore.py`, `left_out(folder, paths, exclude) -> dict[Path, str]`, which answers the rule for each path that is left out (decision 20 here).
+  - Decision 31: its last two sentences, the rule for a file changed on both sides, are replaced by decisions 22 to 26 here.
+  - Decision 34: the tables are made by the first pass or the first changing call, through one `ensure_tables`, which also makes `vfs_local_pending` (decision 5 here).
+- [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), a unit of this plan written at the same moment, specified and not built. It was read only where it names this spec. Its decision 23 drops every event under a name in `LEFT_OUT_NAMES`, which covers `.vfs/tmp`, and every name with `TEMPORARY_PREFIX`; its decision 24 tells vfs's own write by spec 4's record alone. Both agree with decision 15 here. Its product is a hint, a set of paths handed to `scan`, by the plan's seam.
+- [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md), a unit of this plan written at the same moment and not read. A server started read-only refuses every changing verb before the storage is reached, so nothing here runs.
+- [Spec 8](spec-8-vfs-serve-is-one-command.md), a unit of this plan written at the same moment and not read. Its start pass is the repair of decision 28.
+
+## Terms
+
+- **The row**: the entry in `vfs_entries` at a path, with its body in the database.
+- **The record**: spec 4's row of `vfs_local_files` at a path: what the disk held when vfs last saw it.
+- **The mark**: a row of this spec's table `vfs_local_pending` at a path. It says the row was changed through vfs and the disk has not yet been made to agree.
+- **A changing verb**: one of `write`, `edit`, `delete`, `restore`, `mkdir`, `move`, `copy` and `chmod`.
+- **The look**: the comparison of the disk with the record made inside the verb's transaction, before the commit.
+- **The disk step**: the work after the commit that writes, renames or removes files and then writes the records.
+- **Settle**: the one routine that does the disk step. The verb runs it, the next pass runs it, and the next start runs it.
+- **As recorded**: a path whose `lstat` agrees with its record. With no record, nothing is at the path. With a file record, a regular file with the record's size, modification time and inode. With a directory record, a directory.
+- **The pass**: spec 4's `scan`. To **bring in** a path is to run the pass over it, so that the database holds what the disk holds.
+- **The staging directory**: `.vfs/tmp`, where a file is written before it is renamed onto its target.
+- **Left out**: a path spec 4's read does not bring in: `.vfs`, `.git`, a name that begins with the temporary prefix, and what the ignore rules or `exclude` name.
+
+## What the code does today
+
+1. Each changing method builds a closure and hands it to `_mutate` (`backend.py:740-814` for `write`, `:816-843` `chmod`, `:845-881` `edit`, `:883-922` `delete`, `:924-994` `restore`, `:1035-1068` `mkdir`, `:1070-1081` `move`, `:1083-1093` `copy`). `_mutate` looks up a kept answer for a request key first (`:1669-1671`), runs the closure on a session (`:1676`), and commits only when the answer is a success (`:1677-1680`).
+2. The rights of the caller are judged inside the closure, in the transaction (`backend.py:776-781`). No method of the storage judges rights without running the verb.
+3. On SQLite each attempt of a call runs in a task of its own (`attempts.py:93`, and `core.py:181-218`). A task copies the context variables of the task that started it, so a value set around `super()` is seen inside the attempt.
+4. Run, `a_attach.out`: a subclass that overrides `_mutate` and wraps the closure can insert rows of its own on the same session, and they commit with the verb's rows. The commit count stays 1 and the statement count rises by 1, for one path or for 10,000. A write that is answered `unchanged`, a refused write, and a replayed keyed call leave no such row. An attempt that was retried ran the wrapped closure twice and left one set of rows.
+5. Run, `a_attach.out`: a call answers a row for each path it changed, with three gaps. A `move` and a `copy` answer the destination alone. A `delete` or a `restore` of a directory answers one row, the directory. A `write` with `parents=True` that makes two directories answers one row, the file.
+6. A body is not in the entries row: bodies are in `vfs_content` and `vfs_blobs` (`src/vfs/models/rows.py:408-411`). Run, `f_read_back.out`: one `read` that names the columns `content`, `data`, `content_hash`, `kind` and `executable` answers `content` for a row that holds text and `data` for a row that holds bytes, and a path with no live row is a `vfs.not_found` error on that path alone. Text comes back with its carriage returns.
+7. Run, `a_attach.out`: a `read` of 10,000 files by path is 2 to 8 statements, a `stat` of 10,000 paths is 2 statements, and a `tree` read in pages of 2,000 is 3 statements a page.
+8. A deleted row stays at its path with a mark of deletion, and `restore` clears it (`src/vfs/storage/backends/database/trash.py:1-52`). `destroy` acts on deleted rows (`backend.py:996-1033`).
+9. A move never replaces what stands at its destination, and a move of a directory rewrites the path of every row below it in the same transaction (`src/vfs/storage/backends/database/topology.py:1-26`, `:396`, `:447`; `src/vfs/base.py:1513`).
+10. `chmod` sets one bit, `executable`, on a file's row. It makes one more version number and no version row, and answers `unchanged` when the bit already holds (`src/vfs/storage/backends/database/modes.py:1-13`, `rows.py:433`). It takes no request key (`backend.py:816-843`). A `write` that does not state the bit keeps the row's bit (`src/vfs/storage/backends/database/writes.py:635-641`).
+11. `/.vfs` in the namespace takes no change: the path is refused before a storage is reached (`src/vfs/paths.py:888-915`).
+12. The kinds an error can carry are a closed set (`result_errors.py:42-137`). `read_only` means the target takes no change, whoever the caller is (`:107`). `conflict` means the target is not in the state the call required (`:119`). `unavailable` names a full disk as one of its causes (`:127`). `unsupported` may be produced only by the capability check (`:61-62`). `invalid` and `internal` must carry a detail (`:553`).
+13. A storage declares that its atomic unit is the call (`src/vfs/storage/protocol.py:59-71`, `:129`, `:137-156`).
+14. A call that succeeded and whose follow-up step failed is answered as a success with a warning (`src/vfs/kernel_store/store.py:253-268`).
+15. Blocking work is hopped to the process pool, one unit of work a hop, and a hop is bounded by `CONTENT_BYTE_BUDGET`, 32 MiB (`offload.py:95-99`, `:170-181`).
+16. Run by study 10, `10/b_replace.out`: a file made by `mkstemp` has mode `0600`; a replace by rename drops the target's owner, extended attributes and hard links; a rename onto a symbolic link replaces the link; a rename through a directory that is a symbolic link lands outside the folder; a file of mode `0444` is replaced without complaint.
+17. Run by study 10, `10/i_window.out`: a routine that compares and then renames loses a change made between the two.
+18. Run by study 09, [`7_self_write.out`](research/studies/experiments/09-watching-a-folder/out/7_self_write.out): a file staged under `.vfs/tmp` and renamed onto its target raises one event outside `.vfs`, a `MOVED_TO` at the target; staged beside its target it raises five. The stat taken from the open temporary file equals the target's stat after the rename.
+
+## The problem
+
+1. **A change through vfs reaches the database alone.** Under spec 4 a `write` to a served folder changes a row. The file on the disk keeps its old bytes, and the next pass reads the old bytes back in as a change. The three pages promise the opposite.
+2. **Two stores share no transaction.** A database commit and a file rename cannot be made one act. Whatever order is chosen, a stop between the two leaves them apart, and something must bring them back together without losing either side's bytes.
+3. **A person is writing the same files.** An editor saves by renaming a new file over the old. A rename from vfs a moment later replaces the person's save. Nothing in the tree compares the disk with what vfs last saw before it writes.
+4. **vfs's own write looks like a person's.** A file vfs wrote has a new size, time and inode. Unless the record is set to what was written, the next pass reads every such file again: 1,050,000 reads a day at the reference deployment, each to learn nothing.
+5. **The disk can refuse.** A full disk, a directory without write permission, a read-only file system, a name the file system will not take. The database has already committed when the disk says no.
+6. **The cost rides on the write multiplier.** A file write is about 1,050,000 a day: 50,000 single-file writes in working hours and a nightly 1,000,000 in batches of 10,000. A round trip or a thread hop a file adds a million of each. A batch of 10,000 must stay a bounded number of statements and hops.
+7. **Some of what vfs holds has no file, and some of what a file has vfs does not hold.** Edges, grants, versions and deleted rows have no form on the disk. Mode bits beyond one, owners, extended attributes and links have no form in vfs. Each needs a stated rule, or a replace quietly drops it.
+
+## Decisions
+
+### Where the change attaches
+
+1. **Decided 2026-12-08: eight verbs reach the disk, and nothing else does.**
+
+   | Method of the storage | Reaches the disk | Why |
+   |---|---|---|
+   | `write`, `edit`, `delete`, `restore`, `mkdir`, `move`, `copy`, `chmod` | yes | Each changes a row that is a file or a directory on the disk |
+   | `destroy` | no | It removes a deleted row for good (today 8). A deleted row has no file, by decision 21 |
+   | `mkedge`, `rmedge` | no | An edge has no form on the disk (decision 29) |
+   | the grant, posture and membership verbs (`backend.py:1166-1318`) | no | Rights have no form on the disk (decision 29) |
+   | every read | no | A read changes nothing |
+
+   The list is study 10's recommendation 2, taken. The reason for naming each verb and not hooking the one commit seam alone is that a subclass sees a call's arguments only in the verb's own method, and a `move` answers no source (today 5).
+
+2. **Decided 2026-12-08: `LocalStorage` overrides the eight verbs and the one runner that commits, `_mutate`, and a context variable joins the two.** Each verb override is three lines: it hands the inherited method and its arguments to one private coroutine, `_through_disk`. The work, in order:
+
+   | Step | Where | What runs |
+   |---|---|---|
+   | 1 | before `super()` | `_ensure_tables()` (decision 5). A `DiskCall` is made and set in the context variable `_DISK_CALL`. For `move`, the `DiskCall` holds the source of each destination, read from `operations` |
+   | 2 | inside `super()`, inside the transaction, after the verb's own body has succeeded | The `_mutate` override finds the `DiskCall`, takes the changed paths from the answered rows, runs the look (decisions 20 and 22), and inserts the marks (decision 6). A refusal here is answered in place of the result, so `_mutate` commits nothing (today 1) |
+   | 3 | after `super()` answers a refusal the look made | The paths the look found changed are brought in (decision 23), and the refusal is answered |
+   | 4 | after `super()` answers success with marks | `await seam("local:after-commit")`, then `run_to_its_end(self._settle(marked))` (decision 9). Paths the disk step kept are brought in (decision 26). The warnings are added to the answer |
+   | 5 | always | The context variable is reset in a `finally` |
+
+   `DiskCall` is a private class of `storage.py` with four fields: `sources: dict[Path, Path]`, `marked: list[Path]`, `changed: list[Path]` and `refusal: list[ResultError]`. The `_mutate` override does nothing but call `super()._mutate` when `_DISK_CALL` is unset. The context variable reaches the attempt because the attempt's task copies the caller's context (today 3); the same mechanism carries the attempt's own mark (`attempts.py:93`). Run, `a_attach.out`: with this shape the marks commit with the rows, a refused, `unchanged` or replayed call leaves none, and a retried attempt leaves one set.
+
+   The look and the marks run inside the transaction and after the body for three reasons. The rights gate runs inside the body (today 2), so a caller without rights is refused before the disk is looked at and learns nothing about it. A replayed call and a call refused by the database cost no look. And the answered rows say which paths changed, which the arguments alone do not: an entry answered `unchanged` owes nothing.
+
+   The verb waits for its disk step. The call answers after the file is written, so the sentence "the agent's change is in your file" is true when the tool call returns.
+
+3. **Decided 2026-12-08: a call made with no `DiskCall` owes no disk work, and the pass and settle make their calls that way.** The pass writes what the disk already holds, so it calls `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)`, the inherited methods. Settle reads rows through `SQLiteStorage.stat`, `SQLiteStorage.read` and `SQLiteStorage.tree` as the system actor. Run, `a_attach.out`: a write made past the override leaves no mark. This is the change spec 4's decision 26 needs.
+
+4. **Decided 2026-12-08: no verb gains an argument, an answer type or a capability, and the storage's atomic unit stays the call.** The constitution allows an extension only as a new named operation (`context/standards/constitution.md:113`); this spec adds none. The atomic unit speaks of rows (today 13): the rows of a call commit together or not at all, as before. The files follow the rows, one at a time, and decision 8 says what a stop leaves. The conflict mode the constitution asks every write path to declare (`constitution.md:122`) is, against the disk, reject on conflict: decision 23.
+
+### The mark
+
+5. **Decided 2026-12-08: the mark is a table of `LocalStorage`'s own, `vfs_local_pending`, in the same database.** It is declared in `src/vfs/storage/backends/local/pending.py` on the `MetaData` spec 4's record table uses.
+
+   | Column | Type | Meaning |
+   |---|---|---|
+   | `path` | the type of `vfs_entries.path`, primary key | The vfs path whose row is ahead of the disk |
+   | `source` | the same type, null | For a move, the path the row was moved from; null for every other verb |
+
+   On SQLite the table is `WITHOUT ROWID`, as the record table is. A mark at a path covers the path and, when the path is or was a directory, everything below it. `_ensure_tables()` makes both tables when absent: one read of the schema and one commit, once in the life of a storage object, remembered in a flag. It is called by the first changing call and by the first pass. This is the change spec 4's decision 34 needs.
+
+   The alternative was no table: find the paths that owe disk work by comparing every record with its row at each start. That is one row read a record, 10,000,000 at a start of the reference deployment. The mark makes a start cost one statement when nothing is owed.
+
+6. **Decided 2026-12-08: a mark is written in the verb's transaction and removed in the commit that writes the record.** The insert is one statement for each `parameter_budget // 2` paths, an upsert that leaves a standing mark's `source` as it is when the new one is null. It runs through the session the verb's body used, so it commits or rolls back with the row. Settle removes the mark and writes the record in one commit through `_execute_maintenance`. A mark therefore stands exactly while the row may differ from the disk for a reason vfs made.
+
+### The order of the two stores
+
+7. **Decided 2026-12-08: the order is the row with its mark, then the file, then the record.** Study 10's section 2 compared the orders, and its recommendation 1 is taken in this form. The database goes first because it is the store that can refuse: rights, preconditions, a request key, a full batch. A file written first would have to be undone when the database refused. The record goes last because it is the claim "the disk holds this", and it must not be durable before the file is.
+
+   One part of recommendation 1 is not taken: staging a `write`'s bytes on the disk before the commit. It would put a caller's bytes on the disk before the caller's rights are judged (today 2). It would stage entries that are then answered `unchanged` or replayed. And it covers `write` alone: `edit`, `restore` and `copy` make their bodies inside the transaction, so a second order would be needed for them, and the table of decision 8 would double. The cost of not staging is that a full disk is found after the commit; decision 27 answers that case.
+
+8. **Decided 2026-12-08: every point a call can stop at leaves a state that settle repairs, and none loses a person's bytes.** Run as a sketch, `d_orderings.out`; the columns are what stands after the stop.
+
+   | Stopped | Mark | Row | File | Record | What repairs it, and to what |
+   |---|---|---|---|---|---|
+   | Before the commit | none | old | old | old | Nothing to repair. The call was answered a failure or never answered |
+   | After the commit, before any file work | yes | new | old | old | Settle writes the file from the row and the record |
+   | After the temporary file is written, before the rename | yes | new | old | old | The constructor empties the staging directory (decision 14). Settle writes the file |
+   | After the rename, before the record's commit | yes | new | new | old | Settle finds the stat differs from the record and the file's hash equals the row's. It writes the record and no file |
+   | After the record's commit | none | new | new | new | Agreement |
+   | Part way through a batch | on the rest | new | new for the chunks done | new for the chunks done | Settle does the rest |
+   | After the commit, and another writer saved the file before the repair | yes | vfs's | the other writer's | old | The file is kept and brought in. The row holds the other writer's bytes and vfs's body is the version beneath (decision 26) |
+   | After the commit of a delete, before the unlink | yes | deleted | old | old | Settle removes the file and the record |
+   | After a power loss that kept the record's commit and lost the rename | none | new | old | new | The next pass sees a stat that differs from the record and brings the old file in as a change on the disk. vfs's body is the version beneath. Decision 17's flushes exist to prevent this state |
+
+   In `d_orderings.out` a second repair after each case wrote and removed nothing.
+
+### Settle
+
+9. **Decided 2026-12-08: one routine, `_settle`, does every disk step, and it works in chunks of a declared size under one lock.** It lives in `src/vfs/storage/backends/local/settle.py`:
+
+   ```python
+   async def settle(storage: LocalStorage, paths: Sequence[Path] | None) -> Settled: ...
+
+   @dataclass(frozen=True, slots=True)
+   class Settled:
+       warnings: list[ResultError]
+       kept: list[Path]
+   ```
+
+   `LocalStorage._settle(paths)` calls it. With `paths`, it settles the marks at those paths. With `None`, it settles every mark, read in pages of spec 4's `RECORD_PAGE` in path order. It never calls `scan`. The work for each chunk of at most `DISK_CHUNK_FILES = 512` paths, under `self._disk_lock`, an `asyncio.Lock` of the storage:
+
+   1. The marks among the chunk's paths: one select. A path with no mark is dropped. A chunk with no mark ends here, which is what a second run costs.
+   2. The records at those paths and at their sources: one select.
+   3. The rows: `SQLiteStorage.stat` as the system actor. A path answered `vfs.not_found` has no live row.
+   4. The chunk is cut where the sum of the rows' `size_bytes` passes `DISK_CHUNK_BYTES = CONTENT_BYTE_BUDGET`, 32 MiB. A file larger than the budget is a piece of its own.
+   5. For each piece, the bodies are read back: one `SQLiteStorage.read` naming `content`, `data`, `content_hash`, `kind` and `executable` (today 6).
+   6. One hop, `call_offloaded`, runs the piece's file work: `disk.apply(folder, items) -> Applied` in `src/vfs/storage/backends/local/disk.py`, a plain function that touches no database. It makes the comparison of decision 10 and runs the routine of decision 12.
+   7. `await seam("local:after-files")`, then one commit through `_execute_maintenance`: the records of the paths done are upserted or removed, and the marks of the paths done and of the paths kept are removed. A path whose file work failed keeps its mark.
+
+   A mark on a directory is settled in pages: `SQLiteStorage.tree` pages of `TREE_PAGE_ROWS = 2_000` rows below a directory that has a row, and pages of `RECORD_PAGE` records below a directory that has none. Each page's paths go through steps 4 to 7. The directory's mark is removed in the last page's commit, so a stop part way leaves the mark and the next run does only what is left: a file already written is found as recorded with a record that holds the row's hash, and is skipped.
+
+   The body is always read back from the database inside the lock, and never carried from the verb's arguments. The file then holds what the database holds at the moment the file is written. When two calls change one path, whichever settles first writes the later row, and the second finds no mark. Carrying the bodies in hand would save one read a chunk and would need a rule for which of two bodies is newer; it is named as a later saving, and is under Choices to confirm.
+
+   One chunk runs at a time on a storage, so a storage uses at most one thread of the process pool for file work and one for a look. Study 10's section 8 measured four threads at 2.32 s against one at 5.08 s for 10,000 flushed files (`10/g_batch.out`). One thread is taken because the pool's `OFFLOAD_WORKERS` threads are shared with every read's decode (`offload.py:95`), and a nightly batch must not take them all. It is under Choices to confirm.
+
+   `kept` is bounded: when more than `DISK_WARNINGS = 100` paths below one marked directory are kept, the directory's own path stands for them.
+
+10. **Decided 2026-12-08: settle compares three things, the row, the record and the disk, and the disk is touched only when it is as recorded.** For a path whose row is a file:
+
+    | The disk | The row against the record | What settle does |
+    |---|---|---|
+    | Nothing there, no record | | The parents are made (decision 11), the file is written new, the record is written, the mark removed |
+    | As recorded | Same hash, same bit | The mark is removed. Nothing is written |
+    | As recorded | Same hash, the bit differs | `os.chmod` in place by decision 16. The record's `executable` is set. No file is replaced |
+    | As recorded | The hash differs | The file is replaced whole by decision 12. The record is written |
+    | A regular file, not as recorded, whose bytes hash to the row's hash | | The record is written from an `lstat` taken before the bytes were read and checked again after. No file is written |
+    | Anything else: a changed file, a file where none was recorded, no file where one was recorded, a symbolic link, a directory, a special file | | The disk is kept. The mark is removed. The path is returned in `kept` with a `vfs.conflict` warning (decision 26) |
+
+    For a path with no live row:
+
+    | The record | The disk | What settle does |
+    |---|---|---|
+    | A file | As recorded | `os.unlink` after a second `lstat`. The record is removed |
+    | A file | Not as recorded | The disk is kept. The record stays for the pass. The path is returned in `kept` |
+    | A directory | | The removal of decision 21's directory row |
+    | None | Nothing there | The mark is removed |
+    | None | Something there | The disk is kept. The path is returned in `kept` |
+
+    For a path whose row is a directory: a directory on the disk is recorded; nothing on the disk is made with `os.mkdir` and recorded; anything else is kept and returned in `kept`. A mark with a `source` is settled by decision 21's move rows first.
+
+    "As recorded" for a file whose record is not settled also needs the file's bytes to hash to the record's hash. The file is read in pieces of 1 MiB and hashed with SHA-256 before it is replaced or removed. A settled record is trusted by its stat, which is what spec 4's decision 23 means by settled. The hash is the rule and the stat is the shortcut, as study 10's recommendation 5 says; it is taken.
+
+    A path that is left out when settle reaches it, by decision 20's judgement, loses its mark and gets no disk work.
+
+11. **Decided 2026-12-08: a disk path is resolved once a file inside the hop, parents that are missing on the disk are made, and nothing is written through a directory that is a symbolic link.** `to_disk_path(folder, path, listings)` is called with a cache of directory listings that lives for one hop. It lists a parent only for a segment that holds a character outside ASCII, which is the only case where the disk's spelling can differ from the namespace's (spec 4's decision 9). This is the change spec 4's decision 10 needs: as written, each of 10,000 creates in one directory lists the directory, 10,000 listings of a directory that grows to 10,000 names.
+
+    A parent directory that is not on the disk is made with `os.mkdir`, shallowest first, and each is recorded as a directory in the same commit. A `write` with `parents=True` answers no row for the directories it makes (today 5), so they are found here and not from the answer. The same holds when a person removed the directory on the disk and the pass has not yet seen it: the directory is made again.
+
+    For each distinct parent directory of a hop, once: `os.path.realpath(parent)` must equal `parent`. The folder itself was resolved by `realpath` in the constructor (spec 4's decision 4), so any difference is a symbolic link on the way. Such a path is not written: it is kept and returned in `kept`. This is study 10's recommendation 3, the refusal of a directory that is a link, taken; the run behind it is today 16.
+
+### The routine that replaces a file
+
+12. **Decided 2026-12-08: a file is created or replaced by these steps, in this order, on a worker thread.** Run, `e_syscalls.out`: the trace of one replace is the twelve system calls below. Run, `b_routine_ext4.out`, `b_routine_tmpfs.out`, `b_routine_ramfs.out`: 2,000 replaces on each file system left no temporary file, and the stat of step 6 equalled the target's stat after step 9 in 2,000 of 2,000.
+
+    | Step | Call | What it is for | Skipped where, and what that risks |
+    |---|---|---|---|
+    | 1 | `os.lstat(target)` | The first look of the routine: decision 10's judgement is made on this result | Never |
+    | 2 | `os.open(temporary, O_WRONLY \| O_CREAT \| O_EXCL \| O_NOFOLLOW \| O_CLOEXEC, 0o666)`, or `0o777` for a new file whose row is executable | The temporary file, in the staging directory (decision 13). `O_EXCL` refuses a name already taken; `O_NOFOLLOW` refuses a link planted at the name | `O_NOFOLLOW` and `O_CLOEXEC` are absent on Windows; the staging directory is the owner's alone, so the risk is a link planted by the owner |
+    | 3 | `os.write`, repeated until every byte is written | The body | Never |
+    | 4 | `os.fchmod(descriptor, mode)`, for a replace only | The target's mode, with the row's bit applied (decision 16) | A new file: the kernel has applied the process's umask. Windows: decision 19 |
+    | 5 | `os.fsync(descriptor)` | The bytes are on the device before the rename can be (decision 17) | Never on a file. Skipping it risks a file of no bytes after a power loss, under a record that says it is whole |
+    | 6 | `os.fstat(descriptor)` | The stat that is recorded (decision 18) | Never |
+    | 7 | `os.close(descriptor)` | | Never |
+    | 8 | `os.lstat(target)` | The second look: the result must equal step 1's in type, size, modification time and inode, or both must find nothing. Otherwise the temporary file is removed and the path is kept (decision 25) | Never |
+    | 9 | `os.replace(temporary, target)` | The atomic replace | Never |
+    | 10 | `os.unlink(temporary)`, ignoring a missing file | After any failure of steps 2 to 9 | Never |
+    | 11 | `os.open(directory, O_RDONLY \| O_DIRECTORY \| O_CLOEXEC)`, `os.fsync`, `os.close` | Once a chunk for each directory the chunk changed: the rename is on the device (decision 17) | Windows, where a directory cannot be flushed this way. The risk is a rename lost in a power loss, which decision 8's last row repairs |
+    | 12 | `file_system_now(lock_path)` | Once a chunk, after its last rename: the reading that decides `settled` (decision 18) | A chunk that wrote no file |
+
+    The temporary file's name is `TEMPORARY_PREFIX + f"{os.getpid()}-{n}"`, where `n` counts up in the process. The routine does not use `tempfile.mkstemp`: it makes mode `0600` (today 16) and a random name, and the mode here must come from the umask.
+
+    Two things study 10's recommendation 3 named are not taken. An exchange of the two names, `renameat2` with `RENAME_EXCHANGE`, would close the window of decision 25, and Python has no call for it and only Linux has the system call (`10/i_window.out`). A create that cannot replace, by `os.link`, needs hard links, which not every file system has, and closes the window for a create alone. Both are named as the direction for a kernel in the Rust crate. The window is stated with its size in decision 25.
+
+13. **Decided 2026-12-08: a file is staged in `.vfs/tmp`, and the state directory's layout gains that one name.** `STAGING_DIRECTORY = "tmp"` joins the constants of `layout.py`. The constructor makes `.vfs/tmp` with mode `0o700`. The ignore file `.vfs/.gitignore` is written with a third line, `/tmp/`. This is the change spec 4's decision 6 needs. A `.vfs/.gitignore` written by an earlier build is not rewritten, as spec 4 decides; no such build has shipped.
+
+    The staging directory is used and not the target's own directory for three reasons. A watcher sees one event at the target for a staged write, and five when the temporary file is beside the target (today 18); study 09's recommendation 8 allows the staging directory for this reason. A person's tools never see a half-written file among their own. And a stop leaves the leftover in one place, where the constructor can remove it without walking the folder. The rename is atomic because `.vfs` is inside the folder and so, in the common case, on the folder's file system.
+
+14. **Decided 2026-12-08: the constructor empties the staging directory, and a target on another file system is staged beside itself.** After the lock is taken, the constructor removes every file in `.vfs/tmp`. The lock says no other process is writing there (spec 4's decision 8). This is the change spec 4's decision 4 needs, and it is study 10's sweep of leftovers, taken.
+
+    A directory inside the folder can be a mount point. `disk.apply` compares `st_dev` of each distinct parent with `st_dev` of `.vfs/tmp`, once a hop. Where they differ, the temporary file is made in the target's own directory under the same name. Spec 4's decision 13 already leaves that prefix out of every read. A leftover there is removed when settle next writes a file in that directory: a name with the prefix whose process number is not this process's is unlinked. A record of a file on another file system is never written as settled, because the clock read in step 12 is another file system's.
+
+15. **Decided 2026-12-08: the watcher and the pass leave out the staging directory and every name with the temporary prefix, and vfs's own write is told from a person's by the record alone.** This is the seam the plan fixes with spec 5. Spec 5 puts no watch on `.vfs/tmp` and drops an event whose name begins with `TEMPORARY_PREFIX`. No list of paths vfs is writing is kept or shared. vfs's own write reaches a watcher as one event at the target. The pass that follows finds the file as recorded, because the record was set to the stat of the file that was renamed there, and does nothing. Run, `b_routine_ext4.out`: the stat taken in step 6 was the target's stat after step 9 in 2,000 of 2,000.
+
+    One benign race remains. A pass that examines a path between the rename and the record's commit sees a stat that differs from the old record. It reads the file, the storage answers `unchanged` because the row already holds those bytes, and the pass writes the same record settle is about to write. The cost is one read and no write.
+
+16. **Decided 2026-12-08: vfs carries one bit, the disk nine, and the rule between them widens and narrows the execute bits to where the read bits are.**
+
+    | Case | Mode of the file after the write |
+    |---|---|
+    | A new file, row not executable | `0o666` less the umask: `-rw-r--r--` under a umask of 022 |
+    | A new file, row executable | `0o777` less the umask: `-rwxr-xr-x` |
+    | A replace, and the row's bit equals the file's owner execute bit | The target's `st_mode & 0o777`, unchanged |
+    | A replace or a `chmod`, row executable, file not | `mode \| ((mode & 0o444) >> 2)`: execute is granted to whoever can read |
+    | A replace or a `chmod`, row not executable, file is | `mode & ~0o111`: every execute bit is cleared |
+
+    Run, `b_routine_ext4.out`: a `0640` file replaced with the bit unstated stays `-rw-r-----`, made executable is `-rwxr-x---`, cleared is `-rw-r-----`, and a `0700` file stays `0700`. The rule is `chmod +x` and `chmod -x` as a shell applies them to the classes that can read. The set-user, set-group and sticky bits are not copied to the new file. Mode bits themselves stay out of what vfs models, as the constitution rules (`constitution.md:101`): the row carries one bit, and the disk's other bits are kept where they stand and never read into a row.
+
+17. **Decided 2026-12-08: every file is flushed before its rename, and every changed directory once a chunk before the record's commit.** The record's commit is durable: SQLite here runs with `synchronous = FULL` (`src/vfs/storage/backends/database/dialects.py:476`). A record that outlives its file's bytes is the one state in decision 8 that brings old bytes back as if a person had written them. The flushes keep the file ahead of the record. Run, `c_flush.out`, on ext4 mounted without barriers, 10,000 files of 4,096 bytes in 100 directories, one thread: with no flush 0.43 s; with each file flushed 4.38 s; with the changed directories also flushed once a chunk 4.66 s, 2,147 files a second. The flush of a file took 151 µs at the median and 8.3 ms at the worst. On macOS `os.fsync` does not force the drive's own cache; `F_FULLFSYNC` is not used, as SQLite does not use it by default, and the risk is the last row of decision 8 after a power loss. Skipping the flushes is the other side of this decision and is under Choices to confirm.
+
+18. **Decided 2026-12-08: the record of a file vfs wrote is the stat of the open temporary file, the row's hash, and `settled` when the file system's clock has moved past the file's time.** `size`, `mtime_ns` and `inode` come from step 6's `fstat`. A rename changes none of the three. `executable` is the owner execute bit of the mode the routine set. `content_hash` is the row's `content_hash`, read with the body in the same read. Spec 4's record keeps no change time, and a rename moves the change time, so nothing more is needed (study 08, sections 2 and 3; study 10, section 5). The record table needs no new column.
+
+    `settled` is true when `mtime_ns < now`, where `now` is step 12's reading of `file_system_now`, taken once a chunk after the chunk's last rename. The reasoning: a later write to the file gets a time from the same clock, at or after `now`, so it cannot leave the recorded time in place. Run, `b_routine_ext4.out` and `b_routine_tmpfs.out`: 2,000 of 2,000 records were settled at once by this test, and a write of the same size made straight after each was seen by a stat in 2,000 of 2,000. Run, `b_routine_ramfs.out`, a file system with a coarse clock: 5 to 7 of 2,000 were settled, about 1,990 same-size writes went unseen by a stat, and none of the unseen writes was to a settled record. With the clock read once for a chunk of 256, ext4 settled 2,560 of 2,560 and ramfs 250 of 2,560.
+
+    A record that is not settled costs one read of the file at the next pass, which hashes it, finds the record's hash, and settles it (spec 4's decision 23). Spec 4's own test for a pass is a two-second margin. That margin applied here would leave every file vfs writes unsettled, since each is written within two seconds of the reading, and the next pass would read all of them: 1,050,000 file reads a day. The strict test is taken for vfs's own writes, and spec 4's rule for the pass stands. It is under Choices to confirm.
+
+19. **Decided 2026-12-08: on Windows the same routine runs with four steps changed, and a target held open is a failed write that is retried, never a loop.** `O_NOFOLLOW` and `O_CLOEXEC` are taken with `getattr(os, name, 0)`, and `os.O_BINARY` is added. Steps 4 and 11 are skipped. The execute bit is left out of every comparison of decision 10, because spec 4 reads it as false there: the bit lives in the row alone. `os.replace` raises `PermissionError` when another program holds the target open without sharing; that is decision 27's `in_use`, the mark stays, and the next settle writes the file. The routine holds no retry loop, because a loop on a worker thread holds the disk lock for as long as a person's editor is open. Nothing here was run on Windows.
+
+### Each verb
+
+20. **Decided 2026-12-08: a path that is left out takes no change through vfs, and the call is refused before the commit.** The paths judged are the changed paths of the call and a move's sources, each by `left_out(folder, paths, exclude)` in spec 4's `ignore.py`, which answers a rule name for each path that is left out: `name` for `.vfs` or `.git` at any depth, `temporary` for a name with the temporary prefix, `gitignore`, or `exclude`. This is the change spec 4's decision 30 needs: the judgement exists there and is not a function another module can call. It runs on the worker thread with the look, because it reads `.gitignore` files. The refusal is `classified(ErrorKind.invalid, path, detail=..., data={"reason": "left_out", "rule": rule})` with the detail "this path is left out of the served folder, so it takes no change through VFS".
+
+    The reason is agreement. A file written to a left-out path would stand on the disk with a row the next pass removes (spec 4's decision 28), or a row would stand with no file. Neither store could then be said to agree with the other. `invalid` is the kind because the path is one this storage cannot hold; `unsupported` belongs to the capability check alone (today 12). The other side, a row in the database with no file, is under Choices to confirm.
+
+    What is below a directory is not judged path by path. A `move` or a `copy` of a directory to a place where some of its files are left out writes them, and the next pass removes their rows as it does for any path that became left out. A `delete` of a directory leaves the left-out files below it on the disk (decision 21).
+
+21. **Decided 2026-12-08: each verb's work on the disk is this table.** "The look" is decision 22. "Written" means by the routine of decision 12.
+
+    | Call | The look passes when | The disk step | The record after |
+    |---|---|---|---|
+    | `write` of a new file | Nothing is at the path | Missing parents made; the file written | A file record; a directory record for each parent made |
+    | `write` or `edit` of a file that exists | The file is as recorded and writable | The file replaced whole | The file record |
+    | An entry answered `unchanged` | Not looked at | None, and no mark | Unchanged |
+    | `delete` of a file | The file is as recorded and writable | `os.unlink` after a second `lstat` | Removed. The deleted row keeps the bytes |
+    | `delete` of a directory | A directory is at the path | Two sweeps of the records below, in pages of `RECORD_PAGE`. First, ascending: each file that is as recorded is unlinked, and each that is not is kept. Second, descending, so that a directory comes after everything in it: `os.rmdir` on each directory. Never a recursive removal | Removed for each file unlinked and each directory removed |
+    | `restore` of a file | Nothing is at the path | The file written from the row | A file record |
+    | `restore` of a directory | Nothing is at the path, or a directory | The directory made; each file below, by `tree` pages, written from its row | A record for each |
+    | `move` of a file | The source is as recorded and writable; nothing is at the destination | One `os.rename(source, destination)` after a second `lstat` of both; then decision 10 at the destination, in case the row changed since | The source's record moved to the destination: same size, time and inode |
+    | `move` of a directory | The source is a directory; nothing is at the destination | One `os.rename` of the directory. Everything in it travels, including what is left out | One statement rewrites the path of every record in the source's range |
+    | `copy` of a file | Nothing is at the destination | The file written from the new row, not copied from the source file | A file record |
+    | `copy` of a directory | Nothing is at the destination | The directory made; each file below, by `tree` pages, written from its row | A record for each |
+    | `mkdir` | Nothing is at the path, or a directory with no record, which is adopted | `os.mkdir`, with missing parents | A directory record |
+    | `chmod` | The file is as recorded and writable | `os.chmod` in place by decision 16; no replace, so the inode and the time stay | The record's `executable` |
+    | A `write` whose parent directory is missing on the disk | As for a new file | The parents are made with `os.mkdir`, shallowest first (decision 11) | A directory record for each |
+    | A batch | Every changed path passes; one that does not refuses the whole call, as the unit is the call | In chunks of `DISK_CHUNK_FILES`; a path whose file work fails is its own warning and the others are written | For each path done |
+    | A batch that mixes new files, replaced files and entries answered `unchanged` | Each changed path by its own row above | Each by its own row above; the `unchanged` entries owe nothing | Each by its own row above |
+
+    A directory that `os.rmdir` finds not empty stays on the disk. It holds files vfs does not carry: left-out files, or files a person added. Its record is removed, the call carries one `vfs.not_empty` warning for it, and the next pass finds a directory with no record and writes its row again. The alternative, refusing the delete before the commit, needs the whole subtree listed on the disk inside the transaction; it is under Choices to confirm.
+
+    A move is one rename and not a write and a delete, for three reasons: it is one system call for a directory of any size; it keeps the inode, the owner, the mode and the extended attributes, which a replace drops; and it carries the files vfs does not hold. When the plain rename cannot be made, settle reads the state:
+
+    | The source on the disk | The destination on the disk | What settle does |
+    |---|---|---|
+    | As recorded | Nothing | The rename |
+    | Nothing | A file with the source record's size, time and inode, or a directory where the source was one | The rename is taken as done, as after a stop. The records are moved |
+    | Anything else | Anything else | No rename. The source is settled as a path with no live row and the destination as a path with a row, each by decision 10, a directory by pages |
+
+    The statement that moves a directory's records is `UPDATE vfs_local_files SET path = :destination || substr(path, length(:source) + 1) WHERE path = :source OR (path >= :source || '/' AND path < :source || '0')`. It is one statement with two values whatever the size of the directory. The character `0` is the one after `/`, so the range is exactly the paths below the source. It rewrites one record a file below, as the database's own move rewrites one row a file below in its transaction (today 9).
+
+    A file below a moved directory that a person had changed travels with the directory. The next pass finds it at its new path with a stat that differs from its record and brings it in there.
+
+### The race with a person
+
+22. **Decided 2026-12-08: before the commit, the disk at each changed path is compared with the record, and a path that is not as recorded stops the call.** The look runs in the `_mutate` override after the verb's body, in `disk.look(folder, items) -> Looked`:
+
+    1. Two selects on the verb's session for each chunk of `membership_budget` paths: the records at the changed paths, and the marks already standing at them.
+    2. One hop for each `LOOK_CHUNK_PATHS = 4_096` paths. For each path: the left-out judgement of decision 20, `to_disk_path`, and one `os.lstat`. For each distinct parent, or its nearest ancestor that exists: `os.path.realpath` against itself, and `os.access(parent, os.W_OK | os.X_OK)`.
+    3. The judgement, in this order. A path that is left out is refused `vfs.invalid`. A path with a directory on its way that is a symbolic link is refused `vfs.wrong_kind`. A path with a standing mark passes: vfs's own write is still owed there, and settle judges it. A path that is as recorded passes, and so does a directory on the disk where the call made a directory row. A path that passes and whose file has no owner write bit, or whose parent the server cannot write to, is refused `vfs.read_only`. Every other path is changed.
+
+    The look compares the stat and never reads a file: it runs while the database's one writer is held. An unsettled record whose stat matches is hashed later, by settle, before the file is replaced (decision 10). The look catches every `OSError` of its own, because `_mutate` would classify one as a failure of the database (`backend.py:1685-1686`).
+
+    What is looked at is each path the call changed and each source of a move. What is below a directory is not looked at before the commit: that would cost a stat a file under the writer. It is judged file by file in settle, where a file that is not as recorded is kept.
+
+23. **Decided 2026-12-08: a call that finds a changed path is refused once with `vfs.conflict`, the path is brought in, and the client's next call sees the person's bytes.** The refusal is one error a changed path: `classified(ErrorKind.conflict, path, detail=..., data={"reason": "disk_changed"})`. `_mutate` rolls the call back. `_through_disk` then brings the changed paths in with `self.scan(paths=changed, index=False)` and looks at them once more, outside any transaction. The detail then says which case holds:
+
+    | After the bring-in | Kind | Detail |
+    |---|---|---|
+    | The path is as recorded | `conflict` | "the file on the disk changed since VFS last read it; it has been read in, so read it and try again" |
+    | A symbolic link or a special file is at the path | `wrong_kind` | "a symbolic link stands at this path on the disk, and VFS writes through no link", or "something that is neither a file nor a directory stands at this path on the disk" |
+    | Anything else: the pass skipped the file | `unavailable` | "the file on the disk could not be read in", followed by the pass's own warning for the path |
+
+    When a pass is already running, `_pass_running()` is true and `_through_disk` does not wait for it: the refusal is answered at once with the detail "the file on the disk changed since VFS last read it; it is being read in, so try again". Spec 4's sentence "No verb waits on that lock" stays true. A pass holds its lock for as long as a walk of the folder takes, which is not a wait a verb may join.
+
+    The person's bytes stay readable in two steps. After the bring-in they are the live row, which every read answers. After the client's second call replaces them they are a version row under the system actor (spec 4's decision 31). No verb reads a version row back today; the bytes are kept, and reading them is the work of a later spec.
+
+    This is study 10's recommendation 4, taken: bring in first, refuse once, make no conflict copies. The refusal is made whether or not the call named a `vid`: a call with no precondition is refused too. Letting such a call replace the file would make the disk's last writer lose without notice, which the constitution forbids (`constitution.md:122`). It is under Choices to confirm.
+
+24. **Decided 2026-12-08: three shapes of the disk are refused before the commit with a kind of their own.**
+
+    | The disk | Kind | Why |
+    |---|---|---|
+    | A symbolic link at the path, or on the way to it | `wrong_kind` | A rename onto a link replaces the link, and a write through a linked directory lands outside the folder (today 16). vfs follows no link (spec 4's decision 12) |
+    | A directory where the call writes a file, or a file where it makes a directory | `conflict` first, by decision 23; after the bring-in the row is a directory, and the client's next call is refused `wrong_kind` by the database itself | The database's own rule then holds, with no second rule here |
+    | A file with no owner write bit, or a parent directory the server cannot write to | `read_only`, with the detail "the file on the disk is write-protected" or "the directory on the disk takes no change from this server" | A rename replaces a `0444` file without complaint (today 16). A person who protected a file meant it to stay. `read_only` says the target takes no change whoever asks (today 12) |
+
+    There is no check of free space before the commit. A free-space reading is stale when the write happens, and decision 27 handles the full disk.
+
+25. **Decided 2026-12-08: the routine looks a second time just before the rename, and what remains is a window of two system calls.** Step 8 of decision 12 repeats step 1's `lstat` after the temporary file is whole. A file that changed during the staging is kept. A change that lands after step 8 and before step 9 completes is replaced by the rename and is gone from the disk. Run, `b_routine_ext4.out`, 2,000 replaces: the time from step 8 to the end of step 9 was 8.6 µs at the least, 79 µs at the median, 406 µs at the 99th percentile and 4.1 ms at the worst; on tmpfs the median was 7.4 µs. The same window stands between the second `lstat` and an `os.unlink` or an `os.rename`. It is the one state in this spec where a person's bytes can be lost, and it is stated on the reference page (What the docs must say). Closing it needs the exchange of decision 12, which is named there as the direction.
+
+26. **Decided 2026-12-08: when a row changed through vfs and the file changed on the disk are found after the commit, the disk is kept and the row follows it.** This replaces spec 4's rule for the same state, with the same winner and a stated path to it. It arises three ways: a change in the time between the look and settle, a stop after the commit followed by a person's save, and a hash that differs under an unsettled record. Settle does not write the file. It removes the mark and returns the path in `kept`. `_through_disk` brings the kept paths in when no pass is running; otherwise the running pass or the next one does. The pass writes the disk's bytes as the system actor, and the body vfs had committed becomes the version beneath (spec 4's decision 31). The call is answered success, since its change was committed, with one warning a path: `classified(ErrorKind.conflict, path, severity=Severity.warning, detail="the change is in the database as an earlier version; the file on the disk had changed and was kept", data={"reason": "disk_kept"})`.
+
+    The disk is kept because the file is the copy a person can see and is editing. Replacing it would lose bytes nobody was told about; keeping it loses nothing, since vfs's body is a version row. The other sides, the row wins or a conflict copy beside the file, are under Choices to confirm.
+
+### A failed disk step
+
+27. **Decided 2026-12-08: a disk step that fails after the commit leaves the call a success with a warning a path, leaves the mark, and never undoes the row.** The database has committed and may already have been read by another caller, so the row stands. The precedent is the kernel's record after a commit (today 14). Each warning is `classified(kind, path, severity=Severity.warning, retryable=..., detail="the change is in the database, and the file on the disk was not written: " + cause, data={"reason": reason})`. For a delete the detail says "was not removed".
+
+    | The cause | `errno` | Kind | `reason` | Retryable | How it is repaired |
+    |---|---|---|---|---|---|
+    | No space, or over quota | `ENOSPC`, `EDQUOT` | `unavailable` | `no_space` | yes | The next settle, once there is space |
+    | Permission denied | `EACCES`, `EPERM` | `read_only` | `not_writable` | no | The next settle, once a person grants the permission |
+    | A read-only file system | `EROFS` | `read_only` | `read_only_file_system` | no | The next settle, once it is writable |
+    | A name too long for the file system | `ENAMETOOLONG` | `invalid` | `name_too_long` | no | Never by itself: the mark stands until the row is moved or deleted |
+    | A name the file system refuses | `EINVAL`, `EILSEQ` | `invalid` | `name_refused` | no | The same |
+    | The target is in use | `EBUSY`, `ETXTBSY`, and `PermissionError` from `os.replace` on Windows | `unavailable` | `in_use` | yes | The next settle |
+    | The disk is not as it was believed | `ENOENT`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EEXIST`, `ELOOP` | `conflict` | `disk_kept` | no | Not a failure to retry: the path is kept and brought in, by decision 26 |
+    | Anything else | `EIO` and the rest | `unavailable` | `io` | yes | The next settle |
+
+    A full disk is `unavailable` because the kind names it (today 12). A call carries at most `DISK_WARNINGS = 100` of these warnings; past that, one more warning with no path says how many more paths were not written. The rule is study 10's recommendation 7, taken. A path the file system will never take, a name too long or refused, keeps its mark and warns on every settle; that is the honest state of a row with no possible file, and the row stays readable through vfs.
+
+28. **Decided 2026-12-08: three things bring the two stores back to agreement: the constructor, every pass, and the next change to the path.** The constructor empties the staging directory (decision 14). Every `scan` begins, once it holds its lock, by calling `_settle`: with `None` for a pass over the whole folder, and with the marks at or below its paths for a pass over given paths. The paths settle kept join the pass's own paths, and settle's warnings join `Scan.errors` within spec 4's cap. This is the change spec 4's decision 20 needs. Spec 8's start pass is therefore the repair after a crash, and spec 5's passes are the retry after a failed write. The third is a changing call that names a marked path: it passes the look, marks the path again, and settles it.
+
+    A replayed call, answered from its request key, changes nothing and settles nothing: its first run already left the mark, and the pass is its repair. A library caller with no watcher and no start pass repairs by calling `scan()`, which is the one public way and needs no new name.
+
+### What has no form
+
+29. **Decided 2026-12-08: six things vfs holds have no form on the disk, and none is written there.**
+
+    | In vfs | On the disk |
+    |---|---|
+    | An edge | Nothing. `mkedge` and `rmedge` change the database alone |
+    | A grant, a posture, a membership | Nothing. The disk's own permissions are not changed by a rights verb |
+    | An earlier version of a file | Nothing. The file is the live version |
+    | A deleted row | No file. `delete` removes the file, the deleted row keeps the bytes for `trash_days`, and `restore` writes the file back |
+    | A row's owner, version number, `vid` and kept answers | Nothing |
+    | The index: chunks, postings, embeddings | Nothing |
+
+    No sidecar file is written beside a file to carry any of these. The database beside the folder is where they live, which is the explanation page's answer to why a served folder has a database at all.
+
+30. **Decided 2026-12-08: eight things the disk has are not carried by vfs, and the rule for each is stated.**
+
+    | On the disk | The rule |
+    |---|---|
+    | Mode bits beyond the owner's execute bit | Kept where they stand across a replace (decision 16); never read into a row |
+    | The owner and the group of a file | A replaced file belongs to the server's user. A moved file keeps its owner |
+    | Extended attributes and access-control lists | Dropped by a replace (today 16); kept by a move |
+    | Hard links | A replace gives the path a new inode; the file's other names keep the old bytes |
+    | A symbolic link | Never read, never written through (decision 24) |
+    | A special file: a device, a socket, a pipe | Never read, never replaced |
+    | A left-out file | Never written (decision 20). It travels with a directory that is moved and stays when its directory is deleted |
+    | A name the namespace cannot hold | Never read (spec 4's decision 10), so never written |
+
+    A file's change time and its inode number are not kept across a replace either; nothing in vfs reads them except the record, which is rewritten.
+
+### Bounds and names
+
+31. **Decided 2026-12-08: every budget this spec adds is a named constant.**
+
+    | Constant | Value | Module | What it bounds |
+    |---|---|---|---|
+    | `STAGING_DIRECTORY` | `"tmp"` | `layout.py` | The staging directory's name |
+    | `PENDING_TABLE` | `"vfs_local_pending"` | `pending.py` | The mark table's name |
+    | `LOOK_CHUNK_PATHS` | `4_096` | `disk.py` | Paths looked at in one hop |
+    | `DISK_CHUNK_FILES` | `512` | `settle.py` | Paths settled in one hop and one commit |
+    | `DISK_CHUNK_BYTES` | `CONTENT_BYTE_BUDGET` | `settle.py` | Bytes of bodies in memory for one hop |
+    | `HASH_PIECE_BYTES` | `1_048_576` | `disk.py` | Bytes read at a time when a file on the disk is hashed |
+    | `TREE_PAGE_ROWS` | `2_000` | `settle.py` | Rows read in one `tree` page below a marked directory |
+    | `DISK_WARNINGS` | `100` | `settle.py` | Warnings a call carries, and kept paths below one directory |
+
+    Statements over many paths are cut by `membership_budget(profile, parameter_budget)` and the shared `chunked` helper (`dialects.py:685-692`, `:721`), and the mark's insert by `parameter_budget // 2`. A chunk of 512 files holds the disk lock for about a quarter of a second at the measured rate and makes 20 commits for a batch of 10,000. A larger chunk holds the lock longer; a smaller one makes more commits.
+
+32. **Decided 2026-12-08: the code is three new modules and one changed one, and three named seams let a test stop a call.** `pending.py` holds the mark table and its statements. `disk.py` holds `look`, `apply`, the routine and the error mapping; it imports no SQLAlchemy and runs only on a worker thread. `settle.py` holds `settle`, `Settled` and the chunking. `storage.py` gains the eight overrides, `_through_disk`, the `_mutate` override, `_settle`, `_ensure_tables`, `_pass_running` and `_disk_lock`. No name is exported from `vfs`. The seams, in the form of `seams.py`: `local:after-commit`, awaited after `super()` answers and before settle; `local:after-files`, awaited after a chunk's hop and before its record commit; `local:before-bring-in`, awaited before a refused call's paths are brought in. A stop between the temporary file and the rename is inside a worker thread, where no seam can be awaited; a test places it by making `os.replace` raise through pytest's `monkeypatch`. A docstring or a comment in these modules gives its reason in words and names no document.
+
+## Cost
+
+Each line names the multiplier of the reference deployment it rides on. The file-system figures were measured on one machine, on ext4 mounted without barriers, and are in `c_flush.out` and `b_routine_ext4.out`; a disk with barriers flushes more slowly and was not measured.
+
+**Per file write, a single-file call: 50,000 a working day, 100,000 at the ceiling.**
+
+| Added | Count | Bound |
+|---|---|---|
+| Statements inside the verb's transaction | 3: the records at the path, the marks at the path, the mark's insert | A `write` is 23 to 29 statements today (`10/a_commit_path.out`); the commit count stays 1 (`a_attach.out`) |
+| Hops inside the transaction | 1, the look: one `lstat` of the target, a `realpath` and an `access` of its parent, about 8 system calls at the mean depth of 6 | `LOOK_CHUNK_PATHS` |
+| Statements after the commit | 8: marks 1, records 1, `stat` 2, `read` 2, the record's upsert 1, the mark's delete 1 | One chunk |
+| Commits after the commit | 1, the record's | One a chunk |
+| Hops after the commit | 1 | One a chunk |
+| System calls for the file | 12 and 2 for the clock (`e_syscalls.out`) | Fixed |
+
+A day of single-file writes adds 50,000 × 11 = 550,000 statements, 50,000 commits and 100,000 hops. At the four-times peak that is about 7 writes a second, so 7 more commits a second, each a flush of the write-ahead log. The file's own flush is 151 µs at the median.
+
+**Per batch of 10,000 files: 100 a night.**
+
+| Added | Count | Bound |
+|---|---|---|
+| Statements inside the transaction | 3, on the 58 a batch of 10,000 creates runs today (`10/a_commit_path.out`): 10,000 paths are under the membership budget, and 20,000 values are under the parameter budget | `membership_budget`; `parameter_budget // 2` for the insert |
+| Look hops | 3, of 4,096 paths | `LOOK_CHUNK_PATHS` |
+| Time the look holds the one writer | About 10,000 `lstat` calls: 39 to 55 ms at the rate study 09 measured, 393 to 545 ms for 100,000 (study 09, section 5) | Another write waits that much longer; a read does not wait |
+| Chunks after the commit | 20, of 512 files | `DISK_CHUNK_FILES`, `DISK_CHUNK_BYTES` |
+| Statements after the commit | 20 × 8 = 160 | |
+| Commits after the commit | 20 | |
+| Hops after the commit | 20 | |
+| System calls | About 100,000: nine a file, and three for each directory flushed in each chunk | |
+| Time of the file work | 4.66 s measured, of which 4.2 s is the flushes; 0.43 s with no flush | |
+| Memory | The bodies of one piece: at most 32 MiB, or one file larger than that | `DISK_CHUNK_BYTES` |
+| Rows of `vfs_local_pending` | 10,000 inserted and 10,000 removed; the table is empty between calls | |
+
+A night of 100 batches is 466 s of file work in the six-hour window, 2.2% of it, and 7 minutes of that is flushing. At the sustained 50 files a second the flushes cost 0.42 ms a file, 21 ms of each second on one thread. The answer to a batch of 10,000 comes about 4.7 s later than it does without the disk.
+
+**Per verb call that reads: 150,000 a day.** Nothing is added. A read takes no lock of this spec, runs no statement of this spec, and touches no file.
+
+**Per index visit: 11,000,000 a day.** Nothing is added to an index pass.
+
+**Per pass.** One select of the marks in the pass's range, which answers nothing when nothing is owed. What is saved is larger: the pass after vfs's own write finds each file as recorded and reads none. Without the record set to what was written, the pass would read every file vfs wrote, 1,050,000 files a day.
+
+**Per corpus, at a start.** One listing of `.vfs/tmp`, which is empty after a clean stop, and one select of marks. No statement over the whole record table.
+
+**Per lock.**
+
+| Lock | Held for | Who waits behind it |
+|---|---|---|
+| SQLite's one writer | One look longer than today: one hop for a single file, 3 hops and 39 to 55 ms for 10,000 | Another write. No read: the database runs under a write-ahead log (`dialects.py:486`) |
+| `_disk_lock`, one a storage | One chunk: its statements, its hop and its commit; about 0.24 s for 512 flushed files at 2,147 a second | Another changing call's disk step, and a pass's opening settle. A single-file write behind a nightly batch waits for at most one chunk, since the lock is taken chunk by chunk. No read takes it |
+| Spec 4's pass lock | Not taken by a verb | Nobody new: decision 23 answers at once when a pass runs |
+
+No table lock is taken. No lock is held for a batch's body: the writer is released at the commit, before any file is written.
+
+**A directory.** A move of a directory is one rename and one statement that rewrites one record a file below, beside the database's own rewrite of one row a file below. A delete, a restore or a copy of a directory of N files is N file operations in chunks of 512, read by pages of 2,000 rows or 10,000 records; no step holds more than a page in memory.
+
+**A conflict.** One pass over the changed paths, at spec 4's cost for a pass over given paths. It rides on a person's save meeting a client's write on the same file, not on any multiplier above.
+
+## Left as it is
+
+- The row's shape. No column is added to `vfs_entries`, and the record table keeps its eight columns.
+- The verbs' signatures and answers, and the facade (`src/vfs/base.py:3181-3243`). A caller on another storage sees no change.
+- The database's own refusals. A move still never replaces what is at its destination, and a write to a directory's path is still the database's `wrong_kind`.
+- Postgres. `LocalStorage` is a SQLite storage; a folder on Postgres is out of spec 4's scope and of this one's.
+- `DatabaseStorage._mutate` itself. The override wraps the closure and changes no line of the runner.
+- The version rows. A replaced body is kept as it is today, and nothing here reads one back.
+
+## Tests
+
+Every test is written and seen failing before the code it pins. Each is under `tests/storage/local/`, on SQLite, with a folder under `tmp_path`. There is no Postgres leg: `LocalStorage` has none. A fixture `disk_calls`, in `tests/storage/local/conftest.py`, wraps `os.replace`, `os.rename`, `os.unlink`, `os.rmdir`, `os.mkdir`, `os.chmod`, `os.open` and `os.fsync` as `disk.py` sees them, counts each, and by default replaces the flush with the count alone. Statements are counted with `recorded` (`tests/support/statements.py:55`). No test reads a clock.
+
+`test_disk_routine.py`, the routine with no database:
+
+- `test_the_routine_makes_its_system_calls_in_the_decided_order`
+- `test_a_failure_at_each_step_leaves_no_temporary_file`, one case a step from 2 to 9
+- `test_a_new_file_takes_its_mode_from_the_umask`
+- `test_a_replace_keeps_the_mode_and_applies_the_bit`, one case a row of decision 16's table
+- `test_the_recorded_stat_is_the_targets_stat_after_the_rename`
+- `test_a_change_during_staging_is_caught_by_the_second_look`: the counted flush changes the target, and the target keeps the change
+- `test_a_target_on_another_device_is_staged_beside_itself_and_is_never_settled`
+- `test_a_stale_temporary_file_beside_a_target_is_removed`
+- `test_each_error_number_maps_to_its_kind_and_reason`, one case a row of decision 27's table
+
+`test_disk_attach.py`, where the change attaches:
+
+- `test_a_write_adds_three_statements_and_no_commit_to_its_transaction`
+- `test_an_unchanged_write_leaves_no_mark_and_touches_no_file`
+- `test_a_refused_write_leaves_no_mark_and_touches_no_file`
+- `test_a_replayed_call_runs_no_look_and_touches_no_file`
+- `test_a_retried_attempt_marks_once`
+- `test_a_caller_without_rights_is_refused_before_the_disk_is_looked_at`: the leak test; `disk.look` is called 0 times and the refusal is the database's own
+- `test_the_pass_writes_through_the_inherited_method_and_owes_no_disk_work`
+- `test_destroy_an_edge_and_a_grant_touch_no_file`
+- `test_the_tables_are_made_once_by_the_first_changing_call`
+
+`test_disk_verbs.py`, one counted test a verb; each asserts the bytes or the absence on the disk, that the record equals `os.lstat`, that the mark table is empty, and the count of each file operation:
+
+- `test_write_creates_the_file_with_one_replace`
+- `test_write_replaces_the_file_whole`
+- `test_edit_replaces_the_file_with_the_edited_body`
+- `test_delete_unlinks_the_file_and_the_deleted_row_keeps_the_bytes`
+- `test_restore_writes_the_file_back`
+- `test_move_of_a_file_is_one_rename_and_keeps_the_inode`
+- `test_move_of_a_directory_is_one_rename_and_one_record_statement`
+- `test_a_left_out_file_travels_with_a_moved_directory`
+- `test_copy_writes_the_new_file_from_the_row`
+- `test_copy_of_a_directory_writes_each_file_below`
+- `test_mkdir_makes_the_directory_and_adopts_one_already_there`
+- `test_chmod_changes_the_mode_in_place_and_replaces_nothing`
+- `test_a_write_whose_parent_is_missing_on_the_disk_makes_and_records_the_parents`
+- `test_delete_of_a_directory_removes_files_then_directories_and_never_recurses`
+- `test_a_directory_that_still_holds_left_out_files_stays_and_warns_not_empty`
+- `test_restore_of_a_directory_writes_every_file_below`
+- `test_a_mixed_batch_writes_only_what_changed`
+- `test_text_is_written_as_its_bytes_with_carriage_returns_and_a_byte_order_mark`
+- `test_a_bytes_row_is_written_as_its_bytes`
+
+`test_disk_own_write.py`, vfs's own write told from a person's:
+
+- `test_the_pass_after_each_verb_writes_nothing_and_opens_no_file`, one case a verb: zero statements that write, zero file opens
+- `test_a_record_is_settled_when_the_clock_has_moved_past_the_file`
+- `test_an_unsettled_record_is_hashed_once_by_the_next_pass_and_then_settled`
+- `test_a_staged_write_leaves_no_temporary_file_and_adds_one_name_to_the_folder`
+- `test_the_constructor_makes_the_staging_directory_and_the_ignore_file_names_it`
+
+`test_disk_ordering.py`, a failure injected at each point of decision 8:
+
+- `test_a_stop_after_the_commit_is_repaired_by_the_next_pass`: the seam `local:after-commit` raises
+- `test_a_stop_after_the_temporary_file_is_swept_at_the_next_start_and_repaired`: a leftover in `.vfs/tmp` and a standing mark, then a new storage
+- `test_a_stop_after_the_files_writes_the_record_and_no_file_on_repair`: the seam `local:after-files` raises
+- `test_a_stop_part_way_through_a_batch_leaves_marks_on_the_rest`
+- `test_a_stop_after_a_delete_commits_removes_the_file_on_repair`
+- `test_a_stop_part_way_through_a_directory_keeps_its_mark_and_the_repair_does_the_rest`
+- `test_a_stop_after_a_rename_is_read_as_done_by_the_inode`
+- `test_a_second_repair_writes_and_removes_nothing`, one case for each test above
+- `test_a_person_saving_before_the_repair_keeps_the_file_and_the_row_follows`: the row holds the person's bytes and vfs's body is a version row
+- `test_a_cancelled_call_finishes_its_disk_step`
+- `test_a_start_with_no_marks_costs_one_statement`
+
+`test_disk_race.py`, the race with a person:
+
+- `test_a_file_changed_on_the_disk_refuses_the_call_once_and_is_brought_in`
+- `test_the_second_call_succeeds_and_the_persons_bytes_are_a_version_row`
+- `test_a_call_with_no_vid_is_refused_too`
+- `test_a_refusal_while_a_pass_runs_does_not_wait_for_it`: the seam `local:before-bring-in` is never reached, and the call answers while the pass lock is held
+- `test_a_change_between_the_look_and_settle_keeps_the_file`: a handler on `local:after-commit` saves the file
+- `test_a_same_stat_change_under_an_unsettled_record_is_caught_by_the_hash`
+- `test_a_path_with_a_standing_mark_passes_the_look`
+- `test_two_calls_on_one_path_leave_the_later_body_in_the_file`
+- `test_a_file_changed_below_a_deleted_directory_is_kept`
+- `test_a_deleted_file_changed_on_the_disk_is_kept_and_its_row_returns`
+
+`test_disk_refusals.py`, one a refusal; each asserts no commit, no mark, and a disk that did not change:
+
+- `test_a_left_out_path_is_refused_invalid`, one case a rule: `.git`, the temporary prefix, a `.gitignore` line, an `exclude` line
+- `test_a_move_to_a_left_out_destination_is_refused`
+- `test_a_symbolic_link_at_the_target_is_refused_wrong_kind_and_is_not_replaced`
+- `test_a_symbolic_link_on_the_way_is_refused_and_nothing_lands_outside_the_folder`
+- `test_a_special_file_at_the_target_is_refused_wrong_kind`
+- `test_a_directory_where_a_file_is_wanted_is_brought_in_and_then_refused_by_the_database`
+- `test_a_write_protected_file_is_refused_read_only`
+- `test_a_directory_the_server_cannot_write_to_is_refused_read_only`
+- `test_a_look_that_raises_is_a_refusal_and_not_a_database_failure`
+
+`test_disk_failures.py`, the disk step failing after the commit:
+
+- `test_a_failed_file_write_answers_success_with_a_warning_and_keeps_the_mark`, one case a cause of decision 27
+- `test_a_failed_write_is_written_by_the_next_pass`
+- `test_a_failed_write_is_written_by_the_next_change_to_the_path`
+- `test_one_failed_path_in_a_batch_does_not_stop_the_others`
+- `test_more_than_100_failures_are_rolled_into_one_warning`
+- `test_a_target_in_use_keeps_its_mark_and_is_not_retried_in_a_loop`
+
+`test_disk_scale.py`:
+
+- `test_a_batch_of_10000_files_is_bounded`, marked `slow`: 3 statements more in the transaction, 3 look hops, 20 file hops, 20 record commits, 10,000 files on the disk, 10,000 counted flushes, an empty mark table, and a next pass that writes nothing
+- `test_10000_creates_in_one_directory_never_list_it`
+- `test_a_directory_of_10000_files_is_deleted_in_pages`, marked `slow`: no statement names more than a page of paths
+
+Spec 4's test `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version` is replaced by `test_a_person_saving_before_the_repair_keeps_the_file_and_the_row_follows`. Spec 4's `test_a_change_made_through_vfs_stands_while_the_disk_is_as_it_was` stays true and gains one assertion: the file holds the change.
+
+## Scope
+
+In:
+
+- `src/vfs/storage/backends/local/pending.py`, `disk.py`, `settle.py`: new.
+- `src/vfs/storage/backends/local/storage.py`: the eight overrides, `_through_disk`, the `_mutate` override, `DiskCall`, `_DISK_CALL`, `_settle`, `_ensure_tables`, `_pass_running`, `_disk_lock`; the constructor's staging directory and its sweep.
+- `src/vfs/storage/backends/local/layout.py`: `STAGING_DIRECTORY`, the third line of the ignore file.
+- `src/vfs/storage/backends/local/mapping.py`: `to_disk_path`'s cache of listings.
+- `src/vfs/storage/backends/local/ignore.py`: `left_out`.
+- `src/vfs/storage/backends/local/scan.py`: the opening settle, and the inherited `write` and `delete`.
+- `src/vfs/storage/backends/local/records.py`: the statement that moves a range of records.
+- The tests under Tests, and `tests/storage/local/conftest.py`.
+
+Out:
+
+- Noticing a change on the disk while the server runs: [spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md).
+- `--read-only` and the posture of a served folder: [spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md).
+- The command and its start pass: [spec 8](spec-8-vfs-serve-is-one-command.md).
+- Reading an earlier version back through a verb: a spec of its own.
+- An exchange of names or a create that cannot replace, in the Rust crate: named in decision 12 as the direction, and not built.
+- Keeping a replaced file's owner, extended attributes and hard links.
+- More than one thread of file work for a storage.
+- A folder on Postgres.
+- The documentation pages: named under What the docs must say, and not edited here.
+
+## What the docs must say
+
+1. [The MCP Server](../../documentation/reference/mcp-server.md), line 90, the table row "A client writes, moves or deletes a file | The change is made in the database and on the disk." It cannot be built as written: three cases are exceptions. Buildable: "The change is made in the database and then in the file on the disk. If the file cannot be written, because the disk is full or the folder is write-protected, the call still succeeds, its answer carries a warning, and VFS writes the file at its next check."
+2. The same page, line 83, "**The disk and the database are kept in step, in both directions.**" The heading stands. It needs four limits stated beneath the table, each one sentence:
+   - "If a file changed on the disk after VFS last read it, a client's change to that file is refused once: VFS reads your version in, and the client reads it and tries again."
+   - "A path that VFS does not read, such as one under `.git` or one a `.gitignore` leaves out, cannot be changed through VFS."
+   - "VFS keeps a file's content and whether it is executable. A file it replaces keeps its permission bits, and loses its extended attributes and its other hard-linked names."
+   - "A save that lands in the instant VFS is moving its own copy into place, well under a millisecond in the runs measured, is replaced by VFS's copy."
+3. The same page, line 81, on what `.vfs` holds. Add: "and a `tmp` folder, where VFS writes a file before moving it into place".
+4. The same page, line 79, "A symbolic link that points out of the folder is not followed." Add: "Nothing is written through a symbolic link: a change to a path where a link stands is refused."
+5. The same page, line 121, "What Is Read". Add the second limit of item 2 there too, or a link to it.
+6. The same page, near line 315, the list of verbs with `chmod`. Add: "On a served folder, `chmod` sets or clears the file's execute permission for everyone who can read the file."
+7. The same page, under "Serving a Folder". Add: "A file deleted through VFS is removed from the disk and kept in the database, and `restore` writes it back. Links between files, permissions granted in VFS and earlier versions live in the database alone."
+8. [The tutorial](../../documentation/tutorials/serve-a-folder-over-mcp.md), line 135, "**The agent's change is in your file.** VFS wrote it to the database and to the disk, so the two agree." Buildable as written for the run the tutorial shows. The limits are the reference page's.
+9. [The explanation](../../documentation/explanation/how-vfs-is-served-over-mcp.md), line 21, "An edit an agent makes is written to the database and to the file". Buildable as written. Line 23, on the rest of the disk: add "and a write never follows a symbolic link out of the folder".
+10. The docstring of `LocalStorage`: the order of the two stores in two sentences; that a failed file write is a warning on a successful call; that file work for one storage runs on one thread, in chunks, with each file flushed, and that more threads are the direction where a measured batch needs them. The docstring of `scan`: that a pass begins by finishing the file writes that are owed.
+
+## Earlier decisions this reverses
+
+- Spec 4's decision 31, its last two sentences, and its choice to confirm 8: "the disk wins when both changed", stated there to hold only until this spec. Decisions 22 to 26 here replace it. The winner is the same, the disk. What changes is that the state is prevented where it can be, by the look, refused once to the client where it is found before the commit, and reported as a warning where it is found after.
+- Spec 4's sentence in decision 29, "No verb waits on that lock", is kept, and is no longer true by construction: decision 23 here keeps it true by answering at once.
+- Spec 4's decision 6, "never rewritten", is kept. The ignore file's content gains a line.
+- Study 10's recommendation 1, in the part that stages a `write` before the commit, and its recommendation 3, in the exchange and the create that cannot replace, are not taken; decisions 7 and 12 give the reasons. A study recommends and does not decide, so these are departures and not reversals.
+
+## Not checked
+
+- Nothing was run on macOS or on Windows. Decision 19 and the macOS sentence of decision 17 are from the platforms' documented behaviour.
+- The flush was measured on ext4 mounted without barriers. A disk with barriers, a network file system, a FAT file system and a file system that folds case were not run.
+- A mount point inside the folder was not run. Decision 14's staging beside the target is unmeasured.
+- Spec 7 and spec 8 were being written at the same moment and were not read. Spec 5 was read only at the lines that name this spec, after the decisions here were written. One sentence there differs: it says a pass started for a conflict waits behind the watcher's pass, and decision 23 here does not wait.
+- `destroy` was read (`backend.py:996-1033`) and not run: that it never removes a live row with a file is taken from the code.
+- That a refusal answered from inside the wrapped closure leaves no kept answer under a request key was read from `_mutate` (`backend.py:1669-1680`) and not run.
+- Whether a test or a contract closes the set of keys an error's `data` may carry for `conflict` and `invalid` was not read; decisions 20, 23, 26 and 27 add `reason` and `rule`.
+- How an answer is rebuilt with more warnings was read at one precedent (`store.py:253-268`) and not at the answer type.
+- The time of a `tree` page and a `read` for a restore or a copy of 10,000 files was counted in statements and not timed.
+- The time a look of 10,000 paths holds the writer is study 09's rate applied, not a run of the look.
+- On Windows, what a pass does to a row's execute bit when it brings a file in was not read in spec 4.
+- No test was run, and nothing is built. The sketches in `a_attach.py` and `d_orderings.py` are probes on `SQLiteStorage`, not the code this spec describes.
+
+## Choices to confirm
+
+1. **Every file and every changed directory is flushed** (decision 17). The other: no flush, 4.2 s less for each 10,000 files, at the price of old bytes returning after a power loss. Flushing is the side that can be dropped later without a repair.
+2. **The body is read back from the database for the disk step** (decision 9). The other: carry the bodies from the call, one read less a chunk, with a rule for two calls on one path.
+3. **A call that meets a changed file is refused even when it named no `vid`** (decision 23). The other: a call with no precondition replaces the file, and the person's bytes survive only as a version row.
+4. **A refused call brings the changed path in before it answers, unless a pass is running** (decision 23). The other: answer at once always and leave the bring-in to the watcher.
+5. **When both sides changed after the commit, the disk is kept** (decision 26). The others: the row is written over the file, or a conflict copy is made beside it.
+6. **A left-out path is refused** (decision 20). The other: the change lands in the database alone, with a row that has no file.
+7. **A write-protected file is refused `read_only`, for every verb including `chmod`** (decision 24). The other: replace it, as a rename can.
+8. **A directory that still holds files vfs does not carry stays on the disk after a delete, with a warning** (decision 21). The other: refuse the delete before the commit, which needs the subtree listed inside the transaction.
+9. **No exchange of names and no create that cannot replace; the window is stated** (decisions 12 and 25). The other: a kernel in the Rust crate that closes it on Linux.
+10. **One thread of file work for a storage** (decision 9). The other: four, 2.32 s against 5.08 s for 10,000 files in study 10's run, taken from a pool every read shares.
+11. **A chunk is 512 files** (decision 31). The others: 256, as study 10 measured, or 4,096.
+12. **The mark is written by overriding `_mutate` under a context variable** (decision 2). The other: a commit of the marks before `super()`, one more commit a call and a mark for calls that are then refused.
+13. **A record vfs writes is settled when the file system's clock has moved past the file's time** (decision 18). The other: spec 4's two-second margin, which makes the next pass read every file vfs wrote.
+14. **A move is a rename on the disk** (decision 21). The other: a write at the destination and a removal at the source, which keeps nothing of the file but its bytes.
+
+## One line
+
+A changing verb on a served folder commits its rows with a mark, then replaces, renames or removes the files on a worker thread in chunks, then writes the record that makes the next pass find nothing to do; a file that changed on the disk is never written over but read in, and a file that could not be written is a warning on a successful call and is written by the next pass.

@@ -1,0 +1,33 @@
+ 1. 50 tokens at once, nothing held -> 1 fetch, 50 admitted
+ 2. a held key -> answered with no await, admitted=True, fetches 1
+ 3. unknown kid 10 s after a fetch -> admitted=False, fetches 1
+ 4. 50 tokens of a new kid, 30 s after the fetch started -> fetches 2, 50 admitted, old kid admitted=True
+ 5. 1,000 tokens, each a different unknown kid, inside the 30 s -> 0 fetches, 0 admitted, 0 signature checks, kids held ['k1', 'k2']
+ 6. a held kid 239 s after its set's fetch started -> admitted=True, fetches +0; at 240 s -> answered with no await, admitted=True, the refresh is in its thread (fetches +1) and a second held kid is admitted meanwhile: True
+ 7. a fetch that took 9 s to land, then a failing endpoint -> 299 s after that fetch started: admitted=True; at 300 s: admitted=False
+ 8. a key withdrawn 1 s after the fetch, endpoint healthy, a call every 15 s -> last admitted 239 s after the withdrawal, refused from 254 s; fetches 14, failures []
+ 9. the same on a server with no call for 50 minutes, then 50 tokens of the withdrawn key at once -> 0 admitted, fetches +1, the published key admitted=True
+10. the same, the first call 298 s after the withdrawal -> admitted=True; the call after the refresh it started: admitted=False
+11. the endpoint answers a key set with no key from 1 s on, a call every 15 s -> last admitted at 240 s, refused from 255 s; usable keys of each landed set [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], failures []; the key published again -> admitted=True
+12. the endpoint answers a key set whose one key is for encryption -> last admitted at 240 s, refused from 255 s; usable keys of each landed set [1, 0, 0, 0], failures []
+13. the endpoint fails from 1 s on for 600 s, a call every 15 s -> last admitted at 285 s, refused from 300 s; fetches in the 600 s: 13, failures ['status']; the endpoint back -> admitted=True
+14. the endpoint answers JSON that is no key set -> last admitted at 285 s, refused from 300 s; failures ['not_json'] (expected not_json)
+15. a token with no kid -> one key: admitted=True; two keys: admitted=False, signature checks 0, fetches 1 after two such tokens
+16. an issuer whose tokens name no kid publishes two keys -> last admitted at 240 s, refused from 255 s with 2 keys held; it goes back to one key -> 10 s: admitted=False, fetches +0; 30 s: admitted=False, fetches +0; 200 s: admitted=False, fetches +0; 225 s: admitted=False, fetches +1; 240 s: admitted=True, fetches +0
+17. an HS256 token with an unknown kid -> admitted=False, fetches 0
+18. a fetch whose thread outlives the deadline -> waiter admitted=False; 31 s on, the thread still alive, admitted=False, fetches 1; thread ended -> admitted=True, fetches 2, failures ['deadline']
+19. the one waiter is cancelled mid-fetch -> the fetch still lands: keys held=True
+20. the fetch's thread -> 1 thread named vfs-mcp-key-set, daemon=True, not the loop's thread: True
+21. the loop closes with that thread still blocked in its fetch -> see the exit status after the last line
+22. a 200 with two keys -> 842 bytes, 2 keys
+22. a 404 -> FetchFailed(status)
+22. a 302 to another path -> FetchFailed(status)
+22. a body one byte over the cap, length declared -> FetchFailed(too_large)
+22. a body one byte over the cap, no length declared -> FetchFailed(too_large)
+22. a body exactly at the cap -> 65,536 bytes, 2 keys
+22. a 200 whose text is not JSON -> 6 bytes returned, which the worker then fails as not_json
+23. nothing listening -> FetchFailed(network)
+24. a set of eight entries, one usable -> kids kept ['k1'], usable keys 1
+25. a fetched set of one public and one private key -> kids kept ['k1'], no failure
+26. the last line of the script, printed with a fetch's thread still blocked
+exit status 0

@@ -1,0 +1,84 @@
+
+1. The page's shape: / read_write, /policies read. The caller grants itself at /
+  postures: {'/': 'read_write', '/policies': 'read'}  mount permissions: read_write  masked: []
+  $ echo x >> /policies/passwords.md
+    exit=1 stdout='' stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr='grant: /: Permission denied\n'
+  $ echo x >> /policies/passwords.md
+    exit=1 stdout='' stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+  $ cat /policies/passwords.md
+    exit=0 stdout='b\n' stderr=''
+  rows: [('*', '/', 'read_write'), ('*', '/policies', 'read')]
+
+2. / read_write, /policies none. The caller grants itself at /, then reads what the posture hid
+  postures: {'/': 'read_write', '/policies': 'none'}  mount permissions: read_write  masked: []
+  $ cat /policies/passwords.md
+    exit=1 stdout='' stderr='cat: /policies/passwords.md: No such file or directory\n'
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr='grant: /: Permission denied\n'
+  $ cat /policies/passwords.md
+    exit=1 stdout='' stderr='cat: /policies/passwords.md: No such file or directory\n'
+  rows: [('*', '/', 'read_write'), ('*', '/policies', 'none')]
+
+3. The tutorial's shape: / read, /runbooks read_write. The caller grants itself where it holds read_write
+  postures: {'/': 'read', '/runbooks': 'read_write'}  mount permissions: read_write  masked: []
+  $ grant /runbooks local_mcp read_write
+    exit=0 stdout='' stderr=''
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr='grant: /: Permission denied\n'
+  $ grant /policies local_mcp read_write
+    exit=1 stdout='' stderr='grant: /policies: Permission denied\n'
+  $ echo x >> /policies/passwords.md
+    exit=1 stdout='' stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+  rows: [('*', '/', 'read'), ('*', '/runbooks', 'read_write'), ('local_mcp', '/runbooks', 'read_write')]
+
+4. Shape 1 once more: the grant outlives the posture that allowed it
+  postures: {'/': 'read_write', '/policies': 'read'}  mount permissions: read_write  masked: []
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr='grant: /: Permission denied\n'
+  rows: [('*', '/', 'read_write'), ('*', '/policies', 'read')]
+
+4b. The tutorial's shape: the caller grants itself under /runbooks, then the file takes /runbooks back
+  postures: {'/': 'read', '/runbooks': 'read_write'}  mount permissions: read_write  masked: []
+  $ grant /runbooks local_mcp read_write
+    exit=0 stdout='' stderr=''
+  the config narrows: {'/runbooks': 'read'}
+  $ echo x >> /runbooks/reset-mfa.md
+    exit=0 stdout='' stderr=''
+  $ grants /runbooks
+    exit=0 stdout='/\t*\tread\n/runbooks\t*\tread\n/runbooks\tlocal_mcp\tread_write\n' stderr=''
+  rows: [('*', '/', 'read'), ('*', '/runbooks', 'read'), ('local_mcp', '/runbooks', 'read_write')]
+
+4c. The same with the grant-writing verbs masked on the mount
+  postures: {'/': 'read', '/runbooks': 'read_write'}  mount permissions: read_write  masked: ['add_member', 'grant', 'remove_member', 'revoke', 'set_posture']
+  $ grant /runbooks local_mcp read_write
+    exit=1 stdout='' stderr="grant: /: operation 'grant' is not declared by the storage mounted here\n"
+  $ revoke /runbooks local_mcp
+    exit=1 stdout='' stderr="revoke: /: operation 'revoke' is not declared by the storage mounted here\n"
+  $ echo x >> /runbooks/reset-mfa.md
+    exit=0 stdout='' stderr=''
+  the config narrows: {'/runbooks': 'read'}
+  $ echo x >> /runbooks/reset-mfa.md
+    exit=1 stdout='' stderr='bash: line 1: /runbooks/reset-mfa.md: Permission denied\n'
+  $ grants /runbooks
+    exit=0 stdout='/\t*\tread\n/runbooks\t*\tread\n' stderr=''
+  rows: [('*', '/', 'read'), ('*', '/runbooks', 'read')]
+
+4d. Masked and read-only together
+  postures: {'/': 'read_write'}  mount permissions: read  masked: ['add_member', 'grant', 'remove_member', 'revoke', 'set_posture']
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr="grant: /: operation 'grant' is not declared by the storage mounted here\n"
+  $ echo x >> /runbooks/reset-mfa.md
+    exit=1 stdout='' stderr='bash: line 1: /runbooks/reset-mfa.md: Permission denied\n'
+  $ cat /runbooks/reset-mfa.md
+    exit=0 stdout='c\n' stderr=''
+  rows: [('*', '/', 'read_write')]
+
+5. Shape 1 under the read-only map
+  postures: {'/': 'read_write', '/policies': 'read'}  mount permissions: read  masked: []
+  $ grant / local_mcp read_write
+    exit=1 stdout='' stderr='grant: /: Permission denied\n'
+  $ echo x >> /policies/passwords.md
+    exit=1 stdout='' stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+  rows: [('*', '/', 'read_write'), ('*', '/policies', 'read')]

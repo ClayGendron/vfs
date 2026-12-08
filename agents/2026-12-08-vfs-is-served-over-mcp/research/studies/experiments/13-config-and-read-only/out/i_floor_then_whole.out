@@ -1,0 +1,11 @@
+cases: 200000
+one transaction: every path holds the file's level afterwards; a second difference is empty: True
+floor then difference: between the two, every path holds the lower of its old and new level: True
+floor then difference: the second step only raises levels, and the end equals the one-transaction end: True
+rows written, mean a case: one transaction 4.83; floor 3.17; the two steps write 0.62 more rows than the one
+cases where writing only the entries that do not widen leaves some path below both files: 25156 (12.6%)
+worked example: stored {'/': 'read'}, file {'/': 'none', '/pub': 'read_write'}
+  floor: {'/': 'none', '/pub': 'read'}
+  difference after the floor: {'/pub': 'read_write'}
+  one transaction: {'/': 'none', '/pub': 'read_write'}
+the tutorial: floor {'/': 'read', '/runbooks': 'read_write'}; one transaction {'/': 'read', '/runbooks': 'read_write'}

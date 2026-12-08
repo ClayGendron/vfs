@@ -1,0 +1,8 @@
+/t.txt ['content', 'content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid'] 'héllo\r\n' None False text
+/b.bin ['content', 'content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid'] None None False bytes
+/x.sh ['content', 'content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid'] '#!/bin/sh\n' None True text
+errors [('vfs.not_found', '/gone.txt', 'error'), ('vfs.unavailable', '/b.bin', 'warning')] success False
+columns=data: [('/b.bin', ['content_hash', 'data', 'executable', 'kind', 'path', 'version', 'vid'], b'\x00\x01\xff')] []
+one read, both body columns: [('/t.txt', 'file', "'héllo\\r\\n'", None, False, 'c9f0d761'), ('/b.bin', 'file', 'None', b'\x00\x01\xff', False, '26a66b06'), ('/x.sh', 'file', "'#!/bin/sh\\n'", None, True, 'a8076d3d')] [('vfs.not_found', '/gone.txt', 'error')] success False
+stat [('/t.txt', 'file', 8)] [('vfs.not_found', '/gone.txt', 'error')] False
+stat of a deleted path 0 [('vfs.not_found', {'vfs.trashed': True, 'vfs.deleted_at': '2026-12-08T20:59:49.018620'})]

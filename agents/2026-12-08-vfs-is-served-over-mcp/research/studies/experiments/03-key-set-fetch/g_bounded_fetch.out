@@ -1,0 +1,11 @@
+ 1. part of a status line, the clock moved 11 s, three more bytes of it -> FetchFailed(deadline)
+ 2. the head and part of the body, the clock moved 11 s, three more bytes of it -> FetchFailed(deadline)
+ 3. part of a status line, the clock moved 7 s, then the rest -> 12 bytes; the seconds given to the socket operations of this fetch, in order: [5.0, 5.0, 5.0, 3.0]
+ 4. the standard library's own fetch, timeout 0.5 s, a status line sent one byte in 0.2 s -> still reading after 2 s: True
+ 5. the bounded fetch, the same status line -> FetchFailed(deadline), ended inside 1.5 s: True
+ 6. the bounded fetch, a header line sent one byte in 0.2 s -> FetchFailed(deadline), ended inside 1.5 s: True
+ 7. the bounded fetch, a body sent one byte in 0.2 s -> FetchFailed(deadline), ended inside 1.5 s: True
+ 8. the bounded fetch, a server that accepts and sends nothing -> FetchFailed(network), ended inside 1.5 s: True
+ 9. the bounded fetch over https, a TLS handshake record sent one byte in 0.2 s -> FetchFailed(network), ended after the 0.5 s timeout: True, and inside 1.5 s: True
+10. the bounded fetch of one public key set, https proxy set in the environment: True -> 2 usable keys, each with a kid: True
+exit status 0
