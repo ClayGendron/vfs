@@ -25,35 +25,28 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 - The named seam for a test that must stop a call at a point, built on `dev` (`src/vfs/storage/backends/database/seams.py:41-52`, `:64-71`).
 - [Spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), specified and not built. The shapes relied on, by spec 4's decision number:
   - Decision 1: `LocalStorage` is a subclass of `SQLiteStorage` in the package `src/vfs/storage/backends/local/`.
-  - Decision 4: the constructor resolves the folder with `os.path.realpath`, makes the state directory, and takes the folder's lock, in that order.
-  - Decision 6: the state directory is `.vfs/`, with `storage.db`, `lock` and a `.gitignore` of two lines, `/storage.db*` and `/lock`, written when absent and never rewritten; the names are constants in `layout.py`.
+  - Decision 4: the constructor resolves the folder with `os.path.realpath`, makes the state directory, takes the folder's lock, and then makes `.vfs/tmp` with mode `0o700` and empties it, in that order. The last step is this spec's decisions 13 and 14, landed in spec 4.
+  - Decision 6: the state directory is `.vfs/`, with `storage.db`, `lock`, `tmp` and a `.gitignore` of three lines, `/storage.db*`, `/lock` and `/tmp/`, written when absent and never rewritten; the names are constants in `layout.py`, `STAGING_DIRECTORY = "tmp"` among them.
   - Decision 8: one process holds a folder at a time.
-  - Decision 10: `to_disk_path(folder, path) -> str` gives the disk path of a vfs path.
+  - Decision 10: `to_disk_path(folder, path, listings=None) -> str` gives the disk path of a vfs path. It lists a parent only for a segment that holds a character outside ASCII, and a `listings` the caller keeps lists each directory once.
   - Decision 11: the reasons a file is skipped, and their warning kinds.
   - Decision 13: `LEFT_OUT_NAMES = {".vfs", ".git"}`, and `TEMPORARY_PREFIX = ".vfs-tmp-"`, a name prefix the read leaves out and reserves for this spec.
   - Decision 18: text is strict UTF-8 with no NUL byte, read as bytes with the byte-order mark and the carriage returns kept; `executable` is `st_mode & 0o100`, and false on Windows.
   - Decision 20: `scan(paths=None, *, index=True, progress=None) -> Scan`.
   - Decision 21: the record table `vfs_local_files`, one row a path, with the columns `path`, `kind` (`f` or `d`), `size`, `mtime_ns`, `inode`, `executable`, `content_hash` and `settled`.
   - Decision 23: the disk is compared with the record, never with the row; a record is trusted by its stat alone when it is settled; `file_system_now(lock_path)` reads the file system's own clock by touching `.vfs/lock`.
-  - Decision 26: a batch of the pass is `self.delete(...)`, then `self.write(..., authority=Authority.system())`, then the records.
+  - Decision 26: a batch of the pass is `SQLiteStorage.delete(self, ...)`, then `SQLiteStorage.write(self, ..., authority=Authority.system())`, then the records. The pass names the inherited methods, so it reaches the database alone once this spec overrides the verbs (decision 3 here).
   - Decision 28: a recorded path gone from the disk is deleted through the storage's delete, which keeps the deleted row.
-  - Decision 29: one pass runs at a time under an `asyncio.Lock`, and no verb waits on that lock.
-  - Decision 30: a pass over given paths, and the judgement of whether a path is left out, read from the `.gitignore` files of its ancestors.
+  - Decision 29: one pass runs at a time under an `asyncio.Lock`, `self._pass_lock`, and no verb waits on that lock; `LocalStorage._pass_running() -> bool` answers whether a pass holds it.
+  - Decision 30: a pass over given paths; and `left_out(folder, paths, exclude) -> dict[Path, LeftOutRule]` in `ignore.py`, the judgement of whether a path is left out, which answers `name`, `temporary`, `gitignore` or `exclude` for each path left out and reads the `.gitignore` files of the paths' ancestors.
   - Decision 32: `Scan.errors` holds at most `SCAN_WARNINGS = 100` warnings.
-  - Decision 34: record statements are built in `records.py` and run through `_rows` and `_execute_maintenance` (`backend.py:1511-1524`, `:1551-1558`); the table is made by the first pass that finds it absent.
-- Spec 4 is not edited by this spec. Nine of its decisions need a change for this spec to be built, and the build of spec 4 takes them or the build of this spec makes them:
-  - Decision 4: after taking the lock, the constructor makes `.vfs/tmp` and empties it (decision 14 here).
-  - Decision 6: the layout gains `.vfs/tmp/` and the constant `STAGING_DIRECTORY = "tmp"`, and the ignore file is written with a third line, `/tmp/` (decision 13 here).
-  - Decision 10: `to_disk_path` lists a parent directory only for a segment that holds a character outside ASCII, and takes an optional cache of listings that lives for one chunk. As written it lists the parent whenever a segment is not found under its own spelling, and every file a write creates is not found: 10,000 creates in one directory would list it 10,000 times (decision 11 here).
-  - Decision 20: `scan` begins, once it holds its lock, by settling the marks in its range, and the warnings of that step join `Scan.errors` (decision 28 here).
-  - Decision 26: the pass calls the inherited methods, `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)`, and not `self.write` and `self.delete`, which this spec overrides (decision 3 here).
-  - Decision 29: its sentence "No verb waits on that lock" stays true only because of decision 23 here, which never waits; the lock gains a reader, `LocalStorage._pass_running()`.
-  - Decision 30: the left-out judgement is one function of `ignore.py`, `left_out(folder, paths, exclude) -> dict[Path, str]`, which answers the rule for each path that is left out (decision 20 here).
-  - Decision 31: its last two sentences, the rule for a file changed on both sides, are replaced by decisions 22 to 26 here.
-  - Decision 34: the tables are made by the first pass or the first changing call, through one `ensure_tables`, which also makes `vfs_local_pending` (decision 5 here).
-- [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), a unit of this plan written at the same moment, specified and not built. It was read only where it names this spec. Its decision 23 drops every event under a name in `LEFT_OUT_NAMES`, which covers `.vfs/tmp`, and every name with `TEMPORARY_PREFIX`; its decision 24 tells vfs's own write by spec 4's record alone. Both agree with decision 15 here. Its product is a hint, a set of paths handed to `scan`, by the plan's seam.
-- [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md), a unit of this plan written at the same moment and not read. A server started read-only refuses every changing verb before the storage is reached, so nothing here runs.
-- [Spec 8](spec-8-vfs-serve-is-one-command.md), a unit of this plan written at the same moment and not read. Its start pass is the repair of decision 28.
+  - Decision 34: record statements are built in `records.py` and run through `_rows` and `_execute_maintenance` (`backend.py:1511-1524`, `:1551-1558`); `LocalStorage._ensure_tables()` makes every table of `LOCAL_METADATA` that is absent, once a storage object, and is called by the first pass; `vfs_local_pending`, whose shape is decision 5 here, is declared on that metadata in `pending.py` by spec 4, so it is made with the record table.
+- Spec 4 is not edited by this spec, and every seam above is built and tested in spec 4, so that this spec's build changes no line spec 4 lands for them. Two of spec 4's behaviours are changed by this spec when it lands, and Scope names the files:
+  - Decision 20: `scan` begins, once it holds its lock, by settling the marks in its range, and the warnings of that step join `Scan.errors` (decision 28 here). This spec adds the step to `scan.py`.
+  - Decision 31: its last two sentences, the rule for a file changed on both sides, are replaced by decisions 22 to 26 here, and its test `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version` by this spec's (Tests).
+- [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), a unit of this plan written at the same moment, specified and not built. It was read where it names this spec. Its decision 23 drops every event under a name in `LEFT_OUT_NAMES`, which covers `.vfs/tmp`, and every name with `TEMPORARY_PREFIX`; its decision 24 tells vfs's own write by spec 4's record alone. Both agree with decision 15 here, which is the rule. Its product is a hint, a set of paths handed to `scan`, by the plan's seam. Its decision 29 states that a verb never waits for a running pass, as decision 23 here decides.
+- [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md), a unit of this plan written at the same moment, read where it names this spec. A server started read-only refuses every changing verb before the storage is reached (its decision 26), so nothing here runs.
+- [Spec 8](spec-8-vfs-serve-is-one-command.md), a unit of this plan not yet written. Its start pass is the repair of decision 28.
 
 ## Terms
 
@@ -120,7 +113,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
    | Step | Where | What runs |
    |---|---|---|
-   | 1 | before `super()` | `_ensure_tables()` (decision 5). A `DiskCall` is made and set in the context variable `_DISK_CALL`. For `move`, the `DiskCall` holds the source of each destination, read from `operations` |
+   | 1 | before `super()` | Spec 4's `_ensure_tables()` (its decision 34; decision 5 here). A `DiskCall` is made and set in the context variable `_DISK_CALL`. For `move`, the `DiskCall` holds the source of each destination, read from `operations` |
    | 2 | inside `super()`, inside the transaction, after the verb's own body has succeeded | The `_mutate` override finds the `DiskCall`, takes the changed paths from the answered rows, runs the look (decisions 20 and 22), and inserts the marks (decision 6). A refusal here is answered in place of the result, so `_mutate` commits nothing (today 1) |
    | 3 | after `super()` answers a refusal the look made | The paths the look found changed are brought in (decision 23), and the refusal is answered |
    | 4 | after `super()` answers success with marks | `await seam("local:after-commit")`, then `run_to_its_end(self._settle(marked))` (decision 9). Paths the disk step kept are brought in (decision 26). The warnings are added to the answer |
@@ -132,20 +125,20 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
    The verb waits for its disk step. The call answers after the file is written, so the sentence "the agent's change is in your file" is true when the tool call returns.
 
-3. **Decided 2026-12-08: a call made with no `DiskCall` owes no disk work, and the pass and settle make their calls that way.** The pass writes what the disk already holds, so it calls `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)`, the inherited methods. Settle reads rows through `SQLiteStorage.stat`, `SQLiteStorage.read` and `SQLiteStorage.tree` as the system actor. Run, `a_attach.out`: a write made past the override leaves no mark. This is the change spec 4's decision 26 needs.
+3. **Decided 2026-12-08: a call made with no `DiskCall` owes no disk work, and the pass and settle make their calls that way.** The pass writes what the disk already holds, so it calls `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)`, the inherited methods. Settle reads rows through `SQLiteStorage.stat`, `SQLiteStorage.read` and `SQLiteStorage.tree` as the system actor. Run, `a_attach.out`: a write made past the override leaves no mark. Spec 4's decision 26 already names the inherited methods, so the pass needs no change for this.
 
 4. **Decided 2026-12-08: no verb gains an argument, an answer type or a capability, and the storage's atomic unit stays the call.** The constitution allows an extension only as a new named operation (`context/standards/constitution.md:113`); this spec adds none. The atomic unit speaks of rows (today 13): the rows of a call commit together or not at all, as before. The files follow the rows, one at a time, and decision 8 says what a stop leaves. The conflict mode the constitution asks every write path to declare (`constitution.md:122`) is, against the disk, reject on conflict: decision 23.
 
 ### The mark
 
-5. **Decided 2026-12-08: the mark is a table of `LocalStorage`'s own, `vfs_local_pending`, in the same database.** It is declared in `src/vfs/storage/backends/local/pending.py` on the `MetaData` spec 4's record table uses.
+5. **Decided 2026-12-08: the mark is a table of `LocalStorage`'s own, `vfs_local_pending`, in the same database.** It is declared in `src/vfs/storage/backends/local/pending.py` on `LOCAL_METADATA`, the `MetaData` spec 4's record table uses. The declaration and `PENDING_TABLE` are landed by spec 4 (its decision 34), so that the table is made from spec 4's first pass; the shape below is decided here, and this spec adds the table's statements to `pending.py`.
 
    | Column | Type | Meaning |
    |---|---|---|
    | `path` | the type of `vfs_entries.path`, primary key | The vfs path whose row is ahead of the disk |
    | `source` | the same type, null | For a move, the path the row was moved from; null for every other verb |
 
-   On SQLite the table is `WITHOUT ROWID`, as the record table is. A mark at a path covers the path and, when the path is or was a directory, everything below it. `_ensure_tables()` makes both tables when absent: one read of the schema and one commit, once in the life of a storage object, remembered in a flag. It is called by the first changing call and by the first pass. This is the change spec 4's decision 34 needs.
+   On SQLite the table is `WITHOUT ROWID`, as the record table is. A mark at a path covers the path and, when the path is or was a directory, everything below it. Spec 4's `_ensure_tables()` makes both tables when absent: one read of the schema and one commit, once in the life of a storage object, remembered in a flag (spec 4, decision 34). Spec 4's first pass calls it, and the first changing call calls it here (decision 2).
 
    The alternative was no table: find the paths that owe disk work by comparing every record with its row at each start. That is one row read a record, 10,000,000 at a start of the reference deployment. The mark makes a start cost one statement when nothing is owed.
 
@@ -231,7 +224,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     A path that is left out when settle reaches it, by decision 20's judgement, loses its mark and gets no disk work.
 
-11. **Decided 2026-12-08: a disk path is resolved once a file inside the hop, parents that are missing on the disk are made, and nothing is written through a directory that is a symbolic link.** `to_disk_path(folder, path, listings)` is called with a cache of directory listings that lives for one hop. It lists a parent only for a segment that holds a character outside ASCII, which is the only case where the disk's spelling can differ from the namespace's (spec 4's decision 9). This is the change spec 4's decision 10 needs: as written, each of 10,000 creates in one directory lists the directory, 10,000 listings of a directory that grows to 10,000 names.
+11. **Decided 2026-12-08: a disk path is resolved once a file inside the hop, parents that are missing on the disk are made, and nothing is written through a directory that is a symbolic link.** `to_disk_path(folder, path, listings)` is called with a cache of directory listings that lives for one hop. It lists a parent only for a segment that holds a character outside ASCII, which is the only case where the disk's spelling can differ from the namespace's (spec 4's decisions 9 and 10). Without that rule, each of 10,000 creates in one directory would list the directory, 10,000 listings of a directory that grows to 10,000 names.
 
     A parent directory that is not on the disk is made with `os.mkdir`, shallowest first, and each is recorded as a directory in the same commit. A `write` with `parents=True` answers no row for the directories it makes (today 5), so they are found here and not from the answer. The same holds when a person removed the directory on the disk and the pass has not yet seen it: the directory is made again.
 
@@ -260,15 +253,15 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     Two things study 10's recommendation 3 named are not taken. An exchange of the two names, `renameat2` with `RENAME_EXCHANGE`, would close the window of decision 25, and Python has no call for it and only Linux has the system call (`10/i_window.out`). A create that cannot replace, by `os.link`, needs hard links, which not every file system has, and closes the window for a create alone. Both are named as the direction for a kernel in the Rust crate. The window is stated with its size in decision 25.
 
-13. **Decided 2026-12-08: a file is staged in `.vfs/tmp`, and the state directory's layout gains that one name.** `STAGING_DIRECTORY = "tmp"` joins the constants of `layout.py`. The constructor makes `.vfs/tmp` with mode `0o700`. The ignore file `.vfs/.gitignore` is written with a third line, `/tmp/`. This is the change spec 4's decision 6 needs. A `.vfs/.gitignore` written by an earlier build is not rewritten, as spec 4 decides; no such build has shipped.
+13. **Decided 2026-12-08: a file is staged in `.vfs/tmp`, and the state directory's layout gains that one name.** `STAGING_DIRECTORY = "tmp"` joins the constants of `layout.py`. The constructor makes `.vfs/tmp` with mode `0o700`. The ignore file `.vfs/.gitignore` is written with a third line, `/tmp/`. All three are landed by spec 4 (its decisions 4 and 6), so that this spec's build does not rewrite the constructor or the layout. A `.vfs/.gitignore` written by an earlier build is not rewritten, as spec 4 decides; no such build has shipped.
 
     The staging directory is used and not the target's own directory for three reasons. A watcher sees one event at the target for a staged write, and five when the temporary file is beside the target (today 18); study 09's recommendation 8 allows the staging directory for this reason. A person's tools never see a half-written file among their own. And a stop leaves the leftover in one place, where the constructor can remove it without walking the folder. The rename is atomic because `.vfs` is inside the folder and so, in the common case, on the folder's file system.
 
-14. **Decided 2026-12-08: the constructor empties the staging directory, and a target on another file system is staged beside itself.** After the lock is taken, the constructor removes every file in `.vfs/tmp`. The lock says no other process is writing there (spec 4's decision 8). This is the change spec 4's decision 4 needs, and it is study 10's sweep of leftovers, taken.
+14. **Decided 2026-12-08: the constructor empties the staging directory, and a target on another file system is staged beside itself.** After the lock is taken, the constructor removes every file in `.vfs/tmp`. The lock says no other process is writing there (spec 4's decision 8). Spec 4 lands the sweep in its constructor (its decision 4). It is study 10's sweep of leftovers, taken.
 
     A directory inside the folder can be a mount point. `disk.apply` compares `st_dev` of each distinct parent with `st_dev` of `.vfs/tmp`, once a hop. Where they differ, the temporary file is made in the target's own directory under the same name. Spec 4's decision 13 already leaves that prefix out of every read. A leftover there is removed when settle next writes a file in that directory: a name with the prefix whose process number is not this process's is unlinked. A record of a file on another file system is never written as settled, because the clock read in step 12 is another file system's.
 
-15. **Decided 2026-12-08: the watcher and the pass leave out the staging directory and every name with the temporary prefix, and vfs's own write is told from a person's by the record alone.** This is the seam the plan fixes with spec 5. Spec 5 puts no watch on `.vfs/tmp` and drops an event whose name begins with `TEMPORARY_PREFIX`. No list of paths vfs is writing is kept or shared. vfs's own write reaches a watcher as one event at the target. The pass that follows finds the file as recorded, because the record was set to the stat of the file that was renamed there, and does nothing. Run, `b_routine_ext4.out`: the stat taken in step 6 was the target's stat after step 9 in 2,000 of 2,000.
+15. **Decided 2026-12-08: the watcher and the pass leave out the staging directory and every name with the temporary prefix, and vfs's own write is told from a person's by the record alone.** This is the seam the plan fixes with spec 5, and this decision is the one statement of the rule. It is met by spec 4's two names and adds none: `.vfs/tmp` is below `.vfs`, which is in `LEFT_OUT_NAMES`, and a file staged beside its target (decision 14) begins with `TEMPORARY_PREFIX` (spec 4, decision 13). The pass leaves both out by spec 4's decision 13. Spec 5 puts no watch on `.vfs/tmp` and drops an event on either, by passing those two names to its crate (spec 5, decision 23). No list of paths vfs is writing is kept or shared. vfs's own write reaches a watcher as one event at the target. The pass that follows finds the file as recorded, because the record was set to the stat of the file that was renamed there, and does nothing. Run, `b_routine_ext4.out`: the stat taken in step 6 was the target's stat after step 9 in 2,000 of 2,000.
 
     One benign race remains. A pass that examines a path between the rename and the record's commit sees a stat that differs from the old record. It reads the file, the storage answers `unchanged` because the row already holds those bytes, and the pass writes the same record settle is about to write. The cost is one read and no write.
 
@@ -296,7 +289,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
 ### Each verb
 
-20. **Decided 2026-12-08: a path that is left out takes no change through vfs, and the call is refused before the commit.** The paths judged are the changed paths of the call and a move's sources, each by `left_out(folder, paths, exclude)` in spec 4's `ignore.py`, which answers a rule name for each path that is left out: `name` for `.vfs` or `.git` at any depth, `temporary` for a name with the temporary prefix, `gitignore`, or `exclude`. This is the change spec 4's decision 30 needs: the judgement exists there and is not a function another module can call. It runs on the worker thread with the look, because it reads `.gitignore` files. The refusal is `classified(ErrorKind.invalid, path, detail=..., data={"reason": "left_out", "rule": rule})` with the detail "this path is left out of the served folder, so it takes no change through VFS".
+20. **Decided 2026-12-08: a path that is left out takes no change through vfs, and the call is refused before the commit.** The paths judged are the changed paths of the call and a move's sources, each by `left_out(folder, paths, exclude)` in spec 4's `ignore.py` (spec 4, decision 30), which answers a rule name for each path that is left out: `name` for `.vfs` or `.git` at any depth, `temporary` for a name with the temporary prefix, `gitignore`, or `exclude`. It is the pass's own judgement, so a path the pass leaves out and a path this spec refuses are the same set. It runs on the worker thread with the look, because it reads `.gitignore` files. The refusal is `classified(ErrorKind.invalid, path, detail=..., data={"reason": "left_out", "rule": rule})` with the detail "this path is left out of the served folder, so it takes no change through VFS".
 
     The reason is agreement. A file written to a left-out path would stand on the disk with a row the next pass removes (spec 4's decision 28), or a row would stand with no file. Neither store could then be said to agree with the other. `invalid` is the kind because the path is one this storage cannot hold; `unsupported` belongs to the capability check alone (today 12). The other side, a row in the database with no file, is under Choices to confirm.
 
@@ -357,7 +350,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | A symbolic link or a special file is at the path | `wrong_kind` | "a symbolic link stands at this path on the disk, and VFS writes through no link", or "something that is neither a file nor a directory stands at this path on the disk" |
     | Anything else: the pass skipped the file | `unavailable` | "the file on the disk could not be read in", followed by the pass's own warning for the path |
 
-    When a pass is already running, `_pass_running()` is true and `_through_disk` does not wait for it: the refusal is answered at once with the detail "the file on the disk changed since VFS last read it; it is being read in, so try again". Spec 4's sentence "No verb waits on that lock" stays true. A pass holds its lock for as long as a walk of the folder takes, which is not a wait a verb may join.
+    When a pass is already running, spec 4's `_pass_running()` is true (its decision 29) and `_through_disk` does not wait for it: the refusal is answered at once with the detail "the file on the disk changed since VFS last read it; it is being read in, so try again". Spec 4's sentence "No verb waits on that lock" stays true. A pass holds its lock for as long as a walk of the folder takes, which is not a wait a verb may join.
 
     The person's bytes stay readable in two steps. After the bring-in they are the live row, which every read answers. After the client's second call replaces them they are a version row under the system actor (spec 4's decision 31). No verb reads a version row back today; the bytes are kept, and reading them is the work of a later spec.
 
@@ -396,7 +389,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     A full disk is `unavailable` because the kind names it (today 12). A call carries at most `DISK_WARNINGS = 100` of these warnings; past that, one more warning with no path says how many more paths were not written. The rule is study 10's recommendation 7, taken. A path the file system will never take, a name too long or refused, keeps its mark and warns on every settle; that is the honest state of a row with no possible file, and the row stays readable through vfs.
 
-28. **Decided 2026-12-08: three things bring the two stores back to agreement: the constructor, every pass, and the next change to the path.** The constructor empties the staging directory (decision 14). Every `scan` begins, once it holds its lock, by calling `_settle`: with `None` for a pass over the whole folder, and with the marks at or below its paths for a pass over given paths. The paths settle kept join the pass's own paths, and settle's warnings join `Scan.errors` within spec 4's cap. This is the change spec 4's decision 20 needs. Spec 8's start pass is therefore the repair after a crash, and spec 5's passes are the retry after a failed write. The third is a changing call that names a marked path: it passes the look, marks the path again, and settles it.
+28. **Decided 2026-12-08: three things bring the two stores back to agreement: the constructor, every pass, and the next change to the path.** The constructor empties the staging directory (decision 14). Every `scan` begins, once it holds its lock, by calling `_settle`: with `None` for a pass over the whole folder, and with the marks at or below its paths for a pass over given paths. The paths settle kept join the pass's own paths, and settle's warnings join `Scan.errors` within spec 4's cap. This spec adds the step to spec 4's `scan` in `scan.py` when it lands (Scope); spec 4's decision 20 names it as this decision's. Spec 8's start pass is therefore the repair after a crash, and spec 5's passes are the retry after a failed write. The third is a changing call that names a marked path: it passes the look, marks the path again, and settles it.
 
     A replayed call, answered from its request key, changes nothing and settles nothing: its first run already left the mark, and the pass is its repair. A library caller with no watcher and no start pass repairs by calling `scan()`, which is the one public way and needs no new name.
 
@@ -436,8 +429,8 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     | Constant | Value | Module | What it bounds |
     |---|---|---|---|
-    | `STAGING_DIRECTORY` | `"tmp"` | `layout.py` | The staging directory's name |
-    | `PENDING_TABLE` | `"vfs_local_pending"` | `pending.py` | The mark table's name |
+    | `STAGING_DIRECTORY` | `"tmp"` | `layout.py`, landed by spec 4 (its decision 6) | The staging directory's name |
+    | `PENDING_TABLE` | `"vfs_local_pending"` | `pending.py`, landed by spec 4 (its decision 34) | The mark table's name |
     | `LOOK_CHUNK_PATHS` | `4_096` | `disk.py` | Paths looked at in one hop |
     | `DISK_CHUNK_FILES` | `512` | `settle.py` | Paths settled in one hop and one commit |
     | `DISK_CHUNK_BYTES` | `CONTENT_BYTE_BUDGET` | `settle.py` | Bytes of bodies in memory for one hop |
@@ -447,7 +440,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     Statements over many paths are cut by `membership_budget(profile, parameter_budget)` and the shared `chunked` helper (`dialects.py:685-692`, `:721`), and the mark's insert by `parameter_budget // 2`. A chunk of 512 files holds the disk lock for about a quarter of a second at the measured rate and makes 20 commits for a batch of 10,000. A larger chunk holds the lock longer; a smaller one makes more commits.
 
-32. **Decided 2026-12-08: the code is three new modules and one changed one, and three named seams let a test stop a call.** `pending.py` holds the mark table and its statements. `disk.py` holds `look`, `apply`, the routine and the error mapping; it imports no SQLAlchemy and runs only on a worker thread. `settle.py` holds `settle`, `Settled` and the chunking. `storage.py` gains the eight overrides, `_through_disk`, the `_mutate` override, `_settle`, `_ensure_tables`, `_pass_running` and `_disk_lock`. No name is exported from `vfs`. The seams, in the form of `seams.py`: `local:after-commit`, awaited after `super()` answers and before settle; `local:after-files`, awaited after a chunk's hop and before its record commit; `local:before-bring-in`, awaited before a refused call's paths are brought in. A stop between the temporary file and the rename is inside a worker thread, where no seam can be awaited; a test places it by making `os.replace` raise through pytest's `monkeypatch`. A docstring or a comment in these modules gives its reason in words and names no document.
+32. **Decided 2026-12-08: the code is two new modules and four changed ones of spec 4's package, and three named seams let a test stop a call.** `disk.py`, new, holds `look`, `apply`, the routine and the error mapping; it imports no SQLAlchemy and runs only on a worker thread. `settle.py`, new, holds `settle`, `Settled` and the chunking. `pending.py`, whose table spec 4 declares, gains the mark table's statements. `storage.py` gains the eight overrides, `_through_disk`, the `_mutate` override, `DiskCall`, `_DISK_CALL`, `_settle` and `_disk_lock`; it calls spec 4's `_ensure_tables` and `_pass_running` (spec 4, decisions 29 and 34). `scan.py` gains the opening settle (decision 28), and `records.py` the statement that moves a range of records (decision 21). No name is exported from `vfs`. The seams, in the form of `seams.py`: `local:after-commit`, awaited after `super()` answers and before settle; `local:after-files`, awaited after a chunk's hop and before its record commit; `local:before-bring-in`, awaited before a refused call's paths are brought in. A stop between the temporary file and the rename is inside a worker thread, where no seam can be awaited; a test places it by making `os.replace` raise through pytest's `monkeypatch`. A docstring or a comment in these modules gives its reason in words and names no document.
 
 ## Cost
 
@@ -571,7 +564,8 @@ Every test is written and seen failing before the code it pins. Each is under `t
 - `test_a_record_is_settled_when_the_clock_has_moved_past_the_file`
 - `test_an_unsettled_record_is_hashed_once_by_the_next_pass_and_then_settled`
 - `test_a_staged_write_leaves_no_temporary_file_and_adds_one_name_to_the_folder`
-- `test_the_constructor_makes_the_staging_directory_and_the_ignore_file_names_it`
+
+The staging directory, its mode, its sweep and the ignore file's third line are pinned by spec 4's `test_a_folder_gets_a_state_directory_with_a_lock_and_an_ignore_file` and `test_the_staging_directory_is_emptied_at_construction` (spec 4, Tests), where they land.
 
 `test_disk_ordering.py`, a failure injected at each point of decision 8:
 
@@ -627,19 +621,20 @@ Every test is written and seen failing before the code it pins. Each is under `t
 - `test_10000_creates_in_one_directory_never_list_it`
 - `test_a_directory_of_10000_files_is_deleted_in_pages`, marked `slow`: no statement names more than a page of paths
 
-Spec 4's test `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version` is replaced by `test_a_person_saving_before_the_repair_keeps_the_file_and_the_row_follows`. Spec 4's `test_a_change_made_through_vfs_stands_while_the_disk_is_as_it_was` stays true and gains one assertion: the file holds the change.
+Spec 4's test `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version`, in `tests/storage/local/test_scan.py`, is removed and replaced by `test_a_person_saving_before_the_repair_keeps_the_file_and_the_row_follows`. Spec 4's `test_a_change_made_through_vfs_stands_while_the_disk_is_as_it_was`, in the same file, stays true and gains one assertion: the file holds the change.
 
 ## Scope
 
 In:
 
-- `src/vfs/storage/backends/local/pending.py`, `disk.py`, `settle.py`: new.
-- `src/vfs/storage/backends/local/storage.py`: the eight overrides, `_through_disk`, the `_mutate` override, `DiskCall`, `_DISK_CALL`, `_settle`, `_ensure_tables`, `_pass_running`, `_disk_lock`; the constructor's staging directory and its sweep.
-- `src/vfs/storage/backends/local/layout.py`: `STAGING_DIRECTORY`, the third line of the ignore file.
-- `src/vfs/storage/backends/local/mapping.py`: `to_disk_path`'s cache of listings.
-- `src/vfs/storage/backends/local/ignore.py`: `left_out`.
-- `src/vfs/storage/backends/local/scan.py`: the opening settle, and the inherited `write` and `delete`.
-- `src/vfs/storage/backends/local/records.py`: the statement that moves a range of records.
+- `src/vfs/storage/backends/local/disk.py`, `settle.py`: new.
+- Files spec 4 makes, edited here (spec 4, decision 34, "The package"):
+  - `storage.py`: the eight overrides, `_through_disk`, the `_mutate` override, `DiskCall`, `_DISK_CALL`, `_settle`, `_disk_lock`.
+  - `pending.py`: the mark table's statements, beside the declaration spec 4 lands.
+  - `scan.py`: in `scan`, the opening settle of decision 28 after the pass lock is taken, its kept paths joined to the pass's paths and its warnings to `Scan.errors`.
+  - `records.py`: the statement that moves a range of records (decision 21).
+  - `tests/storage/local/test_scan.py`: spec 4's test of decision 31 removed, and one assertion added to another (Tests).
+- Not edited here, because spec 4 lands them for this spec: `layout.py` (`STAGING_DIRECTORY`, the third line of the ignore file), the constructor's staging directory and sweep, `mapping.py` (`to_disk_path`'s cache of listings), `ignore.py` (`left_out`), the pass's calls of the inherited `write` and `delete`, `_ensure_tables`, `_pass_running`, and the mark table's declaration.
 - The tests under Tests, and `tests/storage/local/conftest.py`.
 
 Out:
@@ -675,7 +670,6 @@ Out:
 
 - Spec 4's decision 31, its last two sentences, and its choice to confirm 8: "the disk wins when both changed", stated there to hold only until this spec. Decisions 22 to 26 here replace it. The winner is the same, the disk. What changes is that the state is prevented where it can be, by the look, refused once to the client where it is found before the commit, and reported as a warning where it is found after.
 - Spec 4's sentence in decision 29, "No verb waits on that lock", is kept, and is no longer true by construction: decision 23 here keeps it true by answering at once.
-- Spec 4's decision 6, "never rewritten", is kept. The ignore file's content gains a line.
 - Study 10's recommendation 1, in the part that stages a `write` before the commit, and its recommendation 3, in the exchange and the create that cannot replace, are not taken; decisions 7 and 12 give the reasons. A study recommends and does not decide, so these are departures and not reversals.
 
 ## Not checked
@@ -683,7 +677,7 @@ Out:
 - Nothing was run on macOS or on Windows. Decision 19 and the macOS sentence of decision 17 are from the platforms' documented behaviour.
 - The flush was measured on ext4 mounted without barriers. A disk with barriers, a network file system, a FAT file system and a file system that folds case were not run.
 - A mount point inside the folder was not run. Decision 14's staging beside the target is unmeasured.
-- Spec 7 and spec 8 were being written at the same moment and were not read. Spec 5 was read only at the lines that name this spec, after the decisions here were written. One sentence there differs: it says a pass started for a conflict waits behind the watcher's pass, and decision 23 here does not wait.
+- Spec 8 is not written. Specs 5 and 7 were read only at the lines that name this spec, after the decisions here were written. Spec 5's decision 29 now states what decision 23 here decides: a verb never waits for a running pass.
 - `destroy` was read (`backend.py:996-1033`) and not run: that it never removes a live row with a file is taken from the code.
 - That a refusal answered from inside the wrapped closure leaves no kept answer under a request key was read from `_mutate` (`backend.py:1669-1680`) and not run.
 - Whether a test or a contract closes the set of keys an error's `data` may carry for `conflict` and `invalid` was not read; decisions 20, 23, 26 and 27 add `reason` and `rule`.

@@ -17,20 +17,18 @@ A draft, written on 2026-12-08. It is not reviewed, and nothing is built. It was
 - **The mount's permission map and mask, built on `dev`.** `AsyncVirtualFileSystem(permissions=..., deny_ops=...)` (`src/vfs/base.py:311-312`, `:342-343`), `check_writable` (`src/vfs/permissions.py:293-339`) and `validate_deny_ops` (`src/vfs/mounts.py:188-210`). `--read-only` is these, with no new code in the kernel.
 - **[Spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), specified in this folder and not built.** The shapes relied on, by its decision numbers:
   - Decisions 1 to 5: `LocalStorage` is a `SQLiteStorage` on `.vfs/storage.db`; its constructor takes `exclude` and `posture="read_write"`; `folder` and `exclude` are properties; `set_exclude(lines)` replaces the lines, raises `ValueError` for a line that does not compile and then changes nothing, and takes effect at the next pass.
-  - Decision 6: `STATE_DIRECTORY = ".vfs"` in `layout.py`, and the row "`.vfs/config.toml` ... `LocalStorage` neither reads nor writes it".
+  - Decision 6: `STATE_DIRECTORY = ".vfs"` and `CONFIG_NAME = "config.toml"` in `layout.py`, and the row "`.vfs/config.toml` ... `LocalStorage` neither reads nor writes it".
   - Decision 17: exclude lines only leave out more, and are judged as one ignore file at the root.
   - Decisions 20, 29 and 32: `scan(paths=None, *, index=True, progress=None) -> Scan`; one pass runs at a time and a second call waits; `Scan.success` is false when a pass ended on a refusal.
   - Decisions 26 and 28: a pass writes and deletes through the storage as `Authority.system()`, and a path that is now left out is deleted through the storage's delete, which keeps the deleted row for `trash_days`.
-  - **One thing spec 4 does not give, named here by its decision 5.** This spec needs a check of exclude lines that sets nothing: `bad_exclude_line(lines: Sequence[str]) -> int | None` in `src/vfs/storage/backends/local/ignore.py`, which returns the 1-based position of the first line that does not compile, and `None` when every line compiles. `set_exclude` must already compile every line before it replaces any, so this is the first half of `set_exclude` under a name. Decision 18 says why a check that also sets is not enough. This spec's build adds the function if spec 4's has not.
+  - Decision 5: a check of exclude lines that sets nothing, `bad_exclude_line(lines: Sequence[str]) -> int | None` in `src/vfs/storage/backends/local/ignore.py`, which returns the 1-based position of the first line that does not compile, and `None` when every line compiles. Decision 18 here says why a check that also sets is not enough.
 - **[Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), specified in this folder at the same time and not built.** It was read where it names the config file. The shapes relied on, by its decision numbers:
   - Decision 8: `FolderWatcher(storage, *, on_config: Callable[[], Awaitable[None]] | None = None, ...)`.
   - Decision 9: `await watcher.start(progress=...)` places the watches, runs the first whole pass, and answers that pass's `Scan`.
-  - Decision 25: the callable is awaited in the watcher's one task, 0.1 to 0.2 seconds after the last event on the file; after it returns the watcher places its watches again and runs one whole pass; an exception out of the callable is logged and the watcher goes on.
-  - `CONFIG_NAME: Final = "config.toml"` is added to `layout.py` by whichever of the two specs is built first.
-  - **One sentence of its decision 25 does not hold under this spec, and nothing in spec 5 needs to change for it.** It says "Spec 7's callable therefore starts no pass of its own." When the exclude lines changed, this spec's callable runs one whole pass itself (decision 18), because access may widen only after a pass and the seam has no second call. `scan` runs one pass at a time (spec 4, decision 29), and the watcher's task is inside the await for the whole of it. The watcher's own whole pass afterwards then finds nothing to bring in.
+  - Decision 25: the callable is awaited in the watcher's one task, 0.1 to 0.2 seconds after the last event on the file; after it returns the watcher places its watches again and runs no pass of its own; an exception out of the callable is logged and the watcher goes on. So a change to the file is one whole pass where the exclude lines changed, run by this spec's callable between lowering access and widening it (decision 18), and none where they did not. The watcher's task is inside the await for the whole of that pass.
 - **[Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md), specified in this folder at the same time and not built.** Nothing is relied on. It says of this spec that a server started read-only refuses every changing verb before the storage is reached, so nothing of spec 6 runs; decision 26 makes that true.
 - **[Spec 8](spec-8-vfs-serve-is-one-command.md)** is written after this one and takes the names of decision 30. The option `--read-only` itself, the exit code and what is printed are spec 8's.
-- **Build order.** After spec 4. Specs 5 and 7 can be built in either order: each needs of the other only the shape above.
+- **Build order.** After specs 4 and 5, as the plan orders: the test that counts the passes of a config change drives spec 5's `FolderWatcher` with its doubles. The code of this spec needs of spec 5 only the shape above.
 
 ## Terms
 
@@ -79,7 +77,7 @@ At the reference deployment a rights change is a person's act a few times a day,
 
 ### The file
 
-1. **Decided 2026-12-08: the code is one new module, `src/vfs/storage/backends/local/config.py`, and its constants are declared there, but for the file's name.** `CONFIG_MAX_BYTES = 65_536`, `CONFIG_READ_TRIES = 3`, `DEFAULT_POSTURE: Posture = "read_write"`, `FOLDER_DENY_OPS = GRANT_WRITE_OPS`. The name, `CONFIG_NAME: Final = "config.toml"`, is in `layout.py` beside spec 4's constants, where spec 5 also needs it. The file's path is `os.path.join(storage.folder, STATE_DIRECTORY, CONFIG_NAME)`. Reason: the file belongs to a served folder, and spec 4's package is where a served folder lives.
+1. **Decided 2026-12-08: the code is one new module, `src/vfs/storage/backends/local/config.py`, and its constants are declared there, but for the file's name.** `CONFIG_MAX_BYTES = 65_536`, `CONFIG_READ_TRIES = 3`, `DEFAULT_POSTURE: Posture = "read_write"`, `FOLDER_DENY_OPS = GRANT_WRITE_OPS`. The name is spec 4's `CONFIG_NAME = "config.toml"` in `layout.py` (spec 4, decision 6), which spec 5 also reads. The file's path is `os.path.join(storage.folder, STATE_DIRECTORY, CONFIG_NAME)`. Reason: the file belongs to a served folder, and spec 4's package is where a served folder lives.
 
 2. **Decided 2026-12-08: the file is TOML, read with `tomllib`, as UTF-8 with one leading byte-order mark allowed, and at most 65,536 bytes.** The bytes are decoded with `utf-8-sig` and handed to `tomllib.loads`. Reason for `tomllib`: it is in the standard library of every supported Python, so no dependency is added (today 14). Reason for the mark: editors on Windows write one, and `tomllib` alone refuses it. Reason for the cap: the file is read whole and parsed on each change, and 65,536 bytes holds about 5,400 posture entries, far past a hand-written file; a 26 KB file parsed in 5 ms and a 520 KB file in 113 ms (`d_tomllib.out`). The cap bounds a file a person writes. It is no limit on the folder.
 
@@ -102,7 +100,7 @@ At the reference deployment a rights change is a person's act a few times a day,
 
 7. **Decided 2026-12-08: a `[posture]` value is a string that is exactly one of the six levels.** The six are quoted from the tree: `none`, `list`, `read`, `add`, `contribute`, `read_write` (today 1). The comparison is exact, so `"Read"` is refused. A value that is not a string is `wrong_type`; a string that is no level is `unknown_level`. A key is checked before its value.
 
-8. **Decided 2026-12-08: `[files]` holds one key, `exclude`, an array of strings with no line break, each a line in the language of spec 4's decisions 15 and 17.** A value that is not an array, or an element that is not a string or holds `\n` or `\r`, is `wrong_type`. A line that does not compile is `bad_pattern`, found by `bad_exclude_line` (Builds on). An absent key is no lines. The order of the lines is kept, because the last matching line wins. The defects, complete:
+8. **Decided 2026-12-08: `[files]` holds one key, `exclude`, an array of strings with no line break, each a line in the language of spec 4's decisions 15 and 17.** A value that is not an array, or an element that is not a string or holds `\n` or `\r`, is `wrong_type`. A line that does not compile is `bad_pattern`, found by spec 4's `bad_exclude_line` (its decision 5). An absent key is no lines. The order of the lines is kept, because the last matching line wins. The defects, complete:
 
    | Defect | When | Place carried |
    |---|---|---|
@@ -197,9 +195,11 @@ At the reference deployment a rights change is a person's act a few times a day,
     3. `storage.scan()`: a pass over the whole folder, with `index=True`.
     4. `set_postures(posture_difference(stored now, named))`: every path takes its new level.
 
-    Between the steps a path holds its old level or its new one, and never more than the lower of the two until the pass is done. Reason for the order: a path the old file hid by a posture and the new file leaves out must lose its rows before its posture opens, and a path the old file left out and the new file hides by a posture must be closed before its rows come in (The problem). Reason for the floor and not "write first what does not widen": writing only the entries that do not widen left some path below both files in 12.6% of 200,000 random pairs, for example a new `"/pub" = "read_write"` under a `/` that falls from `read` to `none` (`i_floor_then_whole.out`). Reason the lines must be checked before step 1 by a function that sets nothing: `set_exclude` is the only check spec 4 gives, and calling it before step 1 would put the new lines in force under the old postures, so that any pass that started then would bring in a newly included file before it is closed. The cost of the order: for the length of the pass, a path the new file opens stays at its old level.
+    Between the steps a path holds its old level or its new one, and never more than the lower of the two until the pass is done. Reason for the order: a path the old file hid by a posture and the new file leaves out must lose its rows before its posture opens, and a path the old file left out and the new file hides by a posture must be closed before its rows come in (The problem). Reason for the floor and not "write first what does not widen": writing only the entries that do not widen left some path below both files in 12.6% of 200,000 random pairs, for example a new `"/pub" = "read_write"` under a `/` that falls from `read` to `none` (`i_floor_then_whole.out`). Reason the lines must be checked before step 1 by a function that sets nothing, spec 4's `bad_exclude_line` (its decision 5): `set_exclude` also sets, and calling it before step 1 would put the new lines in force under the old postures, so that any pass that started then would bring in a newly included file before it is closed. The cost of the order: for the length of the pass, a path the new file opens stays at its old level.
 
     The lines count as changed whenever they differ from the lines the last whole pass known to this object finished under. At start none has, so the first apply always takes the four steps, with the watcher's first pass as step 3 (decision 19).
+
+    **Step 3 is the one pass of a change to the file.** The watcher runs no pass after the callable returns (spec 5, decision 25), so a change of exclude lines is exactly one whole pass, this one, and a change that leaves the lines as they were is none. A pass the watcher ran after the callable would come after step 4 and could not hold the order; a pass it ran before would run under the old lines. The count is pinned by `test_a_config_change_through_the_watcher_is_one_pass_when_the_lines_change_and_none_otherwise` (Tests).
 
 19. **Decided 2026-12-08: the object that applies the file is `FolderConfig`, in `config.py`, with three coroutines.**
 
@@ -276,7 +276,7 @@ Every figure below was counted with `tests/support/statements.py`'s recorder on 
   - No statement grows past a budget. The deletes are cut at `membership_budget`. The inserts are cut by the parameter budget: 3 columns a mark is 10,900 rows a statement, 6 columns a row is 5,450, at SQLAlchemy's 32,700. A file at its cap is one or two statements of each.
   - The relabel is `set_posture`'s own and is not changed: a row at `/` rewrites every entry whose level changes, at most 50,000 rows a transaction, so 200 transactions at 10,000,000 files.
 - **Per lock.** On SQLite the posture transaction holds the one writer from its first statement to its commit: 4.8 ms for 2 postures, 6.0 ms for 20, 18.2 ms for 1,000, 69.6 ms for 5,000 (`h_who_waits.out`). Each relabel transaction then holds it in turn, the longest 9 to 105 ms over the folders tried. Behind them wait: a write, an edit, a delete, the watcher's pass and a grant. Nothing else. **No read waits**: a read, a listing, a glob, a grep, a search and `grants` returned while the transaction was open, for every kind of caller (today 15). At the peak of about 20 calls a second, one in four of them a write, 5 writes a second times 0.005 seconds is 0.025 writes waiting on average behind a 5 ms transaction. No table lock is taken. On a server engine the grant write takes the lock its profile declares, as `set_posture` does; which calls wait behind that is measured in [the label memo](../../context/research/2026-11-14-a-mint-must-prove-its-label-against-a-posture-change-committed-inside-its-window.md) and is not changed.
-- **Per corpus: one whole pass when the exclude lines change.** It is spec 4's pass and its cost is spec 4's. It is the price of the order of decision 18 and is paid a few times a day at most. Spec 5's watcher runs a whole pass of its own after every config change (its decision 25), so a change of lines costs two walks of the folder, the second of which brings nothing in. At start no pass is added: the first pass is the one spec 5 already runs.
+- **Per corpus: one whole pass when the exclude lines change.** It is spec 4's pass and its cost is spec 4's. It is the price of the order of decision 18 and is paid a few times a day at most. Spec 5's watcher runs no pass of its own after the callable (its decision 25), so a change of lines costs one walk of the folder, and a change of postures alone costs none. At start no pass is added: the first pass is the one spec 5 already runs.
 - **The worst file.** A file at its cap that changes every entry writes about 5,400 rows: about 65,000 statements in about 5,400 short transactions, 84 seconds for 5,000 here. Access follows the new file from the first commit; the time is the labels catching up. A hand-written file names tens of paths.
 
 ## Left as it is
@@ -334,6 +334,7 @@ Written before the code. Counts are statements recorded by `tests/support/statem
 - `test_a_broken_file_at_start_raises_before_any_statement`: `load` raises `ConfigError`, 0 statements are recorded and `set_exclude` is not called.
 - `test_load_writes_the_floor_and_sets_the_lines_and_runs_no_pass`, and `test_finish_writes_what_was_withheld_only_after_a_pass_that_succeeded`: with a failed `Scan`, `finish` writes no row and one `ERROR` record.
 - `test_a_reload_before_finish_runs_its_own_pass`: spies count one `scan` from the `reload`, and `finish` then writes nothing more.
+- `test_a_config_change_through_the_watcher_is_one_pass_when_the_lines_change_and_none_otherwise`: a `FolderWatcher` with `on_config=config.reload`, spec 5's `FakeSource` and `FakeClock` (`tests/support/folder_watch.py`), after `start` and `finish`. A config arrival whose file changes the exclude lines gives exactly one call of `storage.scan`, a whole pass, between the two `set_postures`; a config arrival whose file changes a posture alone gives zero calls; and in neither case does the watcher call `scan` after the callable returns.
 - `test_three_changes_close_together_cost_two_applies`: with the first apply held, two more `reload` calls are made; `read_settings` is called twice in all and the last file is the one applied.
 - `test_reload_never_raises`: a storage whose `set_postures` raises; `reload` returns and one `ERROR` record is written.
 - `test_one_record_an_apply_and_nothing_of_the_file_in_it`: with `caplog`, the level and the count for a broken file, a change, and no change; no key, value or pattern of the file is in any record's message, `exc_text` or arguments.
@@ -349,23 +350,22 @@ Written before the code. Counts are statements recorded by `tests/support/statem
 - **Leak**, `test_the_caller_cannot_grant_itself_past_the_posture`: without read-only, `grant /runbooks local_mcp read_write` exits 1 and writes no row; after the file lowers `/runbooks`, the caller's write there is refused.
 - `test_the_mask_is_the_grant_writing_verbs`: `FOLDER_DENY_OPS == GRANT_WRITE_OPS`.
 
-`tests/storage/local/test_ignore.py` gains `test_bad_exclude_line_names_the_first_line_that_does_not_compile_and_sets_nothing`.
+`bad_exclude_line` is pinned by spec 4's `test_bad_exclude_line_names_the_first_line_that_does_not_compile_and_sets_nothing` (spec 4, Tests).
 
 ## Scope
 
 In:
 
 - `src/vfs/storage/backends/local/config.py`, new: the constants, `Settings`, `parse_settings`, `read_settings`, `posture_difference`, `posture_floor`, `FolderConfig`, `FOLDER_DENY_OPS`.
-- `src/vfs/storage/backends/local/__init__.py`: exports `FolderConfig` and `FOLDER_DENY_OPS`.
-- `src/vfs/storage/backends/local/ignore.py`: `bad_exclude_line`, which `set_exclude` calls.
-- `src/vfs/storage/backends/local/layout.py`: `CONFIG_NAME`, if spec 5's build has not added it.
+- `src/vfs/storage/backends/local/__init__.py`, made by spec 4 (its decision 34): exports `FolderConfig` and `FOLDER_DENY_OPS`.
 - `src/vfs/exceptions.py`: `ConfigError` and `ConfigDefect`.
 - `src/vfs/storage/backends/database/backend.py`, `rights.py`, `labels.py`: `postures`, `set_postures`, `POSTURE_PAGE` and their statements.
 - `src/vfs/results/__init__.py`: the two rows of `ANSWERS`.
-- The four test files above and the one test added to `test_ignore.py`.
+- The four test files above.
 
 Out:
 
+- `bad_exclude_line` and `CONFIG_NAME`: [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), decisions 5 and 6, built with it.
 - The option `--read-only`, the exit code of a broken file at start, what is printed, and the order of the command's start: [spec 8](spec-8-vfs-serve-is-one-command.md), from decision 30.
 - Noticing a change to the file, and the first whole pass: [spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md).
 - The exclude language, the pass, and what a path newly left out becomes: [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md).
@@ -417,8 +417,8 @@ Docstrings: `FolderConfig`, `ConfigError`, `postures` and `set_postures` each ca
 10. **A file not applied is logged at `ERROR`** (decision 25). The other: `WARNING`.
 11. **`postures` and `set_postures` are operations of `DatabaseStorage`** (decision 14). The other: private to `LocalStorage`, which would leave the Postgres leg untested and the statements outside the grant write's seam.
 12. **A symbolic link at `.vfs/config.toml` is refused** (decision 3). The other: follow it.
-13. **Spec 4's decision 5 gains `bad_exclude_line`** (Builds on). The other: call `set_exclude` first and put the old lines back when the floor write fails, which is safe only while no pass can start during an apply. Taken: the check that sets nothing, which holds whoever calls.
-14. **The callable runs its own whole pass when the exclude lines changed**, against one sentence of spec 5's decision 25 (Builds on). The other: a second call from the watcher after its own pass, which the plan's seam does not have. Taken: the pass inside the callable, at the cost of a second walk.
+13. **The lines are checked by spec 4's `bad_exclude_line` before step 1** (decision 18; spec 4, decision 5). The other: call `set_exclude` first and put the old lines back when the floor write fails, which is safe only while no pass can start during an apply. Taken: the check that sets nothing, which holds whoever calls.
+14. **The callable runs the one whole pass a change of exclude lines needs**, and the watcher runs none after it (decision 18; spec 5, decision 25). The other: the watcher's own pass after the callable, which comes after the widening and cannot hold the order. Taken: the pass inside the callable, one walk a change of lines.
 
 ## One line
 

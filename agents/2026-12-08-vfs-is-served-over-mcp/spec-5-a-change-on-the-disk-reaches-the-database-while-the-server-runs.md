@@ -418,7 +418,7 @@ The watcher rides on three multipliers of the reference deployment: per watched 
 ## Left as it is
 
 - `LocalStorage`, its pass and its records. The three shapes named under Builds on are spec 4's, built with it.
-- The order of spec 6's commit, file write and record. A pass can run a fifth of a second after spec 6 renames a file into place. If the record is not yet written the pass reads the file once, the storage answers `unchanged` for a body it already holds, and the record is written (spec 4, decision 29). The quiet time is not a guard for that order.
+- The order of spec 6's commit, file write and record. A pass can run a fifth of a second after spec 6 renames a file into place. If the record is not yet written the pass reads the file once, the storage answers `unchanged` for a body it already holds, and the record is written (spec 6, decision 15). The quiet time is not a guard for that order.
 - A flood under a left-out directory on macOS and Windows. The events arrive, since one watch covers the folder, and are handed to the pass, which leaves them out. Past 100,000 waiting paths it costs one whole pass. Judging them in the watcher would call spec 4's `left_out` (its decision 30) for each batch of arrivals, a read of the ancestors' ignore files each time; that is the direction, and it is not built.
 - A folder on a network drive on macOS and Windows is not detected (decision 21).
 - A file changed through `mmap`, or on another machine, on a file system whose type is not in the list: found by the safety timer.
