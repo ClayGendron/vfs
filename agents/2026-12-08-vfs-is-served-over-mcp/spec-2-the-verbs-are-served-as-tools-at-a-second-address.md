@@ -251,7 +251,7 @@ The mark that requires a path to hold nothing is the string `"absent"` in Python
 
 No statement, lock or stored row is added. Every figure is costed on the Python the wire adds around one verb call.
 
-- **Per list.** `tools/list` is a lookup among three lists built once at start, each of at most nineteen tools and at most 32,768 characters, under 100 KB held in all. The capabilities are read once for each server start and at no request. A list costs the client that carries it about 26,000 characters on every turn where its harness does not defer definitions, which is the reason the page sends a harness to `/mcp` and its one tool.
+- **Per list.** `tools/list` is a lookup among three lists built once at start, each of at most nineteen tools and at most 32,768 characters, under 100 KB held in all. The capabilities are read once for each start of the server and at no request. A list costs the client that carries it about 26,000 characters on every turn where its harness does not defer definitions, which is the reason the page sends a harness to `/mcp` and its one tool.
 - **Per verb call, the centre.** The reference deployment issues about 150,000 verb calls a day, about 5 a second and about 20 a second at peak. Were every one a verb tool, each would add: one pass over the argument names, at most sixteen; one verb call; one text, which the first landing costed; one `to_payload`; one JSON encoding of the payload; and one `tool_reply`, which reads the answer's errors once. The median directory holds 2 files, and a 2-row listing's payload is 992 bytes (run: output2), so the centre is about 1 KB encoded twice, once here to measure it and once by the SDK to send it. That is about 300 MB of JSON encoding a day, across 150,000 calls.
 - **Per verb call, the largest page.** A default page of 1,000 rows was measured at 3,025 profiled calls for `to_payload` and about 456,000 bytes (run: output2, last two lines). One encoding measures it. The per-row pass runs only when the payload is over 4 MiB, and then costs one encoding for each element: 10,001 profiled calls for 1,000 rows.
 - **Per verb call, the bound.** The default page changes a listing with no `limit` from the size of the directory to 1,001 rows read. A caller that sends its own `limit` of N pays for N rows, of which the structure holds what fits in 4 MiB, about 9,000 rows at the default columns.
@@ -306,14 +306,13 @@ No statement, lock or stored row is added. Every figure is costed on the Python 
 - `test_a_verb_tool_never_returns_a_row_its_caller_may_not_see`: two named callers and one grant. For each of the eight read tools called as the caller without the grant, no path under the granted directory is in the text or the structure, counts included. For each changing tool, the call is refused and the row's vid, read as the system, is unchanged.
 - `test_a_never_served_verb_is_an_unknown_tool_at_both_addresses`: through spec 1's server, each of the seven names, `cli` at `/mcp/verbs` and `add_mount` are answered with the protocol error at `/mcp` and at `/mcp/verbs`, with zero calls of any verb.
 
-`tests/mcp/test_adapter.py`, added:
+`tests/mcp/test_adapter.py`, five nodes added after spec 1's, which are not edited:
 
-- `test_a_verbs_answer_carries_its_whole_payload_on_a_structured_revision`, with a write of many files whose text is one line and whose structure holds every row.
+- `test_a_verbs_answer_carries_its_whole_payload_on_a_structured_revision`, with a write of many files whose text is one line and whose structure holds every row, and with `structured=False` giving the same text and no structure.
 - `test_a_payload_inside_the_allowance_is_encoded_once`: a spy counts one encoding.
 - `test_a_payload_over_the_allowance_loses_whole_rows_from_the_end`: with the budget lowered, the rows are a prefix, the encoding is within the budget, the warning counts the rest and names the first, and a listing's key is its last row kept.
 - `test_a_graph_over_the_allowance_loses_edges_before_nodes`.
 - `test_a_reply_never_raises_on_bytes_in_an_errors_data`, which the carried spec's own tests sit beside.
-- `test_structured_false_gives_text_alone_for_a_verbs_answer`, the fifth node here stands beside spec 1's node for a `Run`.
 
 The leak test and the paging test are run on SQLite in the default run and on the Postgres leg, since rights and keyset pages are answered by the engine.
 
