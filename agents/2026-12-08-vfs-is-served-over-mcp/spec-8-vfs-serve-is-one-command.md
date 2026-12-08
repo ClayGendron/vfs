@@ -377,7 +377,7 @@ The command runs once a start. It is not on the path of a verb call, a file writ
 | What | Multiplier | Arithmetic | Bound |
 |---|---|---|---|
 | Import of the package | per start | 1,079 modules, 1.4 to 1.6 s on one machine (today 12) | fixed |
-| Parse and check | per start | at most 3 file-system calls: the `stat` of `--dir` or `--db`, and the read of `--public-key` | `--public-key` at most 65,536 bytes |
+| Parse and check | per start | the `stat` of `--dir` or `--db`, and the read of `--public-key`; for a `--db` path or SQLite URL, decision 19's check, one `lstat` for each part of the path `realpath` resolves and one `stat` of `lock`, 0 to 9 calls in `c_amended.out`, section 3; no database opened | `--public-key` at most 65,536 bytes; the check by the depth of the path |
 | The start pass | per start, folder form | spec 4's and spec 5's, unchanged: at the reference shape a first read is about 2.8 hours of writes and 10.9 of index, and a later start 10,000,000 `lstat` (spec 4, Cost) | spec 4's |
 | Admission | per start | waits for the rows and not the index: at 100,000 files about 100 s where the whole pass is about 494 s (spec 4, Cost) | none added |
 | The progress | per progress event and per tick | one formatted line under 80 characters and one write. Events: at most one for each 5,000 files read and each 10,000 compared, and one for each 50,000 counted: at the reference shape's first read, 2,000 + 200 + a few. Ticks: one a second on a terminal through the index phase, about 39,000 for 10.9 hours | no structure held but the last line drawn |
@@ -404,23 +404,23 @@ Each test is written before the code and seen failing. The tests in process call
 `tests/console/test_entry.py`
 - `test_vfs_alone_writes_the_usage_to_standard_error_and_returns_2`
 - `test_version_writes_the_installed_version_and_returns_0`
-- `test_help_of_vfs_and_of_serve_is_the_decided_text`: with `COLUMNS=80`, the text of `a_parser.out`, line for line.
+- `test_help_of_vfs_and_of_serve_is_the_decided_text`: with `COLUMNS=80` and `NO_COLOR=1`, the text of `a_parser.out` under `$ vfs --help` and of `c_amended.out`, section 1, line for line.
 - `test_an_abbreviated_option_is_refused`: `--pub` returns 2.
 - `test_the_console_script_vfs_names_main`: the distribution's entry point `vfs` is `vfs.console:main`, read with `importlib.metadata.entry_points`.
 - `test_an_unexpected_exception_is_an_internal_error_with_status_1`: a fake `serve` raising `RuntimeError` after its start record.
 - `test_each_status_is_one_of_the_three`: every path of the other files ends in 0, 1 or 2 (a parametrized sweep over their cases).
 
 `tests/console/test_options.py`
-- `test_each_refusal_writes_its_words_and_returns_2`: parametrized over every row of decisions 9, 10, 13, 19 and 20, each with its argument list and its last line.
+- `test_each_refusal_writes_its_words_and_returns_2`: parametrized over every row of decisions 9, 10, 13, 19 and 20, each with its argument list and its last line; among them `--tools cli` and `--tools verbs` with `--transport http`, each of the five verifier options over stdio in both forms, an `async def` factory, and `--db` naming a served folder's `.vfs/storage.db` by its path, by a symbolic link and by a `sqlite+aiosqlite:///` URL, each with zero databases opened (a counting double of `SQLiteStorage` and `DatabaseStorage` built zero times).
 - `test_an_option_of_one_form_in_the_other_is_refused`
 - `test_http_options_over_stdio_are_refused_and_their_defaults_pass`
-- `test_the_audiences_are_the_addresses_of_the_lists_served`: with `--public-url https://files.example.com/` and both lists, `("https://files.example.com/mcp", "https://files.example.com/mcp/verbs")`; with `--tools cli`, the first alone; with no public URL, `http://127.0.0.1:8000/mcp`.
+- `test_the_audiences_are_the_addresses_of_the_lists_served`: with `--public-url https://files.example.com/` and both lists, `("https://files.example.com/mcp", "https://files.example.com/mcp/verbs")`; with a file system that offers no verb tool, the first alone; with no public URL, `http://127.0.0.1:8000/mcp`; and the `tools` the fake `serve` receives over HTTP is `None` in each case.
 - `test_an_audience_that_is_no_address_is_refused`
 - `test_an_address_with_no_audience_is_refused`
 - `test_the_authorization_server_defaults_to_the_issuer`
 - `test_a_public_key_file_is_read_whole_and_a_large_one_is_refused`
 - `test_as_names_a_user_and_as_local_mcp_is_the_default`
-- `test_a_value_error_from_serve_before_its_start_record_names_the_option`: parametrized over the twelve first words of decision 12, the twelve argument names of spec 1's decision 8.
+- `test_a_value_error_from_serve_before_its_start_record_names_the_option`: parametrized over the twelve first words of decision 12, the twelve argument names of spec 1's decision 8, with `fs` once under `APP` and once under `--db`.
 
 `tests/console/test_folder.py`
 - `test_the_folder_form_serves_the_current_folder_over_stdio_as_local_mcp`: the fake `serve` records `transport="stdio"`, no authority, the `cli` list, and a file system on a `LocalStorage` whose `folder` is the folder.
@@ -433,18 +433,21 @@ Each test is written before the code and seen failing. The tests in process call
 - `test_a_call_after_admission_reads_every_file_while_the_index_is_built`: a real `serve` over an in-process stdio pair is not reachable (spec 1, decision 37), so the fake `serve` itself calls `fs.read` on each file and `fs.grep` once at admission, and every answer succeeds.
 - `test_a_failed_index_pass_after_admission_is_a_warning_and_serving_goes_on`
 - `test_the_summary_comes_before_the_serving_line_and_the_serving_line_after_finish`: the order of lines written, and `finish` called once before the line.
+- `test_the_start_pass_is_handed_a_one_parameter_callback`: the double of `watcher.start` (of `storage.scan` before cut B) calls its `progress` with one `ScanProgress`, and the view receives it with the loop's time.
+- `test_a_stop_during_the_start_pass_is_collected_and_never_raised`: a stop while `started` runs; `started.cancelled()` is true, `serve_folder` returns 0, and no `CancelledError` leaves `main`.
 - `test_read_only_builds_the_read_map_and_the_mask`: the file system's root permissions and `deny_ops`, and the storage's `write_files` false; without `--read-only`, `write_files` true. `storage.owner_floor` is false in both.
 - `test_poll_is_handed_to_the_watcher`
-- `test_a_polled_folder_without_poll_writes_the_polling_line`: spec 5's source double reporting the watch limit.
+- `test_a_polled_folder_without_poll_writes_the_polling_line`: spec 5's source double reporting the watch limit, and once a source that dies; the line ends `the record above says why` in both.
 - `test_a_stop_during_each_phase_writes_its_line_and_returns_0`: parametrized over count, compare of a first read, compare of a later start, index; the stop is a SIGTERM raised in process on the main thread, as spec 1's in-process signal tests raise it.
 - `test_a_broken_config_file_writes_two_lines_and_returns_2`
 
 `tests/console/test_database.py`
 - `test_db_path_serves_a_sqlite_file_that_exists_and_refuses_one_that_does_not`
+- `test_db_serves_a_copy_of_a_folders_database_outside_its_state_directory`: a `.vfs/storage.db` copied to `tmp_path/files.db` is served, and a `.vfs` with no `lock` is served.
 - `test_db_url_is_passed_to_database_storage`: a `sqlite+aiosqlite:///` URL to a file under `tmp_path`.
-- `test_app_names_a_file_system_a_function_or_a_coroutine_function`: three modules written under `tmp_path`, the current folder set to it.
+- `test_app_names_a_file_system_or_a_function`: two modules written under `tmp_path`, the current folder set to it.
 - `test_app_is_imported_from_the_current_folder_and_the_folder_form_changes_no_path`: `sys.path` before and after each form.
-- `test_each_wrong_app_is_refused_or_fails_with_its_status`: parametrized over decision 20's cases, `VirtualFileSystem` among them.
+- `test_each_wrong_app_is_refused_or_fails_with_its_status`: parametrized over decision 20's cases, `VirtualFileSystem` and an `async def` factory among them; the async factory is called zero times, and a plain function that returns a coroutine is refused with the coroutine closed and no `RuntimeWarning` recorded.
 - `test_http_builds_the_verifier_from_the_options`: the fake `serve` receives a `PyJWTVerifier`; a token signed for `<public URL>/mcp/verbs` with a key of `--public-key` is proved by it, and one for another audience is not.
 - `test_the_file_system_is_closed_on_every_path`: `fs.close` counted once on each path of decision 22.
 - `test_a_database_that_cannot_be_read_returns_1_before_serve`
@@ -463,7 +466,7 @@ Each test is written before the code and seen failing. The tests in process call
 - `test_a_dumb_terminal_is_drawn_as_plain_lines`
 - `test_admission_is_set_by_the_first_index_or_done_event`
 - `test_an_error_writing_the_stream_never_reaches_the_pass`: a stream that raises `BrokenPipeError`; `event` returns, and later writes are dropped.
-- `test_durations_are_written_in_four_shapes`
+- `test_durations_are_written_in_four_shapes`: 9.96 seconds among them, written `10s`.
 
 `tests/console/test_output.py`
 - `test_the_serving_line_in_each_form`: stdio `cli` and `verbs`, `--as ada`, `--read-only`; HTTP with both lists, one list, tokens, tokens and anonymous, anonymous alone.
@@ -481,8 +484,8 @@ Each test is written before the code and seen failing. The tests in process call
 
 `tests/console/test_stdout.py`
 - `test_no_refusal_and_no_start_writes_to_descriptor_1`: every argument list of `test_options.py` and a folder start, under `capfd`, leave `capfd.readouterr().out` empty but for `--help` and `--version`.
-- `test_an_app_that_prints_at_import_and_in_its_factory_reaches_standard_error`: `print` and `os.write(1, ...)` in both; the out is empty and the err holds both.
-- `test_the_package_never_prints`: a lint over `src/vfs/console/` that finds no `print(` and no `sys.stdout`.
+- `test_an_app_that_prints_at_import_and_in_its_factory_reaches_standard_error`: `print` and `os.write(1, ...)` in both, under `capfd` in the parallel suite; the out is empty and the err holds all four lines, as `d_divert/test_divert.py` shows; after the diversion `sys.stdout` is the object it was before.
+- `test_the_package_never_prints`: a lint over `src/vfs/console/` that finds no `print(` and no `sys.stdout` but in `output.py`'s `divert_standard_output`, where it is flushed and replaced.
 
 `tests/console/test_end_to_end.py`, child processes, `slow`:
 - `test_vfs_serve_in_a_folder_answers_a_real_client_over_stdio`: the SDK's stdio client starts `Path(sys.executable).with_name("vfs")` with `["serve"]` in a folder of three files, lists one tool, `cli`, calls it with `{"command": "ls /"}`, and reads the two folders; standard error holds the header, the bar's last state, the summary and the serving line.
@@ -518,7 +521,7 @@ Out, and where each stays:
 The pages are not edited here. Each item names a sentence or a sample line that differs from what is decided, with the wording or the output that will be true. Line numbers are the pages' today.
 
 1. **[The reference](../../documentation/reference/mcp-server.md), lines 33 to 38, the synopsis.** Add `[--poll]` to the folder form and write `--audience URL` for `--audience NAME`: `vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs] [--as NAME]`, and `[--issuer URL] [--audience URL] [--jwks-url URL] [--public-key FILE]`.
-2. **The reference, the options table, lines 50 to 64.** Add a row: "`--poll` | off | Compare the folder on a timer instead of watching it, for a folder on a network drive or where the system's watch limit is too low." Replace the `--issuer`, `--audience` row with two: "`--issuer` | none | The issuer whose tokens are accepted. Give it with `--jwks-url` or `--public-key`." and "`--audience` | the address of each tool list served | The address a token must be for. Left out, it is the public URL followed by `/mcp`, and by `/mcp/verbs` when the verb tools are served. Given, it may be repeated, and it must name every address served and nothing else." This is spec 1's item 21, taken on the side of a derived default. Add to the `--dir` row: "With no `--dir`, the command refuses to serve your home folder or the root of the disk; name either with `--dir` to serve it." Add to the `--authorization-server` row: "It may be repeated." and to `--allow-host` and `--allow-origin` nothing. Add to the `--transport` row: "A folder is served over stdio alone." Add to the `--read-only` and `--poll` rows: "For a folder alone."
+2. **The reference, the options table, lines 50 to 64.** Add a row: "`--poll` | off | Compare the folder on a timer instead of watching it, for a folder on a network drive or where the system's watch limit is too low." Replace the `--issuer`, `--audience` row with two: "`--issuer` | none | The issuer whose tokens are accepted. Give it with `--jwks-url` or `--public-key`." and "`--audience` | the address of each tool list served | The address a token must be for. Left out, it is the public URL followed by `/mcp`, and by `/mcp/verbs` when the verb tools are served. Given, it may be repeated, and it must name every address served and nothing else." This is spec 1's item 21, taken on the side of a derived default. Add to the `--dir` row: "With no `--dir`, the command refuses to serve your home folder or the root of the disk; name either with `--dir` to serve it." Add to the `--authorization-server` row: "It may be repeated." and to `--allow-host` and `--allow-origin` nothing. Add to the `--transport` row: "A folder is served over stdio alone." Add to the `--read-only` and `--poll` rows: "For a folder alone." The `--tools` row, "Over HTTP both are served, each at its own address" (line 53), is built as written (decision 10), with two additions: "Given with `--transport http`, it is refused. A file system that offers no verb tool is served at `/mcp` alone." The `--db` row of the first table (line 45) adds: "A served folder's own `.vfs/storage.db` is refused; serve the folder with `--dir`."
 3. **The reference, line 66.** "it writes its log there too" is true and leaves out which records. Add: "It shows warnings and errors, and one line for each tool call."
 4. **The reference, line 75.** "A setting that cannot work is refused ... The command exits with status 2." Add: "A start that fails for another reason, such as a folder another server holds, a database that cannot be reached or a port that is taken, exits with status 1. A server that stops on its input's end or on Ctrl+C exits with status 0." And the two lines of a second server, under "Serving a Folder": "One server serves a folder at a time. A second `vfs serve` in the same folder stops at once:" followed by the two lines of decision 18. This also answers spec 4's item 7.
 5. **The reference, line 94.** "It counts the files first, so the report can say how many are left." Buildable: "On a first start it counts the files first, so the report can say how many are left. A later start knows the count from the last one."
@@ -539,7 +542,7 @@ The pages are not edited here. Each item names a sentence or a sample line that 
    And after line 96 add: "The bar moves each time a batch of up to 5,000 files is written. When it is full, the command builds the search index, which it shows with the time it has taken and no count; on a first start that step is most of the time." This is spec 4's item 3 in the command's words. The sample at lines 68 to 73 stays as it is: three lines that a folder of 2,032 files prints in a terminal, and the serving line.
 7. **The reference, line 103.** "It writes a plain line every few seconds instead." Buildable: "It writes a plain line at most every five seconds instead, and one line when it starts to build the search index."
 8. **The reference, line 111.** "shows the bar only when there is enough to bring in that it takes time." Buildable: "shows the bar only when the check takes more than a second."
-9. **The reference, line 117.** "**The server answers its first request when indexing is done.**" Buildable: "**The server answers its first request once every file has been read into the database.** It builds the search index after that, while it answers; until the index is built a search reads the files it does not cover, so its answers are the same, only slower. A client gives a server it starts a limited time to become ready, often 30 seconds, and a first read of tens of thousands of files can take longer than that. So for a large folder, run `vfs serve` once in a terminal, watch it finish, and stop it. The client's own start then finds the database in place and is ready in seconds." And in "The `vfs serve` Command", after the `APP` row's table, the sentence of decision 21: "`APP` is imported with the current folder first on Python's path, so it runs that folder's code as `python app.py` would. Run it only in a folder whose code you trust."
+9. **The reference, line 117.** "**The server answers its first request when indexing is done.**" Buildable: "**The server answers its first request once every file has been read into the database.** It builds the search index after that, while it answers; until the index is built a search reads the files it does not cover, so its answers are the same, only slower. A client gives a server it starts a limited time to become ready, often 30 seconds, and a first read of tens of thousands of files can take longer than that. So for a large folder, run `vfs serve` once in a terminal, watch it finish, and stop it. The client's own start then finds the database in place and is ready in seconds." The `APP` row's "a function that takes no arguments and returns one" (line 47) is built as written: an `async` function is refused (decision 20). And in "The `vfs serve` Command", after the `APP` row's table, the sentence of decision 21: "`APP` is imported with the current folder first on Python's path, so it runs that folder's code as `python app.py` would. Run it only in a folder whose code you trust."
 10. **The reference, "The Caller of a Served Folder", line 125.** Add: "Start with `--as NAME` to serve the folder to a person of that name, with `local_mcp` as the program acting for them."
 11. **The reference, the polling and watch limit sentences that spec 5's items 4 and 6 ask for.** The words the server writes are decision 35's three WARNING lines and the command's polling line, and `--poll` is the option that asks for polling.
 12. **[The tutorial](../../documentation/tutorials/serve-a-folder-over-mcp.md), lines 45 to 50.** Built as written. "in 0.1s" is a sample; the probe's tutorial folder wrote "in 0.2s" from spec 4's measured 0.24 seconds (spec 4's item 8). Line 56, "On a folder of thousands of files it fills as the files are read": buildable as "On a folder of tens of thousands of files it fills in steps of up to 5,000 files as they are read". Line 84, "is ready at once": buildable as "is ready within a second or two".
@@ -558,7 +561,7 @@ The pages are not edited here. Each item names a sentence or a sample line that 
 
 ## Not checked
 
-- Python 3.11, 3.12 and 3.14. The parser and the help were run on 3.13.18 alone (`a_parser.out`). On 3.14 `argparse` may colour its help on a terminal; the help test runs with no terminal and was not run there.
+- Python 3.11 and 3.12 for the amended help. The help was run on 3.13.18 (`a_parser.out`, `c_amended.out`) and on 3.14.6 with and without colour (`c_amended.out`); the review ran the first text on 3.11 to 3.14.
 - The console script itself. No `[project.scripts]` exists to install, so `which vfs`, `uvx --from vfs-py vfs serve` and the script's `sys.path[0]` were not run; the last is the documented behaviour of a script installed by an installer and was not read in `pip`'s or `uv`'s source.
 - How long `uvx --from vfs-py` takes on a first run against a client's 30 seconds. Nothing was downloaded.
 - The drawing on a real terminal. `b_draw.py` produced the frames as strings; no TTY, no narrow terminal, no Windows console and no `TERM=dumb` session was drawn on. The column width of `█` and `░` was taken as one.
@@ -567,7 +570,9 @@ The pages are not edited here. Each item names a sentence or a sample line that 
 - That spec 5's watcher, started as a task, delivers its first progress events before `start` returns, as decision 9 of spec 5 says it runs the pass inside its task. Nothing was run.
 - The SDK's diversion of descriptor 1 was read (`mcp` 2.3.0, `stdio.py:162-180`), not run beside the command's own diversion; that the two hand descriptor 1 to each other cleanly at step 9 was reasoned, not run.
 - Specs 1, 2 and 3 were read at the decisions named under Builds on and their "What the docs must say"; specs 4, 5, 6 and 7 at their decisions, Cost and choices where they name the command, and again after they were brought to this spec: spec 1's decisions 14 and 34, spec 4's decisions 2 and 4, spec 5's decision 21, spec 6's decision 33 and spec 7's decisions 30 and 31. The reviews of specs 2 and 3 were read only where they name the command, and they name it nowhere.
-- `pytest-xdist` and `capfd` together on descriptor 1 in a worker: the stdout tests rely on `capfd` capturing descriptor 1 in a worker, which was not run.
+- `pytest-xdist` and `capfd` together were run for the diversion alone (`d_divert.out`, two workers and none), in a probe outside the suite's `conftest.py`; the suite's own configuration was not run with it.
+- Whether a client that pipes standard error and does not read it exists among the clients of study 05 was not read; such a client would fill the pipe and block the event loop at the next progress line or call record.
+- The check of decision 19 on Windows, where `realpath` and a `.vfs` on another drive were not run; `c_amended.out` is Linux alone.
 
 ## Choices to confirm
 
@@ -581,13 +586,15 @@ The pages are not edited here. Each item names a sentence or a sample line that 
 8. **A folder is served over stdio alone** (decision 9). The other: a folder over HTTP, which would put one machine's folder and its `local_mcp` posture behind a network address. Admitting it later is additive.
 9. **`--read-only` is for a folder alone** (decision 9). The other: `permissions="read"` for `--db` too. Additive later.
 10. **`--db` opens a file that exists** (decision 19). The other: make the file, as `SQLiteStorage` would. Additive later.
-11. **An async factory is admitted** (decision 20). The other: a plain function alone, as the reference says. Taken because a host that must set a posture before it serves needs a coroutine; refusing it later would break such a host, so this is the side that is not cheaper to reverse, and it is taken on the page's own advice to set the posture first.
+11. **An async factory is refused** (decision 20). Taken: a plain function alone, as the reference says (line 47). The other: admit an `async def` and await its result. Taken because it is the side cheaper to reverse: admitting it later breaks no `APP`, while refusing it after admitting it would; and a posture is a stored row, set once, so no host needs a coroutine at each start.
 12. **The command closes the file system of an `APP`** (decision 23). The other: leave it to the host's module.
 13. **Four cuts** (decision 36). The other: one landing after all seven specs. Taken because the two sides of the plan do not wait for each other and the command is the only end-to-end proof of either.
 14. **No `--schema` and no `--leeway`** (decision 9). Each is additive.
 15. **A failed start pass before admission returns 1** (decision 14). The other: serve the database as it stands and log the failure, which after a failed first read serves a part of the folder as if it were whole.
 16. **The serving line waits for the end of the start pass in the folder form** (decision 27). The other: write it at admission, which puts it before the summary line, unlike every page, and before `finish` has set what everyone holds.
 17. **A single-valued option given twice keeps its last value** (decision 9). The other: refuse it, which `argparse` does not do by itself.
+18. **`--tools` is refused over HTTP, and both lists are served there** (decisions 9 and 10). Taken: the reference's row (line 53). The others: honour it, serving one list over HTTP; or accept and ignore it. Taken because the page is the accepted behaviour and an ignored option misleads; honouring it later is additive.
+19. **A served folder's database is told by its place, a `.vfs` holding `lock`** (decision 19). The others: open the file read-only and look for `vfs_local_files`, which opens a database before the refusal is known and refuses a moved copy that harms no folder; or admit it with a stated consequence. Lifting the refusal later is additive.
 
 ## One line
 
