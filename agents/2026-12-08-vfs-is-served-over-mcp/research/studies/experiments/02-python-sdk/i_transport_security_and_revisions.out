@@ -1,0 +1,25 @@
+Server.streamable_http_app() with the default host:
+    Host 127.0.0.1: 200; Host localhost:9: 200; Host LOCALHOST:9: 421; Host evil.example: 421; Origin http://evil.example: 403; Origin http://localhost:3000: 200; Content-Type text/plain: 400; body of 4 MiB + 1: 413
+Server.streamable_http_app(host="0.0.0.0"):
+    Host 127.0.0.1: 200; Host localhost:9: 200; Host LOCALHOST:9: 200; Host evil.example: 200; Origin http://evil.example: 200; Origin http://localhost:3000: 200; Content-Type text/plain: 400; body of 4 MiB + 1: 413
+StreamableHTTPSessionManager built directly, no security_settings:
+    Host 127.0.0.1: 200; Host localhost:9: 200; Host LOCALHOST:9: 200; Host evil.example: 200; Origin http://evil.example: 200; Origin http://localhost:3000: 200; Content-Type text/plain: 400; body of 4 MiB + 1: 413
+registry: ('2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25') ('2026-07-28',)
+no host middleware
+    initialize offering 2024-11-05: 2024-11-05
+    initialize offering 2025-06-18: 2025-06-18
+    initialize offering 2026-07-28: 2025-11-25
+    initialize offering 1999-01-01: 2025-11-25
+    tools/call with MCP-Protocol-Version None: revision=2025-03-26
+    tools/call with MCP-Protocol-Version 2024-11-05: revision=2024-11-05
+    tools/call with MCP-Protocol-Version 2025-06-18: revision=2025-06-18
+    tools/call on 2026-07-28: 200 [{'text': 'revision=2026-07-28', 'type': 'text'}]
+host middleware narrowing to ['2025-06-18', '2025-11-25', '2026-07-28']
+    initialize offering 2024-11-05: error -32022 {'supported': ['2025-06-18', '2025-11-25', '2026-07-28'], 'requested': '2024-11-05'}
+    initialize offering 2025-06-18: 2025-06-18
+    initialize offering 2026-07-28: 2025-11-25
+    initialize offering 1999-01-01: error -32022 {'supported': ['2025-06-18', '2025-11-25', '2026-07-28'], 'requested': '1999-01-01'}
+    tools/call with MCP-Protocol-Version None: error -32022
+    tools/call with MCP-Protocol-Version 2024-11-05: error -32022
+    tools/call with MCP-Protocol-Version 2025-06-18: revision=2025-06-18
+    tools/call on 2026-07-28: 200 [{'text': 'revision=2026-07-28', 'type': 'text'}]
