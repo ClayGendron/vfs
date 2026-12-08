@@ -314,7 +314,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     A record that is not settled, which vfs now writes only for a file on another file system, costs one read of the file at the next pass, which hashes it, finds the record's hash, and settles it (spec 4's decision 23). Spec 4's own test for a pass is a two-second margin. That margin applied here would leave every file vfs writes unsettled, since each is written within two seconds of the reading, and the next pass would read all of them: 1,050,000 file reads a day. The strict test is taken for vfs's own writes, and spec 4's rule for the pass stands. It is under Choices to confirm.
 
-19. **Decided 2026-12-08: on Windows the same routine runs with four steps changed, and a target held open is a failed write that is retried, never a loop.** `O_NOFOLLOW` and `O_CLOEXEC` are taken with `getattr(os, name, 0)`, and `os.O_BINARY` is added. Steps 7 and 14 are skipped. `os.supports_dir_fd` and `os.supports_fd` are empty there, so the walk of decision 11 is replaced by full paths: each parent is checked once a hop with `os.lstat`, and one whose `st_file_attributes` holds `FILE_ATTRIBUTE_REPARSE_POINT`, a link or a junction, is kept; step 6 stamps the temporary file by its path in `.vfs/tmp` after step 10 closes it, and the stat recorded is an `os.stat` of that path taken after the stamp. On Windows a parent swapped for a junction after that check is followed, and the window is stated; closing it needs calls relative to an open directory handle, which Python does not offer there, and is named as the direction for the Rust crate. The execute bit is left out of every comparison of decision 10, because spec 4 reads it as false there: the bit lives in the row alone. `os.replace` raises `PermissionError` when another program holds the target open without sharing; that is decision 27's `in_use`, the mark stays, and the next settle writes the file. The routine holds no retry loop, because a loop on a worker thread holds the disk lock for as long as a person's editor is open. Nothing here was run on Windows.
+19. **Decided 2026-12-08: on Windows the same routine runs with four steps changed, and a target held open is a failed write that is retried, never a loop.** `O_NOFOLLOW` and `O_CLOEXEC` are taken with `getattr(os, name, 0)`, and `os.O_BINARY` is added. Steps 7 and 14 are skipped. `os.supports_dir_fd` and `os.supports_fd` are empty there, so the walk of decision 11 runs through `FolderOpener`'s Windows column (spec 4, decision 12), by full paths: each parent is reached once a hop by its path and refused as `symlink` when it is a link or a junction, and as `changing` when its identity is not the one its `lstat` gave, and a file is opened through `FolderOpener.file`, whose final path must lie inside the folder; a refused path keeps its mark; step 6 stamps the temporary file by its path in `.vfs/tmp` after step 10 closes it, and the stat recorded is an `os.stat` of that path taken after the stamp. On Windows a parent swapped for a junction after that check is followed, and the window is stated; closing it needs calls relative to an open directory handle, which Python does not offer there, and is named as the direction for the Rust crate. The execute bit is left out of every comparison of decision 10, because spec 4 reads it as false there: the bit lives in the row alone. `os.replace` raises `PermissionError` when another program holds the target open without sharing; that is decision 27's `in_use`, the mark stays, and the next settle writes the file. The routine holds no retry loop, because a loop on a worker thread holds the disk lock for as long as a person's editor is open. Nothing here was run on Windows.
 
 ### Each verb
 
@@ -512,15 +512,15 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     and exits 1. For a write the disk could not take it prints `bash: /policies/mfa.md: the change is in the database, and the file on the disk was not written: no space left on the device` and exits 0. A refusal by rights carries no key, since the look never runs for it (decision 2), so the tutorial's sample, `bash: line 1: /policies/passwords.md: Permission denied`, is unchanged (today 19). The machine's own words are not changed: a new host error such as "Stale file handle" needs a change to the shell's crates and their wire (`crates/vfs-shell/src/machine/mod.rs:251-276`, `crates/vfs-shell-wasm/src/wire.rs:158-169`), and is under Choices to confirm.
 
-35. **Decided 2026-12-08: a write whose name the disk resolves to a file spelled otherwise is refused `vfs.exists`, and a move that only changes the spelling of its source is a rename.** vfs is case-sensitive (spec 4's decision 9, quoted under Builds on). The default file systems of macOS and Windows fold case, and Windows drops a trailing dot or space from a name. On such a disk `os.lstat` of `readme.md` finds `README.md`. The look detects it without knowing the file system's rule: for a path with no record whose `lstat` finds something, the parent's listing, through the hop's cache, must hold the path's own spelling. When it does not, the disk has resolved the name to another file:
+35. **Decided 2026-12-08: a write whose name the disk resolves to a file spelled otherwise is refused `vfs.exists`, and a move that only changes the spelling of its source is a rename.** vfs is case-sensitive (spec 4's decision 9, quoted under Builds on). The default file systems of macOS and Windows fold case. On such a disk `os.lstat` of `readme.md` finds `README.md`. Spec 4 owns the rule that tells it: the constructor learns once whether the folder folds case, and on such a disk `to_disk_path` looks each segment up in its parent's listing and raises `DiskNameError(reason="spelling_taken", on_disk=name)` where the disk holds the name only under another spelling (spec 4's decisions 4 and 10). This spec keeps no listing check of its own; it maps the error. Windows's habit of dropping a trailing dot or space is spec 4's `forbidden_on_disk`, refused by decision 20 here.
 
     | The call | What the look does |
     |---|---|
-    | A `write`, `copy`, `restore` or `mkdir` at `/readme.md`, where the disk holds `README.md` | Refused `classified(ErrorKind.exists, path, detail="the disk already holds a file whose name differs from this one only in case or in a trailing dot, and it does not tell the two apart", data={"reason": "name_taken", "on_disk": "README.md", FILE_ON_DISK_KEY: "refused"})`. Nothing is brought in, and nothing commits |
-    | A `move` of `/a.md` to `/A.md`, where the file found under the destination's spelling is the source's own file, by its record's inode | Passes. Settle renames the file, which changes its spelling on the disk (decision 21's move table) |
-    | A path that has a record | No listing: the record holds the disk's spelling, which the pass took from a listing (spec 4's decision 24) |
+    | A `write`, `copy`, `restore` or `mkdir` at `/readme.md`, where the disk holds `README.md` | `spelling_taken` with `on_disk` `README.md`: refused `classified(ErrorKind.exists, path, detail="the disk already holds a file whose name differs from this one only in case, and it does not tell the two apart", data={"reason": "name_taken", "on_disk": "README.md", FILE_ON_DISK_KEY: "refused"})`. Nothing is brought in, and nothing commits |
+    | A `move` of `/a.md` to `/A.md`, where `on_disk` is the source's own name and the file there is the source's own file, by its record's inode | Passes. Settle renames the file, which changes its spelling on the disk (decision 21's move table) |
+    | A path that has a record | No error: the record's path is the disk's spelling, which the pass took from a listing (spec 4's decision 24), so `to_disk_path` finds it under its own spelling |
 
-    Settle makes the same check at step 1 of decision 12 for a path with no record, and a name found taken there is decision 27's `name_taken`: the mark stands and the row stays readable. On a disk that does not fold, the listing always holds the path's own spelling, so the rule refuses nothing; its cost is one listing for a create that finds something already at its path, a case that is refused or kept on every disk. It does not depend on whether spec 4 records that the file system folds case. No file system that folds case could be mounted here: the kernel lacks `CONFIG_UNICODE` (`amend/m3_no_casefold.out`), so the rule is pinned by a test that replaces the listing.
+    Settle calls `to_disk_path` the same way at step 1 of decision 12, and a `spelling_taken` there is decision 27's `name_taken`: the mark stands and the row stays readable. On a disk that does not fold, `folds_case` is false and the error is never raised, so the rule refuses nothing and lists no directory for an ASCII name. A Linux directory that folds case on its own (`chattr +F`) is not seen by spec 4's test of the folder's root and is under spec 4's Left as it is; this spec adds no second test for it. No file system that folds case could be mounted here: the kernel lacks `CONFIG_UNICODE` (`amend/m3_no_casefold.out`), so the rule is pinned by tests that set `_folds_case` true through spec 4's seam and replace the listing.
 
 ## Cost
 
@@ -531,7 +531,7 @@ Each line names the multiplier of the reference deployment it rides on. The file
 | Added | Count | Bound |
 |---|---|---|
 | Statements inside the verb's transaction | 3: the records at the path, the marks at the path, the mark's insert | A `write` is 23 to 29 statements today (`10/a_commit_path.out`); the commit count stays 1 (`a_attach.out`) |
-| Hops inside the transaction | 1, the look: one `lstat` of the target, a `realpath` and an `access` of its parent, about 8 system calls at the mean depth of 6 | `LOOK_CHUNK_PATHS` |
+| Hops inside the transaction | 1, the look: one `stat` of the target relative to its parent, one `FolderOpener.directory` open, `fstat` and close for each segment of the parent's path, and an `access` of its parent, about 20 system calls at the mean depth of 6 | `LOOK_CHUNK_PATHS` |
 | Statements after the commit | 8: marks 1, records 1, `stat` 2, `read` 2, the record's upsert 1, the mark's delete 1 | One chunk |
 | Commits after the commit | 1, the record's | One a chunk |
 | Hops after the commit | 1 | One a chunk |
@@ -570,7 +570,7 @@ A night of 100 batches is 466 s of file work measured, 2.2% of the six-hour wind
 
 **Per corpus, at a start.** One listing of `.vfs/tmp`, which is empty after a clean stop, and one select of marks. No statement over the whole record table.
 
-**A name the disk resolves otherwise (decision 35).** One listing of a parent for a path with no record where `lstat` finds something, at most once a directory a hop through the `listings` cache. A create into an empty place lists nothing. The largest directory of the reference shape holds thousands of names, listed once.
+**A name the disk resolves otherwise (decision 35).** On a disk that folds case, spec 4's `to_disk_path` lists each parent on the path once a hop through the `listings` cache, so a chunk of 10,000 creates in one directory lists it once. On a disk that does not fold, an ASCII name lists nothing. The largest directory of the reference shape holds thousands of names, listed once.
 
 **Per lock.**
 
@@ -734,13 +734,14 @@ The staging directory, its mode, its sweep and the ignore file's third line are 
 - `test_a_warning_without_the_file_key_is_not_printed`
 - `test_notes_past_the_line_facts_are_not_printed`: 101 failed writes in one line print 100 notes
 
-`test_disk_case.py`, a name the disk resolves otherwise (decision 35), with `os.lstat` and the listing replaced to answer as a disk that folds case does:
+`test_disk_case.py`, a name the disk resolves otherwise (decision 35), with `_folds_case` set true through spec 4's seam and `os.lstat` and the listing replaced to answer as a disk that folds case does:
 
 - `test_a_write_whose_name_differs_only_in_case_from_a_file_on_the_disk_is_refused_exists`: no commit, no mark, no bring-in, the disk unchanged
 - `test_a_move_that_changes_only_the_case_of_its_source_renames_the_file`
 - `test_a_name_found_taken_by_settle_keeps_its_mark_with_name_taken`
 - `test_on_a_disk_that_does_not_fold_the_rule_lists_nothing_for_a_create`: zero listings for 1,000 creates in one directory
-- `test_a_name_that_to_disk_path_refuses_is_refused_invalid_before_the_commit`
+- `test_a_name_that_to_disk_path_refuses_is_refused_invalid_before_the_commit`: with `IS_WINDOWS` replaced by true, a `write` of `/con.txt` and of `/a.` is refused `vfs.invalid` with `reason: name_forbidden`; no commit, no mark, no file call
+- `test_a_directory_the_call_makes_is_judged_as_a_directory_by_left_out`: with an `exclude` line `build/`, `mkdir /build` is refused `left_out`
 
 `test_disk_scale.py`:
 
