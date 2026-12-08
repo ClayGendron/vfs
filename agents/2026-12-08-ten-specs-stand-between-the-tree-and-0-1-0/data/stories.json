@@ -1,0 +1,1840 @@
+[
+  {
+    "id": "K1",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "Kernel names and argument families ruled",
+    "promise": "The kernel's public names and argument families are decided once, so code written against the beta keeps working at 0.1.0.",
+    "criteria_count": 3,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "Rulings on dev since bc91cc32; destroy built (#108); replace= is tracked under F4.",
+    "rulings": [
+      "49-50: run, which K1 left to retire, is kept and renamed exec"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-16-public-names-follow-the-naming-rules"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "K2",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "Write preconditions and guarded append",
+    "promise": "A write over a file that changed since it was read is refused, and appends never clobber a neighbour's line.",
+    "criteria_count": 6,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "write(if_vid=, if_vids=, if_absent=, append=) on AsyncVirtualFileSystem.write; if_version renamed if_vid (#45/#57); Postgres retries fixed (#73).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-20-write-takes-preconditions-and-an-append",
+      "2026-11-22-a-row-carries-a-vid-and-a-change-can-require-it",
+      "2026-11-21-an-append-keeps-only-what-it-added",
+      "2026-11-21-concurrent-writes-on-postgres-outlive-their-retries"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "K3",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "Integrity: verify on read, hash on every row",
+    "promise": "A body changed behind vfs's back is a classified integrity error, never served as success.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "salvage read read(verify=) of D59 not built",
+      "system-actor repair of D58 not built"
+    ],
+    "state_on_dev": "part",
+    "evidence": "vfs.unavailable.integrity kind and database/integrity.py (two reads agree) via #79; written rows carry content_hash (#88); MEASURE_OFFLOAD_BYTES in offload.py; read() has no verify= argument.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-read-refuses-a-body-that-fails-its-recorded-hash",
+      "2026-11-25-every-written-row-reports-its-hash-and-no-verb-launders-a-damaged-body",
+      "2026-11-25-the-system-actor-accepts-a-damaged-body-as-found",
+      "2026-11-25-a-ranged-read-meets-the-integrity-check",
+      "2026-12-04-a-shell-line-reads-a-damaged-file-as-an-input-output-error"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "K4",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "The listing cursor",
+    "promise": "ls, tree and glob over a huge directory come back a page at a time with a key for the next page.",
+    "criteria_count": 4,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "after=, limit= on ls/tree/glob; Result next_after (#35); docs page (#98).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-a-listing-comes-back-a-page-at-a-time",
+      "2026-11-21-a-listing-at-a-mount-point-is-read-again",
+      "2026-11-21-a-shallow-tree-page-reads-only-its-depth"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "K5",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "Replay: request_key and the per-verb contract",
+    "promise": "Sending a lost call again with the same key returns the first answer instead of doing the work twice.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "pinned replay table for every mutating verb",
+      "replayed move answers not_found naming the destination",
+      "retention pass of kept answers counted in 5,000-row chunks not verified"
+    ],
+    "state_on_dev": "part",
+    "evidence": "KEYED_OPS in ops.py; request_key= on 11 keyed verbs (#114); answers stored with the change, vfs.replayed kind (#118); vfs.unavailable.in_doubt (#62).",
+    "rulings": [
+      "1: set_posture takes no request key",
+      "56: exec takes no request key in 0.1.0; MCP server calls keep a claim"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-request-key-is-an-argument-of-every-keyed-verb-at-the-router",
+      "2026-11-25-a-keyed-call-stores-its-answer-with-its-change-and-a-resend-gets-it-back",
+      "2026-11-25-every-mutating-verb-sent-twice-answers-as-a-pinned-replay-table-says",
+      "2026-11-25-a-commit-whose-connection-drops-answers-in-doubt",
+      "2026-12-06-a-keyed-batch-across-two-database-mounts-replays-only-the-mount-that-committed",
+      "2026-12-06-a-keyed-call-sent-again-is-judged-by-the-policies-before-its-stored-answer-is-found"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "K6",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "The ranged read",
+    "promise": "head or sed -n 1,20p on a large file reads only the bytes asked for.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "ranged read meeting the integrity check (follow-up spec)"
+    ],
+    "state_on_dev": "built",
+    "evidence": "read(range=ByteRange) on the signature (#87); engine byte slice (#85); renderer marks the slice.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-read-takes-a-byte-range-and-the-row-says-which-slice-it-carries",
+      "2026-11-25-the-engine-cuts-a-byte-slice-of-a-body-on-every-tuned-dialect",
+      "2026-11-25-a-ranged-read-meets-the-integrity-check"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "K7",
+    "domain": "A Kernel",
+    "gate": "f",
+    "title": "Atomic unit, crash points, engine error",
+    "promise": "A 10,000-row batch commits all or nothing, crashes leave tables consistent, and backend failures carry the engine's own code.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "one-bad-row batch pin on every engine (unverified)",
+      "crash injection at each mutating statement",
+      "features() and derived verbs for a thin backend"
+    ],
+    "state_on_dev": "part",
+    "evidence": "atomic_unit trait in protocol.py (#99); vfs.engine_error from driver attributes (#104); edit and tree pinned by oracles (#95, #102); no features().",
+    "rulings": [],
+    "still_in_0_1_0": "unclear",
+    "specs": [
+      "2026-11-25-a-batch-with-one-bad-row-writes-nothing-on-any-engine",
+      "2026-11-25-a-failed-engine-call-carries-the-engines-own-code-as-a-field",
+      "2026-11-25-the-seam-states-its-atomic-unit-and-its-two-atomicity-models",
+      "2026-11-25-a-crash-at-any-mutating-statement-or-seam-leaves-the-store-whole",
+      "2026-11-25-a-backend-that-lacks-a-derivable-verb-is-still-served-it",
+      "2026-11-25-the-derived-verbs-are-pinned-to-their-definitions-by-oracles"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "K8",
+    "domain": "A Kernel",
+    "gate": "f",
+    "title": "History read side: versions(path), read(version=)",
+    "promise": "Anyone may list a file's versions and read any one back, with who changed it and when.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "versions(path) verb",
+      "read(version=) with hash check",
+      "v1 row carries creator",
+      "10k pin",
+      "OpGroup registration"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No versions verb on AsyncVirtualFileSystem; read() has no version=; version rows exist (models/version.py).",
+    "rulings": [
+      "16: rights-change history is a separate 0.1.0 item, not K8"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-files-replaced-versions-are-listed-newest-first-in-pages-with-who-wrote-each",
+      "2026-11-25-any-prior-version-of-a-file-is-read-back-whole-and-verified-by-its-hash"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "K9",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "The frozen surface: groups, entry_id, run",
+    "promise": "One published list names every public name, argument, result field and protocol the beta freezes.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "OpGroup table",
+      "entry_id question (specs say no row carries it)",
+      "frozen-name list and import test",
+      "conformance battery regrouped",
+      "protocols regrouped into families"
+    ],
+    "state_on_dev": "part",
+    "evidence": "run renamed exec and kept (#111), so criterion 1 is reversed; ALL_OPS has 26; no OpGroup in src; EntryRow has no entry_id and no owner_id.",
+    "rulings": [
+      "49-50: run kept as exec (criterion 1 reversed; ALL_OPS now 26)",
+      "55: SupportsRun stays, renamed SupportsExec"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-every-routed-op-sits-in-one-group-and-every-face-lists-the-verbs-in-that-order",
+      "2026-11-25-a-readable-row-reports-its-owner-and-no-row-reports-the-entrys-id",
+      "2026-11-25-the-storage-protocols-are-regrouped-into-families-before-the-freeze",
+      "2026-11-25-the-conformance-battery-is-split-by-kernel-operation-with-no-test-lost",
+      "2026-12-06-each-verb-answers-with-a-type-of-its-own-on-one-envelope"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "K10",
+    "domain": "A Kernel",
+    "gate": "b",
+    "title": "The session remembers what it read",
+    "promise": "A write through a session over a file that changed since the session read it is refused without the developer carrying versions.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "stamps and the automatic if_vid",
+      "write_guard refusals",
+      "bounded stamp memory",
+      "Session.cli shares stamps",
+      "sync/async parity"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Session handle built (session.py, fs.session(authority, id), #112); no stamp, write_guard or etag in src.",
+    "rulings": [
+      "3: strict= gone; one write_guard=True on every session, system included; bare fs.cli unguarded",
+      "5: fs.session name kept",
+      "40: session id unique across the whole vfs",
+      "42/45: never a session over MCP (answers D51 no)"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-22-the-session-remembers-what-it-read",
+      "2026-11-22-a-session-is-stored-named-and-forked",
+      "2026-12-06-a-sessions-row-is-kept-under-an-id-unique-across-the-file-system"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "L0",
+    "domain": "B Human in the loop",
+    "gate": "a",
+    "title": "Spike: cost of logging every call",
+    "promise": "The cost of one log row per call is measured before the log is designed.",
+    "criteria_count": 3,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "Memo agents/2026-11-21-what-a-log-row-per-call-costs/research.md (#34); GO.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-what-a-log-row-per-call-costs"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "H0",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "The action log",
+    "promise": "Every verb call is a row in a documented table in the database already run: who, what, how many rows, how long.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "vfs_calls, vfs_call_writers, vfs_call_losses tables",
+      "write-behind buffer and loss rows",
+      "retention",
+      "no-secrets pin",
+      "documented schema and example queries"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No vfs_calls table or log writer in src; kernel store (kernel_store/behind.py) that it would ride is built (#57).",
+    "rulings": [
+      "2: every call incl. reads, on by default",
+      "13: every row written behind; analytics only, nothing resumes from it",
+      "14/23: a lost row is recorded in vfs_call_losses",
+      "15: kept a year (log_lifetime)",
+      "17/22/26/33: arguments, line text and 8,192-char stream heads kept",
+      "18: mount changes logged",
+      "19: no fs.calls; plain SQL (criterion 7 dropped)",
+      "20: no bodies",
+      "21: log_text=False",
+      "24: table names",
+      "25: exception class only",
+      "72: client's self-reported label column"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year",
+      "2026-11-22-the-kernel-keeps-records-of-its-own"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "H1",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "The interrupt rule (was an ADR)",
+    "promise": "One written rule says how vfs stops, describes and resumes an action, for every caller and front.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "no interrupt error kind exists (rulings name vfs.interrupt.denied/cancelled)",
+      "job and line-replay specs unreviewed"
+    ],
+    "state_on_dev": "part",
+    "evidence": "No ADR (records retired); the model lives in the jobs and sessions overview and specs; ErrorKind has no pending or interrupt kind.",
+    "rulings": [
+      "2026-11-22 overview rulings 1-9: no memory snapshot, resume only (no answer), one waiting interrupt per job, kinds vfs.interrupt.denied/cancelled",
+      "6-9: who answers is the call's user subjects or system; no rung asked",
+      "34: vfs asks its caller and takes the answer"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-22-the-specs-for-jobs-and-sessions",
+      "2026-11-22-a-job-is-interrupted-and-resumed"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "H2",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "plan=: preview the world after a mutation",
+    "promise": "Before a mutation runs, a person can see the diff, rows tombstoned and paths replaced it would cause.",
+    "criteria_count": 7,
+    "criteria_open": [
+      "plan=True on twelve verbs",
+      "diff-shaped rendering",
+      "apply carries the plan's vids"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No plan= argument on any verb; results/preview.py is search excerpts, not a mutation plan.",
+    "rulings": [
+      "Reshaped by the job spec: a preview is computed once when a job is stored, with seen vids; no spec gives verbs plan= on their own"
+    ],
+    "still_in_0_1_0": "unclear",
+    "specs": [
+      "2026-11-22-a-job-is-interrupted-and-resumed"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "H3",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "Policy hook, interrupt, answer for a kernel verb",
+    "promise": "A host hands vfs one function that allows, denies or asks about each call, and an asked call comes back as a result a person can answer.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "policy hook",
+      "Step and Decision types",
+      "interrupted result",
+      "stored job and resume",
+      "who may answer",
+      "how-to with LangGraph"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No policy, Step, Decision, interrupt or resume in src (policy hits are retry policy); guide documentation/how-to/interrupt-a-job-and-ask-a-person.md is written ahead of code.",
+    "rulings": [
+      "6/9: any user subject of the call, or system, answers; no rung",
+      "7: a call naming no person fails instead of interrupting",
+      "8: policies naming other approvers after 0.1.0",
+      "62: policies stay async",
+      "2026-11-22 rule 6: resume is the only answering call; no fs.answer"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-22-a-policy-judges-each-step",
+      "2026-12-06-each-changing-verbs-rights-judgement-is-one-function-and-a-storage-answers-admits-with-it",
+      "2026-12-06-each-verb-has-one-step-class-and-the-parameter-table-is-built-from-them",
+      "2026-12-06-a-policy-may-ask-its-caller-and-a-call-that-names-no-person-fails-instead",
+      "2026-12-06-a-sessions-own-policies-are-asked-after-the-file-systems-and-can-only-add",
+      "2026-11-22-a-job-is-interrupted-and-resumed"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "H4",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "The durable run: stop and resume a shell line",
+    "promise": "A shell line with several approvals stops at each and continues from that point when answered, even in another process, doing nothing twice.",
+    "criteria_count": 12,
+    "criteria_open": [
+      "all: no job store, no line journal, no resume, no /.vfs/jobs"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No jobs table, resume or /.vfs/jobs in src.",
+    "rulings": [
+      "2026-11-22 rule 2: nothing saved is a memory snapshot (D60's memory lean not taken); line saved as inputs plus a journal of replies",
+      "2026-11-22 rule 4: one waiting interrupt per job (D40 drain-and-surface-together reshaped)",
+      "4: a waiting job lapses after 7 days (not 24 h)",
+      "12: a cancelled line returns output printed before its stop",
+      "13: the action log is not the ledger"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-22-a-job-is-interrupted-and-resumed",
+      "2026-11-22-an-interrupted-line-replays-its-replies"
+    ],
+    "remaining_size": "XL",
+    "source": "roadmap"
+  },
+  {
+    "id": "H5",
+    "domain": "B Human in the loop",
+    "gate": "b",
+    "title": "Interrupts for every tool kind",
+    "promise": "Host tools, guests and mounted MCP servers can stop and ask from inside a run and continue from the same point.",
+    "criteria_count": 7,
+    "criteria_open": [
+      "host tool asks through its context",
+      "guest asks",
+      "MCP elicitation",
+      "pipeline stop semantics",
+      "five-question line"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No tool, guest or MCP-client code in src.",
+    "rulings": [
+      "66/69: a tool asks by ctx.interrupt (plain or async); free interrupt() is for policies",
+      "63: a waiting tool call's answer survives restart by name, manual and version",
+      "36: an MCP elicitation answer is recorded as the subject's own"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-registered-host-tool-has-a-manual-in-vfs-bin-and-runs-by-name-through-run",
+      "2026-12-05-an-approval-is-asked-and-answered-over-mcp"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "H6",
+    "domain": "B Human in the loop",
+    "gate": "f",
+    "title": "Cancellation and deadlines",
+    "promise": "A slow or hung mount costs a bounded wait and a classified error, and a stopped job can be cancelled.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "per-mount bound on fan-out",
+      "mutation deadline refused",
+      "cancel of a job"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Cancellation leaves storage whole (#27); add_mount takes no timeout; no public deadline= on grep.",
+    "rulings": [
+      "Ranking choice 9 (not ruled): per-mount timeout instead of per-call deadline"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-18-a-call-that-reaches-several-mounts-bounds-each-mount",
+      "2026-11-21-a-cancelled-call-is-whole-on-every-path",
+      "2026-11-22-a-job-is-interrupted-and-resumed"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "I1",
+    "domain": "C Identity",
+    "gate": "b",
+    "title": "The trust edge: verifier and authority_from_token",
+    "promise": "A bearer token becomes an Authority at exactly one door, so nobody else can forge an edge identity.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "attested provenance (D14) moved later by the ranking"
+    ],
+    "state_on_dev": "built",
+    "evidence": "vfs.authority_from_token exported; vfs.mcp.TokenVerifier and PyJWTVerifier (#80); bare Authority() raises TypeError (#61).",
+    "rulings": [
+      "71: over MCP the actor is the act claim, else client_id, else service:mcp; kind service"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-verified-token-becomes-an-authority-at-the-edge-and-nowhere-else",
+      "2026-11-25-a-bare-authority-constructor-is-closed-by-a-door-token",
+      "2026-12-04-the-token-verifier-takes-a-set-of-keys-and-a-leeway-the-host-sets"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "I2",
+    "domain": "C Identity",
+    "gate": "b",
+    "title": "serve() identity per request; open-mount refusal",
+    "promise": "Every served request runs as its own verified caller, and serving an open tree is refused unless asked for.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "all: serve() does not exist"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No serve in src; vfs.mcp holds only the verifier.",
+    "rulings": [
+      "27: no credentials over HTTP is 401 unless allow_anonymous=True (criterion 3 reversed)",
+      "35: every MCP call is on_behalf_of",
+      "29/30: two tool lists, /mcp (cli) and /mcp/verbs",
+      "42/45: no session over MCP"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "I3a",
+    "domain": "C Identity",
+    "gate": "b",
+    "title": "Rungs at many catalogue paths in one statement",
+    "promise": "Rights at many tool paths are answered in one chunked statement per budget slice.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "many-path chunked form"
+    ],
+    "state_on_dev": "part",
+    "evidence": "SupportsHolds.holds answers one caller, level and path; no rungs_at or holds_all.",
+    "rulings": [
+      "52: calling a tool needs contribute at its path, so the seam asks contribute"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-callers-rung-at-many-catalogue-paths-is-one-chunked-statement-per-budget-slice"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "I3b",
+    "domain": "C Identity",
+    "gate": "b",
+    "title": "Tools under the ladder: catalogue posture",
+    "promise": "A tool is a path a grant can name: list shows it, read shows its manual, and calling it is gated.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No tool catalogue under /.vfs in src.",
+    "rulings": [
+      "52: call needs contribute, not read (reverses 'read admits its call')",
+      "58: no mark lets read admit a call",
+      "64: rights follow the tree, no default of their own"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-catalogue-posture-decides-who-may-see-and-who-may-call-a-tool",
+      "2026-11-25-a-registered-host-tool-has-a-manual-in-vfs-bin-and-runs-by-name-through-run"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "I4",
+    "domain": "C Identity",
+    "gate": "f",
+    "title": "Per-principal credentials for a mounted MCP server",
+    "promise": "A mounted MCP server is called with the credential the host resolves for the caller, never leaked anywhere.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No MCP client or CredentialResolver in src.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-mounted-server-is-called-with-the-credential-the-host-resolves-for-the-caller"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "I5",
+    "domain": "C Identity",
+    "gate": "a",
+    "title": "Scale pins for the rights compile",
+    "promise": "The rights compile stays the same size at 1,000 and 10,000 users.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "Spec under context/specifications/active reviewed 'Not yet' and stopped.",
+    "rulings": [],
+    "still_in_0_1_0": "no",
+    "specs": [],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "I6",
+    "domain": "C Identity",
+    "gate": "b",
+    "title": "Validate declared owners; system default warns",
+    "promise": "A declared owner cannot name a reserved principal, and a system default authority is never silent.",
+    "criteria_count": 2,
+    "criteria_open": [
+      "serve() refusing the system actor"
+    ],
+    "state_on_dev": "part",
+    "evidence": "write refuses reserved owner_id (#19); cli refuses the system actor; serve() absent.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "D1",
+    "domain": "D Storage",
+    "gate": "b",
+    "title": "The engine support matrix, published and tested",
+    "promise": "The README says exactly what each supported engine serves, and a test holds the table to the profiles.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "README matrix",
+      "docs-fence test against PROFILES",
+      "floor wording everywhere"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "README has no engine matrix (Status section still cites 4,564 tests).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "D2",
+    "domain": "D Storage",
+    "gate": "b",
+    "title": "Schema lifecycle: direction, corruption kind, migration registry",
+    "promise": "A format mismatch says which side is older, a garbage version is corruption, and a format bump must ship a migration.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "SCHEMA_FORMAT_VERSION = 32 (rows.py:143); no store_newer/store_older or migration registry in src.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-06-the-schema-format-number-is-pinned-to-the-tables-it-names"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "D3",
+    "domain": "D Storage",
+    "gate": "b",
+    "title": "Provisioning for host apps",
+    "promise": "A host provisions on its own Postgres without hand-made schemas, with any driver, and a missing privilege is named.",
+    "criteria_count": 5,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "First touch makes the schema and names a privilege refusal (#64); bulk path follows the driver (#67); install_extensions(path) on the faces (#101).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-first-touch-creates-the-mounts-schema-and-names-a-privilege-refusal",
+      "2026-11-25-the-bulk-insert-path-follows-the-driver-on-the-connection",
+      "2026-11-25-install-extensions-runs-one-mounts-install-from-the-file-system-on-both-faces"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "D4",
+    "domain": "D Storage",
+    "gate": "b",
+    "title": "A 10k count pin for every verb",
+    "promise": "Every verb's statement count at 10,000 entries is pinned to a formula on SQLite and Postgres.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "pins for mkdir, move, copy, destroy, grep, search, grant, revoke",
+      "shared ENGINE_LEGS fixture",
+      "parameter_budget=48 check"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "Only write is pinned at the router (tests/base/test_write_at_scale.py); no EXPECTED_STATEMENTS table.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-a-key-list-is-one-array-bind"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "D5",
+    "domain": "D Storage",
+    "gate": "none",
+    "title": "MariaDB set-based guarded updates",
+    "promise": "MariaDB batches update in sets rather than per row.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "unbuilt",
+    "evidence": "MariaDB dropped 2026-11-20.",
+    "rulings": [
+      "Dropped with MariaDB (decision of 2026-11-20)"
+    ],
+    "still_in_0_1_0": "no",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "D6",
+    "domain": "D Storage",
+    "gate": "f",
+    "title": "The engine legs run from the published wheel",
+    "promise": "The Postgres leg on each tested version passes against the published wheel, not the source tree.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "dispatch input running a leg against pip install",
+      "record in release notes"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No wheel published; SQL Server criterion dropped.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "D7",
+    "domain": "D Storage",
+    "gate": "f",
+    "title": "Pool posture and per-engine how-tos",
+    "promise": "The pool is configurable, a dropped connection is retried once, and each engine has a how-to.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "kill-connection retry test",
+      "per-engine how-to pages"
+    ],
+    "state_on_dev": "part",
+    "evidence": "engine_arguments= built; documentation/how-to/take-vfs-to-production.md exists; no SQLite/Postgres pages.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-a-storage-owns-its-engine-well",
+      "2026-12-04-postgres-storage-states-its-pool-and-what-a-burst-beyond-it-gets"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E1",
+    "domain": "E Search",
+    "gate": "b",
+    "title": "Settle the default local embedder",
+    "promise": "The default local embedder is named once and the docs show the one-line opt-in.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "exports and extra match",
+      "identity pin",
+      "README and how-to fence",
+      "no fastembed claim"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "model2vec ships as embed-local; no fastembed anywhere; no configure-an-embedding-provider how-to.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E2",
+    "domain": "E Search",
+    "gate": "b",
+    "title": "The embed step converges for slow providers",
+    "promise": "rebuild finishes on a slow embedding provider by shrinking batches instead of failing forever.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "LOCAL_BATCH_INPUTS = 2_048 at embedding/provider.py:42.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "E3",
+    "domain": "E Search",
+    "gate": "b",
+    "title": "Provider configuration by name",
+    "promise": "A provider is configured from one string such as openai:model@dim, in code, config or command line.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No embedder_from_spec in src.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E4",
+    "domain": "E Search",
+    "gate": "b",
+    "title": "Hybrid determinism and quality pins on every engine",
+    "promise": "Ranked search returns the same top ten on every engine, and fusion never ranks worse than BM25.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "fused-arm ndcg gate",
+      "vector-leg referee on each leg",
+      "legs tier equality"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Hybrid top-10 pin on Postgres reads an exact vector leg and recall is a floor (#74); vector index on every Postgres version (#84).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-04-the-hybrid-ranking-pin-on-postgres-does-not-depend-on-an-approximate-index"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E5",
+    "domain": "E Search",
+    "gate": "b",
+    "title": "Statistics-leak test and honest staleness trait",
+    "promise": "Hidden rows never change a visible row's score, and traits say the vector leg is stale until rebuild.",
+    "criteria_count": 2,
+    "criteria_open": [
+      "leak regression test",
+      "search_staleness per leg"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "search_staleness is 'overlay' for the whole storage (database/backend.py:295).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E6",
+    "domain": "E Search",
+    "gate": "f",
+    "title": "search reference docs and embedder how-to",
+    "promise": "search's parameters, records and setup per engine are documented and fence-tested.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No search reference page beyond the docstring export.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "E7",
+    "domain": "E Search",
+    "gate": "none",
+    "title": "Width change is a migration",
+    "promise": "A new embedding width migrates instead of refusing.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "unbuilt",
+    "evidence": "0.2 on the page.",
+    "rulings": [],
+    "still_in_0_1_0": "no",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "E8",
+    "domain": "E Search",
+    "gate": "none",
+    "title": "Render at write, images, imports edges, tuned fusion",
+    "promise": "Later search inputs.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "part",
+    "evidence": "Python import reader kernel built (#94); the rest not.",
+    "rulings": [],
+    "still_in_0_1_0": "no",
+    "specs": [
+      "2026-11-25-a-small-binary-write-renders-its-own-bytes-before-it-returns",
+      "2026-11-25-python-imports-become-imports-edges-in-the-index-pass"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "F1",
+    "domain": "F Shell",
+    "gate": "a",
+    "title": "Renderer gaps and vocabulary",
+    "promise": "A bytes row prints a placeholder, a payload carries no bytes unless asked, and text stops at a budget with one marker.",
+    "criteria_count": 3,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "Placeholder and payload without bytes (#75); verb text never silent (#78); to_str character budget (#124).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-bytes-row-renders-a-placeholder-and-leaves-the-payload-only-when-asked",
+      "2026-11-25-the-verb-renderer-is-bounded-never-silent-and-marks-kind-and-rank",
+      "2026-12-07-an-answers-text-stops-at-a-character-budget-with-one-marker"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "F2",
+    "domain": "F Shell",
+    "gate": "a",
+    "title": "Parser: the whole grammar",
+    "promise": "Every bash construct parses to a tree before anything runs.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "Oils parse count",
+      "construct field on refusals",
+      "offset/expected/caret on syntax errors"
+    ],
+    "state_on_dev": "built",
+    "evidence": "crates/vfs-shell parser (#37); 122 known failures listed.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-the-shell-speaks-bash",
+      "2026-11-25-the-shell-parses-the-whole-bash-grammar-before-anything-runs"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "F3",
+    "domain": "F Shell",
+    "gate": "b",
+    "title": "Pipe, ABI and cli with the minimal programs",
+    "promise": "An agent's bash line runs inside vfs with every verb gated as the caller, bounded pipes, and exit statuses like bash.",
+    "criteria_count": 10,
+    "criteria_open": [
+      "2 chunk and queue-depth counts",
+      "7 Session.cli keeps cwd and history",
+      "10 determinism law (now the line-replay journal)",
+      "4 sweep/posture facts",
+      "9 battery on Postgres"
+    ],
+    "state_on_dev": "part",
+    "evidence": "cli on four faces returns Run; pipes hold 64 KiB; piped-input flag (#120); no Session cwd or history.",
+    "rulings": [
+      "28: the cli tool starts at cwd as the Python method does",
+      "2026-11-22 rule 2: line replay by journal replaces the determinism law"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-pipeline-runs-gated-verbs-through-cli-with-the-minimal-programs",
+      "2026-11-25-a-piped-while-read-consumes-each-listing-page-through-a-bounded-byte-pipe",
+      "2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "F4",
+    "domain": "F Shell",
+    "gate": "b",
+    "title": "Program forms, replace=, case-insensitive glob, set -e, never table",
+    "promise": "Programs behave as GNU does, mv onto a file replaces it restorably, and glob can ignore case.",
+    "criteria_count": 7,
+    "criteria_open": [
+      "2 move/copy replace=",
+      "7 trav resolves to traverse",
+      "5 never-class hints",
+      "6 rm -rf at a bind site is busy",
+      "1 fixtures for every row"
+    ],
+    "state_on_dev": "part",
+    "evidence": "glob(case_mode=) (#82); set -e built; ls -l prints kind (#90); move() has no replace=; 'trav' is command not found; rm -rf / answers Invalid argument.",
+    "rulings": [
+      "55 (D55, built 2026-12-03 by the deletes chain): a replaced file becomes a restorable deleted row"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-move-and-copy-take-replace-and-a-move-keeps-the-moved-file",
+      "2026-11-25-a-cross-mount-file-copy-is-a-read-on-one-mount-and-a-write-on-the-other",
+      "2026-11-25-glob-matches-case-insensitively-on-every-engine",
+      "2026-11-25-the-shell-resolves-trav-explains-unavailable-programs-and-reports-a-busy-mount"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "F5",
+    "domain": "F Shell",
+    "gate": "f",
+    "title": "Coverage harness and shell reference page",
+    "promise": "The README publishes the shell's measured bash pass rates with their denominators.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "README numbers",
+      "Oils rate",
+      "exit-code table check"
+    ],
+    "state_on_dev": "part",
+    "evidence": "scripts/shell_score.sh, recorded corpus, documentation/reference/shell.md exist; README prints no rate.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-replay-corpus-measures-shell-coverage-and-a-reference-page-lists-the-surface"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "F6",
+    "domain": "F Shell",
+    "gate": "f",
+    "title": "Text kernels and xargs / find -exec",
+    "promise": "sort, uniq, tr, tee, xargs and find -exec run inside the shell with bounded pipes.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "xargs",
+      "find -exec",
+      "counted pins"
+    ],
+    "state_on_dev": "part",
+    "evidence": "sort, uniq, tr, tee are crate programs; xargs is command not found; find -exec is an unknown predicate.",
+    "rulings": [
+      "54/73: jq built in for 0.1.0, held until the wasiverse split is ruled"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-xargs-and-find-exec-dispatch-through-the-runner-so-no-program-runs-another",
+      "2026-11-25-sort-uniq-tr-and-tee-run-as-kernels-pinned-by-gnu-fixtures"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "F7",
+    "domain": "F Shell",
+    "gate": "b",
+    "title": "The language runs",
+    "promise": "Loops, functions, arithmetic and arrays run inside vfs with every verb gated.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "Oils pass rate",
+      "while-read chunk counts",
+      "nondeterministic words recorded (now line journal)",
+      "record amendments (moot)"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Control flow, functions, arrays, budgets run (#37); verb budget (#89); eval/trap/source refused at parse.",
+    "rulings": [
+      "2026-11-22 rule 2: journal replay replaces D54 recording"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-the-shell-speaks-bash",
+      "2026-11-22-an-interrupted-line-replays-its-replies"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "F8",
+    "domain": "F Shell",
+    "gate": "b",
+    "title": "The shell's follow-ups ruled before the freeze",
+    "promise": "The shell runs the standing program table, crosses its boundary in binary, closes its known failures and acts as bash where it refused.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "1 standing table: xargs, date, tree, rg, stat, file, timeout, sleep, hostname, whoami, uname missing",
+      "3 the 122 known failures",
+      "4 binary boundary (wire is still JSON plus base64)",
+      "6 eval, source, trap, exec act as bash"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Item 2 indexed verbs built (#40); item 5 verb budget built (#89); basename..which built (#90); linear-time matching (#86, #92); executable bit (#117); builtin naming (#115).",
+    "rulings": [
+      "53: verb spellings and text utilities are shell builtins, not /.vfs/bin programs",
+      "54: jq built in (held by 73)",
+      "D66 answered by the built executable bit (#117)"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-the-shell-runs-the-standing-program-table",
+      "2026-12-04-the-shell-runs-the-rest-of-the-program-table",
+      "2026-11-21-the-shell-closes-its-known-failures",
+      "2026-11-21-the-shell-crosses-its-boundary-in-binary",
+      "2026-11-22-the-shell-acts-as-bash-where-it-refused",
+      "2026-12-04-a-router-bounds-its-running-lines-and-runs-them-on-a-pool-of-their-own",
+      "2026-11-22-shell-runtime-termination",
+      "2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin",
+      "2026-12-06-jq-is-built-into-the-shell-as-a-filter-every-line-can-use"
+    ],
+    "remaining_size": "XL",
+    "source": "roadmap"
+  },
+  {
+    "id": "T1",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "The /.vfs views and name resolution",
+    "promise": "/.vfs serves what an agent can run as files it can list and read, and nothing is written beneath it.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "/.vfs/bin served from the router's table",
+      "ls /.vfs lists the heads",
+      "PATH lookup",
+      "battery on Postgres"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Every mutating verb refuses /.vfs (#83, landing 1); ls /.vfs answers No such file; no /.vfs/bin.",
+    "rulings": [
+      "53: /.vfs/bin holds only what exec runs (D64 reversed in part)",
+      "60: /.vfs/run retired",
+      "38: /tmp is a special directory like /.vfs"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-the-meta-root-is-synthesized-and-refuses-every-write-beneath-it",
+      "2026-11-25-the-router-serves-the-program-and-skill-views-and-resolves-a-name-by-the-index"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "T2",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "The /.vfs/run record as rows",
+    "promise": "A program's output and status are readable after the line, stored as rows.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "unbuilt",
+    "evidence": "Nothing in src.",
+    "rulings": [
+      "60: /.vfs/run retired; only the claim before an MCP server call stays",
+      "32: a line writes no claim",
+      "37: cut output is a normal file under /tmp"
+    ],
+    "still_in_0_1_0": "no",
+    "specs": [
+      "2026-11-25-every-shell-call-leaves-a-run-record-as-rows-in-the-root-bindings-storage"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "T3",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "Host tools as files",
+    "promise": "A Python function registered once is a file with a manual and runs by name from Python, a line or MCP.",
+    "criteria_count": 7,
+    "criteria_open": [
+      "@tool and add_tool",
+      "ToolContext / AsyncToolContext",
+      "manual from docstring",
+      "exec of a tool",
+      "10,000-tool catalogue pin"
+    ],
+    "state_on_dev": "part",
+    "evidence": "exec verb built with words, stdin, two streams and exit status (#111); SupportsExec in protocol.py; no @tool, add_tool or ToolContext.",
+    "rulings": [
+      "49-51: one verb exec runs scripts, programs, host tools and MCP tools; takes words",
+      "52: call needs contribute",
+      "61/65: ToolContext and AsyncToolContext, not a session",
+      "62: plain def runs in a thread",
+      "67: manual is the docstring plus arguments",
+      "68: no LangChain or other framework tool objects in 0.1.0",
+      "70: a tool named like a builtin is refused",
+      "64: rights follow the tree"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-registered-host-tool-has-a-manual-in-vfs-bin-and-runs-by-name-through-run",
+      "2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path",
+      "2026-12-06-run-is-renamed-exec-and-takes-words-and-input"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "T4",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "MCP servers as views",
+    "promise": "A connected MCP server is a directory of tools, resources and prompts an agent can list and call.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No MCP client in src.",
+    "rulings": [
+      "48/49: an MCP server's tool is one of the four kinds exec runs",
+      "56: a call to an MCP server keeps a claim"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-connected-mcp-server-is-a-directory-of-tools-resources-and-prompts"
+    ],
+    "remaining_size": "XL",
+    "source": "roadmap"
+  },
+  {
+    "id": "T5a",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "The Python guest",
+    "promise": "A Python script with numpy and pandas runs over the caller's files, every file call gated as the caller.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "python3 answers 127 'vfs runs no interpreter inside a line'.",
+    "rulings": [
+      "73: wasiverse, an outside harness, replaces wasi-python as a core dependency",
+      "48: a language guest is one of the four kinds exec runs"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-the-python-guest-runs-over-wasi-python-as-the-caller"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "T5b",
+    "domain": "G Tools",
+    "gate": "b",
+    "title": "The JavaScript guest",
+    "promise": "A JavaScript program runs over the caller's files through the same door as the Python guest.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "Nothing in src.",
+    "rulings": [
+      "73: wasiverse may host it (D49 moot)",
+      "Ranking choice 4 (not ruled) moves it after 0.1.0, against D23"
+    ],
+    "still_in_0_1_0": "unclear",
+    "specs": [
+      "2026-11-25-the-javascript-guest-runs-over-the-same-door-as-the-python-guest",
+      "2026-11-25-a-spike-asks-whether-the-wasi-python-runner-can-host-quickjs"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "T6",
+    "domain": "G Tools",
+    "gate": "none",
+    "title": "Generic wasm host, awk, jq, uutils",
+    "promise": "Stored WebAssembly programs and awk run inside the shell.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "unbuilt",
+    "evidence": "Nothing in src.",
+    "rulings": [
+      "73: wasiverse is a core dependency and the program harness",
+      "48: a stored WebAssembly program is one of exec's four kinds",
+      "54: jq into the shell (held)"
+    ],
+    "still_in_0_1_0": "unclear",
+    "specs": [
+      "2026-11-25-a-generic-wasm-host-runs-stored-programs-with-the-callers-verbs",
+      "2026-11-25-the-first-installed-programs-resolve-by-their-unix-names"
+    ],
+    "remaining_size": "XL",
+    "source": "roadmap"
+  },
+  {
+    "id": "T7",
+    "domain": "G Tools",
+    "gate": "none",
+    "title": "OAuth on demand",
+    "promise": "A mounted server's 401 becomes an interrupt carrying the authorization URL.",
+    "criteria_count": 1,
+    "criteria_open": [],
+    "state_on_dev": "unbuilt",
+    "evidence": "0.2.",
+    "rulings": [],
+    "still_in_0_1_0": "no",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "M1",
+    "domain": "H MCP front",
+    "gate": "b",
+    "title": "The MCP adapter and serve()",
+    "promise": "Any MCP client connects and gets the verbs and one cli tool, with rows projected to MCP blocks within a budget.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "serve()",
+      "wire projection (open PR 125)",
+      "hints",
+      "two tenants end to end"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No serve in src; renderer budget (#124) built; PR 125 (wire adapter) open as draft.",
+    "rulings": [
+      "29/30/57: /mcp serves cli alone; /mcp/verbs serves the verbs and exec, never cli",
+      "28: cli starts at cwd",
+      "42/44/45/46: no session over MCP; no clipped-output file for MCP lines",
+      "27: 401 unless allow_anonymous",
+      "31: mounting a served vfs is after 0.1.0"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget",
+      "2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount",
+      "2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire"
+    ],
+    "remaining_size": "L",
+    "source": "roadmap"
+  },
+  {
+    "id": "M2",
+    "domain": "H MCP front",
+    "gate": "b",
+    "title": "vfs serve and python -m vfs.mcp",
+    "promise": "One command line starts an MCP server over a database URL that a client config can name.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No [project.scripts] in pyproject.toml.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "M3",
+    "domain": "H MCP front",
+    "gate": "f",
+    "title": "Interrupts on the wire",
+    "promise": "A call stopped for approval over MCP is asked of the caller and resumed over the wire.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "Nothing in src.",
+    "rulings": [
+      "34: vfs asks its caller and serves no approval page",
+      "36: no tool answers or resumes a job (criterion 3 reversed)",
+      "35: every MCP call is on_behalf_of",
+      "42: no session over MCP"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-05-an-approval-is-asked-and-answered-over-mcp"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "X1",
+    "domain": "I Developer experience",
+    "gate": "b",
+    "title": "The synchronous facade",
+    "promise": "A notebook or script uses vfs with plain sync calls and no event-loop ceremony.",
+    "criteria_count": 8,
+    "criteria_open": [
+      "parity names for later verbs as they land"
+    ],
+    "state_on_dev": "built",
+    "evidence": "vfs.sync VirtualFileSystem and Session; tests/test_sync.py.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-the-sync-session-twin-imports-nothing-above-it"
+    ],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "X2",
+    "domain": "I Developer experience",
+    "gate": "b",
+    "title": "ETL ergonomics",
+    "promise": "One import gives an ETL developer Entry, storages and the faces, and a 10,000-row batch from a generator is one call.",
+    "criteria_count": 3,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "vfs.__all__ has Entry, DatabaseStorage, SQLiteStorage, PostgresStorage; tests/base/test_write_at_scale.py.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "X3",
+    "domain": "I Developer experience",
+    "gate": "f",
+    "title": "Tutorials and how-tos",
+    "promise": "A newcomer, a notebook user, a pipeline author and a host builder each have a page that runs.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "notebook how-to",
+      "bulk-load pipeline how-to",
+      "human-in-the-loop how-to matches code"
+    ],
+    "state_on_dev": "part",
+    "evidence": "documentation/ has get-started, five tutorials and seven how-tos, incl. interrupt and session guides written ahead of code.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-04-the-first-tutorial-shows-what-a-notebook-prints",
+      "2026-11-25-binary-bodies-are-documented-on-the-docs-site"
+    ],
+    "remaining_size": "M",
+    "source": "roadmap"
+  },
+  {
+    "id": "X4",
+    "domain": "I Developer experience",
+    "gate": "f",
+    "title": "Reference pages",
+    "promise": "Result, every verb and storage have reference pages generated from docstrings and held by the docs gate.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "schema contract page (waits on D2)",
+      "per-criterion check"
+    ],
+    "state_on_dev": "part",
+    "evidence": "documentation/reference/python-api exported from docstrings by scripts/docs.sh export.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-docstrings-and-words-follow-the-rules"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "X5",
+    "domain": "I Developer experience",
+    "gate": "f",
+    "title": "Install page and setup recipe",
+    "promise": "One page says how to install, with which extras and platforms, and contributors use one setup command.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "CONTRIBUTING.md recipe",
+      "platforms and Python versions"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Get Started names the base and postgres installs with a lint test.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "X6",
+    "domain": "I Developer experience",
+    "gate": "b",
+    "title": "Examples: delete the dead, run the live",
+    "promise": "Every example under examples/ runs against the live tree in CI.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "notebook run in CI",
+      "import guard test"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Two notebooks tracked; no test under tests/ reads examples/.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-07-the-examples-and-the-planned-pages-name-the-answers-of-today"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "X7",
+    "domain": "I Developer experience",
+    "gate": "b",
+    "title": "One named logger",
+    "promise": "vfs logs under one logger and never logs a body, a credential or a token.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "suite-wide secret-bytes test",
+      "levels documented"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Loggers under vfs and a no-print lint test (#19).",
+    "rulings": [
+      "20/33: the action log keeps text heads; log_text=False is the switch (X7's no-body rule now applies to logging records, not the action log's text columns)"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R1",
+    "domain": "J Release and hygiene",
+    "gate": "a",
+    "title": "Release plumbing",
+    "promise": "One version source and a bump script that speaks the lane.",
+    "criteria_count": 3,
+    "criteria_open": [],
+    "state_on_dev": "built",
+    "evidence": "Landed 2026-11-06.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "R2",
+    "domain": "J Release and hygiene",
+    "gate": "a",
+    "title": "Dry-run the publish matrix",
+    "promise": "The publish matrix is proven green before any release.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "green dispatch (now incl. wasm32 target)",
+      "trusted publishing confirmed"
+    ],
+    "state_on_dev": "part",
+    "evidence": "No green dispatch recorded.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R3",
+    "domain": "J Release and hygiene",
+    "gate": "a",
+    "title": "Cut 0.1.0a1",
+    "promise": "An alpha is cut, old versions yanked.",
+    "criteria_count": 4,
+    "criteria_open": [
+      "yank 0.0.20-0.0.22",
+      "release notes"
+    ],
+    "state_on_dev": "part",
+    "evidence": "No alpha (D1); pyproject at 0.0.22.",
+    "rulings": [
+      "D1 (2026-11-15): no alpha is published"
+    ],
+    "still_in_0_1_0": "no",
+    "specs": [],
+    "remaining_size": "none",
+    "source": "roadmap"
+  },
+  {
+    "id": "R4",
+    "domain": "J Release and hygiene",
+    "gate": "f",
+    "title": "Engine legs from the published wheel",
+    "promise": "Same as D6 items 2-3: the final gate runs from the wheel.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No wheel published.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R5",
+    "domain": "J Release and hygiene",
+    "gate": "b",
+    "title": "Freeze the surface",
+    "promise": "A dated freeze call, a versioning page and a tagged spec set fix what the beta promises.",
+    "criteria_count": 7,
+    "criteria_open": [
+      "K9 list",
+      "every spec tagged",
+      "dated freeze line",
+      "versioning.md",
+      "constitution names amended",
+      "claims re-checked"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "context/standards has no versioning.md.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-a-router-is-refused-as-a-mount-and-a-dot-dot-path-meets-the-siblings-gate"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R6",
+    "domain": "J Release and hygiene",
+    "gate": "b",
+    "title": "Repository hygiene",
+    "promise": "The repository root and standards describe the tree that exists.",
+    "criteria_count": 5,
+    "criteria_open": [
+      "docs/ and mkdocs.yml still tracked (31 files)",
+      "skills-lock.json",
+      "headlines reconciled",
+      "when-not-to-use paragraph"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Strays deleted 2026-10-30; docs/ and mkdocs.yml remain.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R7",
+    "domain": "J Release and hygiene",
+    "gate": "b",
+    "title": "Context-pipeline true-up",
+    "promise": "The spec set equals the 0.1.0 work and AGENTS.md names three audiences.",
+    "criteria_count": 6,
+    "criteria_open": [
+      "AGENTS.md still names two audiences",
+      "STATUS.md table"
+    ],
+    "state_on_dev": "part",
+    "evidence": "context/specifications/active holds 7 specs, numbered specs converted to agents/ (2026-11-25).",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-25-the-backlog-converted"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R8",
+    "domain": "J Release and hygiene",
+    "gate": "b",
+    "title": "SECURITY.md and THREAT_MODEL.md",
+    "promise": "A disclosure policy and a threat model exist and the promise links to them.",
+    "criteria_count": 3,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "Neither file exists at the root.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "R9",
+    "domain": "J Release and hygiene",
+    "gate": "f",
+    "title": "One benchmark memo",
+    "promise": "A dated memo records call latency and batch time from the published wheel.",
+    "criteria_count": 1,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "L0 and the Linux grep benchmark are seeds, not from a wheel.",
+    "rulings": [],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-11-21-linux-grep-benchmark"
+    ],
+    "remaining_size": "S",
+    "source": "roadmap"
+  },
+  {
+    "id": "N-rights-history",
+    "domain": "New from rulings",
+    "gate": "b",
+    "title": "Rights changes leave a history row",
+    "promise": "Every grant, revoke, posture and membership change leaves a history row written in its own transaction.",
+    "criteria_count": 0,
+    "criteria_open": [
+      "spec answers its review; unstorable-name choice 13 open"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No rights-history table in src.",
+    "rulings": [
+      "16: kept by the mount in the change's transaction, built for 0.1.0"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction",
+      "2026-12-05-a-delete-a-restore-and-a-destroy-leave-their-callers-name-in-the-mount"
+    ],
+    "remaining_size": "M",
+    "source": "ruling"
+  },
+  {
+    "id": "N-tmp-and-clipped-output",
+    "domain": "New from rulings",
+    "gate": "b",
+    "title": "/tmp per session and clipped output as a file",
+    "promise": "Output a line prints beyond its reply is saved as a normal file in the session's own /tmp folder.",
+    "criteria_count": 0,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "cd /tmp answers No such file or directory.",
+    "rulings": [
+      "37-41, 43, 46: /tmp special dir, /tmp/<session id> with a read_write grant, session.temp_path, ids unique and path-safe, no file for MCP lines"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory"
+    ],
+    "remaining_size": "M",
+    "source": "ruling"
+  },
+  {
+    "id": "N-sessions-stored-turns-rewind",
+    "domain": "New from rulings",
+    "gate": "b",
+    "title": "Stored sessions, turns, fork and rewind",
+    "promise": "A session is stored under a unique id, works in turns, and can rewind or fork at a turn, putting its files back.",
+    "criteria_count": 0,
+    "criteria_open": [
+      "session row (held after review 3)",
+      "turns",
+      "fork(id, authority=)",
+      "rewind all-or-nothing"
+    ],
+    "state_on_dev": "part",
+    "evidence": "Handle built (#112); session row spec reached dev unbuilt (#123); no turns, fork or rewind.",
+    "rulings": [
+      "10: rewind is all or nothing",
+      "11: fork(id, authority=new) sharing a subject",
+      "40/41: id unique and path-safe"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-06-a-sessions-row-is-kept-under-an-id-unique-across-the-file-system",
+      "2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one",
+      "2026-11-22-a-rewind-puts-a-sessions-files-back",
+      "2026-12-06-a-step-that-is-no-verb-is-judged-once-and-a-rights-proof-can-be-asked-alone"
+    ],
+    "remaining_size": "XL",
+    "source": "ruling"
+  },
+  {
+    "id": "N-builtin-manuals",
+    "domain": "New from rulings",
+    "gate": "b",
+    "title": "Shell builtins print their manuals",
+    "promise": "type, help and --help describe every builtin, since builtins are no longer files under /.vfs/bin.",
+    "criteria_count": 0,
+    "criteria_open": [
+      "all"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "help answers 'not supported'; grep --help is refused.",
+    "rulings": [
+      "53: builtins print their own manual"
+    ],
+    "still_in_0_1_0": "yes",
+    "specs": [
+      "2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin",
+      "2026-12-06-the-builtins-of-bash-print-their-manuals-through-help",
+      "2026-12-06-what-a-builtin-prints-for-version"
+    ],
+    "remaining_size": "M",
+    "source": "ruling"
+  },
+  {
+    "id": "N-wasiverse",
+    "domain": "New from rulings",
+    "gate": "b",
+    "title": "wasiverse as a core dependency",
+    "promise": "One outside harness runs WebAssembly programs and language guests for vfs.",
+    "criteria_count": 0,
+    "criteria_open": [
+      "which programs are builtins vs wasiverse not ruled"
+    ],
+    "state_on_dev": "unbuilt",
+    "evidence": "No wasiverse dependency in pyproject.toml.",
+    "rulings": [
+      "73: core dependency, replaces wasi-python and wasi-perl, built outside this repository"
+    ],
+    "still_in_0_1_0": "unclear",
+    "specs": [],
+    "remaining_size": "XL",
+    "source": "ruling"
+  }
+]
