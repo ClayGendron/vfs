@@ -1355,6 +1355,8 @@ class TestRenderBudget:
                 whole = render.render_output(output, errors)
                 for budget in range(1, len(whole) + 2):
                     fitted = render.fit_output(output, errors, budget=budget, hint=hint)
+                    # Pins that render_output forwards its budget and hint to the one cut.
+                    assert fitted.text == render.render_output(output, errors, budget=budget, hint=hint)
                     found = _MARKER.search(fitted.text)
                     if found is None:
                         assert (fitted.shown, fitted.rows_remaining) == (len(output), 0)
