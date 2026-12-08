@@ -66,7 +66,9 @@ The command serves one of three things.
 The command writes to standard error when it starts, naming what it serves, the transport, the tools, the caller and what everyone holds, and it writes its log there too. Over stdio, standard output carries the protocol and nothing else.
 
 ```text
-vfs: indexed 3 files from /home/ada/handbook into .vfs/vfs.db
+vfs: indexing /home/ada/handbook
+  ████████████████████  2,032 of 2,032 files  100%
+vfs: indexed 2,032 files into .vfs/storage.db in 6.4s
 vfs: serving the cli tool over stdio, as local_mcp; everyone holds read_write
 ```
 
@@ -76,7 +78,7 @@ A setting that cannot work is refused before the server listens or reads its inp
 
 Run with no database and no `APP`, the command serves a folder on the disk. The folder is `/` to a client, and nothing above it can be reached. A symbolic link that points out of the folder is not followed.
 
-**The folder is kept in a database beside it.** The command makes a folder named `.vfs` inside the served folder. It holds `vfs.db`, a SQLite database with a row for each file, and a `.gitignore` that keeps the database out of version control. The database is what makes a search fast and what holds the access rules. The files on the disk stay where they are.
+**The folder is kept in a database beside it.** The command makes a folder named `.vfs` inside the served folder. It holds `storage.db`, a SQLite database with a row for each file, and a `.gitignore` that keeps the database out of version control. The database is what makes a search fast and what holds the access rules. The files on the disk stay where they are.
 
 **The disk and the database are kept in step, in both directions.**
 
@@ -87,7 +89,38 @@ Run with no database and no `APP`, the command serves a folder on the disk. The 
 | A file changes on the disk while the server runs | The server watches the folder and brings the change in within moments. |
 | A client writes, moves or deletes a file | The change is made in the database and on the disk. |
 
+### Indexing Progress
+
+Reading a folder into the database is called indexing, and the command reports it as it goes. It counts the files first, so the report can say how many are left.
+
+In a terminal, the report is one line that is redrawn in place: a bar, the files done out of the total, the share as a percentage, and the files read each second.
+
+```text
+vfs: indexing /home/ada/handbook
+  ████████████░░░░░░░░  1,240 of 2,032 files  61%  318 files/s
+```
+
+When the command was started by a client, its output is a log and not a terminal, so nothing is redrawn. It writes a plain line every few seconds instead.
+
+```text
+vfs: indexing /home/ada/handbook
+vfs: indexing 1,240 of 2,032 files (61%)
+vfs: indexed 2,032 files into .vfs/storage.db in 6.4s
+```
+
+A later start reports what it found, on one line, and shows the bar only when there is enough to bring in that it takes time.
+
+```text
+vfs: checked 2,032 files against .vfs/storage.db: 3 changed, 1 new, 0 deleted
+```
+
+**The server answers its first request when indexing is done.** A client gives a server it starts a limited time to become ready, and the first indexing of a large folder can take longer than that. So for a large folder, run `vfs serve` once in a terminal, watch it finish, and stop it. The client's own start then finds the database in place and is ready at once.
+
+### What Is Read
+
 The command reads every file under the folder except three kinds: the `.vfs` folder itself, a `.git` folder, and whatever a `.gitignore` file in the folder leaves out. The config file can leave out more. A file that is text is kept as text, and any other file is kept as bytes.
+
+### The Caller of a Served Folder
 
 A folder is served to one caller, `local_mcp`, a principal of kind `service` that holds no grant. So it holds exactly what everyone holds, which is the [posture](access-levels.md#who-holds-a-level) at each path, and the posture is what the config file sets.
 

@@ -14,7 +14,7 @@ Before MCP, giving an agent a file system meant writing a tool inside your own p
 
 ## Why a Served Folder Is Kept in a Database
 
-`vfs serve` serves a folder on your disk, and the first thing it does is read that folder into a database beside it, `.vfs/vfs.db`. That can look like a detour. The files are already on the disk, and an agent could read them there.
+`vfs serve` serves a folder on your disk, and the first thing it does is read that folder into a database beside it, `.vfs/storage.db`. That can look like a detour. The files are already on the disk, and an agent could read them there.
 
 The database is there for the two things a disk does not do. **It makes a search cost what it returns.** A `grep` across a disk opens every file, every time. A `grep` in VFS reads an index, so a search of ten thousand files is one call that touches the few files that match. **And it holds the access rules.** A disk knows which operating-system user owns a file. It has no way to say that an agent may read this folder, write that one, and not see a third. VFS judges every call against rules it keeps as rows, and rows need a database.
 

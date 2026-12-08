@@ -43,17 +43,21 @@ vfs serve
 ```
 
 ```text
-vfs: indexed 3 files from /home/ada/handbook into .vfs/vfs.db
+vfs: indexing /home/ada/handbook
+  ████████████████████  3 of 3 files  100%
+vfs: indexed 3 files into .vfs/storage.db in 0.1s
 vfs: serving the cli tool over stdio, as local_mcp; everyone holds read_write
 ```
 
 The command did three things.
 
-**It read the folder into a database.** VFS created a folder named `.vfs` and, inside it, the database `vfs.db`. Every file under `handbook` now has a row there, indexed so that a search does not have to open each file. Your files have not moved and have not changed.
+**It read the folder into a database.** VFS created a folder named `.vfs` and, inside it, the database `storage.db`. Every file under `handbook` now has a row there, indexed so that a search does not have to open each file. Your files have not moved and have not changed.
+
+The second line of output is a progress bar. With three files it is full before you can read it. On a folder of thousands of files it fills as the files are read, and shows how many are done and how many are left, so you can see that a long first run is working and how far along it is. This happens once. A later start reads only what changed.
 
 **It served this folder and nothing else.** To a client, the folder you ran the command in is `/`. The file `policies/mfa.md` is `/policies/mfa.md`. Nothing above the folder exists, so an agent cannot reach the rest of your disk.
 
-**It named the caller.** Every call a client makes runs as a caller named `local_mcp`. You did not have to say who is calling. The second line of output says what that caller may do: everyone holds `read_write`, so the agent may read and change any file here. You will narrow that in Step 6.
+**It named the caller.** Every call a client makes runs as a caller named `local_mcp`. You did not have to say who is calling. The last line of output says what that caller may do: everyone holds `read_write`, so the agent may read and change any file here. You will narrow that in Step 6.
 
 The server is now waiting for a client on its standard input, and it will answer on its standard output. That pair of streams is called stdio, and it is how a client talks to a server it started itself. Nothing listens on the network.
 
@@ -77,7 +81,7 @@ claude --strict-mcp-config \
 | `--tools ""` | Turns off every tool Claude Code ships with |
 | `--allowedTools "mcp__files__cli"` | Lets the agent call the server's tool without asking you each time |
 
-Claude Code starts `vfs serve` itself, in the folder you are in. The server finds `.vfs/vfs.db` already there, checks it against the folder, and is ready at once.
+Claude Code starts `vfs serve` itself, in the folder you are in. The server finds `.vfs/storage.db` already there, checks it against the folder, and is ready at once. That is why you ran the command by hand first: the indexing was done where you could watch it, and the agent does not wait for it.
 
 Ask the agent what it can do.
 
@@ -182,7 +186,7 @@ To serve a folder with no writing at all, without a config file, start the serve
 
 You served a folder over MCP, ran an agent that could act only through VFS, watched edits pass in both directions, and limited the agent to writing in one folder.
 
-- **One command serves a folder.** `vfs serve` reads the folder into `.vfs/vfs.db`, keeps the two in step, and serves that folder and nothing above it.
+- **One command serves a folder.** `vfs serve` reads the folder into `.vfs/storage.db`, keeps the two in step, and serves that folder and nothing above it.
 - **The server offers one tool.** `cli` runs a line of bash and replies with what it printed and how it ended.
 - **A config file says what the agent may do.** `.vfs/config.toml` sets the access at each path, and a change to it takes effect on the running server.
 
