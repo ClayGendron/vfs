@@ -1,0 +1,24 @@
+dialect=sqlite parameter_budget=32700 membership_budget=32668 expression_depth_budget=1000 arm_budget(.., 2)=200
+filled: success=True rows answered=24001
+== selects, pages judged (hops), paths, largest page ==
+1 directory of 1 file: one at a time selects=1 hops=1 paths=1 largest=1; together (UNION ALL) selects=1 hops=1 paths=1 largest=1; together (OR) selects=1 hops=1 paths=1
+100 directories of 1 file: one at a time selects=100 hops=100 paths=100 largest=1; together (UNION ALL) selects=1 hops=1 paths=100 largest=100; together (OR) selects=1 hops=1 paths=100
+10,000 directories of 1 file: one at a time selects=10000 hops=10000 paths=10000 largest=1; together (UNION ALL) selects=50 hops=5 paths=10000 largest=2000; together (OR) selects=50 hops=5 paths=10000
+1 directory of 4,001 files: one at a time selects=3 hops=3 paths=4001 largest=2000; together (UNION ALL) selects=3 hops=3 paths=4001 largest=2000; together (OR) selects=3 hops=3 paths=4001
+10,000 directories of 1 file and /big: one at a time selects=10003 hops=10003 paths=14001 largest=2000; together (UNION ALL) selects=53 hops=8 paths=14001 largest=2000; together (OR) selects=53 hops=8 paths=14001
+== the plan SQLite chooses ==
+together (OR), 1 arm(s): ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+together (OR), 200 arm(s): ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>?)']
+together (UNION ALL), 1 arm(s): ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+together (UNION ALL), 200 arm(s): ['LEFT', 'MERGE (UNION ALL)', 'RIGHT', 'SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+one at a time: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+== work, in SQLite virtual-machine steps (counted every 1,000), one connection, statements prepared once before ==
+together (OR), one select of 200 ranges of 1 file each, 24,001 rows in the table: rows=200 steps~25515000
+together (UNION ALL), one select of 200 ranges of 1 file each, 24,001 rows in the table: rows=200 steps~4335000
+one at a time, the same 200 directories: steps~4301000 (a select under 1,000 steps counts 0)
+together (UNION ALL), 200 ranges, /big first with 199 of 1 file, after='': rows=2000 steps~4463000
+together (UNION ALL), 200 ranges, /big first with 199 of 1 file, after='/big/f01999.txt': rows=2000 steps~2471000
+together (UNION ALL), 200 ranges, /big first with 199 of 1 file, after='/big/f03999.txt': rows=200 steps~333000
+== an OR chain past the arm budget ==
+900 ranges in one select: rows=900
+1100 ranges in one select: refused: OperationalError: (sqlite3.OperationalError) Expression tree is too large (maximum depth 1000)
