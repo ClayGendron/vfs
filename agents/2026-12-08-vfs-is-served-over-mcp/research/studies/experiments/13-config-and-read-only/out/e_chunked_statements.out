@@ -1,4 +1,3 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
 budgets on SQLite: parameter 32700
 
 1. The sketch against the single verb, the same five postures over 500 files
@@ -27,3 +26,4 @@ budgets on SQLite: parameter 32700
       3 postures: the posture transaction   8 statements; in all     48 statements,     5 transactions,   0.06 s; relabel rows=402 statements=6 transactions=3; labels agree True
      20 postures: the posture transaction   8 statements; in all    252 statements,    22 transactions,   0.27 s; relabel rows=11 statements=40 transactions=20; labels agree True
    1000 postures: the posture transaction   8 statements; in all  12012 statements,  1002 transactions,  12.30 s; relabel rows=509 statements=2000 transactions=1000; labels agree True
+   5000 postures: the posture transaction   8 statements; in all  60012 statements,  5002 transactions,  83.51 s; relabel rows=2080 statements=10000 transactions=5000; labels agree True

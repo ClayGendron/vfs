@@ -1,0 +1,9 @@
+
+...                                                                      [100%]
+==================================== PASSES ====================================
+_ test_the_worker_runs_tests_on_its_main_thread_and_descriptor_0_is_the_null_device _
+[gw0] linux -- Python 3.13.18 /home/user/vfs/.venv/bin/python3
+----------------------------- Captured stdout call -----------------------------
+main thread: True | worker: gw0
+fd 0 reads: b''
+3 passed in 1.80s
