@@ -161,4 +161,5 @@ Read by a fresh reader that did not write the spec or the first round, on the sp
 ## Verdict
 
 Not yet: H1 (a link or FIFO swapped in after the listing is read through or hangs the pass), H2 (`to_disk_path` leaves the folder on Windows), H3 (the Windows execute bit disagrees with spec 6), H4 (deletes and records written alone do not fill a batch), H5 (the docs gate is red and the exports are undecided); and M1, M2. On the working-tree draft equal to `34161de3`, SHA-256 beginning `79a52c73c135`.
+
 2026-12-08, re-read on b7160e19aa3f: Fit to build: every finding of the first round is confirmed answered, and the second round raises no High; its Medium, the Windows-only lines under the coverage and type legs, closes on the gate the spec names, and its three Lows are wording.
