@@ -1,6 +1,6 @@
 # Connect an MCP Client
 
-This guide shows how to point an agent application at a VFS server. It has the setup for Claude Code, Codex, Gemini CLI and opencode, for a Python program, and for the Claude API, each over stdio and over HTTP. Use it once you have a server to connect to.
+This guide shows how to point an agent application at a VFS server. It has the setup for Claude Code, Antigravity CLI and Codex, each over stdio and over HTTP. Use it once you have a server to connect to.
 
 A client needs to know one of two things. Over stdio it needs **the command that starts the server**, because the client starts it. Over HTTP it needs **the server's URL and a token**, because the server is already running. Every section below gives the client those two things in the form it expects.
 
@@ -36,7 +36,7 @@ If you use `uv`, you can skip the install. This command fetches VFS and runs it,
 uvx --from vfs-py vfs serve --dir /home/ada/handbook
 ```
 
-The sections below write the command as `vfs serve --dir /home/ada/handbook`, which works in every client. Leave `--dir` out where the client starts the server in the folder you want, and put the full path of `vfs` or the `uvx` form in its place if your client cannot find it.
+The sections below write the command as `vfs serve --dir /home/ada/handbook`, which works in all three clients. Leave `--dir` out where the client starts the server in the folder you want, and put the full path of `vfs` or the `uvx` form in its place if your client cannot find it.
 
 ## Step 2: Add the Server to Your Client
 
@@ -77,6 +77,39 @@ claude --strict-mcp-config \
   --allowedTools "mcp__files__cli"
 ```
 
+### Antigravity CLI
+
+Antigravity CLI is Google's terminal agent, started with `agy`. It replaced Gemini CLI for personal Google accounts. Over stdio, the command follows the server's name, after `--`.
+
+```bash
+agy mcp add files -- vfs serve --dir /home/ada/handbook
+```
+
+Over HTTP, give the header that carries the token, then the name and the URL.
+
+```bash
+agy mcp add --header "Authorization: Bearer $VFS_TOKEN" files https://files.example.com/mcp
+```
+
+Your shell fills in `$VFS_TOKEN` before the command runs, so the token itself is saved.
+
+Both commands write to `~/.gemini/config/mcp_config.json`, which you can also edit by hand. A file named `.agents/mcp_config.json` in a project holds servers for that project alone. Over stdio an entry looks like this.
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "vfs",
+      "args": ["serve", "--dir", "/home/ada/handbook"]
+    }
+  }
+}
+```
+
+For a server over HTTP, the entry holds the address under `serverUrl`, not `url`, and the token under `headers`.
+
+If you still run Gemini CLI, it takes the same stdio entry in `~/.gemini/settings.json`. Its HTTP entry holds the address under `url`, with `"type": "http"` beside it.
+
 ### Codex
 
 Codex reads `~/.codex/config.toml`. Over stdio:
@@ -94,142 +127,6 @@ Over HTTP, Codex takes the name of the environment variable that holds the token
 url = "https://files.example.com/mcp"
 bearer_token_env_var = "VFS_TOKEN"
 ```
-
-### Gemini CLI
-
-Gemini CLI reads `~/.gemini/settings.json`. Over stdio:
-
-```json
-{
-  "mcpServers": {
-    "files": {
-      "command": "vfs",
-      "args": ["serve", "--dir", "/home/ada/handbook"]
-    }
-  }
-}
-```
-
-Over HTTP:
-
-```json
-{
-  "mcpServers": {
-    "files": {
-      "type": "http",
-      "url": "https://files.example.com/mcp",
-      "headers": { "Authorization": "Bearer <your token>" }
-    }
-  }
-}
-```
-
-### opencode
-
-opencode calls a stdio server `local` and an HTTP server `remote`, and takes the command as one list.
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "files": {
-        "type": "local",
-        "command": ["vfs", "serve", "--dir", "/home/ada/handbook"]
-      }
-    }
-  }
-}
-```
-
-Over HTTP, turn off opencode's own sign-in when you give it a fixed token, or it will try to sign in first.
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "files": {
-        "type": "remote",
-        "url": "https://files.example.com/mcp",
-        "headers": { "Authorization": "Bearer <your token>" },
-        "oauth": false
-      }
-    }
-  }
-}
-```
-
-### A Python Program
-
-The MCP SDK that comes with `vfs-py` has a client. Over stdio it starts the server, as it did in the tutorial.
-
-```python
-from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
-
-SERVER = StdioServerParameters(
-    command="vfs",
-    args=["serve", "--dir", "/home/ada/handbook"],
-)
-
-async with (
-    stdio_client(SERVER) as (read, write),
-    ClientSession(read, write) as session,
-):
-    await session.initialize()
-    reply = await session.call_tool("cli", {"command": "ls /"})
-```
-
-Over HTTP it takes an HTTP client that carries the token on every request.
-
-```python
-import os
-
-import httpx2
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-
-headers = {"Authorization": f"Bearer {os.environ['VFS_TOKEN']}"}
-
-async with (
-    httpx2.AsyncClient(headers=headers) as http,
-    streamable_http_client(
-        "https://files.example.com/mcp", http_client=http
-    ) as (read, write),
-    ClientSession(read, write) as session,
-):
-    await session.initialize()
-    reply = await session.call_tool("cli", {"command": "ls /"})
-```
-
-### The Claude API
-
-The Claude API reaches an MCP server from Anthropic's own machines, so the server must have a public `https://` address, and stdio is not an option. Name the server in `mcp_servers` and offer its tools with an `mcp_toolset`.
-
-```python
-import os
-
-import anthropic
-
-client = anthropic.Anthropic()
-
-response = client.beta.messages.create(
-    model="claude-opus-5-5",
-    max_tokens=16000,
-    betas=["mcp-client-2025-11-20"],
-    mcp_servers=[
-        {
-            "type": "url",
-            "name": "files",
-            "url": "https://files.example.com/mcp",
-            "authorization_token": os.environ["VFS_TOKEN"],
-        }
-    ],
-    tools=[{"type": "mcp_toolset", "mcp_server_name": "files"}],
-    messages=[{"role": "user", "content": "What is our MFA policy?"}],
-)
-```
-
-The same holds for a custom connector in the Claude apps: it needs a public address, and it takes the token as an API key.
 
 ### Any Other Client
 

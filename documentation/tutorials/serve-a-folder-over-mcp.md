@@ -2,7 +2,7 @@
 
 In this tutorial, you will serve a folder on your disk to an AI agent over the Model Context Protocol, MCP. You will start the server with one command, run an agent whose only tool is that server, watch the agent read and change your files, and then limit what it may change.
 
-MCP is the protocol that agent applications such as Claude Code, Codex and Gemini CLI use to reach tools they do not ship with. In [Give an AI Agent the File System](give-an-ai-agent-the-file-system.md) you wrote the tool yourself, inside your own program. Here you write no tool and no Python. **You run `vfs serve` in a folder, and any MCP client can work in that folder through VFS.**
+MCP is the protocol that agent applications such as Claude Code, Antigravity CLI and Codex use to reach tools they do not ship with. In [Give an AI Agent the File System](give-an-ai-agent-the-file-system.md) you wrote the tool yourself, inside your own program. Here you write no tool and no Python. **You run `vfs serve` in a folder, and any MCP client can work in that folder through VFS.**
 
 It takes about ten minutes and runs in a terminal.
 
@@ -194,7 +194,7 @@ To clean up, leave Claude Code and delete the `handbook` folder. To stop serving
 
 ## Where to Go Next
 
-- [Connect an MCP Client](../how-to/connect-an-mcp-client.md) has the setup for Codex, Gemini CLI and other clients.
+- [Connect an MCP Client](../how-to/connect-an-mcp-client.md) has the setup for Antigravity CLI and Codex.
 - [Serve Many People over HTTP](../how-to/serve-many-people-over-http.md) runs one server for a whole team, where each request carries a token that names its caller.
 - [The MCP Server](../reference/mcp-server.md) lists every option of `vfs serve`, every key of the config file and every part of a reply.
 - [How VFS Is Served over MCP](../explanation/how-vfs-is-served-over-mcp.md) explains why there is one tool and why a folder is kept in a database.
