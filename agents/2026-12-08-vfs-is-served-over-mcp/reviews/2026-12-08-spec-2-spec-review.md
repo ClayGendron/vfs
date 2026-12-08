@@ -158,6 +158,7 @@ Choices to confirm: none is a choice the build waits for. Choice 1 now takes the
 - L9: fixed: "Builds on", the bullet on spec 1's decisions 10 and 27, carries the fix text as given. READ, confirmed.
 - L10: fixed: decision 10 adds the suffix `At most 1,000 over MCP.` for `limit` of `search` and `traverse` and `max_count` of `glob`, and `test_a_listing_limit_says_the_page_the_wire_serves` reads it on those three. READ, confirmed.
 - L11: fixed: decision 25, "Where it is applied", carries the fix text: `asyncio.timeout(deadline_ms / 1000)` on the loop's clock, no `Deadline` made, and tests that wait on an event and patch no clock. READ, confirmed.
+- L12: fixed: decision 16, "A page of `k` rows", carries the fix text: for `grep` the warning's detail ends `; a file with more matching lines than one reply holds is narrowed with max_count, or read in parts with range`, and cites the two arguments in the tree, `range` of `read` (`src/vfs/params.py:213`, `src/vfs/base.py:879`) and `max_count` of `grep` (`src/vfs/params.py:396`, `src/vfs/base.py:1715`); "No row fits" and item 5 of "What the docs must say" name `max_count` beside `range`; `test_a_row_that_does_not_fit_alone_is_left_out_whole` gains a `grep` case that pins the detail.
 
 ## Third round
 

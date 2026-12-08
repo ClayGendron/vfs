@@ -16,7 +16,8 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 - The storage's batch `write` and `delete`, built on `dev` (`backend.py:740-814`, `:883-905`), and its two index passes, `rebuild` and `refresh` (`backend.py:1312-1318`).
 - vfs's glob language and the native glob set, built on `dev` (`src/vfs/pattern_matching/glob.py:1-33`, `src/vfs/native.py:106-128`).
 - Nothing waits. No other spec of the plan has to land first. Specs 5, 6, 7 and 8 wait for this one, and what they rely on is listed in decision 34.
-- Three changes to other specs follow from the amendment, and this spec edits none of them. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md)'s decision 11 passes `folds_case=self._folds_case` to `to_disk_path`, opens each parent from the folder down through `FolderOpener` (decision 12 here) instead of the once-a-hop `realpath` check, and maps `DiskNameError` to a refusal before the commit, `invalid` for `forbidden` and `exists` for `spelling_taken` (decision 10 here); its decision 20 refuses a path that `forbidden_on_disk` refuses as it refuses a left-out path. Spec 6's decision 19 stands as written: where the platform has no execute bit the pass leaves the row's bit as it is (decision 18 here). [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md)'s decision 22 can rely on `entered_directories` yielding a directory before it lists it (decision 24 here). [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md) decides what closes the trash of a newly left-out path, which its review raised; decision 28 here is unchanged until spec 7 states what the pass must do.
+- Three later specs use what the amendment added, each in its own text. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md)'s decision 11 passes `folds_case=self._folds_case` to `to_disk_path`, opens each parent from the folder down through `FolderOpener` (decision 12 here), and its decisions 22 and 35 map `DiskNameError` to a refusal before the commit, `invalid` for `forbidden` and `exists` for `spelling_taken` (decision 10 here); its decision 20 refuses a path that `forbidden_on_disk` refuses as it refuses a left-out path. Spec 6's decision 19 stands as written: where the platform has no execute bit the pass leaves the row's bit as it is (decision 18 here). [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md)'s decision 22 relies on `entered_directories` yielding a directory before it lists it (decision 24 here). [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md)'s decision 33 closes the trash of a newly left-out path, which its review raised: it purges the deleted rows a rule leaves out before any posture widens, and calls `left_out` with the keyword `directories` (decision 30 here); the pass of decision 28 is unchanged by it.
+- Two keywords of the constructor are other specs' (decision 2): `write_files`, [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md)'s decision 33, and the owner floor that `LocalStorage` turns off for every served folder, [spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md)'s decision 31.
 
 ## Terms
 
@@ -88,7 +89,14 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
        ) -> None: ...
    ```
 
-   The default posture is `read_write`, which is the plan's ruling for a served folder and `SQLiteStorage`'s default (`sqlite.py:90`). Keeping every other default equal lets the test that holds the named storages to `DatabaseStorage`'s arguments take `LocalStorage` as one more row (`tests/storage/test_named_storages.py:226-239`).
+   The default posture is `read_write`, which is the plan's ruling for a served folder and `SQLiteStorage`'s default (`sqlite.py:90`). Keeping every other default equal lets the test that holds the named storages to `DatabaseStorage`'s arguments take `LocalStorage` as one more row (`tests/storage/test_named_storages.py:219-239`).
+
+   **Decided 2026-12-08: two later specs change this list, each in its own landing, and each is named here as theirs.**
+
+   - [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) adds `write_files: bool = True` after `posture`, its decision 33: a storage built with `False` writes, renames and removes nothing outside `.vfs` and refuses every changing verb. A served folder is built with `write_files=not read_only`.
+   - [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md) adds `owner_floor: bool = True` to `DatabaseStorage`, its decision 31. `LocalStorage` does not take it: its constructor passes `owner_floor=False` to `SQLiteStorage.__init__`, so no `LocalStorage` has the owner floor, and no caller can build a served folder with it on. Spec 7 adds that one argument to `storage.py` when it lands, and the named-storage test's row for `LocalStorage` then drops `owner_floor` as it drops `url`.
+
+   The constructor of a served folder is therefore `LocalStorage(folder=folder, write_files=not read_only)`, and nothing else is passed.
 
 3. **Decided 2026-12-08: `LocalStorage` is exported from `vfs` and from `vfs.storage.backends`, and there is no `LocalFileSystem`.** A file system on a folder is `VirtualFileSystem(storage=LocalStorage(folder=...))` or its async form, as for every other storage (today 2). A class that only saved that line would be a second way to do one thing.
 
@@ -113,7 +121,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
    | another process holds the folder | `FolderInUseError` | `{folder!r} is already served by another process (pid {pid}); one process serves a folder at a time` |
    | `.vfs/tmp` exists and is a symbolic link or not a directory, or cannot be made or emptied | `ValueError` | `LocalStorage cannot use {folder!r}/.vfs/tmp: {reason}` |
 
-   `FolderInUseError` is new in `src/vfs/exceptions.py`, a subclass of `VFSError`. It is a state of the machine and not a wrong argument, so it is not a `ValueError`. Where the holder's process number cannot be read, the words in brackets are left out. When a later step raises, the steps before it are undone: the lock is released, and a `.vfs` the constructor made is left in place, empty. The four steps run before `SQLiteStorage.__init__`, which is called last with the path `.vfs/storage.db`; when it raises, the lock is released before the error leaves the constructor.
+   `FolderInUseError` is new in `src/vfs/exceptions.py`, a subclass of `VFSError`. It is a state of the machine and not a wrong argument, so it is not a `ValueError`. It carries two attributes beside its message: `folder: str`, the resolved folder, and `pid: int | None`, the holder's process number read from `.vfs/lock`, or `None` where it cannot be read. A caller that words its own lines reads them and never parses the message; [spec 8](spec-8-vfs-serve-is-one-command.md) does (its decision 18). Where the holder's process number cannot be read, the words in brackets are left out of the message. When a later step raises, the steps before it are undone: the lock is released, and a `.vfs` the constructor made is left in place, empty. The four steps run before `SQLiteStorage.__init__`, which is called last with the path `.vfs/storage.db`; when it raises, the lock is released before the error leaves the constructor.
 
    **After the lock, the constructor learns once whether the folder's file system folds case.** One `os.lstat` of the state directory spelled `.VFS`: when it succeeds and `os.path.samestat` says it is the same directory as `.vfs`, the file system folds case, and `self._folds_case` is true; any `OSError` or a different directory makes it false. The answer is kept for the life of the storage object and is read by decision 10's `to_disk_path`. A private attribute and not a public member, because only the package's own code reads it.
 
@@ -373,7 +381,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
 27. **Decided 2026-12-08: a refused batch is sent again without the paths its refusal names, at most `SCAN_RETRIES = 8` times.** A refused batch has run no statement (today 4), so sending it again costs its plan's reads alone. For a refused write, every entry at or below a path the errors name is dropped and counted as skipped, `refused`, and the storage's error is kept as a warning. A path dropped as `refused`, and every path below it, is dropped from the batch's records too: it gets no record and keeps any record it had, so the next pass reads it again. Otherwise the record would say the disk's bytes are in, they would not be, and every later pass would count the file `unchanged` while the disk holds it. For a refused delete, a path named `vfs.not_found` is already gone from the database, and its record is removed with the rest. A refusal that names no path of the batch, or the ninth refusal, ends the pass: the answer carries the refusal as its error and the counts so far, and the next pass resumes. Eight is the bound because one refusal names every path that offends, across both shapes of `vfs.wrong_kind` and for `vfs.not_found` (`g_write_answers.out` case 13), so a second refusal of one batch means a second class of fault, and the classes are few.
 
-28. **Decided 2026-12-08: a recorded path that is gone from the disk, or is now left out, is deleted through the storage's own delete, which keeps the deleted row.** A file is deleted by its path. A directory is deleted once, with `cascade=True`, and the records below it are removed by one range statement after one count of the file records in the range. The deleted rows stay for `trash_days` and can be restored, as after any delete. A directory deleted this way takes with it any file made through vfs below it that the disk never held; under spec 6 no such file exists. A path that is now left out is treated as a path that is gone, so that what a rule leaves out of the database is not in the database. The plan gives spec 7 the choice of whether an `exclude` line removes what was already read; this decision is the pass's one behaviour for every rule, and it is under Choices to confirm.
+28. **Decided 2026-12-08: a recorded path that is gone from the disk, or is now left out, is deleted through the storage's own delete, which keeps the deleted row.** A file is deleted by its path. A directory is deleted once, with `cascade=True`, and the records below it are removed by one range statement after one count of the file records in the range. The deleted rows stay for `trash_days` and can be restored, as after any delete. A directory deleted this way takes with it any file made through vfs below it that the disk never held; under spec 6 no such file exists. A path that is now left out is treated as a path that is gone, so that what a rule leaves out of the database is not in the database. The plan gives spec 7 the choice of whether an `exclude` line removes what was already read; this decision is the pass's one behaviour for every rule, and it is under Choices to confirm. On a served folder, [spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md)'s purge removes the deleted rows of a left-out path before any posture widens (its decision 33), so those rows cannot be read or restored once access opens; the pass itself is unchanged by it.
 
     **What cannot be examined is never taken as deleted.** A directory that cannot be listed, and a path whose `lstat` fails with anything but "no such file" or "not a directory", is skipped as `unreadable`, and its records and the records below it are kept. A folder that cannot be listed at its root refuses the pass with `vfs.unavailable`, detail `the folder cannot be listed: {reason}`, and nothing is deleted.
 
@@ -386,10 +394,18 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     ```python
     LeftOutRule = Literal["name", "temporary", "gitignore", "exclude"]
 
-    def left_out(folder: str, paths: Iterable[Path], exclude: Sequence[str]) -> dict[Path, LeftOutRule]: ...
+    def left_out(
+        folder: str,
+        paths: Iterable[Path],
+        exclude: Sequence[str],
+        *,
+        directories: Collection[Path] = (),
+    ) -> dict[Path, LeftOutRule]: ...
     ```
 
-    It answers, for each path that is left out, the first rule that leaves it out, in this order: `name` for a segment in `LEFT_OUT_NAMES`, `temporary` for a segment that begins with `TEMPORARY_PREFIX`, `gitignore` for a `.gitignore` inside the folder, `exclude` for an `exclude` line. A path that is not left out is not in the answer. It reads the `.gitignore` files of the paths' ancestors, each once a call, and compiles `exclude` once a call; it blocks and is called off the event loop. The pass over given paths calls it once for its paths. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) calls it for the paths a changing verb names (its decision 20). It costs this spec nothing: the judgement exists for the pass either way.
+    It answers, for each path that is left out, the first rule that leaves it out, in this order: `name` for a segment in `LEFT_OUT_NAMES`, `temporary` for a segment that begins with `TEMPORARY_PREFIX`, `gitignore` for a `.gitignore` inside the folder, `exclude` for an `exclude` line. A path that is not left out is not in the answer. It reads the `.gitignore` files of the paths' ancestors, each once a call, and compiles `exclude` once a call; it blocks and is called off the event loop.
+
+    **Decided 2026-12-08: a path in `directories` is judged as a directory whatever the disk holds.** A rule that matches directories alone, a line that ends in `/` (decision 15), then applies to it. Every ancestor of a given path is a directory. Any other path is judged as a file. `left_out` reads no kind from the disk: the caller knows it, and a path that is gone from the disk has none to read. [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md) passes the paths whose deleted row is a directory (its decision 33), so that a `secrets/` line still leaves out a deleted directory the disk no longer holds. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) passes the changed paths whose row is a directory (its decision 20). The pass over given paths knows each kind from its own `stat` and passes the directories among its paths. The pass over given paths calls it once for its paths. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) calls it for the paths a changing verb names (its decision 20). It costs this spec nothing: the judgement exists for the pass either way.
 
 31. **Decided 2026-12-08: the first read writes as the system actor, and a re-read adds history under the same actor.** Every file of a first read is a create: the row has no owner, so the posture decides who may reach it, and no version row is made. A file that changed on the disk is an update: the row's version rises by one and the body it replaced is kept as a version row with `actor: system`, `provenance: system` and no source identity (`g_write_answers.out` cases 5 to 7). A file whose content is the same and whose executable bit moved is an update with no version row. The system actor is the one the how-to page uses for a load (`documentation/how-to/load-a-folder-of-files.md:258-272`): the files of a folder belong to the folder and to no caller. When a file was changed through vfs and then changes on the disk, the disk's body is written and vfs's body is the version kept. That is the rule only until spec 6, which owns what happens when both sides changed: its decisions 22 to 26 replace these two sentences when it lands.
 
@@ -446,7 +462,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     | Relied on by | Shape | Decision |
     |---|---|---|
-    | 5, 6, 7, 8 | `LocalStorage(folder=..., exclude=(), ...)`, `.folder`, `FolderInUseError` | 2, 4, 5, 8 |
+    | 5, 6, 7, 8 | `LocalStorage(folder=..., exclude=(), ...)`, with spec 6's `write_files` and no `owner_floor` keyword; `.folder`; `FolderInUseError` and its `folder` and `pid` | 2, 4, 5, 8 |
     | 5, 6, 7 | The layout of `.vfs/`: `STATE_DIRECTORY`, `DATABASE_NAME`, `LOCK_NAME`, `STAGING_DIRECTORY`, `IGNORE_NAME` and its three lines, `CONFIG_NAME` | 6 |
     | 6 | `.vfs/tmp` made with mode `0o700` and emptied by the constructor after the lock is taken | 4 |
     | 5, 6 | `LEFT_OUT_NAMES`, `TEMPORARY_PREFIX` | 13 |
@@ -454,8 +470,8 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | 6 | `self._folds_case`, learned once by the constructor | 4, 10 |
     | 6, 7 | `FolderOpener`, `Parent`, `Opened`, `BY_DIRECTORY`: the one routine that opens a file or directory of the folder, and its errno mapping | 12 |
     | 6 | `EXECUTE_BIT`; where it is false the pass states no bit and the record's bit is not compared | 18 |
-    | 6 | `left_out(folder, paths, exclude) -> dict[Path, LeftOutRule]` and `LeftOutRule` | 30 |
-    | 7 | `set_exclude(lines)`, `exclude`, `bad_exclude_line(lines) -> int \| None`; what a newly left-out path becomes | 5, 17, 28 |
+    | 6, 7 | `left_out(folder, paths, exclude, *, directories=()) -> dict[Path, LeftOutRule]` and `LeftOutRule` | 30 |
+    | 7 | `set_exclude(lines)`, `exclude`, `bad_exclude_line(lines) -> int \| None`; what a newly left-out path becomes, whose deleted rows spec 7's purge removes before a widening | 5, 17, 28 |
     | 6 | The table `vfs_local_files` and its eight columns; `LOCAL_METADATA`; "settled"; `file_system_now` | 21, 23 |
     | 6 | The table `vfs_local_pending`, made with the record table by `_ensure_tables()`, with spec 6's two columns | 34 |
     | 5, 6, 7, 8 | `scan(paths=None, *, index=True, progress=None) -> Scan`; a pass over paths refuses `vfs.unavailable` when the folder cannot be listed | 20, 28, 30 |
@@ -474,7 +490,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | Module | Made by | What it holds |
     |---|---|---|
     | `__init__.py` | 4 | The package's exports: `LocalStorage`; spec 5 adds `FolderWatcher`, spec 7 `FolderConfig` and `FOLDER_DENY_OPS` |
-    | `storage.py` | 4 | `LocalStorage`; spec 6 adds the verb overrides (its decision 32) |
+    | `storage.py` | 4 | `LocalStorage`; spec 6 adds the verb overrides and `write_files` (its decisions 32 and 33); spec 7 adds `owner_floor=False` to the call of `SQLiteStorage.__init__` (its decision 31) |
     | `layout.py` | 4 | The constants of decision 6, the lock, `file_system_now` |
     | `mapping.py` | 4 | `Mapped`, `to_vfs_path`, `to_disk_path`, `DiskNameError`, `forbidden_on_disk`, `IS_WINDOWS`, `WINDOWS_FORBIDDEN_CHARACTERS`, `WINDOWS_DEVICE_STEMS` |
     | `opening.py` | 4 | `FolderOpener`, `Parent`, `Opened`, `BY_DIRECTORY`, `EXECUTE_BIT` (decisions 12 and 18) |
@@ -568,7 +584,8 @@ Every test is written and seen failing before the code it pins. Each folder is m
 
 `tests/storage/local/test_lock.py`:
 
-- `test_a_second_storage_on_one_folder_is_refused_naming_the_holder`: `FolderInUseError`, and the message holds this process's number.
+- `test_a_second_storage_on_one_folder_is_refused_naming_the_holder`: `FolderInUseError`, the message holds this process's number, `error.pid` is it, and `error.folder` is the resolved folder.
+- `test_a_holder_whose_number_cannot_be_read_is_refused_with_no_pid`: the lock file's text replaced by bytes that are no number; `error.pid` is `None` and the message has no brackets.
 - `test_a_closed_storage_frees_the_folder`.
 - `test_a_process_that_was_killed_frees_the_folder`: a child process opens the folder and is killed; the parent then opens it.
 - `test_a_refused_construction_holds_no_lock`.
@@ -578,7 +595,7 @@ Every test is written and seen failing before the code it pins. Each folder is m
 
 `tests/storage/test_named_storages.py`:
 
-- `test_a_named_storage_takes_every_argument_of_database_storage_with_its_default` gains the row `(LocalStorage, {"url"}, {"folder", "exclude"})`.
+- `test_a_named_storage_takes_every_argument_of_database_storage_with_its_default` gains the row `(LocalStorage, {"url"}, {"folder", "exclude"})`. Spec 7's landing adds `"owner_floor"` to its dropped set, and spec 6's adds `"write_files"` to its added set (decision 2).
 - `test_local_storage_is_exported_where_the_storages_are`: from `vfs` and from `vfs.storage.backends`.
 
 `tests/storage/local/test_mapping.py`, one test for each refusal and each rule of the mapping:
@@ -636,6 +653,7 @@ Every test is written and seen failing before the code it pins. Each folder is m
 - `test_left_out_names_the_first_rule_for_each_path_left_out`: one case a rule, `name`, `temporary`, `gitignore` and `exclude`, and a path that is not left out is absent from the answer.
 - `test_left_out_reads_each_ancestor_ignore_file_once_a_call`: counted opens.
 - `test_left_out_agrees_with_the_walk`: every path of the parity table is left out by `left_out` exactly when the walk leaves it out.
+- `test_left_out_judges_the_given_directories_as_directories_whatever_the_disk_holds`: with a line `secrets/` and nothing on the disk at `/secrets`, `left_out` answers `exclude` for it when it is in `directories` and leaves it out of the answer when it is not.
 
 `tests/pattern_matching/test_glob.py`:
 
@@ -788,14 +806,14 @@ The five pages of the plan are not edited by this spec; the three reference page
 - How many incremental index passes a search can sit on before a full pass is needed. The probe ran three.
 - The time of first touch. Its 123 statements were counted.
 - `tests/conftest.py`'s list of constructors was read at lines 73 to 82 only.
-- Spec 8 as written: it is not written. Specs 5, 6 and 7 were read after they were written, and the seams they need of this spec are decisions 4, 5, 6, 10, 24, 26, 29, 30, 33 and 34; their own decisions were read where they name this spec and not checked further.
+- Spec 8 was read where it names this spec, its decisions 14, 18 and 25. Specs 5, 6 and 7 were read after they were written, and the seams they need of this spec are decisions 4, 5, 6, 10, 24, 26, 29, 30, 33 and 34; their own decisions were read where they name this spec and not checked further.
 - The writer time of a record-only batch was measured with the standard library's `sqlite3` on a table of the record's shape (`08b/h4_record_batch.out`), not through SQLAlchemy and the storage's maintenance seam.
 - No test of the suite was run, and nothing was built.
 
 ## Choices to confirm
 
 1. **Two processes on one folder.** Taken: the second is refused with `FolderInUseError` (decision 8). The other: both open the database, which SQLite allows, and specs 5 and 6 design for two watchers and two writers to the disk. Refusing can be lifted later without breaking a caller. Its cost is that two client sessions in one folder cannot each start a server over stdio; one HTTP server can serve both.
-2. **A path that a rule newly leaves out is deleted from the database** (decision 28). The other: the row stays and is no longer compared, as a file git already tracks stays tracked. The plan gives the `exclude` half of this to spec 7, which may overturn it there. Deleting loses nothing the disk does not hold, and the deleted row is kept.
+2. **A path that a rule newly leaves out is deleted from the database** (decision 28). The other: the row stays and is no longer compared, as a file git already tracks stays tracked. The plan gives the `exclude` half of this to spec 7, whose decision 33 keeps the deletion and purges the deleted rows a rule leaves out before any posture widens. Deleting loses nothing the disk does not hold, and the deleted row is kept until that purge.
 3. **`LocalStorage` writes `.vfs/.gitignore`** with three lines (decision 6). The plan lists whether `.vfs` keeps itself out of version control under spec 8; the reference page already says the file is there, and the layout is this spec's. The other content: one line, `*`, which would also keep `config.toml` out.
 4. **A symbolic link that points inside the folder is not read** (decision 12). The other: read a link to a file as a copy of its target. Reading it later is additive.
 5. **The record holds no change time** (decision 21). The other: git's default, which also catches a same-size rewrite in place whose modification time was put back, and which reads every file again after a backup tool or a crawler has passed.
