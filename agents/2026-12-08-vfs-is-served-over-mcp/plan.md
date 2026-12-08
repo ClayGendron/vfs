@@ -1,0 +1,104 @@
+# Eight specs make a folder and a file system served over MCP
+
+Written on 2026-12-08 against `dev` at `c6a16bb4`. It is a plan, not a spec. It splits spec 1 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md) into eight specs that live in this folder, names what each owns, states the seams between them, and holds every ruling in force. Each spec is written to [the spec template](../templates/spec.md) and reads this page first.
+
+## The behaviour the specs describe
+
+The five documentation pages are the statement of the finished behaviour. They were written before the specs and were read and accepted on 2026-12-08. A spec makes the pages true and does not restate them.
+
+- [Serve a Folder over MCP](../../documentation/tutorials/serve-a-folder-over-mcp.md), the tutorial.
+- [The MCP Server](../../documentation/reference/mcp-server.md), the reference page. It is the most exact of the five.
+- [Connect an MCP Client](../../documentation/how-to/connect-an-mcp-client.md).
+- [Serve Many People over HTTP](../../documentation/how-to/serve-many-people-over-http.md).
+- [How VFS Is Served over MCP](../../documentation/explanation/how-vfs-is-served-over-mcp.md).
+
+Where a spec finds that a sentence of a page cannot be built as written, or that the evidence is against it, the spec does not edit the page. It says so under "What the docs must say", names the sentence, and states the wording that could be built.
+
+## The eight specs
+
+| # | File | What it makes true | Waits for |
+|---|---|---|---|
+| 1 | [spec-1-serve-answers-mcp-over-stdio-and-http-each-call-as-its-caller.md](spec-1-serve-answers-mcp-over-stdio-and-http-each-call-as-its-caller.md) | `vfs.mcp.serve(fs, transport=...)` answers MCP over stdio and over HTTP, offers the `cli` tool at `/mcp`, and runs every call as a named caller or, with `allow_anonymous=True`, as the anonymous caller | 3 for the verifier's new arguments; nothing else |
+| 2 | [spec-2-the-verbs-are-served-as-tools-at-a-second-address.md](spec-2-the-verbs-are-served-as-tools-at-a-second-address.md) | `/mcp/verbs`, and `tools="verbs"` over stdio, offer one tool for each verb, with a schema, hints and a structured answer | 1 |
+| 3 | [spec-3-the-token-verifier-takes-a-key-set-by-url-and-a-leeway.md](spec-3-the-token-verifier-takes-a-key-set-by-url-and-a-leeway.md) | `PyJWTVerifier` proves a token against a key set fetched from `jwks_url`, a key set given, or one key, with a leeway the host sets, and the actor of a call is read from the token | nothing |
+| 4 | [spec-4-a-folder-is-read-into-a-database-beside-it.md](spec-4-a-folder-is-read-into-a-database-beside-it.md) | `LocalStorage` reads a folder into `.vfs/storage.db`, reports its progress, and at a later start brings in only the files that are new, changed or deleted | nothing |
+| 5 | [spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md) | a watcher brings a file added, changed or deleted on the disk into the database within moments, with no restart | 4 |
+| 6 | [spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) | a write, edit, move, copy, delete or restore made through vfs lands in the database and in the file on the disk | 4, and 5 for the rule that vfs's own write is not read back as a change |
+| 7 | [spec-7-a-config-file-sets-the-posture-of-a-served-folder.md](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md) | `.vfs/config.toml` sets the posture at each path and what is left out of the read, a change to it reaches the running server, and `--read-only` turns off every changing verb | 4 and 5 |
+| 8 | [spec-8-vfs-serve-is-one-command.md](spec-8-vfs-serve-is-one-command.md) | `vfs serve` in a folder serves that folder over stdio with nothing else given, and serves a database or a file system named in a module over stdio or HTTP | 1 to 7 |
+
+Build order: 3, 1, 2 on the serving side; 4, 5, 6, 7 on the folder side; 8 last. The two sides do not wait for each other. Spec 8 may land a first cut after 1 and 4, serving a folder whose changes through vfs stay in the database, and gain the rest as 5, 6 and 7 land; whether it does is spec 8's to decide.
+
+## What each spec owns
+
+A name, a signature or a stored shape is decided by exactly one spec. Every other spec quotes it by decision number and does not decide it again.
+
+- **Spec 1** owns `vfs.mcp.serve` and each of its arguments; the routes; the caller of a request on each transport; the `cli` tool, its arguments and its reply; the answer to a request that is refused before it is a tool call (the HTTP statuses, the challenge, the protected-resource metadata); the protocol revisions served; the limits; the log record; shutdown and cancellation; and the move of the serving dependencies into the core install. It decides how a tool list is handed to the server, so that spec 2 can supply one.
+- **Spec 2** owns the list of verb tools, each one's name, input schema, hints and structured answer, the validation of a verb tool's arguments, and what a refused verb looks like on the wire. It does not own the server that carries them.
+- **Spec 3** owns the arguments of `PyJWTVerifier`, the fetch and cache of a key set, the leeway, and the rule that reads the subjects and the actor of a call from proven claims. Spec 1 calls it.
+- **Spec 4** owns `LocalStorage`, the layout of `.vfs/`, the mapping between a path in the folder and a path in the file system, what is read and what is left out, the record kept for each file of what was last seen on the disk, the pass that compares the folder with the database (whole, and for a given set of paths), the counts it reports, the seam through which progress is reported, and what happens when two processes open one folder. In this spec a change through vfs lands in the database alone.
+- **Spec 5** owns everything that watches the disk: how changes are observed on each operating system, the dependency or the code that does it, how events are gathered and handed to spec 4's pass, what happens when events are lost, and the life of the watcher beside the server. It also notices a change to `.vfs/config.toml` and hands it to spec 7.
+- **Spec 6** owns the write to the disk: which verbs reach the disk, the order of the database commit and the file write, how a file is replaced whole, what a failed file write does, what happens when the file on the disk changed since vfs last saw it, how vfs's own write is told from a person's so that spec 5 does not read it back, and what has no form on the disk (edges, grants, earlier versions, deleted rows).
+- **Spec 7** owns the format of `.vfs/config.toml`, its checking, how a posture table becomes stored postures, how a change is applied to a running server, what a file that does not parse does, and the mechanism behind `--read-only`.
+- **Spec 8** owns the `vfs` console script, the two forms of `vfs serve` and every option, the order of work at start, what is printed and where (over stdio the standard output is the protocol), how progress is drawn, the exit codes, and whether the first request is answered before the read of the folder is done.
+
+## Rulings in force
+
+Each was ruled on 2026-12-08 unless dated otherwise. A spec restates the ones it rests on as decisions with their reasons.
+
+Serving.
+
+- `vfs serve` is the one command. `python -m vfs.mcp` does not ship.
+- Both transports, stdio and HTTP, are built.
+- There is no `mcp` extra. Everything serving needs comes with `pip install vfs-py`.
+- One rule on both transports: a caller is named, or the host passed `allow_anonymous=True`. `allow_open` and the inspection of postures at start are dropped. The server adds no rule of its own to the file system's rules.
+- Over stdio the caller defaults to `local_mcp`, and no authority has to be given. This replaced the same day's rule that a stdio server is refused without a named caller.
+- The `cli` tool's wire argument is `command`. The Python call `fs.cli(line)` is unchanged.
+- A reply to `cli` ends `[exit code: N]` on a nonzero exit, answers a silent success with `(no output)`, is cut from standard output before standard error, and carries text alone, with no `structuredContent`.
+- The shipped verifier takes `jwks_url` (fetched off the event loop, kept five minutes, fetched again on an unknown `kid` at most every thirty seconds), or `jwks`, or `public_key`, with `leeway` defaulting to 60 seconds.
+- The actor of a call is read from `act.sub`, then `client_id`, then `azp`, and is `service:mcp` when the token names none. Groups are never read from a token.
+- The client guide documents three clients: Claude Code, Antigravity CLI and Codex.
+
+A served folder.
+
+- `vfs serve` with nothing else serves the folder it is run in, reads it into a database under `.vfs/`, and makes only that folder reachable.
+- The database is `.vfs/storage.db`.
+- The read of a folder shows its progress as it runs.
+- At a later start only files that are new, changed or deleted on the disk are brought in.
+- While the server runs, a watcher keeps the database in step with the disk.
+- A change a client makes lands in the database and on the disk. It is built in two steps, the database alone first and the full local storage after. The documentation describes the finished behaviour, and these specs build both steps.
+- The default posture of a served folder is `read_write`. `--read-only` closes it.
+- `.vfs/config.toml` sets the posture at each path, and a change to it applies to the running server.
+- The tutorial runs Claude Code with the vfs tool as its only tool.
+
+## Choices no ruling settles
+
+Each belongs to one spec, which takes the reversible side and lists it under "Choices to confirm".
+
+| Choice | Spec |
+|---|---|
+| The eight points of [the research memo](research/2026-12-08-serve-is-buildable-as-ruled-on-the-sdks-low-level-server-and-the-evidence-changes-fifteen-points-of-the-draft.md) that were not ruled, its points 8 to 15: the four arguments `public_url`, `authorization_servers`, `allowed_hosts`, `allowed_origins`; the two addresses as two audiences; resources left out; the deadline as the only stop over HTTP; a `timeout_ms` above the host's refused; one log record per call; server instructions and a mark that loads the tool at start | 1 |
+| Whether `vfs.mcp` exports the ASGI application so that a host can mount it in its own | 1 |
+| What moving about 28 distributions into the core install costs, and whether any can be left out | 1 |
+| What the watcher is built on: a Python package, the `notify` crate inside `crates/vfs-core`, or a polling pass | 5 |
+| What two servers on one folder do | 4 |
+| What happens to a file that changed on the disk and through vfs between two passes | 6, with 4's record |
+| Whether a path newly left out by `[files] exclude` is removed from the database | 7 |
+| Whether the first request waits for the read of the folder or is answered while it runs | 8 |
+| Whether `.vfs/` keeps itself out of version control | 8 |
+| The names `--dir`, `--db` and the `module:name` form, which the pages chose with no ruling | 8 |
+| `local_mcp` as the name, over `mcp` | 1 |
+
+Two points of the research memo are superseded by the rulings above and are not open: its point 2, that a stdio server is refused without a named caller, and its point 15, the command's first shape.
+
+## Earlier work each spec reads
+
+- Spec 1: [the earlier draft of serve](../2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount/spec.md), [the `cli` tool at the wire](../2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire/spec.md), the research memo, studies 01, 02, 03, 05, 06 and 07 under [research/studies](research/studies/), and [the spike](spike/).
+- Spec 2: [the wire adapter](../2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md) and its later landings, studies 04 and 05, and `src/vfs/mcp/adapter.py`.
+- Spec 3: [the verifier's key set and leeway](../2026-12-04-the-token-verifier-takes-a-set-of-keys-and-a-leeway-the-host-sets/spec.md), [a verified token becomes an authority](../2026-11-25-a-verified-token-becomes-an-authority-at-the-edge-and-nowhere-else/spec.md), study 03 and its experiment, and `src/vfs/mcp/auth.py`.
+- Specs 4 to 7: no earlier spec exists. `LocalStorage` is new. The storage protocol is `src/vfs/storage/protocol.py`, and the two storages served today are `src/vfs/storage/backends/sqlite.py` and `postgres.py`.
+- Every spec: [the folded directories of spec 1](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md). Each of the seven is either carried by one of these eight specs or named under its Scope as out, with where it stays.
+
+## One line
+
+Three specs serve a file system over MCP, four keep a folder and its database in step, and one command starts both.
