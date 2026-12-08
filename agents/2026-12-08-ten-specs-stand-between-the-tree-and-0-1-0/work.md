@@ -47,6 +47,8 @@ Today: the wire adapter's first landing is open as pull request 125, which adds 
 
 It folds: the adapter's four later landings (a verb's structured answer, media and links, the tool list and schemas, reading a reply back), serve, the `cli` tool, the command line, a key set and a leeway on the token verifier, the attested members of a room, a payload that never raises on stray bytes, a run read back from a damaged payload, and `serve()` refusing the system actor.
 
+Ruled on 2026-12-08: `vfs serve` is the one command and `python -m vfs.mcp` does not ship; both transports, stdio and HTTP, are built by the end of this spec; and the spec is written after its research, a spike and its documentation, in [its work directory](../2026-12-08-vfs-is-served-over-mcp/).
+
 ### 2. Every call is a row
 
 Every verb call, reads included, leaves one row in a documented table in the database the host already runs: who, what, how many rows, how long. Every grant, revoke, posture and membership change leaves a history row in its own transaction, and a delete, a restore and a destroy keep their caller's name.
@@ -96,6 +98,8 @@ Its value: numeric and tabular work has a home inside the gate, so an agent does
 Today: nothing is built, and this is the spec with the most risk. Its specs rest on wasi-python, which ruling 73 replaced with wasiverse, a project outside this repository that is itself unbuilt. Whether wasiverse can host QuickJS-NG is not known: the spike that asked it of wasi-python is superseded, and the study that asks it of wasiverse has no directory. Which programs are shell builtins and which come from wasiverse is not ruled, and `jq` is held on that.
 
 It folds: the Python guest, the JavaScript guest, a study of whether wasiverse hosts QuickJS-NG, a guest that asks from inside a run and continues, the generic WebAssembly host, and `jq`.
+
+Ruled on 2026-12-08: wasiverse is taken to host JavaScript, Python and Perl, among many other languages. The study of whether it hosts QuickJS-NG is not run, and the choice of what hosts the JavaScript guest is closed.
 
 ### 7. A file's history is complete and a write is safe
 

@@ -1,0 +1,20 @@
+mode='auto': negotiated=2026-07-28 tools=['echo'] text='hello [revision 2026-07-28]' is_error=False
+server: Server.run returned
+mode='legacy': negotiated=2025-11-25 tools=['echo'] text='hello [revision 2025-11-25]' is_error=False
+server: Server.run returned
+mode='2026-07-28': negotiated=2026-07-28 tools=['echo'] text='hello [revision 2026-07-28]' is_error=False
+server: Server.run returned
+EOF on stdin after an initialize:
+  reply: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"protocolVersion":"2025-06-18","serverInfo":{"name":"probe","version":"0.0.1"}}
+  exit code=0 after 0.22s stderr tail=['server: Server.run returned']
+EOF on stdin with nothing sent:
+  exit code=0 after 1.22s stderr tail=['server: Server.run returned']
+a line that is not JSON, then EOF:
+  exit code=0 stdout=''
+SIGTERM with stdin left open:
+  reply: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"protocolVersion":"2025-06-18","serverInfo":{"name":"probe","version":"0.0.1"}}
+  exit code=-15 after 0.01s stderr tail=[]
+SIGINT with stdin left open:
+  reply: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"protocolVersion":"2025-06-18","serverInfo":{"name":"probe","version":"0.0.1"}}
+  still running 5s after the signal; closing stdin now
+  exit code=-2 after 5.27s stderr tail=['KeyboardInterrupt']

@@ -1,0 +1,149 @@
+AuthSettings with validate_token_resource unset warns: ['MCPDeprecationWarning']
+routes: ['/mcp', '/.well-known/oauth-protected-resource/mcp']
+[handshake era] no Authorization header
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[handshake era] Authorization: Basic abc
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[handshake era] Authorization: Bearer (no token after the scheme)
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[handshake era] Authorization: Bearer nonsense
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[handshake era] Authorization: Bearer expired
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[handshake era] Authorization: Bearer noscope
+    -> 403 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="insufficient_scope", error_description="Required scope: vfs", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "insufficient_scope", "error_description": "Required scope: vfs"}'
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/protocols/http/h11_impl.py", line 415, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        self.scope, self.receive, self.send
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/middleware/proxy_headers.py", line 63, in __call__
+    return await self.app(scope, receive, send)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/authentication.py", line 36, in __call__
+    auth_result = await self.backend.authenticate(conn)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/auth/middleware/bearer_auth.py", line 66, in authenticate
+    auth_info = await self.token_verifier.verify_token(token)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/02-python-sdk/b_http_auth.py", line 35, in verify_token
+    raise RuntimeError("verifier backend down")
+RuntimeError: verifier backend down
+[handshake era] Authorization: Bearer boom (verifier raises)
+    -> 500 {'content-type': 'text/plain; charset=utf-8'}
+       'Internal Server Error'
+handler for 'tools/call' raised
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/shared/jsonrpc_dispatcher.py", line 740, in _handle_request
+    result = await on_request(dctx, req.method, req.params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/runner.py", line 230, in _on_request
+    result = _dump_result(await call(ctx))
+                          ^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/_otel.py", line 44, in __call__
+    result = await call_next(ctx)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/runner.py", line 217, in _inner
+    result = await entry.handler(ctx, typed_params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/02-python-sdk/b_http_auth.py", line 61, in call_tool
+    f"revision={ctx.protocol_version} session_id={ctx.session.session_id}"
+                                                  ^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'ServerSession' object has no attribute 'session_id'
+[handshake era] Authorization: Bearer good
+    -> 200 {'content-type': 'application/json'}
+       '{"jsonrpc":"2.0","id":1,"error":{"code":0,"message":"\'ServerSession\' object has no attribute \'session_id\'"}}'
+[2026-07-28] no Authorization header
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[2026-07-28] Authorization: Basic abc
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[2026-07-28] Authorization: Bearer (no token after the scheme)
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[2026-07-28] Authorization: Bearer nonsense
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[2026-07-28] Authorization: Bearer expired
+    -> 401 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "invalid_token", "error_description": "Authentication required"}'
+[2026-07-28] Authorization: Bearer noscope
+    -> 403 {'content-type': 'application/json', 'www-authenticate': 'Bearer error="insufficient_scope", error_description="Required scope: vfs", resource_metadata="http://127.0.0.1:42303/.well-known/oauth-protected-resource/mcp"'}
+       '{"error": "insufficient_scope", "error_description": "Required scope: vfs"}'
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/protocols/http/h11_impl.py", line 415, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        self.scope, self.receive, self.send
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/middleware/proxy_headers.py", line 63, in __call__
+    return await self.app(scope, receive, send)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/authentication.py", line 36, in __call__
+    auth_result = await self.backend.authenticate(conn)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/auth/middleware/bearer_auth.py", line 66, in authenticate
+    auth_info = await self.token_verifier.verify_token(token)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/02-python-sdk/b_http_auth.py", line 35, in verify_token
+    raise RuntimeError("verifier backend down")
+RuntimeError: verifier backend down
+[2026-07-28] Authorization: Bearer boom (verifier raises)
+    -> 500 {'content-type': 'text/plain; charset=utf-8'}
+       'Internal Server Error'
+modern request handler raised
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/_streamable_http_modern.py", line 140, in _to_jsonrpc_response
+    result = await coro
+             ^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/runner.py", line 836, in serve_one
+    return await runner.on_request(dctx, method, params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/runner.py", line 230, in _on_request
+    result = _dump_result(await call(ctx))
+                          ^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/_otel.py", line 44, in __call__
+    result = await call_next(ctx)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/runner.py", line 217, in _inner
+    result = await entry.handler(ctx, typed_params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/02-python-sdk/b_http_auth.py", line 61, in call_tool
+    f"revision={ctx.protocol_version} session_id={ctx.session.session_id}"
+                                                  ^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'ServerSession' object has no attribute 'session_id'
+[2026-07-28] Authorization: Bearer good
+    -> 200 {'content-type': 'application/json'}
+       '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal server error"}}'
+GET /.well-known/oauth-protected-resource/mcp, no token
+    -> 200 {'content-type': 'application/json'}
+       '{"resource":"http://127.0.0.1:42303/mcp","authorization_servers":["https://idp.example"],"scopes_supported":["vfs"],"bearer_methods_supported":["header"]}'
+GET /.well-known/oauth-protected-resource (no path suffix)
+    -> 404 {'content-type': 'text/plain; charset=utf-8'}
+       'Not Found'
