@@ -239,18 +239,44 @@ def render_output(output: str, errors: list[ResultError], *, budget: int | None 
     printed nothing is returned whole. A *budget* that is not a positive
     ``int`` raises ``TypeError`` or ``ValueError``.
     """
+    return fit_output(output, errors, budget=budget, hint=hint).text
+
+
+class FittedOutput(NamedTuple):
+    """What :func:`fit_output` drew of a program's output: the text, and how much of the output it shows."""
+
+    text: str
+    """The text :func:`render_output` returns for the same arguments."""
+    shown: int
+    """The characters of the output the text keeps, a head of it: all of them when nothing was cut."""
+    rows_remaining: int
+    """The printed lines the text leaves out, as its marker counts them: 0 when nothing was cut."""
+
+
+def fit_output(
+    output: str, errors: list[ResultError], *, budget: int | None = None, hint: str | None = None
+) -> FittedOutput:
+    """:func:`render_output`'s text, with the head of *output* it shows and the rows it leaves out.
+
+    The text keeps ``output[:shown]`` and then its marker, whose counts are
+    ``len(output) - shown`` and ``rows_remaining``, so a caller reads what
+    was shown from the cut and never by finding the marker in the text,
+    where a printed line may read like one.
+    """
     limit = checked_budget(budget)
     facts = _render_errors(errors)
     whole = f"{output}\n{facts}" if facts else output
     if limit is None or len(whole) <= limit:
-        return whole
+        return FittedOutput(whole, len(output), 0)
     body = Body(_printed_lines(output), "")
     tail = f"\n{facts}" if facts else ""
     # A newline before the marker, the marker drawn at its widest, the newline after it, then the facts.
     reservation = 1 + len(_marker(len(output), len(body.blocks), hint)) + 1 + len(tail)
     cut = cut_body(body, max(0, limit - reservation))
     text = f"{_with_marker(cut, hint)}\n{tail}"
-    return text if len(text) < len(whole) else whole
+    if len(text) < len(whole):
+        return FittedOutput(text, len(cut.text), cut.rows_remaining)
+    return FittedOutput(whole, len(output), 0)
 
 
 # ---------------------------------------------------------------------------

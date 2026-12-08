@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from pydantic import ValidationError
 
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified
-from vfs.results.execution import exit_status, run_of
+from vfs.results.execution import exit_status, fit_run, run_of
 from vfs.results.render import render_errors
+
+_MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows? remaining(?:; [^\]]+)?\]")
+"""The marker of a cut text, its two counts captured."""
 
 # The status each member of the vocabulary maps to: the table the verb's docstring holds.
 _EXPECTED: dict[ErrorKind, int] = {
@@ -172,6 +177,37 @@ def test_a_run_rolls_its_facts_past_max_errors() -> None:
     assert lines[0] == render_errors(warnings[:1])
     assert lines[1].endswith("[+4 more rolled up]")
     assert len(ran.errors) == 5
+
+
+def test_fit_run_is_the_text_and_the_head_of_each_stream() -> None:
+    """Breaks if the shown head is split off by one, or a count is not the one the marker prints.
+
+    Each count is read from the text the cut drew, never from the seam: the marker's two numbers, and the
+    head of the output the text begins with. A standard output with no last newline joins the first line
+    of standard error, so the seam can fall inside a kept line. A run of no op gives no hint, as ``exec`` does.
+    """
+    runs = [
+        Run(ops=("cli",), stdout=_NUMBERED[:400], stderr=_CAT * 5, errors=[_cat_warning()]),
+        Run(ops=("cli",), stdout="partial", stderr=_CAT * 8, errors=[_cat_warning()]),
+        Run(ops=("exec",), stdout=_NUMBERED[:300], stderr=_CAT * 3),
+        Run(ops=(), stdout=_NUMBERED[:300], stderr=_CAT * 3),
+    ]
+    for run in runs:
+        output = run.stdout + run.stderr
+        for budget in range(1, len(run.to_str()) + 2):
+            fitted = fit_run(run, budget=budget, max_errors=None)
+            assert fitted.hint == (_LINE_HINT if run.op == "cli" else None)
+            found = _MARKER.search(fitted.text)
+            if found is None:
+                assert (fitted.stdout, fitted.stderr) == (run.stdout, run.stderr)
+                assert (fitted.characters_removed, fitted.rows_remaining) == (0, 0)
+                continue
+            assert (int(found.group(1)), int(found.group(2))) == (fitted.characters_removed, fitted.rows_remaining)
+            head = fitted.stdout + fitted.stderr
+            assert head == output[: len(output) - fitted.characters_removed]
+            assert fitted.text.startswith(head)
+            assert fitted.stdout == run.stdout[: len(fitted.stdout)]
+            assert fitted.stderr == "" or fitted.stdout == run.stdout
 
 
 # ---------------------------------------------------------------------------
