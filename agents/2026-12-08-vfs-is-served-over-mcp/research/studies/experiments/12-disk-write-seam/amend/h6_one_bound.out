@@ -61,6 +61,11 @@ two bounds (a) 1 directory, /d/d05007: rows=5 steps~2,596,000
 two bounds (b) 200 directories, /d/d00000 to /d/d00199: rows=366 steps~500,440,000
 two bounds (d) /big, first page: rows=2,000 steps~1,518,000
 
+== database nested: /a, /a-b, /a-b/g.md, /a.b, /a/f.md, /a/x, /a/x/y, /a/x/y/z.md, /a0, /a0/h.md ==
+ranges by normalise: [('/a-b/', '/a-b0'), ('/a/', '/a0')]; by the last kept only: [('/a/', '/a0'), ('/a-b/', '/a-b0'), ('/a/x/', '/a/x0')]
+(h) /a, /a-b, /a/x in one call, merged by normalise: rows=5 expected=5 selects=1 arms sent=2 steps=208 most in one select=208 duplicates=0 exact=True each once=True in order=True
+(h) /a, /a-b, /a/x in one call, merged by the last kept only: rows=7 expected=5 selects=1 arms sent=3 steps=350 most in one select=350 duplicates=2 exact=False each once=False in order=True
+
 == the same case on both databases: steps base -> grown (selects) ==
 (a) 1 directory, /d/d05007 [False]: 109 -> 109 (difference +0); selects 1 -> 1
 (b) 200 directories in one chunk, /d/d00000 to /d/d00199 [False]: 38,594 -> 38,594 (difference +0); selects 1 -> 1

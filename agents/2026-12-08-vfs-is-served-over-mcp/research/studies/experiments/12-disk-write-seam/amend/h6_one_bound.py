@@ -9,10 +9,11 @@ is given a value the tree's own writes give.
 
 The statement is built with SQLAlchemy Core, as the build would build it, and run on the same file:
 
-    for each chunk of arm_budget(profile, parameter_budget, 2) directories (sorted, any below another dropped):
+    ranges = normalise((d + "/", d + "0") for d in directories)   # the tree's own merge, src/vfs/storage/grants.py
+    for each chunk of arm_budget(profile, parameter_budget, 2) ranges:
         after = ""
         repeat:
-            arms = [(max(after, d + "/"), d + "0") for d in chunk if d + "0" > after]
+            arms = [(max(after, lo), hi) for lo, hi in chunk if hi > after]
             if no arm is left: the chunk is done
             SELECT path, kind FROM vfs_entries WHERE deleted_at IS NULL AND path > :lo_n AND path < :hi_n
               UNION ALL ... ORDER BY path LIMIT 2000
@@ -22,6 +23,12 @@ The work is SQLite's virtual-machine steps, counted exactly by a progress handle
 engine's own connection, warmed first so no step is the schema load. No clock is read. The same cases run on a
 second database that holds 300,000 more live rows and 100,000 more deleted rows outside every directory read,
 so a step count that grows with the table shows as a difference between the two columns.
+
+The paths each case should answer come from a plain Python filter over every live row of the layout, a path
+kept when one of its own ancestors is a directory of the call; it shares no step with the merge it checks. A
+third, small database holds `/a`, `/a-b` and `/a/x` and the rows below them: `-` sorts below `/`, so `/a-b` falls
+between `/a` and `/a/x`, and the case is run both with `normalise` and with the earlier drop that compared each
+directory only with the last one kept.
 
 For comparison, the arm as decision 20 stated it before (`path > :after AND path > :directory || '/' AND path <
 :directory || '0'`) is run for three cases, counted every 1,000 steps.
@@ -33,7 +40,6 @@ import os
 import sqlite3
 import sys
 import tempfile
-from bisect import bisect_left
 from pathlib import Path as OsPath
 
 from sqlalchemy import create_engine, literal_column, select, union_all
@@ -41,6 +47,7 @@ from sqlalchemy import create_engine, literal_column, select, union_all
 from vfs.models.rows import build_vfs_tables
 from vfs.storage.backends.database.dialects import arm_budget, membership_budget
 from vfs.storage.backends.database.dialects import SQLITE as PROFILE  # noqa: E402
+from vfs.storage.grants import normalise
 
 PAGE = 2_000
 PARAMETER_BUDGET = 32_700
@@ -102,11 +109,21 @@ def layout(grown: bool) -> tuple[list[tuple[str, str]], list[str]]:
     return live, gone
 
 
-def build(path: str, grown: bool) -> tuple[object, list[tuple[str, str]], int]:
+def nested_layout() -> tuple[list[tuple[str, str]], list[str]]:
+    """`/a`, a sibling `/a-b` that sorts between `/a` and `/a/`, and `/a/x` below `/a`, with rows below each."""
+    live = [
+        ("/a", "directory"), ("/a/f.md", "file"), ("/a/x", "directory"), ("/a/x/y", "directory"),
+        ("/a/x/y/z.md", "file"), ("/a-b", "directory"), ("/a-b/g.md", "file"), ("/a.b", "file"),
+        ("/a0", "directory"), ("/a0/h.md", "file"),
+    ]
+    return sorted(live), []
+
+
+def build(path: str, grown: bool | None) -> tuple[object, list[tuple[str, str]], int]:
     tables = build_vfs_tables()
     engine = create_engine(f"sqlite:///{path}")
     tables.metadata.create_all(engine)
-    live, gone = layout(grown)
+    live, gone = nested_layout() if grown is None else layout(grown)
     raw = sqlite3.connect(path)
     insert = (
         "INSERT INTO vfs_entries (entry_id, path, name, kind, lines, size_bytes, executable, chunked, encoded,"
@@ -131,25 +148,27 @@ def build(path: str, grown: bool) -> tuple[object, list[tuple[str, str]], int]:
     return engine, live, len(gone)
 
 
-def outermost(directories: list[str]) -> list[str]:
+def ranges(directories: list[str]) -> list[tuple[str, str]]:
+    """Decision 20's merge: each directory's range `(d + '/', d + '0')`, merged by the tree's `normalise`."""
+    return list(normalise((d + "/", d + "0") for d in directories))
+
+
+def last_kept_only(directories: list[str]) -> list[tuple[str, str]]:
+    """The drop the probe used before: each directory compared with the last one kept, and no other."""
     kept: list[str] = []
     for d in sorted(directories):
         if not kept or not d.startswith(kept[-1] + "/"):
             kept.append(d)
-    return kept
+    return [(d + "/", d + "0") for d in kept]
 
 
 def expected(live: list[tuple[str, str]], directories: list[str]) -> list[str]:
-    """The live paths strictly below any of *directories*, from the layout itself, not from SQL."""
-    paths = [p for p, _ in live]
+    """Every live path one of whose ancestors is one of *directories*: a filter over all rows, no merge, no SQL."""
+    wanted = {d + "/" for d in directories}
     out: list[str] = []
-    for d in outermost(directories):
-        lo, hi = d + "/", d + "0"
-        i = bisect_left(paths, lo)
-        while i < len(paths) and paths[i] < hi:
-            if paths[i] > lo:
-                out.append(paths[i])
-            i += 1
+    for p, _ in live:
+        if any(p[: i + 1] in wanted for i, ch in enumerate(p) if ch == "/" and i > 0):
+            out.append(p)
     return sorted(out)
 
 
@@ -184,16 +203,16 @@ def statement(entry, arms: list[tuple[str, str]]):
     return union_all(*selects).order_by(literal_column("path")).limit(PAGE)
 
 
-def read_below(conn, raw: sqlite3.Connection, entry, directories: list[str], *, drop_passed: bool = True):
+def read_below(conn, raw: sqlite3.Connection, entry, directories: list[str], *, drop_passed: bool = True, merge=ranges):
     """Decision 20's read as the spec states it; answers (paths, selects, steps, most steps in one select, arms)."""
     paths: list[str] = []
     selects = steps = most = arms_sent = 0
-    sorted_dirs = outermost(directories)
-    for start in range(0, len(sorted_dirs), CHUNK):
-        chunk = sorted_dirs[start : start + CHUNK]
+    merged = merge(directories)
+    for start in range(0, len(merged), CHUNK):
+        chunk = merged[start : start + CHUNK]
         after = ""
         while True:
-            arms = [(max(after, d + "/"), d + "0") for d in chunk if not drop_passed or d + "0" > after]
+            arms = [(max(after, lo), hi) for lo, hi in chunk if not drop_passed or hi > after]
             if not arms:
                 break
             with Counter(raw, 1) as counted:
@@ -214,7 +233,7 @@ TWO_BOUNDS = "SELECT path, kind FROM vfs_entries WHERE deleted_at IS NULL AND pa
 
 def two_bound_first_page(raw: sqlite3.Connection, directories: list[str]) -> tuple[int, int]:
     """The first page of decision 20's arm as stated before, `after = ''`, counted every 1,000 steps."""
-    chunk = outermost(directories)[:CHUNK]
+    chunk = [lo[:-1] for lo, _ in ranges(directories)[:CHUNK]]
     sql = " UNION ALL ".join(TWO_BOUNDS.format(n=n) for n in range(len(chunk))) + " ORDER BY path LIMIT 2000"
     params = {"after": ""} | {f"d{n}": d for n, d in enumerate(chunk)}
     with Counter(raw, 1_000) as counted:
@@ -293,6 +312,24 @@ def main() -> None:
                             s, got = two_bound_first_page(raw, directories)
                             print(f"two bounds {name}: rows={got:,} steps~{s:,}")
             engine.dispose()
+        path = os.path.join(scratch, "nested.db")
+        engine, live, _ = build(path, None)
+        entry = build_vfs_tables().entry
+        directories = ["/a", "/a-b", "/a/x"]
+        print(f"\n== database nested: {', '.join(p for p, _ in live)} ==")
+        print(f"ranges by normalise: {ranges(directories)}; by the last kept only: {last_kept_only(directories)}")
+        with engine.connect() as conn:
+            raw = conn.connection.driver_connection
+            raw.execute("SELECT count(*) FROM sqlite_master").fetchall()
+            want = expected(live, directories)
+            for label, merge in (("normalise", ranges), ("the last kept only", last_kept_only)):
+                paths, selects, steps, most, arms_sent = read_below(conn, raw, entry, directories, merge=merge)
+                print(
+                    f"(h) /a, /a-b, /a/x in one call, merged by {label}: rows={len(paths)} expected={len(want)}"
+                    f" selects={selects} arms sent={arms_sent} steps={steps:,} most in one select={most:,} duplicates={len(paths) - len(set(paths))}"
+                    f" exact={paths == want} each once={len(paths) == len(set(paths))} in order={paths == sorted(paths)}"
+                )
+        engine.dispose()
         print("\n== the same case on both databases: steps base -> grown (selects) ==")
         for name, by in results.items():
             (sb, qb), (sg, qg) = by[False], by[True]
