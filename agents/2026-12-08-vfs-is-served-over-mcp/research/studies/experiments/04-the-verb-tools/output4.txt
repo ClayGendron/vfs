@@ -1,0 +1,21 @@
+== in-memory SQLite
+held at mutate:before-commit       TimeoutError | seam entered 1, its wait cancelled 0 | vid before d863ebbe7de1ed8a1ee5 after d863ebbe7de1ed8a1ee5 body 'old body' | next write True next read True
+held at mutate:after-commit        TimeoutError | seam entered 1, its wait cancelled 0 | vid before a04d299c3e6299b759bd after d6443c32663f275dc4b2 body 'new body' | next write True next read True
+== SQLite in a file
+held at mutate:before-commit       TimeoutError | seam entered 1, its wait cancelled 0 | vid before e3c1df4b44d5084c80c7 after e3c1df4b44d5084c80c7 body 'old body' | next write True next read True
+held at mutate:after-commit        TimeoutError | seam entered 1, its wait cancelled 0 | vid before f389671d465fae16c7c4 after 29aece86e5e588414c20 body 'new body' | next write True next read True
+== batch read of large bodies
+/r/f0.txt    size_bytes=100 len(content)=100 populated has size: True
+/r/f1.txt    size_bytes=20000 len(content)=20000 populated has size: True
+/r/f2.txt    size_bytes=40000 len(content)=40000 populated has size: True
+/r/f3.txt    size_bytes=300000 len(content)=300000 populated has size: True
+/r/f4.txt    size_bytes=700000 len(content)=700000 populated has size: True
+whole text characters 1060198 sum of bodies 1060100
+k=1 text 100
+k=2 text 20138
+k=3 text 60158
+k=4 text 360178
+k=5 text 1060198
+first k by recorded sizes: 3
+stat text 523
+ls rows size_bytes: [100, 20000, 40000, 300000, 700000]

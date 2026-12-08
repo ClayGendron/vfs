@@ -1,0 +1,11 @@
+ls default                                     rows   100 drawn      2199 weight      2100 drawn-weight per row      1.0
+ls every column                                rows   100 drawn      2199 weight      2100 drawn-weight per row      1.0
+tree default                                   rows  1010 drawn     25155 weight     21080 drawn-weight per row      4.0
+tree every column                              rows  1010 drawn     25155 weight     21080 drawn-weight per row      4.0
+stat paths, every column                       rows  1000 drawn    114790 weight     21000 drawn-weight per row     93.8
+read paths                                     rows  1000 drawn    219462 weight    208464 drawn-weight per row     11.0
+read paths, content and every column           rows  1000 drawn    219462 weight    208464 drawn-weight per row     11.0
+grep lines                                     rows  1000 drawn    143891 weight    148904 drawn-weight per row     -5.0
+grep lines with context                        rows  1000 drawn    308291 weight    289400 drawn-weight per row     18.9
+glob                                           rows  1000 drawn     21999 weight     21000 drawn-weight per row      1.0
+search                                         rows  1000 drawn    171712 weight     21000 drawn-weight per row    150.7
