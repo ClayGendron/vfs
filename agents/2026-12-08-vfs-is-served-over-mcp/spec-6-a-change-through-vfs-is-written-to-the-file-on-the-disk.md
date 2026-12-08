@@ -715,7 +715,7 @@ The staging directory, its mode, its sweep and the ignore file's third line are 
 - `test_a_restore_of_a_file_a_rule_newly_leaves_out_is_refused_and_the_row_stays_deleted`: `/secrets/key.md` written and deleted through vfs, then a root `.gitignore` line `secrets/` put on the disk; `restore` answers `vfs.invalid` with `reason: left_out`, the row is still deleted, no file is at the path, and no mark stands
 - `test_a_restore_of_a_directory_whose_set_holds_a_path_a_rule_newly_leaves_out_is_refused`: `/b` deleted with `/b/x.secret` and `/b/y.md`, then an `exclude` line `*.secret`; `restore /b` answers `vfs.invalid` naming `/b/x.secret`, and both rows stay deleted
 - `test_a_move_and_a_copy_of_a_directory_with_a_path_below_that_lands_left_out_are_refused`: an `exclude` line `/dst/private/`; a `move` and a `copy` of `/src`, which holds `private/a.md`, to `/dst` each answer `vfs.invalid` naming `/dst/private/a.md`; no commit, no mark, the disk unchanged
-- `test_the_paths_below_a_directory_are_judged_in_pages`: a `restore` of a directory of 4,001 files; 3 range selects of `vfs_entries` below it and 3 `left_out` calls, none given more than 2,000 paths
+- `test_the_paths_below_a_directory_are_judged_in_pages`, marked `slow`: a `restore` of a directory of 4,001 files; 3 range selects of `vfs_entries` below it and 3 `left_out` calls, none given more than 2,000 paths
 - `test_a_write_below_a_left_out_directory_with_parents_is_refused`: an `exclude` line `build/`; `write` of `/build/out/a.md` with `parents=True` answers `vfs.invalid`, and no directory is made on the disk
 - `test_a_symbolic_link_at_the_target_is_refused_wrong_kind_and_is_not_replaced`
 - `test_a_symbolic_link_on_the_way_is_refused_and_nothing_lands_outside_the_folder`: one case each for a link to a directory outside the folder, one inside it, and a dangling link; the answer is `vfs.wrong_kind`, no bring-in runs (`scan` called 0 times), `disk.look` is called once, and the directory outside is byte for byte as before
@@ -870,6 +870,7 @@ Out:
 18. **An unsettled record changed within the clock's last step is left owed with `just_changed`** (decision 10). The other: replace it after the hash, which on a coarse clock lost 1,988 of 2,000 same-size saves made after the hash (`amend/h1_order.out`).
 19. **A name the disk resolves to a file spelled otherwise is refused `exists` before the commit, and a case-only move is a rename** (decision 35). The other: let the look find the path changed and refuse `conflict`, which brings in nothing at the path's own spelling and refuses the client's retry the same way.
 20. **Every call that changes the disk is relative to a descriptor of its parent, opened from the folder down with no link followed** (decision 11). The other: the draft's `realpath` check once a hop and calls by full path, which landed outside the folder in five of five operations when a parent was swapped after the check (`amend/m2_parent_swap.out`).
+21. **A directory restored, copied or moved with a live path below it that a rule leaves out is refused whole** (decision 20). The other: judge the directory alone and let the next pass delete the rows below, which leaves a live row at a left-out path until that pass, a restored one among them; spec 7's purge removes deleted rows alone. Refusing is the stricter side, and allowing later is additive.
 
 ## One line
 
