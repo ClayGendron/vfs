@@ -1,0 +1,34 @@
+under /tmp/claude-0/s/286915972956/scratchpad/amend-6/ext4-m2; dir_fd for open, stat, mkdir, rename, unlink, rmdir: True
+replace  by path, swap after the check:        OUTSIDE
+replace  by descriptor, swap after the open:   inside the folder only
+replace  by descriptor, link there at the walk: refused at the walk: Not a directory
+unlink   by path, swap after the check:        OUTSIDE
+unlink   by descriptor, swap after the open:   inside the folder only
+unlink   by descriptor, link there at the walk: refused at the walk: Not a directory
+mkdir    by path, swap after the check:        OUTSIDE
+mkdir    by descriptor, swap after the open:   inside the folder only
+mkdir    by descriptor, link there at the walk: refused at the walk: Not a directory
+rmdir    by path, swap after the check:        OUTSIDE
+rmdir    by descriptor, swap after the open:   inside the folder only
+rmdir    by descriptor, link there at the walk: refused at the walk: Not a directory
+chmod    by path, swap after the check:        OUTSIDE (mode)
+chmod    by descriptor, swap after the open:   inside the folder only
+chmod    by descriptor, link there at the walk: refused at the walk: Not a directory
+--- ext4
+under /dev/shm/amend6-m2; dir_fd for open, stat, mkdir, rename, unlink, rmdir: True
+replace  by path, swap after the check:        OUTSIDE
+replace  by descriptor, swap after the open:   inside the folder only
+replace  by descriptor, link there at the walk: refused at the walk: Not a directory
+unlink   by path, swap after the check:        OUTSIDE
+unlink   by descriptor, swap after the open:   inside the folder only
+unlink   by descriptor, link there at the walk: refused at the walk: Not a directory
+mkdir    by path, swap after the check:        OUTSIDE
+mkdir    by descriptor, swap after the open:   inside the folder only
+mkdir    by descriptor, link there at the walk: refused at the walk: Not a directory
+rmdir    by path, swap after the check:        OUTSIDE
+rmdir    by descriptor, swap after the open:   inside the folder only
+rmdir    by descriptor, link there at the walk: refused at the walk: Not a directory
+chmod    by path, swap after the check:        OUTSIDE (mode)
+chmod    by descriptor, swap after the open:   inside the folder only
+chmod    by descriptor, link there at the walk: refused at the walk: Not a directory
+--- tmpfs

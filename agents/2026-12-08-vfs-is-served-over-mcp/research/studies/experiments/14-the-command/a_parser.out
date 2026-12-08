@@ -1,4 +1,3 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
 python 3.13.18, COLUMNS=80
 $ vfs 
   exit=2 stdout_bytes=0 stderr_bytes=98
@@ -62,8 +61,22 @@ $ vfs serve --transport ftp
   stderr|                  [--allow-origin ORIGIN]
   stderr| vfs serve: error: argument --transport: invalid choice: 'ftp' (choose from 'stdio', 'http')
   widest line: 91 characters
+$ vfs --help
+  exit=0 stdout_bytes=316 stderr_bytes=0
+  stdout| usage: vfs [-h] [--version] COMMAND ...
+  stdout| 
+  stdout| Serve files to AI agents over the Model Context Protocol.
+  stdout| 
+  stdout| positional arguments:
+  stdout|   COMMAND
+  stdout|     serve     serve a folder, a database or a file system your code builds
+  stdout| 
+  stdout| options:
+  stdout|   -h, --help  show this help message and exit
+  stdout|   --version   show program's version number and exit
+  widest line: 74 characters
 $ vfs serve --help
-  exit=0 stdout_bytes=2426 stderr_bytes=0
+  exit=0 stdout_bytes=2596 stderr_bytes=0
   stdout| usage: vfs serve [--dir FOLDER] [--read-only] [--poll] [--tools cli|verbs]
   stdout|                  [--as NAME]
   stdout|        vfs serve (--db DATABASE | APP) [--transport stdio|http] [--as NAME]
@@ -91,27 +104,29 @@ $ vfs serve --help
   stdout|                         postgresql+asyncpg://...
   stdout|   APP                   module:name, an AsyncVirtualFileSystem or a function
   stdout|                         that returns one
-  stdout|   --transport {stdio,http}
-  stdout|                         the transport (default: stdio)
+  stdout|   --transport stdio|http
+  stdout|                         (default: stdio)
   stdout|   --anonymous           over http, admit a request that carries no token
   stdout| 
-  stdout| either:
-  stdout|   --tools {cli,verbs}   the tool list (default: cli over stdio, both over
-  stdout|                         http)
+  stdout| both forms:
+  stdout|   --tools cli|verbs     (default: cli over stdio, both over http)
   stdout|   --as NAME             over stdio, the caller every call is made for
   stdout|                         (default: local_mcp)
   stdout| 
   stdout| http:
   stdout|   --host HOST           the address to listen on (default: 127.0.0.1)
   stdout|   --port PORT           the port to listen on (default: 8000)
-  stdout|   --public-url URL      the URL clients reach the server by
-  stdout|   --issuer URL          the issuer a token must name
-  stdout|   --audience URL        an audience a token may carry; repeat for more
+  stdout|   --public-url URL      the URL clients reach the server by (default:
+  stdout|                         http://HOST:PORT)
+  stdout|   --issuer URL          the issuer whose tokens are accepted
+  stdout|   --audience URL        an address a token may be for; repeat for more
+  stdout|                         (default: the address of each tool list served)
   stdout|   --jwks-url URL        where the issuer publishes its signing keys
-  stdout|   --public-key FILE     a file holding one signing key as PEM
+  stdout|   --public-key FILE     a file holding the issuer's one signing key as PEM
   stdout|   --authorization-server URL
-  stdout|                         where a client signs in
-  stdout|   --allow-host HOST     a further Host header to accept
+  stdout|                         where a client signs in; repeat for more (default: the
+  stdout|                         issuer)
+  stdout|   --allow-host HOST     a further Host header value to accept
   stdout|   --allow-origin ORIGIN
-  stdout|                         a further Origin header to accept
+  stdout|                         a further Origin header value to accept
   widest line: 78 characters

@@ -1,0 +1,30 @@
+file system at /tmp/claude-0/s/286915972956/scratchpad/amend-6/ramfs/run2: 6.18.44-fc-v1401
+order after     :     5 of 2000 settled; settled records over the person's bytes behind an equal stat: 2
+order after512  :  1857 of 2000 settled; settled records over the person's bytes behind an equal stat: 329
+order before    :     1 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order before512 :   679 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp     :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp512  :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+unsettled record, no guard     : replaced 1988, left owed 0, saves replaced unseen 1988 of 2000
+unsettled record, with the guard: replaced 0, left owed 1997, saves replaced unseen 0 of 2000
+--- ramfs
+file system at /dev/shm/amend6-h1: 6.18.44-fc-v1401
+order after     :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order after512  :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order before    :     1 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order before512 :     0 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp     :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp512  :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+unsettled record, no guard     : replaced 0, left owed 0, saves replaced unseen 0 of 2000
+unsettled record, with the guard: replaced 0, left owed 0, saves replaced unseen 0 of 2000
+--- tmpfs
+file system at /tmp/claude-0/s/286915972956/scratchpad/amend-6/ext4-h2: 6.18.44-fc-v1401
+order after     :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order after512  :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order before    :     1 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order before512 :  1946 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp     :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+order stamp512  :  2000 of 2000 settled; settled records over the person's bytes behind an equal stat: 0
+unsettled record, no guard     : replaced 0, left owed 0, saves replaced unseen 0 of 2000
+unsettled record, with the guard: replaced 0, left owed 0, saves replaced unseen 0 of 2000
+--- ext4

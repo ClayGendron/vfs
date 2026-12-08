@@ -1,0 +1,2 @@
+sqlite 3.53.1 | rows a statement 4087
+records written alone over 100,000 existing: 20 commits, 2 statements a commit, writer held 5 to 11 ms a commit, 0.12 s in all

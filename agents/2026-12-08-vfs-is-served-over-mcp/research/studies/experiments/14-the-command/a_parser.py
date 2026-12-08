@@ -35,11 +35,17 @@ DESCRIPTION = (
 
 
 def build() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog="vfs", allow_abbrev=False)
+    top = argparse.ArgumentParser(
+        prog="vfs", allow_abbrev=False, description="Serve files to AI agents over the Model Context Protocol."
+    )
     top.add_argument("--version", action="version", version="vfs 0.0.22")
     commands = top.add_subparsers(dest="command", required=True, metavar="COMMAND")
     serve = commands.add_parser(
-        "serve", usage=USAGE, description=DESCRIPTION, allow_abbrev=False, help="serve files over MCP"
+        "serve",
+        usage=USAGE,
+        description=DESCRIPTION,
+        allow_abbrev=False,
+        help="serve a folder, a database or a file system your code builds",
     )
     folder = serve.add_argument_group("a folder")
     folder.add_argument("--dir", metavar="FOLDER", help="the folder to serve (default: the current folder)")
@@ -47,24 +53,50 @@ def build() -> argparse.ArgumentParser:
     folder.add_argument("--poll", action="store_true", help="compare the folder on a timer instead of watching it")
     source = serve.add_argument_group("a database or a file system your code builds")
     which = source.add_mutually_exclusive_group()
-    which.add_argument("--db", metavar="DATABASE", help="a SQLite file, or a database URL such as postgresql+asyncpg://...")
-    which.add_argument("app", nargs="?", metavar="APP", help="module:name, an AsyncVirtualFileSystem or a function that returns one")
-    source.add_argument("--transport", choices=("stdio", "http"), default="stdio", help="the transport (default: stdio)")
+    which.add_argument(
+        "--db", metavar="DATABASE", help="a SQLite file, or a database URL such as postgresql+asyncpg://..."
+    )
+    which.add_argument(
+        "app", nargs="?", metavar="APP", help="module:name, an AsyncVirtualFileSystem or a function that returns one"
+    )
+    source.add_argument(
+        "--transport", choices=("stdio", "http"), default="stdio", metavar="stdio|http", help="(default: stdio)"
+    )
     source.add_argument("--anonymous", action="store_true", help="over http, admit a request that carries no token")
-    both = serve.add_argument_group("either")
-    both.add_argument("--tools", choices=("cli", "verbs"), help="the tool list (default: cli over stdio, both over http)")
-    both.add_argument("--as", dest="caller", metavar="NAME", help="over stdio, the caller every call is made for (default: local_mcp)")
+    both = serve.add_argument_group("both forms")
+    both.add_argument(
+        "--tools", choices=("cli", "verbs"), metavar="cli|verbs", help="(default: cli over stdio, both over http)"
+    )
+    both.add_argument(
+        "--as", dest="caller", metavar="NAME", help="over stdio, the caller every call is made for (default: local_mcp)"
+    )
     http = serve.add_argument_group("http")
     http.add_argument("--host", default="127.0.0.1", help="the address to listen on (default: 127.0.0.1)")
     http.add_argument("--port", type=int, default=8000, help="the port to listen on (default: 8000)")
-    http.add_argument("--public-url", metavar="URL", help="the URL clients reach the server by")
-    http.add_argument("--issuer", metavar="URL", help="the issuer a token must name")
-    http.add_argument("--audience", metavar="URL", action="append", default=[], help="an audience a token may carry; repeat for more")
+    http.add_argument("--public-url", metavar="URL", help="the URL clients reach the server by (default: http://HOST:PORT)")
+    http.add_argument("--issuer", metavar="URL", help="the issuer whose tokens are accepted")
+    http.add_argument(
+        "--audience",
+        metavar="URL",
+        action="append",
+        default=[],
+        help="an address a token may be for; repeat for more (default: the address of each tool list served)",
+    )
     http.add_argument("--jwks-url", metavar="URL", help="where the issuer publishes its signing keys")
-    http.add_argument("--public-key", metavar="FILE", help="a file holding one signing key as PEM")
-    http.add_argument("--authorization-server", metavar="URL", action="append", default=[], help="where a client signs in")
-    http.add_argument("--allow-host", metavar="HOST", action="append", default=[], help="a further Host header to accept")
-    http.add_argument("--allow-origin", metavar="ORIGIN", action="append", default=[], help="a further Origin header to accept")
+    http.add_argument("--public-key", metavar="FILE", help="a file holding the issuer's one signing key as PEM")
+    http.add_argument(
+        "--authorization-server",
+        metavar="URL",
+        action="append",
+        default=[],
+        help="where a client signs in; repeat for more (default: the issuer)",
+    )
+    http.add_argument(
+        "--allow-host", metavar="HOST", action="append", default=[], help="a further Host header value to accept"
+    )
+    http.add_argument(
+        "--allow-origin", metavar="ORIGIN", action="append", default=[], help="a further Origin header value to accept"
+    )
     return top
 
 
@@ -100,6 +132,7 @@ for argv in (
     ["serve", "--pub", "https://f"],
     ["serve", "--port", "eighty"],
     ["serve", "--transport", "ftp"],
+    ["--help"],
     ["serve", "--help"],
 ):
     run(argv)

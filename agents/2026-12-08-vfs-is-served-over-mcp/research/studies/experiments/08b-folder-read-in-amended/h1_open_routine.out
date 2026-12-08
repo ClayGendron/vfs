@@ -1,0 +1,11 @@
+platform linux python 3.14.6
+os.open in supports_dir_fd True | os.stat in supports_dir_fd True | os.scandir in supports_fd True
+case 0, open by path after a swap to a link reads: b'outside the folder\n'
+case 1, file swapped for a link: descriptor None skip symlink errno ELOOP
+case 2, file swapped for a FIFO: returned within 1 s True result (None, 'special_file')
+case 3, file replaced by rename with another regular file (an editor's save): inode moved True read b'replaced\n'
+case 4, file swapped for a socket: descriptor None skip special_file errno ENXIO
+case 5, unswapped file: blocking True bytes b'inside\n'
+case 6, directory swapped for a link: descriptor None skip changing errno ENOTDIR
+case 7, directory swapped after its open: file read through the held descriptor: b'inside\n'
+case 8, open by path that follows, identity equal to the listing: False -> skip changing

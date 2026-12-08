@@ -1,0 +1,48 @@
+== as first written: no purge
+  old file: /secrets, /a and /b at none; earlier, while closed, /a/old.secret, /a/keep.md and the directory /b were deleted
+  new file: exclude = ['secrets/', '*.secret'] and no posture entries
+  step 1, the floor: every closed path stays none; step 3, the pass deletes /secrets (newly left out)
+  deleted rows: [('/a/keep.md', 'file'), ('/a/old.secret', 'file'), ('/b', 'directory'), ('/b/x.secret', 'file'), ('/b/y.md', 'file'), ('/secrets', 'directory'), ('/secrets/key.md', 'file')]
+  the widening: /secrets, /a and /b restated to read_write
+    $ ls -R /.vfs/trash
+      exit=0 out='/.vfs/trash:\nb\nkeep.md\nold.secret\nsecrets\n\n/.vfs/trash/b:\nx.secret\ny.md\n\n/.vfs/trash/secrets:\nkey.md\n' err=''
+    $ cat /.vfs/trash/secrets/key.md
+      exit=0 out='hunter2\n' err=''
+    $ cat /.vfs/trash/a/old.secret
+      exit=0 out='s1\n' err=''
+    $ cat /.vfs/trash/a/keep.md
+      exit=0 out='k\n' err=''
+    restore /secrets: success=True errors=[]
+    restore /a/old.secret: success=True errors=[]
+    restore /b: success=True errors=[]
+    restore /a/keep.md: success=True errors=[]
+    read /secrets/key.md: success=True
+    read /a/old.secret: success=True
+    read /b/x.secret: success=True
+    read /b/y.md: success=True
+    read /a/keep.md: success=True
+== with the purge before the widening
+  old file: /secrets, /a and /b at none; earlier, while closed, /a/old.secret, /a/keep.md and the directory /b were deleted
+  new file: exclude = ['secrets/', '*.secret'] and no posture entries
+  step 1, the floor: every closed path stays none; step 3, the pass deletes /secrets (newly left out)
+  deleted rows: [('/a/keep.md', 'file'), ('/a/old.secret', 'file'), ('/b', 'directory'), ('/b/x.secret', 'file'), ('/b/y.md', 'file'), ('/secrets', 'directory'), ('/secrets/key.md', 'file')]
+  step 4, the purge of ['/a/old.secret', '/b/x.secret', '/secrets', '/secrets/key.md']: success=True
+  deleted rows: [('/a/keep.md', 'file'), ('/b', 'directory'), ('/b/y.md', 'file')]
+  the widening: /secrets, /a and /b restated to read_write
+    $ ls -R /.vfs/trash
+      exit=0 out='/.vfs/trash:\nb\nkeep.md\n\n/.vfs/trash/b:\ny.md\n' err=''
+    $ cat /.vfs/trash/secrets/key.md
+      exit=1 out='' err='cat: /.vfs/trash/secrets/key.md: No such file or directory\n'
+    $ cat /.vfs/trash/a/old.secret
+      exit=1 out='' err='cat: /.vfs/trash/a/old.secret: No such file or directory\n'
+    $ cat /.vfs/trash/a/keep.md
+      exit=0 out='k\n' err=''
+    restore /secrets: success=False errors=['vfs.not_found']
+    restore /a/old.secret: success=False errors=['vfs.not_found']
+    restore /b: success=True errors=[]
+    restore /a/keep.md: success=True errors=[]
+    read /secrets/key.md: success=False
+    read /a/old.secret: success=False
+    read /b/x.secret: success=False
+    read /b/y.md: success=True
+    read /a/keep.md: success=True

@@ -1,0 +1,72 @@
+python 3.11.18, recursion limit 1000
+  main thread                  arrays 2,000 deep              4004 bytes -> RecursionError
+  main thread                  arrays at the cap             65536 bytes -> RecursionError
+  main thread                  inline tables 1,000 deep       4005 bytes -> RecursionError
+  main thread                  inline tables at the cap      65533 bytes -> RecursionError
+  main thread                  dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, default stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, default stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, default stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, default stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, default stack dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, 256 KiB stack dotted header at the cap      65534 bytes -> RecursionError
+  deepest arrays parsed: 496; deepest inline tables parsed: 330
+exit=0
+python 3.12.3, recursion limit 1000
+  main thread                  arrays 2,000 deep              4004 bytes -> RecursionError
+  main thread                  arrays at the cap             65536 bytes -> RecursionError
+  main thread                  inline tables 1,000 deep       4005 bytes -> RecursionError
+  main thread                  inline tables at the cap      65533 bytes -> RecursionError
+  main thread                  dotted header at the cap      65534 bytes -> parsed
+  worker thread, default stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, default stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, default stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, default stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, default stack dotted header at the cap      65534 bytes -> parsed
+  worker thread, 256 KiB stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, 256 KiB stack dotted header at the cap      65534 bytes -> parsed
+  deepest arrays parsed: 496; deepest inline tables parsed: 330
+exit=0
+python 3.13.18, recursion limit 1000
+  main thread                  arrays 2,000 deep              4004 bytes -> RecursionError
+  main thread                  arrays at the cap             65536 bytes -> RecursionError
+  main thread                  inline tables 1,000 deep       4005 bytes -> RecursionError
+  main thread                  inline tables at the cap      65533 bytes -> RecursionError
+  main thread                  dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, default stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, default stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, default stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, default stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, default stack dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, 256 KiB stack dotted header at the cap      65534 bytes -> RecursionError
+  deepest arrays parsed: 496; deepest inline tables parsed: 330
+exit=0
+python 3.14.6, recursion limit 1000
+  main thread                  arrays 2,000 deep              4004 bytes -> RecursionError
+  main thread                  arrays at the cap             65536 bytes -> RecursionError
+  main thread                  inline tables 1,000 deep       4005 bytes -> RecursionError
+  main thread                  inline tables at the cap      65533 bytes -> RecursionError
+  main thread                  dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, default stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, default stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, default stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, default stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, default stack dotted header at the cap      65534 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays 2,000 deep              4004 bytes -> RecursionError
+  worker thread, 256 KiB stack arrays at the cap             65536 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables 1,000 deep       4005 bytes -> RecursionError
+  worker thread, 256 KiB stack inline tables at the cap      65533 bytes -> RecursionError
+  worker thread, 256 KiB stack dotted header at the cap      65534 bytes -> RecursionError
+  deepest arrays parsed: 496; deepest inline tables parsed: 330
+exit=0

@@ -1,0 +1,28 @@
+python 3.13.18 | ntpath.isreserved present: True
+ntpath ['a\\..\\..\\x'] -> None
+ntpath ['C:\\Windows\\win.ini'] -> None
+ntpath ['C:'] -> None
+ntpath ['\\\\server\\share\\f'] -> None
+ntpath ['con'] -> None
+ntpath ['a:stream'] -> None
+ntpath ['a.'] -> None
+ntpath ['a '] -> None
+ntpath ['nul.txt'] -> None
+ntpath ['COM¹'] -> None
+ntpath ['conin$'] -> None
+ntpath ['policies', 'mfa.md'] -> D:\served\policies\mfa.md
+posixpath ['a\\..\\..\\x'] -> /srv/served/a\..\..\x
+posixpath ['C:\\Windows\\win.ini'] -> /srv/served/C:\Windows\win.ini
+posixpath ['C:'] -> /srv/served/C:
+posixpath ['\\\\server\\share\\f'] -> /srv/served/\\server\share\f
+posixpath ['con'] -> /srv/served/con
+posixpath ['a:stream'] -> /srv/served/a:stream
+posixpath ['a.'] -> /srv/served/a.
+posixpath ['a '] -> /srv/served/a 
+posixpath ['nul.txt'] -> /srv/served/nul.txt
+posixpath ['COM¹'] -> /srv/served/COM¹
+posixpath ['conin$'] -> /srv/served/conin$
+posixpath ['policies', 'mfa.md'] -> /srv/served/policies/mfa.md
+ntpath paths tried 13146 accepted 528 refused 12618 every accepted path inside the folder and unchanged by normpath: True
+posixpath paths tried 13146 accepted 8898 refused 4248 every accepted path inside the folder and unchanged by normpath: True
+device names checked against ntpath.isreserved: 133 disagreements: ['LPT0', 'COM0', 'lpt0', 'lpt0.txt', 'lpt0 .md', 'com0', 'com0.txt', 'com0 .md']

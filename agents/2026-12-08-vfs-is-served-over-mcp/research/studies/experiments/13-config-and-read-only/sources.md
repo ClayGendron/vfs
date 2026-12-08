@@ -14,6 +14,11 @@ Run on 2026-12-08 against `dev` at `c6a16bb4`, on Linux, with the SQLite the int
 | `h_who_waits.py` | Which calls return and which wait on SQLite while the posture transaction is open. |
 | `i_floor_then_whole.py` | The two pure functions of the two-step write, checked on every path of a small tree over 200,000 pairs of posture maps. |
 | `j_grant_through_the_shell.py` | What the shell's `grant` does for a caller that holds the posture alone: a grant the caller makes to itself outlives a posture the file later takes back, and a mount that masks the grant-writing verbs refuses the line. |
+| `k_parser_failures.py` | What `tomllib` raises for a deeply nested file under the 65,536-byte cap, on the main thread and on worker threads with the default and a 256 KiB stack. Run once under each of Python 3.11, 3.12, 3.13 and 3.14 with `-I`, with the standard library alone. |
+| `l_owner_floor_off.py` | A file `local_mcp` wrote, after its path is set to `none`: with the owner floor as it is, and with the floor off as the amended spec decides, emulated by patching the three places the setting reaches; and a row stamped with an owner before a storage with the floor off opens the database. |
+| `m_purge_closes_the_trash.py` | A path closed by `none` and then left out by `exclude`: what `local_mcp` reaches through `/.vfs/trash` and `restore` after the widening, without and with a purge of the deleted rows the new lines leave out, made with the storage's own purge statements. A stand-in judges the two exclude lines, because spec 4's `left_out` is not built. |
+
+Run on 2026-12-08, against the same tree, for the answers to the spec's review: `k_parser_failures.py`, `l_owner_floor_off.py` and `m_purge_closes_the_trash.py`.
 
 ## Sources read outside the tree
 

@@ -111,7 +111,21 @@ The first paragraph names the state, the commit of `dev`, the plan and the probe
 
 ## Disposition
 
-Awaits the answers.
+1. H1: fixed: decision 22 places watches watch, then list, directory by directory: one iterator of `entered_directories(below)` driven on a pool worker in strides of `ADD_DIRECTORIES`, with `source.add([directory])` called for each directory before the iterator is resumed to list it, relying on spec 4's decision 24 to yield a directory before listing it (Builds on); a directory that appears while the server runs (a burst, an archive, a clone) is a creation event whose subtree is placed the same way before its pass (decisions 4, 16, 22). The review's probe was rerun in both orders, and a burst of 10 chains of 10 nested directories during placement lost 198 of 2,000 directories listed first and none watched first (`11-watcher-seam/4_watch_then_list.out`, cases 1 and 2). Tests: `test_each_directory_is_watched_before_it_is_listed`, `test_a_directory_made_while_its_parent_is_being_watched_is_watched_and_compared`, `test_a_new_subtree_is_watched_directory_by_directory_before_its_listing_and_then_compared`, and the integration test that counts arrivals in that order, `test_a_tree_unpacked_while_the_watches_are_placed_arrives_whole`.
+2. M1: fixed: decision 25 closes the gap: `add` answers how many directories took a new watch (decision 5), and after the callable every directory that took one is handed on as a subtree, one pass over paths 0.1 to 0.2 seconds after the placement; Cost and Choices to confirm 5 state it, and Builds on states the sentence and test spec 7's decision 18 must change.
+3. M2: fixed: decision 22 takes at most `WATCH_SHARE = 0.5` of `max_user_watches`, read once by `inotify_watch_limit` (decision 7); past it, or at `"limit"`, the source is closed and every watch given back, and the polled folder holds no watch and no thread; decision 21 adds a `stat` of the config file every `POLL_FLOOR_SECONDS` while polled, since no config notice can arrive then; What the docs must say 4 and Choices to confirm 10.
+4. M3: fixed: decision 13 spaces a path that keeps changing, doubling from `MAX_WAIT_TICKS` to `SPACING_CEILING_TICKS = 1_200` (decision 14); Cost "Per path written without pause" gives about 720 reads and version rows a day for a log written once a second, against 86,400 unspaced (not 43,200: a write once a second goes quiet between writes), under the reference table's 1,000 a day for one name; three gatherer tests; What the docs must say 1; Choices to confirm 11.
+5. M4: fixed: decision 4 names the Windows directory rename that sends no event, with its bound, the next whole pass; Left as it is, Cost, What the docs must say 1, Choices to confirm 13.
+6. M5: fixed: What the code does today 10 now says an exception in a thread and a resource left open fail the test, and a thread left running fails nothing unless a test checks for it.
+7. M6: fixed: `NativeSource` takes `watch_class` (decision 7), and `test_a_native_source_whose_next_raises_hands_on_one_lost_arrival_and_ends` drives decision 28's thread side.
+8. L1: fixed: decision 18, once polled no source is held and an owed whole pass places no watches; decisions 18 and 27, an exception out of placing is a failure of the pass it precedes under the backoff; `test_an_exception_out_of_placing_is_a_failed_pass_under_the_backoff`.
+9. L2: fixed: decision 26 gives `GONE_CHECK_SECONDS` its reason.
+10. L3: fixed: decision 21's `mount_types` answers the folder's mount and every mount point below it; `test_a_listed_mount_below_the_folder_makes_it_polled`.
+11. L4: fixed: decision 6, the `vfs-watch` thread maps an arrival with `to_vfs_path` before it hands it to the loop.
+12. L5: fixed: decision 2 lists `wasi`'s licence.
+13. L6: fixed: decision 30's matrix is `ubuntu-24.04`, `macos-15`, `macos-15-intel` and `windows-latest`, first step `rustup component add clippy rustfmt`.
+14. L7: fixed: `add_skips_a_directory_that_is_gone_and_places_the_rest` and `add_counts_only_directories_that_take_a_new_watch`, in `crates/vfs-watch/tests/events.rs`, since `add` needs a real watcher.
+15. L8: fixed: Left as it is states that the watcher starts no pass for spec 6's marks, which are settled by the next pass over the path or the next whole pass (spec 6, decision 28).
 
 ## Verdict
 

@@ -1,0 +1,64 @@
+== today: the owner floor is on
+  posture / read_write; local_mcp writes /runbooks/new.md and mkdir /runbooks/d
+    $ echo secret > /runbooks/new.md
+      exit=0 out='' err=''
+    $ mkdir /runbooks/d
+      exit=0 out='' err=''
+  rows (path, owner_id, deleted): [('/runbooks', None, 0), ('/runbooks/d', 'local_mcp', 0), ('/runbooks/new.md', 'local_mcp', 0), ('/runbooks/old.md', None, 0)]
+  the file closes /runbooks: set_posture /runbooks none
+    $ cat /runbooks/new.md
+      exit=0 out='secret\n' err=''
+    $ echo more >> /runbooks/new.md
+      exit=0 out='' err=''
+    $ ls /runbooks
+      exit=0 out='d\nnew.md\n' err=''
+    $ mv /runbooks/new.md /runbooks/moved.md
+      exit=1 out='' err="mv: cannot move '/runbooks/new.md' to '/runbooks/moved.md': Permission denied\n"
+    $ rm /runbooks/new.md
+      exit=0 out='' err=''
+    $ cat /runbooks/old.md
+      exit=1 out='' err='cat: /runbooks/old.md: No such file or directory\n'
+  the system deletes /runbooks/new.md; local_mcp reads the trash and restores
+    $ cat /.vfs/trash/runbooks/new.md
+      exit=0 out='secret\nmore\n' err=''
+    restore verb: success=True errors=[]
+  rows (path, owner_id, deleted): [('/runbooks', None, 0), ('/runbooks/d', 'local_mcp', 0), ('/runbooks/new.md', 'local_mcp', 0), ('/runbooks/old.md', None, 0)]
+  exit codes [0, 0, 0, 1, 0, 1, 0]; restore success True
+== the owner floor off
+  posture / read_write; local_mcp writes /runbooks/new.md and mkdir /runbooks/d
+    $ echo secret > /runbooks/new.md
+      exit=0 out='' err=''
+    $ mkdir /runbooks/d
+      exit=0 out='' err=''
+  rows (path, owner_id, deleted): [('/runbooks', None, 0), ('/runbooks/d', None, 0), ('/runbooks/new.md', None, 0), ('/runbooks/old.md', None, 0)]
+  the file closes /runbooks: set_posture /runbooks none
+    $ cat /runbooks/new.md
+      exit=1 out='' err='cat: /runbooks/new.md: No such file or directory\n'
+    $ echo more >> /runbooks/new.md
+      exit=1 out='' err='bash: line 1: /runbooks/new.md: No such file or directory\n'
+    $ ls /runbooks
+      exit=2 out='' err="ls: cannot access '/runbooks': No such file or directory\n"
+    $ mv /runbooks/new.md /runbooks/moved.md
+      exit=1 out='' err="mv: cannot stat '/runbooks/new.md': No such file or directory\n"
+    $ rm /runbooks/new.md
+      exit=1 out='' err="rm: cannot remove '/runbooks/new.md': No such file or directory\n"
+    $ cat /runbooks/old.md
+      exit=1 out='' err='cat: /runbooks/old.md: No such file or directory\n'
+  the system deletes /runbooks/new.md; local_mcp reads the trash and restores
+    $ cat /.vfs/trash/runbooks/new.md
+      exit=1 out='' err='cat: /.vfs/trash/runbooks/new.md: No such file or directory\n'
+    restore verb: success=False errors=[<ErrorKind.not_found: 'vfs.not_found'>]
+  rows (path, owner_id, deleted): [('/runbooks', None, 0), ('/runbooks/d', None, 0), ('/runbooks/new.md', None, 1), ('/runbooks/old.md', None, 0)]
+  exit codes [1, 1, 2, 1, 1, 1, 1]; restore success False
+== a row stamped as local_mcp's before the floor is turned off (a host's earlier write)
+    $ echo mine > /runbooks/new.md
+      exit=0 out='' err=''
+  rows (path, owner_id, deleted): [('/runbooks', None, 0), ('/runbooks/new.md', 'local_mcp', 0), ('/runbooks/old.md', None, 0)]
+  the same database opened again by a storage with the floor off
+    $ cat /runbooks/new.md
+      exit=1 out='' err='cat: /runbooks/new.md: No such file or directory\n'
+    $ echo more >> /runbooks/new.md
+      exit=1 out='' err='bash: line 1: /runbooks/new.md: No such file or directory\n'
+    $ ls /runbooks
+      exit=2 out='' err="ls: cannot access '/runbooks': No such file or directory\n"
+  exit codes [1, 1, 2]

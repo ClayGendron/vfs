@@ -1,0 +1,20 @@
+$ echo y > /warn/a.md
+  stdout=''
+  stderr=''
+  exit=0 kept=[]
+$ echo y > /conflict/a.md
+  stdout=''
+  stderr='bash: line 1: /conflict/a.md: Invalid argument\n'
+  exit=1 kept=[('vfs.conflict', <Severity.warning: 'warning'>, 'disk_changed')]
+$ edit /warn/a.md y z
+  stdout=''
+  stderr=''
+  exit=0 kept=[]
+$ edit /conflict/a.md x z
+  stdout=''
+  stderr='edit: /conflict/a.md: the file on the disk changed since VFS last read it; it has been read in, so read it and try again\n'
+  exit=1 kept=[('vfs.conflict', <Severity.warning: 'warning'>, 'disk_changed')]
+$ echo y >> /locked/a.md
+  stdout=''
+  stderr='bash: line 1: /locked/a.md: Permission denied\n'
+  exit=1 kept=[('vfs.permission_denied', <Severity.warning: 'warning'>, None)]

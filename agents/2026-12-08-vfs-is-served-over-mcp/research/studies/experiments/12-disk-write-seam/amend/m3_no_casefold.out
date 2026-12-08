@@ -1,0 +1,10 @@
+$ truncate -s 64M cf.img; mkfs.ext4 -q -F -O casefold cf.img; mount -o loop cf.img cf
+mount: wrong fs type, bad option, bad superblock on /dev/loop0
+[  301.333966] EXT4-fs (loop0): Filesystem with casefold feature cannot be mounted without CONFIG_UNICODE
+$ grep -E 'ext4|vfat|tmpfs|ramfs' /proc/filesystems
+nodev	tmpfs
+nodev	devtmpfs
+nodev	ramfs
+	ext4
+$ uname -r
+6.18.44-fc-v1401
