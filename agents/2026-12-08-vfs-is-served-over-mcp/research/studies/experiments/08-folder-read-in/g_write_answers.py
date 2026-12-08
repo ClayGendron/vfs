@@ -131,6 +131,22 @@ async def main(scratch: str) -> None:
 
     await storage.close()
 
+    print("12 a table the storage does not know, made in the same file; then a second storage object on the file")
+    plain = sqlite3.connect(database)
+    plain.execute("CREATE TABLE vfs_local_files (path TEXT PRIMARY KEY, kind TEXT NOT NULL) WITHOUT ROWID")
+    plain.execute("INSERT INTO vfs_local_files VALUES ('/words.txt', 'f')")
+    plain.commit()
+    plain.close()
+    again = SQLiteStorage(path=database)
+    touched = await again.first_touch()
+    print("   first touch:", touched.success, [(error.kind, error.message[:120]) for error in touched.errors])
+    print("   a write afterwards:", shown(await write(again, Entry(path="/after.md", content="after\n"))))
+    rebuilt = await again.rebuild()
+    print("   a full index pass afterwards:", rebuilt.success, [(error.kind, error.message[:120]) for error in rebuilt.errors])
+    async with again.engine.connect() as connection:
+        print("   the table's rows afterwards:", [tuple(row) for row in await connection.execute(text("SELECT * FROM vfs_local_files"))])
+    await again.close()
+
 
 if __name__ == "__main__":
     asyncio.run(main(sys.argv[1]))

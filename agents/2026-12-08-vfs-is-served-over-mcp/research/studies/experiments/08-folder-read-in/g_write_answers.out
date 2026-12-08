@@ -40,3 +40,8 @@
 11 the engine's cap on one stored value, read two ways
    PRAGMA compile_options on the storage's connection: ['MAX_LENGTH=1000000000']
    getlimit(SQLITE_LIMIT_LENGTH) on a plain connection: 1000000000 sqlite 3.53.1
+12 a table the storage does not know, made in the same file; then a second storage object on the file
+   first touch: True []
+   a write afterwards: ok True rows [('/after.md', 'created')] errors []
+   a full index pass afterwards: True []
+   the table's rows afterwards: [('/words.txt', 'f')]
