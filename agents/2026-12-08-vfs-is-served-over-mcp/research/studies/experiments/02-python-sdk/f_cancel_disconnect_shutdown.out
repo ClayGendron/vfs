@@ -1,0 +1,20 @@
+client drops the connection 0.2s into a 1s call:
+  stateless, JSON responses, legacy, slow    : handler finished
+  stateless, JSON responses, legacy, shielded: handler finished inside the shield
+  stateless, JSON responses, modern, slow    : handler finished
+  stateless, JSON responses, modern, shielded: handler finished inside the shield
+  stateless, SSE responses, legacy, slow    : handler started, then cancelled
+  stateless, SSE responses, legacy, shielded: handler finished inside the shield, then cancelled
+  stateless, SSE responses, modern, slow    : handler started, then cancelled
+  stateless, SSE responses, modern, shielded: handler finished inside the shield, then cancelled
+client posts notifications/cancelled for request 7, 0.2s into a 1s call:
+  handshake era, stateful , slow    : cancel -> 202; call -> 200 '{"jsonrpc":"2.0","id":7,"error":{"code":-32800,"message":"Request cancelled"}}'; handler started, then cancelled
+  handshake era, stateful , shielded: cancel -> 202; call -> 200 '{"jsonrpc":"2.0","id":7,"error":{"code":-32800,"message":"Request cancelled"}}'; handler finished inside the shield, then cancelled
+  handshake era, stateless, slow    : cancel -> 202; call -> 200 '{"jsonrpc":"2.0","id":7,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}'; handler finished
+  handshake era, stateless, shielded: cancel -> 202; call -> 200 '{"jsonrpc":"2.0","id":7,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}'; handler finished inside the shield
+  2026-07-28,    stateless, slow    : cancel -> 202; call -> 200 '{"jsonrpc":"2.0","id":7,"result":{"content":[{"text":"done","type":"text"}],"isError":false,"resultType":"complete","_meta":{"io.modelcontextprotocol/'; handler finished
+server shutdown with a call in flight:
+  should_exit 0.2s into a 1s call, timeout_graceful_shutdown=None, legacy: call -> 200 '{"jsonrpc":"2.0","id":7,"result":{"content":[{"text":"done","type":"text"}],"isError":false}}'; handler finished
+  should_exit 0.2s into a 1s call, timeout_graceful_shutdown=None, modern: call -> 200 '{"jsonrpc":"2.0","id":7,"result":{"content":[{"text":"done","type":"text"}],"isError":false,"resultType":"complete","_meta":{"io.modelcontextprotocol/'; handler finished
+  should_exit 0.2s into a 1s call, timeout_graceful_shutdown=0.3, legacy: call -> 500 'Internal Server Error'; handler started, then cancelled
+  should_exit 0.2s into a 1s call, timeout_graceful_shutdown=0.3, modern: call -> 500 'Internal Server Error'; handler started, then cancelled

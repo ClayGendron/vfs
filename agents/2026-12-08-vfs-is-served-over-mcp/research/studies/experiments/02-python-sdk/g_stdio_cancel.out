@@ -1,0 +1,4 @@
+slow     cancel: replies after initialize=[] ['handler: cancelled'] exit=0 0.2s after stdin closed
+slow     eof   : replies after initialize=['{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"Connection closed"}}'] ['handler: cancelled'] exit=0 0.9s after stdin closed
+shielded cancel: replies after initialize=[] ['handler: finished inside the shield', 'handler: cancelled'] exit=0 0.5s after stdin closed
+shielded eof   : replies after initialize=['{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"Connection closed"}}'] ['handler: finished inside the shield', 'handler: cancelled'] exit=0 1.8s after stdin closed

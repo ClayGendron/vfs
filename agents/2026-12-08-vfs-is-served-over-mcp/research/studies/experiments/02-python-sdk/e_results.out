@@ -1,0 +1,54 @@
+model
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":false,"structuredContent":{"n":1}}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":false,"resultType":"complete","structuredContent":{"n":1}}}
+dict
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}]}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Handler returned an invalid result"}}
+dict_extra
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"structuredContent":{"n":1}}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Handler returned an invalid result"}}
+is_error
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":true}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":true,"resultType":"complete"}}
+none
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Handler returned an invalid result"}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Handler returned an invalid result"}}
+list
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":0,"message":"handler returned list; expected BaseModel, dict, or None"}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal server error"}}
+structured_bad
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":false,"structuredContent":{"n":"not an integer"}}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":false,"resultType":"complete","structuredContent":{"n":"not an integer"}}}
+structured_list
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Handler returned an invalid result"}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"ok","type":"text"}],"isError":false,"resultType":"complete","structuredContent":[1,2]}}
+raise
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":0,"message":"secret detail: /srv/data/key.pem"}}
+  2026-07-28 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal server error"}}
+mcp_error
+  2025-11-25 -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool"}}
+  2026-07-28 -> 400 {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool"}}
+arguments that break inputSchema -> 200 {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"handler saw arguments {'text': 5, 'extra': True}","type":"text"}],"isError":false}}
+a method with no handler -> 200 {"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found","data":"resources/list"}}
+2024-11-05
+  tool keys   ['annotations', 'description', 'inputSchema', 'name', 'outputSchema', 'title']
+  result keys ['content', 'isError', 'structuredContent']
+2025-03-26
+  tool keys   ['annotations', 'description', 'inputSchema', 'name', 'outputSchema', 'title']
+  result keys ['content', 'isError', 'structuredContent']
+2025-06-18
+  tool keys   ['annotations', 'description', 'inputSchema', 'name', 'outputSchema', 'title']
+  result keys ['content', 'isError', 'structuredContent']
+2025-11-25
+  tool keys   ['annotations', 'description', 'inputSchema', 'name', 'outputSchema', 'title']
+  result keys ['content', 'isError', 'structuredContent']
+2026-07-28
+  tool keys   ['annotations', 'description', 'inputSchema', 'name', 'outputSchema', 'title']
+  result keys ['_meta', 'content', 'isError', 'resultType', 'structuredContent']
+an unknown MCP-Protocol-Version header -> 400 {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"params._meta must be an object carrying the required 'io.modelcontextprotocol/protocolVersion' and 'io.modelcontextprotocol/clientCapabilities' envelope keys"}}
+serialize_server_result('tools/call', '2024-11-05') keeps ['content', 'isError', 'structuredContent']
+serialize_server_result('tools/call', '2025-03-26') keeps ['content', 'isError', 'structuredContent']
+serialize_server_result('tools/call', '2025-06-18') keeps ['content', 'isError', 'structuredContent']
+serialize_server_result('tools/call', '2025-11-25') keeps ['content', 'isError', 'structuredContent']
+serialize_server_result('tools/call', '2026-07-28') keeps ['content', 'isError', 'resultType', 'structuredContent']
+same surface model for the four handshake revisions: True

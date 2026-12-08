@@ -1,0 +1,29 @@
+no header        : 401 ct=application/json session=None challenge=Bearer resource_metadata="http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp" body={"error":"vfs.unauthenticated"}
+malformed header : 401 ct=application/json session=None challenge=Bearer resource_metadata="http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp" body={"error":"vfs.unauthenticated"}
+wrong key        : 401 ct=application/json session=None challenge=Bearer resource_metadata="http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp" body={"error":"vfs.unauthenticated"}
+expired          : 401 ct=application/json session=None challenge=Bearer resource_metadata="http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp" body={"error":"vfs.unauthenticated"}
+reserved subject : 400 ct=application/json session=None challenge=None body={"error":"vfs.invalid"}
+good, no init    : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"Run one line of bash in the file system and return what it prints.","inputSchema":{"properties":{"lin
+good, versioned  : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"Run one line of bash in the file system and return what it prints.","inputSchema":{"properties":{"lin
+verbs list       : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"Read one file.","inputSchema":{"properties":{"path":{"type":"string"}},"required":["path"],"type":"ob
+call, no init    : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"1\n","type":"text"}],"isError":false,"structuredContent":{"success":true,"ops":["cli"],"errors":[],"stdout
+GET /mcp         : 200 ct=text/event-stream (stream held open; no body within 2 s)
+foreign origin   : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"Run one line of bash in the file system and return what it prints.","inputSchema":{"properties":{"lin
+metadata         : 200 {"resource":"http://127.0.0.1:8765/mcp","authorization_servers":["https://issuer.test"]}
+-- the SDK's own client, two callers at once on two addresses
+alice        tools=['cli'] is_error=False extra=('2025-11-25', {'success': True, 'ops': ['cli'], 'errors': [], 'stdout': '2\n', 'stderr': '', 'exit_code': 0, 'statuses': [[0, 0]], 'fuel_used': 643443}) text='2\n'
+bob          tools=['cli'] is_error=False extra=('2025-11-25', {'success': True, 'ops': ['cli'], 'errors': [{'kind': 'vfs.not_found', 'message': 'Not found', 'severity': 'warning', 'path': '/notes/a.md', 'source': '/', 'retryable': False}], 'stdout': 'hay in b\n', 'stderr': 'cat: /notes/a.md: No such file or directory\n', 'exit_code': 0, 'statuses': [[1], [0]], 'fuel_used': 557216}) text='hay in b\ncat: /notes/a.md: No such file or directory\n\nWARNING /notes/a.md: Not found — Check the path with ls or glob, or create the entry first. (retry: never)'
+bob/verbs    tools=['read', 'ls'] is_error=False extra=('2025-11-25', None) text='hay in b\n'
+carol/verbs  tools=['read', 'ls'] is_error=True extra=('2025-11-25', None) text='ERROR /notes: Not found — Check the path with ls or glob, or create the entry first. (retry: never)'
+-- what each call ran as
+{"tool": "cli", "revision": "2025-11-25", "subjects": ["alice"], "actor": "service:mcp", "meta": null, "client": null}
+{"tool": "cli", "revision": "2025-11-25", "subjects": ["alice"], "actor": "service:mcp", "meta": null, "client": null}
+{"tool": "cli", "revision": "2025-11-25", "subjects": ["bob"], "actor": "claude-code", "meta": null, "client": null}
+{"tool": "read", "revision": "2025-11-25", "subjects": ["bob"], "actor": "agent-7", "meta": null, "client": null}
+{"tool": "ls", "revision": "2025-11-25", "subjects": ["carol"], "actor": "service:mcp", "meta": null, "client": null}
+-- allow_anonymous=True
+anon read        : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"needle in a\n","type":"text"}],"isError":false,"structuredContent":{"success":true,"ops":["cli"],"errors":
+anon write       : 200 ct=application/json session=None challenge=None body={"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"bash: line 1: /notes/new.md: Permission denied\n\nWARNING /notes/new.md: Unauthenticated — This mount's po
+bad token + anon : 401 ct=application/json session=None challenge=Bearer resource_metadata="http://127.0.0.1:8765/.well-known/oauth-protected-resource/mcp" body={"error":"vfs.unauthenticated"}
+{"tool": "cli", "revision": "2025-11-25", "subjects": ["anon"], "actor": "anon", "meta": null, "client": null}
+{"tool": "cli", "revision": "2025-11-25", "subjects": ["anon"], "actor": "anon", "meta": null, "client": null}

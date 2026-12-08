@@ -58,7 +58,7 @@ async def call_tool(ctx: ServerRequestContext, params: types.CallToolRequestPara
         f"contextvar subject={by_contextvar.subject if by_contextvar else None} "
         f"request.user subject={by_request.subject if by_request else None} "
         f"act={by_contextvar.claims['act'] if by_contextvar and by_contextvar.claims else None} "
-        f"revision={ctx.protocol_version} session_id={ctx.session.session_id}"
+        f"revision={ctx.protocol_version}"
     )
     return types.CallToolResult(content=[types.TextContent(text=text)])
 
@@ -108,7 +108,10 @@ async def main() -> None:
         good = {"authorization": "Bearer good"}
         show("GET /.well-known/oauth-protected-resource/mcp, no token", await http.get("/.well-known/oauth-protected-resource/mcp"))
         show("GET /.well-known/oauth-protected-resource (no path suffix)", await http.get("/.well-known/oauth-protected-resource"))
-        show("GET /mcp with a good token, handshake era", await http.get("/mcp", headers={**ACCEPT, **good}))
+        async with http.stream("GET", "/mcp", headers={**ACCEPT, **good}) as stream:
+            kept = {k: v for k, v in stream.headers.items() if k in ("content-type", "mcp-session-id")}
+            print(f"GET /mcp with a good token, handshake era (headers only; the body is an open stream)\n    -> {stream.status_code} {kept}")
+        show("GET /mcp with a good token, 2026-07-28", await http.get("/mcp", headers={**modern_headers("tools/list"), **good}))
         show("DELETE /mcp with a good token", await http.delete("/mcp", headers={**ACCEPT, **good}))
         show("good token, Host: evil.example", await http.post("/mcp", json=legacy_call("whoami"), headers={**ACCEPT, **good, "host": "evil.example"}))
         show("good token, Origin: http://evil.example", await http.post("/mcp", json=legacy_call("whoami"), headers={**ACCEPT, **good, "origin": "http://evil.example"}))

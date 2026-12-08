@@ -1,0 +1,33 @@
+revision: 2025-11-25 | server: vfs-cli
+capabilities: {'tools': {'list_changed': False}}
+tools: ['cli']
+
+$ grep -rn needle /notes | wc -l
+  is_error=False seconds=1.2
+  text='1\n'
+
+$ grep -c nothing-here /notes/a.md
+  is_error=False seconds=0.0
+  text='0\n[exit status: 1]'
+
+$ cat /nope
+  is_error=False seconds=0.0
+  text='cat: /nope: No such file or directory\n\nWARNING /nope: Not found — Check the path with ls or glob, or create the entry first. (retry: never)\n[exit status: 1]'
+
+$ echo hi > /notes/new.md && cat /notes/new.md
+  is_error=False seconds=0.1
+  text='hi\n'
+
+$ if then
+  is_error=True seconds=0.0
+  text="bash: line 1: syntax error near unexpected token `then'\n\nERROR: Invalid: syntax error near unexpected token `then' — Fix the flagged parameter and retry. (retry: never)\n[exit status: 2]"
+
+$ seq 1 20000
+  is_error=False seconds=0.1
+  text="'1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\n30' ... '45\\n6746\\n6747\\n6748\\n6749\\n6750\\n6751\\n6752\\n[output truncated: 76241 characters removed, 13248 rows remaining; narrow the command or redirect it to a file]\\n' (32765 characters)"
+
+$ while true; do :; done
+  is_error=True seconds=6.9
+  text='\nERROR: Budget exhausted: Budget("fuel", 20000000000) — Raise the hop budget or shorten the mount chain; a retry will exhaust it again. (retry: never)\n[exit status: 137]'
+
+wrong argument name: the handler raised, and the client got MCPError 0 "'line'"

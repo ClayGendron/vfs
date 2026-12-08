@@ -1,0 +1,24 @@
+-- a fresh file system, no posture set
+posture rows at /: [('*', '/', 'read_write')]
+anonymous    read=ok write-new=ok
+alice        read=ok write-new=ok
+bob via mcp  read=ok write-new=ok
+anonymous    delete=ok
+restore by system: ok
+-- posture read at /
+anonymous    read=ok write-new=vfs.unauthenticated ls=ok
+alice        read=ok write-new=vfs.permission_denied ls=ok
+bob via mcp  read=ok write-new=vfs.permission_denied ls=ok
+-- posture none at /
+anonymous    read=vfs.unauthenticated write-new=vfs.unauthenticated ls=vfs.unauthenticated
+alice        read=vfs.not_found write-new=vfs.permission_denied ls=ok
+bob via mcp  read=vfs.not_found write-new=vfs.permission_denied ls=ok
+-- posture none, bob granted contribute at /pub
+anonymous    read=vfs.unauthenticated cli: exit=0 stdout='0\n' success=True
+alice        read=vfs.not_found cli: exit=0 stdout='0\n' success=True
+bob via mcp  read=ok cli: exit=0 stdout='2\n' success=True
+-- who a row written over MCP belongs to
+write: ok | owner fields: {'size_bytes': 2}
+-- the default authority and a call that names nobody
+no authority, fresh fs: read = ok
+no authority, posture none: read = vfs.unauthenticated

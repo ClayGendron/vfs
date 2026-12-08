@@ -1,0 +1,10 @@
+no settings        no Origin                      -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+no settings        Origin http://localhost:3000   -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+no settings        Origin http://evil.example     -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+no settings        Host evil.example              -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+loopback settings  no Origin                      -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+loopback settings  Origin http://localhost:3000   -> 200 '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"description":"R'
+Invalid Origin header: http://evil.example
+loopback settings  Origin http://evil.example     -> 403 'Invalid Origin header'
+Invalid Host header: evil.example
+loopback settings  Host evil.example              -> 421 'Invalid Host header'

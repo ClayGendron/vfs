@@ -1,0 +1,139 @@
+shape 1 routes: ['/mcp', '/.well-known/oauth-protected-resource/mcp', '/mcp/verbs', '/.well-known/oauth-protected-resource/mcp/verbs']
+  tools/list /mcp legacy: ['cli']
+  tools/list /mcp modern: ['cli']
+  no token /mcp: 401 Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42191/.well-known/oauth-protected-resource/mcp"
+  metadata /mcp: 200 {"resource":"http://127.0.0.1:42191/mcp","authorization_servers":["https://idp.example/"],"bearer_methods_supported":["header"]}
+  tools/list /mcp/verbs legacy: ['read', 'write', 'ls']
+  tools/list /mcp/verbs modern: ['read', 'write', 'ls']
+  no token /mcp/verbs: 401 Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:42191/.well-known/oauth-protected-resource/mcp/verbs"
+  metadata /mcp/verbs: 200 {"resource":"http://127.0.0.1:42191/mcp/verbs","authorization_servers":["https://idp.example/"],"bearer_methods_supported":["header"]}
+  POST /mcp/ (trailing slash): 307 location=http://127.0.0.1:42191/mcp
+  POST /mcp/other: 404
+  concurrency: 200 of 200 interleaved calls saw their own caller on both readers
+  SDK Client /mcp: negotiated=2026-07-28 tools=['cli']
+  SDK Client /mcp/verbs: negotiated=2026-07-28 tools=['read', 'write', 'ls']
+  shape 2 tools/list /mcp: HTTP 307 ''
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/protocols/http/h11_impl.py", line 415, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        self.scope, self.receive, self.send
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/middleware/proxy_headers.py", line 63, in __call__
+    return await self.app(scope, receive, send)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 683, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 704, in app
+    await route.handle(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 464, in handle
+    await self.app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 683, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 704, in app
+    await route.handle(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 289, in handle
+    await self.app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py", line 427, in __call__
+    await self.session_manager.asgi_app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/transport_security.py", line 183, in __call__
+    await self.app(scope, replay, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py", line 185, in _handle_request
+    raise RuntimeError("Task group is not initialized. Make sure to use run().")
+RuntimeError: Task group is not initialized. Make sure to use run().
+  shape 2 tools/list /mcp/: HTTP 500 'Internal Server Error'
+  shape 2 tools/list /mcp/verbs: HTTP 404 'Not Found'
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/protocols/http/h11_impl.py", line 415, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        self.scope, self.receive, self.send
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/uvicorn/middleware/proxy_headers.py", line 63, in __call__
+    return await self.app(scope, receive, send)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 683, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 704, in app
+    await route.handle(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 464, in handle
+    await self.app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/applications.py", line 96, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 683, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 704, in app
+    await route.handle(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/starlette/routing.py", line 289, in handle
+    await self.app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py", line 427, in __call__
+    await self.session_manager.asgi_app(scope, receive, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/transport_security.py", line 183, in __call__
+    await self.app(scope, replay, send)
+  File "/tmp/claude-0/s/286915972956/scratchpad/sdk-study/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py", line 185, in _handle_request
+    raise RuntimeError("Task group is not initialized. Make sure to use run().")
+RuntimeError: Task group is not initialized. Make sure to use run().
+  shape 2 tools/list /mcp/verbs/: HTTP 500 'Internal Server Error'
+  shape 2b tools/list /mcp: HTTP 307 ''
+  shape 2b tools/list /mcp/: ['cli']
+  shape 2b tools/list /mcp/verbs: HTTP 404 'Not Found'
+  shape 2b tools/list /mcp/verbs/: ['read', 'write', 'ls']
+  shape 2b no token /mcp/verbs/: 401 Bearer error="invalid_token", error_description="Authentication required", resource_metadata="http://127.0.0.1:58861/.well-known/oauth-protected-resource/mcp/verbs"
+  shape 2b GET /.well-known/oauth-protected-resource/mcp/verbs: 404
+  shape 2b GET /mcp/verbs/.well-known/oauth-protected-resource/mcp/verbs: 200
+  shape 3 tools/list /mcp legacy: ['cli']
+  shape 3 tools/list /mcp modern: ['cli']
+  shape 3 tools/list /mcp/verbs legacy: ['read', 'write', 'ls']
+  shape 3 tools/list /mcp/verbs modern: ['read', 'write', 'ls']

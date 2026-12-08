@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import httpx
+import httpx2
 import jwt
 import uvicorn
 from cryptography.hazmat.primitives import serialization
@@ -63,7 +64,7 @@ async def run_server(app: object) -> tuple[uvicorn.Server, asyncio.Task[None]]:
 
 
 async def sdk_call(path: str, bearer: str, tool: str, arguments: dict[str, Any]) -> tuple[list[str], str, bool, Any]:
-    async with httpx.AsyncClient(headers={"Authorization": f"Bearer {bearer}"}) as http:
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {bearer}"}) as http:
         async with streamable_http_client(f"{BASE}{path}", http_client=http) as (read, write):
             async with ClientSession(read, write) as session:
                 init = await session.initialize()
@@ -101,7 +102,13 @@ async def main() -> None:
             print("verbs list       :", brief(await raw(client, "/mcp/verbs", listing, **versioned)))
             call = rpc("tools/call", {"name": "cli", "arguments": {"line": "grep -c needle /notes/a.md"}})
             print("call, no init    :", brief(await raw(client, "/mcp", call, **versioned)))
-            print("GET /mcp         :", brief(await client.get(f"{BASE}/mcp", headers={**HEADERS, **good})))
+            try:
+                async with client.stream("GET", f"{BASE}/mcp", headers={**HEADERS, **good}, timeout=2.0) as held:
+                    print("GET /mcp         :", held.status_code, "ct=" + str(held.headers.get("content-type")), end=" ")
+                    await held.aread()
+                    print("body=" + held.text[:120])
+            except httpx.ReadTimeout:
+                print("(stream held open; no body within 2 s)")
             hostile = {**versioned, "Origin": "http://evil.example"}
             print("foreign origin   :", brief(await raw(client, "/mcp", listing, **hostile)))
             meta = await client.get(f"{BASE}/.well-known/oauth-protected-resource/mcp")
@@ -145,4 +152,5 @@ async def main() -> None:
     await fs.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -26,13 +26,13 @@ async def main() -> None:
     await fs.write(path="/pub/a.md", content="a\n", parents=True, authority=SYSTEM)
 
     print("-- a fresh file system, no posture set")
-    print("posture rows at /:", [(g.principal, g.level) for g in (await fs.grants("/", authority=SYSTEM)).grants])
+    print("posture rows at /:", [(g.principal_id, g.path_prefix, g.level) for g in (await fs.grants("/", authority=SYSTEM)).grants])
     for name, who in (("anonymous", ANON), ("alice", ALICE), ("bob via mcp", BOB_VIA_MCP)):
         read = await fs.read(path="/pub/a.md", authority=who)
         write = await fs.write(path=f"/pub/{name.split()[0]}.md", content="x\n", authority=who)
-        delete = await fs.delete(path="/pub/a.md", authority=who) if name == "anonymous" else None
-        print(f"{name:12} read={verdict(read)} write-new={verdict(write)}", "" if delete is None else f"delete={verdict(delete)}")
-    await fs.restore(path="/pub/a.md", authority=SYSTEM)
+        print(f"{name:12} read={verdict(read)} write-new={verdict(write)}")
+    print("anonymous    delete=" + verdict(await fs.delete(path="/pub/a.md", authority=ANON)))
+    print("restore by system:", verdict(await fs.restore(path="/pub/a.md", authority=SYSTEM)))
 
     for posture in ("read", "none"):
         await fs.set_posture("/", posture, authority=SYSTEM)
@@ -53,7 +53,7 @@ async def main() -> None:
     print("-- who a row written over MCP belongs to")
     made = await fs.write(path="/pub/bobs.md", content="b\n", authority=BOB_VIA_MCP)
     stat = await fs.stat("/pub/bobs.md", authority=SYSTEM)
-    row = stat.rows[0] if hasattr(stat, "rows") else stat.entries[0]
+    row = next(iter(stat))
     print("write:", verdict(made), "| owner fields:", {k: v for k, v in row.model_dump().items() if "owner" in k or "by" in k})
 
     print("-- the default authority and a call that names nobody")

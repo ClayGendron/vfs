@@ -1,0 +1,5 @@
+fresh, never stated      : [{'principal_id': '*', 'path_prefix': '/', 'level': 'read_write', 'granted_by': 'system', 'granted_at': datetime.datetime(2026, 12, 8, 13, 25, 26, 51641)}]
+stated read_write        : [{'principal_id': '*', 'path_prefix': '/', 'level': 'read_write', 'granted_by': 'system', 'granted_at': datetime.datetime(2026, 12, 8, 13, 25, 26, 154762)}]
+closed root              : [{'principal_id': '*', 'path_prefix': '/', 'level': 'none', 'granted_by': 'system', 'granted_at': datetime.datetime(2026, 12, 8, 13, 25, 26, 257356)}]
+mount added, no posture  : [{'principal_id': '*', 'path_prefix': '/scratch', 'level': 'read_write', 'granted_by': 'system', 'granted_at': datetime.datetime(2026, 12, 8, 13, 25, 26, 391205)}]
+anonymous write under the closed root, in the new mount: True

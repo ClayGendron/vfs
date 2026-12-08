@@ -1,0 +1,15 @@
+A. SDK bearer backend, no RequireAuthMiddleware:
+  no header        -> 200 ran as ANONYMOUS
+  Basic abc        -> 200 ran as ANONYMOUS
+  Bearer nonsense  -> 200 ran as ANONYMOUS
+  Bearer alice     -> 200 ran as alice
+B. host gate, allow_anonymous=True:
+  no header        -> 200 ran as ANONYMOUS
+  Basic abc        -> 401 Bearer error="invalid_token", resource_metadata="http://127.0.0.1:36205/.well-known/oauth-protected-resource/mcp"
+  Bearer nonsense  -> 401 Bearer error="invalid_token", resource_metadata="http://127.0.0.1:36205/.well-known/oauth-protected-resource/mcp"
+  Bearer alice     -> 200 ran as alice
+B. host gate, allow_anonymous=False:
+  no header        -> 401 Bearer resource_metadata="http://127.0.0.1:58207/.well-known/oauth-protected-resource/mcp"
+  Basic abc        -> 401 Bearer error="invalid_token", resource_metadata="http://127.0.0.1:58207/.well-known/oauth-protected-resource/mcp"
+  Bearer nonsense  -> 401 Bearer error="invalid_token", resource_metadata="http://127.0.0.1:58207/.well-known/oauth-protected-resource/mcp"
+  Bearer alice     -> 200 ran as alice

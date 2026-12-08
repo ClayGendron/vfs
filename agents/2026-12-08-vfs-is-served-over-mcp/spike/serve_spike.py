@@ -208,11 +208,14 @@ def http_app(
     base_url: str,
     issuer: str,
     seen: list[dict[str, Any]],
+    security: Any = None,
 ) -> Starlette:
     """One app answering the cli list at ``/mcp`` and the verbs list at ``/mcp/verbs``, with no session."""
     metadata_url = f"{base_url}/.well-known/oauth-protected-resource/mcp"
     managers = [
-        StreamableHTTPSessionManager(make_server(fs, which, None, seen), stateless=True, json_response=True)
+        StreamableHTTPSessionManager(
+            make_server(fs, which, None, seen), stateless=True, json_response=True, security_settings=security
+        )
         for which in ("cli", "verbs")
     ]
 
