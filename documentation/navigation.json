@@ -23,7 +23,8 @@
             "/tutorials/use-the-cli",
             "/tutorials/keep-your-files-in-a-database",
             "/tutorials/give-an-ai-agent-the-file-system",
-            "/tutorials/control-who-can-access-files"
+            "/tutorials/control-who-can-access-files",
+            "/tutorials/serve-the-file-system-over-mcp"
           ]
         }
       ]
@@ -35,6 +36,8 @@
           "title": null,
           "pages": [
             "/how-to/take-vfs-to-production",
+            "/how-to/connect-an-mcp-client",
+            "/how-to/serve-many-people-over-http",
             "/how-to/load-a-folder-of-files",
             "/how-to/find-things-in-steps",
             "/how-to/hand-one-search-to-the-next",
@@ -80,12 +83,13 @@
         },
         { "title": null, "pages": ["/reference/access-levels"] },
         { "title": null, "pages": ["/reference/shell"] },
+        { "title": null, "pages": ["/reference/mcp-server"] },
         { "title": null, "pages": ["/reference/glossary"] }
       ]
     },
     {
       "title": "Explanation",
-      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/how-jobs-sessions-and-turns-fit-together"] }]
+      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/how-jobs-sessions-and-turns-fit-together", "/explanation/how-vfs-is-served-over-mcp"] }]
     },
     {
       "title": "Maintainers",
