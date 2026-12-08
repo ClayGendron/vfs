@@ -1,0 +1,27 @@
+
+deny_ops alone
+  capabilities: ['glob', 'grants', 'grep', 'ls', 'read', 'search', 'stat', 'traverse', 'tree']
+  write: [('vfs.unsupported', "Unsupported: operation 'write' is not declared by the storage mounted here")]
+  grant as system: [('vfs.unsupported', "Unsupported: operation 'grant' is not declared by the storage mounted here")]
+  $ echo x >> /policies/mfa.md -> exit=1 stderr='bash: line 1: /policies/mfa.md: Operation not supported\n' isfailed=False
+  $ rm /policies/mfa.md -> exit=1 stderr="rm: cannot remove '/policies/mfa.md': Operation not supported\n" isfailed=False
+  $ grant /policies ada read -> exit=1 stderr="grant: /: operation 'grant' is not declared by the storage mounted here\n" isfailed=False
+  $ mkdir /made -> exit=1 stderr='mkdir: cannot create directory ‘/made’: Operation not supported\n' isfailed=False
+
+permissions='read' alone
+  capabilities: ['add_member', 'chmod', 'copy', 'delete', 'destroy', 'edit', 'glob', 'grant', 'grants', 'grep', 'ls', 'mkdir', 'mkedge', 'move', 'read', 'remove_member', 'restore', 'revoke', 'rmedge', 'search', 'set_posture', 'stat', 'traverse', 'tree', 'write']
+  write: [('vfs.read_only', 'Read-only: by the mount default')]
+  grant as system: [('vfs.read_only', 'Read-only: by the mount default')]
+  $ echo x >> /policies/mfa.md -> exit=1 stderr='bash: line 1: /policies/mfa.md: Permission denied\n' isfailed=False
+  $ rm /policies/mfa.md -> exit=1 stderr="rm: cannot remove '/policies/mfa.md': Permission denied\n" isfailed=False
+  $ grant /policies ada read -> exit=1 stderr='grant: /policies: Permission denied\n' isfailed=False
+  $ mkdir /made -> exit=1 stderr='mkdir: cannot create directory ‘/made’: Permission denied\n' isfailed=False
+
+both
+  capabilities: ['glob', 'grants', 'grep', 'ls', 'read', 'search', 'stat', 'traverse', 'tree']
+  write: [('vfs.unsupported', "Unsupported: operation 'write' is not declared by the storage mounted here")]
+  grant as system: [('vfs.unsupported', "Unsupported: operation 'grant' is not declared by the storage mounted here")]
+  $ echo x >> /policies/mfa.md -> exit=1 stderr='bash: line 1: /policies/mfa.md: Operation not supported\n' isfailed=False
+  $ rm /policies/mfa.md -> exit=1 stderr="rm: cannot remove '/policies/mfa.md': Operation not supported\n" isfailed=False
+  $ grant /policies ada read -> exit=1 stderr="grant: /: operation 'grant' is not declared by the storage mounted here\n" isfailed=False
+  $ mkdir /made -> exit=1 stderr='mkdir: cannot create directory ‘/made’: Operation not supported\n' isfailed=False

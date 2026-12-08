@@ -1,4 +1,3 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
 1. The tutorial's change, one call a posture: / -> read, then /runbooks -> read_write
   between the two calls, a write under /runbooks: False ['vfs.permission_denied']
   statements for two calls: 49  transactions: 6  mutations: 23
@@ -30,4 +29,6 @@ warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be remo
       1 postures:   0.20 s,     24 statements,     3 transactions, the posture transaction 8 statements, relabel rows=10054 statements=2 transactions=1
     labels agree with the rows: True
      50 postures:   1.00 s,    907 statements,    52 transactions, the posture transaction 303 statements, relabel rows=10047 statements=100 transactions=50
+    labels agree with the rows: True
+   1000 postures:  16.29 s,  18007 statements,  1002 transactions, the posture transaction 6003 statements, relabel rows=1000 statements=2000 transactions=1000
     labels agree with the rows: True

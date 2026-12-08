@@ -1,0 +1,97 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+1. No file: the default against a fresh database
+  written (before, after): (0, 0) | 2 statements, 0 of them writes, 1 transactions | ['BEGIN', 'SELECT']
+
+2. The tutorial's step 6
+  settings: Settings(postures={'/': 'read', '/runbooks': 'read_write'}, exclude=(), from_file=True)
+  difference: Difference(narrowing={'/': 'read', '/runbooks': 'read_write'}, widening={})
+  written (before, after): (2, 0) | 38 statements, 17 of them writes, 5 transactions
+  rows: [('*', '/', 'read'), ('ada', '/policies', 'read_write'), ('*', '/runbooks', 'read_write')]  labels agree: True
+  the tutorial's line as local_mcp:
+    stdout=''
+    stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+    exit code=1 success=True
+    the file is as it was: True
+  the runbook line: exit code=0 stderr=''
+  ada, who holds a grant at /policies, writes there: True
+
+3. The same file applied again
+  written (before, after): (0, 0) | 2 statements, 0 of them writes, 1 transactions | ['BEGIN', 'SELECT']
+
+4. The /runbooks entry is taken out of the file
+  difference: Difference(narrowing={'/runbooks': 'read'}, widening={})
+  written (before, after): (1, 0) | 26 statements, 12 of them writes, 4 transactions
+  rows: [('*', '/', 'read'), ('ada', '/policies', 'read_write'), ('*', '/runbooks', 'read')]  labels agree: True
+  a write under /runbooks as local_mcp: exit code=1 stderr='bash: line 1: /runbooks/reset-mfa.md: Permission denied\n'
+
+5. A host sets a posture of its own, and the file is applied again
+  difference: Difference(narrowing={}, widening={'/policies': 'read'})
+  rows: [('*', '/', 'read'), ('*', '/policies', 'read'), ('ada', '/policies', 'read_write'), ('*', '/runbooks', 'read')]
+
+6. Every broken file: the defect, and whether anything was read or written
+  over the size: too_large
+  not UTF-8: not_utf8
+  an unclosed string: not_toml at line 2, column 18
+  the same key twice: not_toml at line 3, column 14
+  a table declared twice under a quoted key: not_toml at line 3, column 28
+  an unknown table: unknown_key entry 2 of []
+  a misspelt table: unknown_key entry 1 of []
+  an unknown key in files: unknown_key entry 1 of [files]
+  a top-level key: unknown_key entry 1 of []
+  posture is a string: wrong_type [posture]
+  posture is an array of tables: wrong_type [posture]
+  a level that does not exist: unknown_level entry 2 of [posture]
+  a level in capitals: unknown_level entry 1 of [posture]
+  a level that is a number: wrong_type entry 1 of [posture]
+  a level that is a table: wrong_type entry 1 of [posture]
+  a bare key: not_a_path entry 1 of [posture]
+  a dotted bare key: not_a_path entry 1 of [posture]
+  a relative key: not_a_path entry 1 of [posture]
+  a key with ..: not_a_path entry 1 of [posture]
+  a key with an empty segment: not_a_path entry 1 of [posture]
+  a key with white space at an edge: not_a_path entry 1 of [posture]
+  an empty key: not_a_path entry 1 of [posture]
+  a key with a line break: not_a_path entry 1 of [posture]
+  a key that is a pattern: pattern_in_path entry 1 of [posture]
+  a key under the state directory: reserved_path entry 1 of [posture]
+  two keys that are one path: duplicate_path entry 2 of [posture]
+  two keys that fold to one: duplicate_path entry 2 of [posture]
+  a key longer than a path: not_a_path entry 1 of [posture]
+  exclude is a string: wrong_type entry 1 of [files]
+  exclude holds a number: wrong_type entry 2 of [files.exclude]
+  exclude holds a line break: wrong_type entry 1 of [files.exclude]
+  statements issued while checking: 0  rows unchanged: True
+
+7. Files that are accepted
+  empty: Settings(postures={'/': 'read_write'}, exclude=(), from_file=True)
+  comments alone: Settings(postures={'/': 'read_write'}, exclude=(), from_file=True)
+  an empty posture table: Settings(postures={'/': 'read_write'}, exclude=(), from_file=True)
+  a byte-order mark: Settings(postures={'/': 'read'}, exclude=(), from_file=True)
+  carriage returns: Settings(postures={'/': 'read'}, exclude=(), from_file=True)
+  a trailing slash: Settings(postures={'/runbooks': 'read', '/': 'read_write'}, exclude=(), from_file=True)
+  a literal-quoted key: Settings(postures={'/runbooks': 'read', '/': 'read_write'}, exclude=(), from_file=True)
+  a decomposed name: Settings(postures={'/café': 'read', '/': 'read_write'}, exclude=(), from_file=True)
+  a path to a file: Settings(postures={'/policies/mfa.md': 'none', '/': 'read_write'}, exclude=(), from_file=True)
+  a path that does not exist: Settings(postures={'/not/yet': 'list', '/': 'read_write'}, exclude=(), from_file=True)
+  the page's example: Settings(postures={'/': 'read', '/runbooks': 'read_write', '/policies/private': 'none'}, exclude=('*.log', 'build/'), from_file=True)
+  inline tables: Settings(postures={'/': 'read'}, exclude=(), from_file=True)
+
+8. The file is deleted: back to the default
+  difference: Difference(narrowing={}, widening={'/': 'read_write', '/policies': 'read_write', '/runbooks': 'read_write'})
+  written (before, after): (0, 3) | 52 statements, 22 of them writes, 7 transactions
+  rows: [('*', '/', 'read_write'), ('*', '/policies', 'read_write'), ('ada', '/policies', 'read_write'), ('*', '/runbooks', 'read_write')]  labels agree: True
+  ada's grant is a row still: True
+
+9. The split: what is written before a pass and what after
+  a posture of none replaced by an exclude line (old /secrets none, new no entry):
+    Difference(narrowing={}, widening={'/secrets': 'read'})
+  an exclude line replaced by a posture of none (new /secrets none):
+    Difference(narrowing={'/secrets': 'none'}, widening={})
+  the tutorial (/ narrows, /runbooks restates what it held):
+    Difference(narrowing={'/': 'read', '/runbooks': 'read_write'}, widening={})
+  a swap:
+    Difference(narrowing={'/a': 'none'}, widening={'/b': 'read_write'})
+  a new deeper entry that widens under a root that narrows:
+    Difference(narrowing={'/': 'list'}, widening={'/open': 'read_write'})
+
+10. 2,500 stored postures are read in pages
