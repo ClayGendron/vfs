@@ -1,1 +1,24 @@
 warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+the posture write: True rows=2022 statements=4 transactions=2
+
+while the posture transaction is open, uncommitted:
+  read, system: returns
+  read, a granted caller: returns
+  read, a caller with the posture only: returns
+  read, anonymous: returns
+  ls, the posture only: returns
+  glob, the posture only: returns
+  grep, the posture only: returns
+  search, the posture only: returns
+  grants, the posture only: returns
+  edit an existing file, the posture only: waits
+  create a file, the posture only: waits
+  create a file, system on the storage (the pass): waits
+  grant, system: waits
+
+the calls that waited, once it committed: [(False, ['vfs.permission_denied']), (False, ['vfs.permission_denied']), (True, []), (True, [])]
+
+how long the posture transaction is open, from its BEGIN to its COMMIT (a clock, for the cost section only):
+      2 postures: the first transaction, which writes the rows,      4.8 ms; the longest relabel transaction    9.0 ms; 4 transactions
+     20 postures: the first transaction, which writes the rows,      6.0 ms; the longest relabel transaction   13.8 ms; 25 transactions
+   1000 postures: the first transaction, which writes the rows,     18.2 ms; the longest relabel transaction   88.0 ms; 1010 transactions

@@ -1,1 +1,2 @@
 uvicorn's handlers inside vfs's, SIGINT twice exit code 0; request=['200 done']; stderr=['handler: started', 'handler: finished', 'run returned; vfs handler calls=2; force_exit=True', 'Traceback (most recent call last):', 'asyncio.exceptions.CancelledError', 'released']
+no handler of uvicorn's, SIGINT twice        exit code 0; request=['200 done']; stderr=['handler: started', 'handler: finished', 'run returned; vfs handler calls=2; force_exit=False', 'released']
