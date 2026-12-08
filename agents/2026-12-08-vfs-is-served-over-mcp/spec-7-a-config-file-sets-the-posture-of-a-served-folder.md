@@ -1,0 +1,413 @@
+# A config file sets the posture of a served folder, a change to it reaches the running server, and `--read-only` refuses every changing verb
+
+A draft, written on 2026-12-08. It is not reviewed, and nothing is built. It was checked against `dev` at `c6a16bb4`. It is spec 7 of [the plan](plan.md), which gives it the format of `.vfs/config.toml`, its checking, how a posture table becomes stored postures, how a change is applied to a running server, what a file that does not parse does, and the mechanism behind `--read-only`. It rests on [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md) for `LocalStorage`, on the plan's seam for the watcher of [spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), and on ten probes that were run, kept with their output under [experiment 13](research/studies/experiments/13-config-and-read-only/sources.md).
+
+## The outcome wanted
+
+- A person writes `.vfs/config.toml` in a served folder. Its `[posture]` table says what everyone holds at each path, and its `[files] exclude` list leaves more files out of the database. This is [the reference page](../../documentation/reference/mcp-server.md), "The Config File".
+- The person saves a change while the server runs. Within moments the next call is judged by the new file, with no restart. Seen in [the tutorial](../../documentation/tutorials/serve-a-folder-over-mcp.md), step 6: after the file is saved, `echo 'Passphrases are allowed.' >> /policies/passwords.md` answers `bash: line 1: /policies/passwords.md: Permission denied` with exit code 1, and the same line under `/runbooks` succeeds.
+- A file that is broken changes nothing. The server keeps the access and the exclude lines it had and writes one log record that names the defect and never the file's contents.
+- An entry taken out of the file stops applying. The file is the whole posture: nothing a past version of the file gave is left in force.
+- `vfs serve --read-only` refuses every verb that changes something, through the `cli` tool and through every verb tool, whatever the file says. The server still brings changes on the disk into the database.
+- A grant made to a named principal by a host is never touched by the file.
+
+## Builds on
+
+- **The posture and the relabel, built on `dev`.** `set_posture` writes the everyone row and rewrites the labels below it (`src/vfs/storage/backends/database/backend.py:1223-1249`, `rights.py:1113-1143`, `labels.py:259-303`, `:335-390`). This spec adds a form of it that writes many rows in one transaction, and changes nothing in the single verb.
+- **The mount's permission map and mask, built on `dev`.** `AsyncVirtualFileSystem(permissions=..., deny_ops=...)` (`src/vfs/base.py:311-312`, `:342-343`), `check_writable` (`src/vfs/permissions.py:293-339`) and `validate_deny_ops` (`src/vfs/mounts.py:188-210`). `--read-only` is these, with no new code in the kernel.
+- **[Spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), specified in this folder and not built.** The shapes relied on, by its decision numbers:
+  - Decisions 1 to 5: `LocalStorage` is a `SQLiteStorage` on `.vfs/storage.db`; its constructor takes `exclude` and `posture="read_write"`; `folder` and `exclude` are properties; `set_exclude(lines)` replaces the lines, raises `ValueError` for a line that does not compile and then changes nothing, and takes effect at the next pass.
+  - Decision 6: `STATE_DIRECTORY = ".vfs"` in `layout.py`, and the row "`.vfs/config.toml` ... `LocalStorage` neither reads nor writes it".
+  - Decision 17: exclude lines only leave out more, and are judged as one ignore file at the root.
+  - Decisions 20, 29 and 32: `scan(paths=None, *, index=True, progress=None) -> Scan`; one pass runs at a time and a second call waits; `Scan.success` is false when a pass ended on a refusal.
+  - Decisions 26 and 28: a pass writes and deletes through the storage as `Authority.system()`, and a path that is now left out is deleted through the storage's delete, which keeps the deleted row for `trash_days`.
+  - **One thing spec 4 does not give, named here by its decision 5.** This spec needs a check of exclude lines that sets nothing: `bad_exclude_line(lines: Sequence[str]) -> int | None` in `src/vfs/storage/backends/local/ignore.py`, which returns the 1-based position of the first line that does not compile, and `None` when every line compiles. `set_exclude` must already compile every line before it replaces any, so this is the first half of `set_exclude` under a name. Decision 18 says why a check that also sets is not enough. This spec's build adds the function if spec 4's has not.
+- **[Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md), being written at the same time; not on the branch when this was written.** The shape relied on is the plan's seam, word for word: "The watcher is given one async callable that takes no argument. It awaits that callable after `.vfs/config.toml` is created, changed or removed, and it hands that path to no pass." [Study 09](research/studies/09-watching-a-folder-for-changes.md), point 4, puts the wait before a path is handed on at 100 ms with no event. Nothing here depends on the figure.
+- **[Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md).** Nothing is relied on. Under `--read-only` no changing verb reaches the storage, so nothing of spec 6 runs.
+- **[Spec 8](spec-8-vfs-serve-is-one-command.md)** is written after this one and takes the names of decision 30. The option `--read-only` itself, the exit code and what is printed are spec 8's.
+- **Build order.** After spec 4. Spec 5 needs only the callable's shape, which the plan fixes, so 5 and 7 can be built in either order.
+
+## Terms
+
+- **Posture.** The access everyone holds at a path and below it. It is stored as a row of `vfs_grants` whose principal is `*`, here called an everyone row. The deepest everyone row at or above a path decides (`src/vfs/storage/grants.py:169-179`).
+- **Level.** One of the six words `none`, `list`, `read`, `add`, `contribute`, `read_write`, in rising order (`src/vfs/ops.py:147`, `src/vfs/storage/grants.py:85`).
+- **The file's posture.** The map from path to level that a config file gives: its `[posture]` entries, and `/` at `read_write` when it names no `/`.
+- **Restate.** To write an everyone row at a path with the level the path would take from the nearest path above it that the file names. A restated row changes no one's access.
+- **Apply.** One run of reading the file, checking it, and making the stored postures and the exclude lines equal to it.
+- **Defect.** One word that says why a file is broken, from the fixed list of decision 8.
+- **The mask.** A mount's `deny_ops`: the verbs a mount does not offer to any caller.
+
+## What the code does today
+
+Each was read at `c6a16bb4`. "Run" means a probe under experiment 13 ran it, and the file named holds the output.
+
+1. The six levels are `Rung = Literal["none", "list", "read", "add", "contribute", "read_write"]` (`src/vfs/ops.py:147`). `GRANT_LEVELS` is the set of them and `LEVEL_RANK` their order (`src/vfs/storage/grants.py:77`, `:85`). `set_posture` takes all six and refuses any other word with `vfs.invalid`. Run: `a_posture_basics.out` case 11.
+2. A new storage holds one everyone row, `('*', '/', 'read_write')`, written by `system`. Run: `a_posture_basics.out` case 1. The posture of a storage is its constructor's `posture`, `read_write` by default.
+3. One `set_posture` is 24 or 25 statements in 3 transactions: the transaction that writes the row and its mark, then one transaction for each chunk of the relabel, at most 50,000 rows a chunk (`dialects.py:80`). Setting the same level again costs the same 24 statements, 11 of them writes. Run: `a_posture_basics.out`.
+4. A posture at a path that does not exist is stored, and a file made there later takes it. Run: `a_posture_basics.out`.
+5. **No verb removes an everyone row.** `revoke(path, "*")` is refused with `vfs.invalid`, "'*' is not a grantable principal id" (`rights.py:159-161`, `:1458-1462`). Run: `a_posture_basics.out` case 8. A row deleted while its mark is pending would break the read of in-flight regions, which looks each marked path up in the posture rows (`src/vfs/storage/grants.py:369-387`).
+6. Restating the inherited level at a path gives every caller what removal of the row would. `grants(path)` then lists the row. Run: `a_posture_basics.out` case 9.
+7. A grant to a named principal is another row of the same table, keyed by principal and path (`src/vfs/models/rows.py:856`). A posture write does not touch it, and it widens what its holder may do above the posture. Run: `a_posture_basics.out` case 10.
+8. The system actor passes every posture: it writes under `none` through the storage and under `read` through the file system. Run: `a_posture_basics.out`. A call on a storage that names no authority is the system actor (`backend.py:1343-1346`).
+9. A grant write is one writer transaction that bumps the revision first (`backend.py:1440-1465`, `revision.py:56`). The relabel then runs one chunk a transaction (`backend.py:1467-1495`, `labels.py:366-390`). From the commit of the first transaction a reader is judged by the new rows, while marks are still pending. Run: `e_chunked_statements.out` case 3.
+10. Two `set_posture` calls for the tutorial's change are 49 statements in 6 transactions, and between them a write under `/runbooks` is refused, which neither the old file nor the new one says. Run: `c_one_transaction.out` case 1.
+11. A root mount built with `permissions="read"` refuses every verb in `WRITE_GATED_OPS`, 16 verbs, with `vfs.read_only`, for `local_mcp`, the anonymous caller and the system actor alike (`src/vfs/ops.py:69-71`, `:110-114`; `src/vfs/permissions.py:324`; `src/vfs/base.py:3014`, `:3058`). The shell prints `Permission denied` for it (`src/vfs/shell/invocation.py:56-63`). A direct call on the storage is not judged by the mount and still writes. The verbs the file system declares are unchanged. Run: `b_read_only.out`.
+12. A mount built with `deny_ops` drops the masked verbs from what it declares and answers them `vfs.unsupported`, "operation 'write' is not declared by the storage mounted here" (`src/vfs/base.py:3046`). A mask may name any verb but a read and `grants` (`src/vfs/mounts.py:46`, `:188-210`). Run: `f_deny_ops.out`.
+13. The shell has `grant` and `revoke` programs (`src/vfs/shell/programs.py:226-247`, `:295-302`). A caller that holds `read_write` on a whole subtree by the posture alone can grant itself `read_write` there, and that grant still lets it write after the posture there is lowered to `read`. Run: `j_grant_through_the_shell.out` case 4b.
+14. `tomllib` is in the standard library of every Python vfs supports (`pyproject.toml:19`). It refuses a key or a table written twice. Its message can quote a key of the file. It refuses a byte-order mark. It gives a line and a column as attributes on Python 3.14 alone, and in the message's ending `(at line N, column M)` on all four. Run: `d_tomllib.out`, `d2_positions.out`.
+15. On SQLite, while a posture transaction is open and not committed, a read, `ls`, `glob`, `grep`, `search` and `grants` return, for the system actor, a granted caller, a caller with the posture alone and the anonymous caller. An edit, a create, the pass's own create and a grant wait, and the two waiting writes of `local_mcp` were then judged by the new posture. Run: `h_who_waits.out`. SQLite has one writer, in WAL mode, with a busy timeout of 5 seconds (`dialects.py:466-486`).
+16. The storage's administrative operations sit beside `rebuild`, outside the routed surface (`backend.py:1284-1318`). The constitution asks that an extension be a new named operation and that every public operation answer an `Outcome` ([constitution](../../context/standards/constitution.md), lines 85 and 113).
+17. Module logs use `logging.getLogger(__name__)` and `%`-style arguments. Blocking work leaves the event loop through `call_offloaded(offload_pool(), ...)` (`src/vfs/offload.py:134`, `:170`).
+
+## The problem
+
+Nothing reads `.vfs/config.toml`, and four things stand between the page and the tree.
+
+- **The page says a posture is removed, and no posture can be removed** (today 5). A design that deleted rows would have to change how readers treat a pending mark.
+- **One call a posture shows a state neither file allows** (today 10). The tutorial's two-line change, applied as two calls, refuses a write under `/runbooks` for the length of a relabel.
+- **A posture and an exclude line can stand for each other, so their order can leak.** A file that held `"/secrets" = "none"` and now holds `exclude = ["secrets/"]` with no entry opens `/secrets` if the posture is applied before the pass has removed the rows. The reverse change shows the files if the pass brings them in before the posture is written.
+- **The caller of a served folder can keep access the file takes back** (today 13). The page says the caller "holds no grant" and so "holds exactly what everyone holds". The shell lets it make itself a grant.
+
+At the reference deployment a rights change is a person's act a few times a day, so the cost that matters is not the apply's own statements. It is who waits behind them, and that no read ever does.
+
+## Decisions
+
+### The file
+
+1. **Decided 2026-12-08: the code is one new module, `src/vfs/storage/backends/local/config.py`, and its constants are declared there.** `CONFIG_NAME = "config.toml"`, `CONFIG_MAX_BYTES = 65_536`, `CONFIG_READ_TRIES = 3`, `DEFAULT_POSTURE: Posture = "read_write"`, `FOLDER_DENY_OPS = GRANT_WRITE_OPS`. The file's path is `os.path.join(storage.folder, STATE_DIRECTORY, CONFIG_NAME)`. Reason: the file belongs to a served folder, and spec 4's package is where a served folder lives. `layout.py` is spec 4's and is not changed.
+
+2. **Decided 2026-12-08: the file is TOML, read with `tomllib`, as UTF-8 with one leading byte-order mark allowed, and at most 65,536 bytes.** The bytes are decoded with `utf-8-sig` and handed to `tomllib.loads`. Reason for `tomllib`: it is in the standard library of every supported Python, so no dependency is added (today 14). Reason for the mark: editors on Windows write one, and `tomllib` alone refuses it. Reason for the cap: the file is read whole and parsed on each change, and 65,536 bytes holds about 5,400 posture entries, far past a hand-written file; a 26 KB file parsed in 5 ms and a 520 KB file in 113 ms (`d_tomllib.out`). The cap bounds a file a person writes. It is no limit on the folder.
+
+3. **Decided 2026-12-08: the file is read as a regular file, and a read that raced a write is taken again.** The file is opened with `os.open` and the flags `O_RDONLY | O_CLOEXEC`, with `O_NOFOLLOW` and `O_NONBLOCK` where the platform has them. `os.fstat` must say it is a regular file, and an open that `O_NOFOLLOW` refuses is the same defect, `not_a_file`. At most `CONFIG_MAX_BYTES + 1` bytes are read. `os.fstat` is taken again after the read, and when its size or `st_mtime_ns` differs from the first the read is taken again, at most `CONFIG_READ_TRIES` times. Reason: a named pipe at the path would block the server; a symbolic link is refused because spec 4 refuses a `.vfs` that is one, and allowing it later is additive; the second `fstat` is the cheap guard against a half-written file.
+
+4. **Decided 2026-12-08: a file that is absent is the default, and a file that exists and cannot be read is broken.** `FileNotFoundError` on the open means no file: the posture is `/` at `read_write` and there are no exclude lines. Any other `OSError` is the defect `unreadable`. Reason: reading an unreadable file as absent would open the folder to `read_write`, which is the widest state there is.
+
+5. **Decided 2026-12-08: the top level holds two tables, `posture` and `files`, and anything else is refused.** An unknown table, an unknown key in `[files]`, and a key at the top level are each the defect `unknown_key`. `posture` and `files` must each be a table; an inline table is a table. Reason: a misspelt `[postures]` passed over would leave the folder at the default while the person believes it closed, and a key from a later version that this version cannot honour may be one that narrows. Refusing is the reversible side: a later version can accept a name with no file breaking. nginx and Prometheus refuse a configuration they do not fully understand (experiment 13, `sources.md`). The other side is under Choices to confirm.
+
+6. **Decided 2026-12-08: a `[posture]` key is an absolute vfs path, and it is checked in this order.**
+
+   | Step | Rule | Defect |
+   |---|---|---|
+   | 1 | It holds none of `*?[]{}`. | `pattern_in_path` |
+   | 2 | It is folded to NFC; one trailing `/` is dropped when the key is longer than `/`; the result begins with `/`, equals `normalize_path` of itself, and passes `validate_path` (`src/vfs/paths.py:530-552`, `:572-594`). | `not_a_path` |
+   | 3 | It is not `/.vfs` and not below it (`METADATA_ROOT`, `src/vfs/paths.py:44`). | `reserved_path` |
+   | 4 | No earlier key of the table gave the same path. | `duplicate_path` |
+
+   So `"/runbooks"`, `'/runbooks'` and `"/runbooks/"` are one path, and a bare key such as `runbooks`, a relative key, a key with `..`, an empty segment, white space at an edge of a segment, a line break, or more than 1,024 bytes is no path. A path that does not exist yet is accepted, and so is a path that names a file. Reason for refusing pattern characters: the page says a key is a path, and a person who writes `"/logs/*"` expects a pattern; taking it as a literal name would silently protect nothing. Reason for accepting an absent path: a posture stored for one is honoured when the file appears (today 4), and the file is written before the folders it names. Reason for step 3: `/.vfs` is the namespace's own metadata root and no part of the folder. Run: `g_apply_end_to_end.out` cases 6 and 7.
+
+7. **Decided 2026-12-08: a `[posture]` value is a string that is exactly one of the six levels.** The six are quoted from the tree: `none`, `list`, `read`, `add`, `contribute`, `read_write` (today 1). The comparison is exact, so `"Read"` is refused. A value that is not a string is `wrong_type`; a string that is no level is `unknown_level`. A key is checked before its value.
+
+8. **Decided 2026-12-08: `[files]` holds one key, `exclude`, an array of strings with no line break, each a line in the language of spec 4's decisions 15 and 17.** A value that is not an array, or an element that is not a string or holds `\n` or `\r`, is `wrong_type`. A line that does not compile is `bad_pattern`, found by `bad_exclude_line` (Builds on). An absent key is no lines. The order of the lines is kept, because the last matching line wins. The defects, complete:
+
+   | Defect | When | Place carried |
+   |---|---|---|
+   | `unreadable` | the open or the read raised an `OSError` other than "no such file" | none |
+   | `not_a_file` | the path is a symbolic link, a directory or any other thing that is not a regular file | none |
+   | `too_large` | more than 65,536 bytes | none |
+   | `changing` | the file's stat moved during each of three reads | none |
+   | `not_utf8` | the bytes do not decode | none |
+   | `not_toml` | `tomllib` refused the text, a key or table written twice included | line and column, where known |
+   | `unknown_key` | decision 5 | table and entry |
+   | `wrong_type` | decisions 5, 7 and 8 | table, and entry where there is one |
+   | `pattern_in_path`, `not_a_path`, `reserved_path`, `duplicate_path` | decision 6 | table and entry |
+   | `unknown_level` | decision 7 | table and entry |
+   | `bad_pattern` | an exclude line does not compile | table `files.exclude` and entry |
+
+   An entry is the 1-based position of a key in its table, or of a line in the array, in the file's order, which `tomllib` keeps (`d_tomllib.out`). The first defect found ends the check.
+
+9. **Decided 2026-12-08: an empty file, a file of comments, and a file of empty tables are valid and give the default.** With no entry for `/`, `/` is `read_write`, as the page says. With no file, the same. So a file that names only `"/hr" = "none"` gives `/` at `read_write` and `/hr` at `none`.
+
+10. **Decided 2026-12-08: a broken file is one exception type, `ConfigError(VFSError, ValueError)`, in `src/vfs/exceptions.py`, and its text never holds anything from the file.**
+
+    ```python
+    ConfigDefect = Literal[
+        "unreadable", "not_a_file", "too_large", "changing", "not_utf8", "not_toml", "unknown_key",
+        "wrong_type", "pattern_in_path", "not_a_path", "reserved_path", "duplicate_path", "unknown_level", "bad_pattern",
+    ]
+
+    class ConfigError(VFSError, ValueError):
+        defect: ConfigDefect
+        table: str | None      # "", "posture", "files" or "files.exclude"; "" is the top level
+        entry: int | None      # 1-based
+        line: int | None
+        column: int | None
+    ```
+
+    Its message is the defect's fixed words and then its place: `.vfs/config.toml: a value that is not an access level, in [posture], entry 2`, or `.vfs/config.toml: it is not TOML, at line 3, column 14`. It is raised `from None`, so the parser's own error, whose message can quote a key (today 14), is not chained. The line and the column come from the parser's `lineno` and `colno` where it has them, and otherwise from the two numbers at the end of its message, matched by `\(at line (\d+), column (\d+)\)\s*$`; when neither gives them, they are `None`. Only the two numbers are taken. The precedent for the base classes is `MountError(VFSError, ValueError)` (`src/vfs/exceptions.py:36`).
+
+11. **Decided 2026-12-08: what a file says is one frozen value, and reading it is two functions.**
+
+    ```python
+    @dataclass(frozen=True, slots=True)
+    class Settings:
+        postures: Mapping[str, Posture]   # always holds "/"
+        exclude: tuple[str, ...]
+        from_file: bool                   # False when no file exists
+
+    def parse_settings(data: bytes) -> Settings: ...            # pure; raises ConfigError
+    def read_settings(folder: str) -> Settings: ...             # blocking; raises ConfigError
+    ```
+
+    `parse_settings` is every check of decisions 2 and 5 to 9 but `bad_pattern`. `read_settings` is decisions 3 and 4 and then `parse_settings`. It is run off the event loop through `call_offloaded(offload_pool(), ...)` (today 17).
+
+### From the file to stored postures
+
+12. **Decided 2026-12-08: the file is the whole posture, and an entry the file no longer names is restated, never removed.** For every path that holds an everyone row and every path the file names, the row must hold `level_at(file's posture, path)`: the file's level for a named path, and for any other the level of the nearest path above it that the file names. Reason: no everyone row can be removed (today 5), a restated row gives every caller exactly what removal would (today 6), and it needs no change to how a reader treats a mark. Two differences from removal can be seen: `grants(path)` still lists the row, and the table keeps one row for each distinct path any version of the file named. A verb that removes a posture is a spec of its own, under Choices to confirm.
+
+13. **Decided 2026-12-08: only the difference is written, and it is computed by two pure functions in `config.py`.**
+
+    ```python
+    def posture_difference(stored: Mapping[str, Posture], named: Mapping[str, Posture]) -> dict[str, Posture]: ...
+    def posture_floor(stored: Mapping[str, Posture], named: Mapping[str, Posture]) -> dict[str, Posture]: ...
+    ```
+
+    For each path of `sorted({*stored, *named})`, with `want = level_at(named, path)` and `held = level_at(stored, path)`: `posture_difference` holds `path: want` where `stored.get(path) != want`; `posture_floor` holds `path: lower` where `lower` is the lower of `held` and `want` by `LEVEL_RANK` and `stored.get(path) != lower`. After the difference is written every path holds the file's level, and a second difference is empty. After the floor is written every path, named or not, holds the lower of what it held and what the file gives it. Writing the floor and then the difference ends in the same rows as writing the difference alone. Run over 200,000 pairs of posture maps on every path of a small tree: `i_floor_then_whole.out`. An unchanged file gives an empty difference and writes nothing.
+
+14. **Decided 2026-12-08: `DatabaseStorage` gains two administrative operations, `postures` and `set_postures`, beside `rebuild`.**
+
+    ```python
+    async def postures(self) -> Grants: ...
+    async def set_postures(self, *, postures: Mapping[Path, Posture]) -> Grants: ...
+    ```
+
+    They are outside the routed surface: no caller reaches them through a file system, and they take no authority, as `rebuild` takes none (today 16). `ANSWERS` gains `"postures": Grants` and `"set_postures": Grants` (`src/vfs/results/__init__.py:81-113`).
+
+    - **`postures`** answers every everyone row in path order, each a `Grant` whose `principal_id` is `*`. It reads through `_rows` (`backend.py:1511`) in pages: `WHERE principal_id = '*' AND path_prefix > :after ORDER BY path_prefix LIMIT 1000`, `POSTURE_PAGE = 1_000` in `rights.py`. The unique key on principal and path makes each page one range read (`src/vfs/models/rows.py:856`). The whole set is held in memory, as the maintenance rebuild already holds it (`labels.py:487-501`).
+    - **`set_postures`** writes every row of the mapping in one writer transaction through `_grant_write` (`backend.py:1440-1465`) as the system actor, then drives the relabels through `_settled` (`:1467-1495`) as `set_posture` does. Inside the transaction, after the revision bump: one stamp of the everyone principal (`revision.py:99-110`); the marks at these paths deleted and the everyone rows at these paths deleted, each cut by `membership_budget`; then the marks inserted and the rows inserted as multi-row statements cut by `rows_per_statement(parameter_budget, rows)` with `chunked()` (`dialects.py:685-692`, `:721`, `:728-735`). Each row is written with `granted_by` the system actor's name, the time, and the transaction's revision, which is what `_upsert_grant` writes for one row. The statements are in `rights.py` and `labels.py` beside the single forms. Each key is checked as `set_posture`'s path is and each value as its level is; one that fails refuses the whole call with `vfs.invalid` before any statement. An empty mapping answers at once with no statement. The answer is `Grants(ops=("set_postures",), grants=..., relabel=...)`.
+
+    Reason for one transaction: a loop of the single statements inside one transaction is atomic too, and costs 9, 14, 25, 47 and 91 statements for 1, 2, 4, 8 and 16 postures, 6,003 for 1,000 (`c_one_transaction.out` case 5). The multi-row form is 8 recorded statements for 1, 3, 20, 1,000 and 5,000 postures, and it leaves the same rows, the same labels and the same answers to a caller as the single verb called once a posture (`e_chunked_statements.out` cases 1 and 4). Reason for `DatabaseStorage` and not `LocalStorage`: the statements use the grant write's own seam, the revision and the door lock a server engine declares, and the constitution asks for a new named operation (today 16).
+
+15. **Decided 2026-12-08: the rows are written as the system actor, and an apply overwrites a posture a host set.** A served folder's postures are the file's and nothing else's. A posture a host wrote with `set_posture`, and the `posture=` a host passed to `LocalStorage`, are made equal to the file at the next apply. A host that wants postures of its own does not use `FolderConfig`. Reason: "the file is the whole posture" has no meaning if a row the file never named can stand; keeping such rows would need a record of which rows the file wrote, and refusing them would make an apply fail on a state the file cannot repair. Run: `g_apply_end_to_end.out` case 5.
+
+16. **Decided 2026-12-08: a grant to a named principal is never read, written or removed by an apply.** Both operations of decision 14 name the principal `*` in every statement. A host's grants and memberships stay as they are through every apply, a broken file, a deleted file and `--read-only`. Run: `g_apply_end_to_end.out` cases 2 and 8, where a grant to `ada` is a row before and after and still lets `ada` write.
+
+17. **Decided 2026-12-08: when the exclude lines do not change, an apply is one read and at most one transaction, so no call sees a state that is neither the old file nor the new.** The stored rows are read with `postures`, `posture_difference` is computed, and when it is not empty it is written with one `set_postures`. A reader on a snapshot sees every old row or every new row. A writer that waited behind the transaction is judged by the new rows (today 15). While the relabel runs after the commit, the marks make every reader follow the new rows (today 9). Run for the tutorial's change: `g_apply_end_to_end.out` case 2.
+
+### Applying
+
+18. **Decided 2026-12-08: when the exclude lines change, an apply is four steps in a fixed order, and the widening comes last.**
+
+    1. `set_postures(posture_floor(stored, named))`: every path drops to the lower of its old and new level.
+    2. `storage.set_exclude(new lines)`.
+    3. `storage.scan()`: a pass over the whole folder, with `index=True`.
+    4. `set_postures(posture_difference(stored now, named))`: every path takes its new level.
+
+    Between the steps a path holds its old level or its new one, and never more than the lower of the two until the pass is done. Reason for the order: a path the old file hid by a posture and the new file leaves out must lose its rows before its posture opens, and a path the old file left out and the new file hides by a posture must be closed before its rows come in (The problem). Reason for the floor and not "write first what does not widen": writing only the entries that do not widen left some path below both files in 12.6% of 200,000 random pairs, for example a new `"/pub" = "read_write"` under a `/` that falls from `read` to `none` (`i_floor_then_whole.out`). Reason the lines must be checked before step 1 by a function that sets nothing: `set_exclude` is the only check spec 4 gives, and calling it before step 1 would let a watcher's pass bring in a newly included file under the old posture. The cost of the order: for the length of the pass, a path the new file opens stays at its old level.
+
+    The lines count as changed whenever they differ from the lines the last whole pass run by this object finished under. At start no pass has run, so the first apply always takes the four steps.
+
+19. **Decided 2026-12-08: the object that applies the file is `FolderConfig`, in `config.py`, with two coroutines.**
+
+    ```python
+    class FolderConfig:
+        def __init__(self, storage: LocalStorage) -> None: ...
+        async def start(self, *, progress: Callable[[ScanProgress], None] | None = None) -> Scan: ...
+        async def reload(self) -> None: ...
+    ```
+
+    - **`start`** is the first apply. It reads and checks the file, and raises `ConfigError` before anything is written or read from the folder. It then runs the four steps of decision 18, handing `progress` to the pass, and returns the pass's `Scan`. A posture write of step 1 that fails is raised through `raise_if_failed` (`src/vfs/exceptions.py:121-141`), and no pass runs, because a first pass under the new lines and the old postures is the leak the order exists to prevent. When the `Scan` failed, step 4 is not run, the failed `Scan` is returned, and the next `reload` takes the four steps again. It is called once, before the server answers.
+    - **`reload`** is the callable the watcher awaits. It takes no argument, returns nothing and never raises an `Exception`; a cancellation passes through. It reads the file as it is at that moment, checks it, and runs decision 17 or decision 18.
+
+    The constructor does no work and opens nothing. `FolderConfig` is exported from `vfs.storage.backends.local` and not from `vfs`: it is a part of serving a folder, and a host that builds its own file system has no use for it. Reason for `start` holding the first pass: the pass must run between the floor and the widening, and one call keeps that order out of spec 8's hands.
+
+20. **Decided 2026-12-08: applies run one at a time, and a change that arrives during one is not lost.** `FolderConfig` holds one `asyncio.Lock`. A `reload` called while an apply runs waits for it and then reads the file afresh. A `reload` called while another is already waiting returns at once, because the one waiting will read the newest file. So any number of changes close together cost at most one apply after the one in flight, and the last state of the file is the one applied.
+
+21. **Decided 2026-12-08: a broken file found by `reload` changes nothing.** The check is complete before the first statement: `read_settings`, then `bad_exclude_line`. No row is read or written, the exclude lines stay, and no pass runs. Run for 31 broken files, each with 0 statements and the rows unchanged: `g_apply_end_to_end.out` case 6. The server goes on with what it had until the file is saved again. This is what nginx, Prometheus and Caddy do with a configuration that fails on reload (experiment 13, `sources.md`).
+
+22. **Decided 2026-12-08: a broken file found by `start` stops the start.** `start` raises `ConfigError`, and spec 8 turns it into the command's failure. Reason: the exclude lines are kept nowhere but the file, so a start has no "settings it had" to keep; serving with no lines would bring into the database what the file was leaving out. The other side is under Choices to confirm.
+
+23. **Decided 2026-12-08: a file that is deleted is the default.** `reload` then sees no file: `/` goes to `read_write`, every other everyone row is restated to `read_write`, and the exclude lines become empty, by decision 17 or 18 as for any change. Run: `g_apply_end_to_end.out` case 8, three rows restated in 52 statements and 7 transactions.
+
+24. **Decided 2026-12-08: an apply that fails part-way leaves access no wider than the file gives, and says so.** `set_postures` is one transaction, so a failed write has written nothing. When step 1 fails, nothing has changed, and the lines are not set. When step 3's pass fails or is refused, step 4 is not run: the floor and the new lines stay, and the next `reload`, or the next start, takes the four steps again. When step 4 fails, the same. In `reload`, an answer that failed and an exception from the storage are each logged by decision 25 and end the apply; in `start`, decision 19 says which are raised.
+
+25. **Decided 2026-12-08: the log is the module's logger, `vfs.storage.backends.local.config`, and a record never holds a key, a value, a pattern or the parser's message.**
+
+    | When | Level | Message and arguments |
+    |---|---|---|
+    | `reload` found a broken file | `ERROR` | `"%s; the settings in force are unchanged"`, the `ConfigError`'s text |
+    | an apply ended part-way | `ERROR` | `".vfs/config.toml was applied in part (%s); access is no wider than the file gives, and the next change to the file or the next start finishes it"`, the error kind of the failed answer or the exception's type name |
+    | an apply wrote a row or changed the lines | `INFO` | `".vfs/config.toml applied: %d postures written, %d exclude lines"` |
+    | an apply found nothing to change | `DEBUG` | `".vfs/config.toml read: nothing to change"` |
+
+    One record an apply. Reason for `ERROR`: the access in force is not what the file on the disk says, and only the person can repair it. Reason for carrying a place and not the text: a posture key can be a path such as `/hr/layoffs-2027`, and a log is read by more people than the file (today 14).
+
+### Read-only and the mount
+
+26. **Decided 2026-12-08: `--read-only` is the root mount's permission map: the file system is built with `permissions="read"`.** Nothing is added to the kernel. The map is judged before the storage is reached and applies to every caller, the system actor included (today 11). It refuses the 16 verbs of `WRITE_GATED_OPS`: `write`, `edit`, `delete`, `restore`, `destroy`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `chmod`, `grant`, `revoke`, `set_posture`, `add_member`, `remove_member`. The stored postures are not rewritten, so stopping the server and starting it without the option gives back exactly what the file says. Reason: it is the tree's own meaning of a read-only mount, it holds for the `cli` tool and for every verb tool because both reach the storage through the same gate, and no entry of the file can pass it because the file only writes postures, which the map does not read.
+
+27. **Decided 2026-12-08: a refused call answers `vfs.read_only`, and the list of tools does not change.** A verb tool's answer fails with `vfs.read_only`, "Read-only: by the mount default". A shell line prints the program's usual refusal with `Permission denied` and exits 1: `bash: line 1: /policies/passwords.md: Permission denied` for a redirection, `grant: /policies: Permission denied` for a grant under the map alone. `chmod` prints `Operation not permitted`, and `sed -i` exits 4. Run: `b_read_only.out`. On a served folder the five grant-writing verbs are answered first by the mask of decision 29, with `vfs.unsupported`; the other eleven are answered by the map. The verbs stay listed, because the map changes no capability (today 11); the other mechanism, which would drop them from the list, is under Choices to confirm.
+
+28. **Decided 2026-12-08: the file's postures and exclude lines still apply under `--read-only`, and the server's own passes still write.** A level below `read` in the file still hides a path. The pass, the apply and the relabel call the storage directly as the system actor, and a direct call is not judged by the mount (today 11, case 4 of `b_read_only.out`). So a file changed on the disk reaches the database, and a change to the config file is applied, with the option on.
+
+29. **Decided 2026-12-08: a served folder's mount masks the five grant-writing verbs, with or without `--read-only`.** `FOLDER_DENY_OPS = GRANT_WRITE_OPS`, which is `grant`, `revoke`, `set_posture`, `add_member` and `remove_member` (`src/vfs/ops.py:110`). The shell's `grant` line then answers `grant: /: operation 'grant' is not declared by the storage mounted here` and exits 1, and a write the posture allows still succeeds. Run: `j_grant_through_the_shell.out` cases 4c and 4d. Reason: the page says the caller of a served folder "holds no grant" and "holds exactly what everyone holds", and without the mask the caller can make itself a grant that outlives a posture the file takes back (today 13). The mask is the reversible side: lifting it later gives callers more and breaks nothing. A host's own grants, made through the storage or before the folder was served, are untouched (decision 16). It is under Choices to confirm.
+
+30. **Decided 2026-12-08: these are the names spec 8 relies on.**
+
+    | Name | Where | Use |
+    |---|---|---|
+    | `FolderConfig(storage)` | `vfs.storage.backends.local` | one for each served folder |
+    | `await config.start(progress=...) -> Scan` | the same | the first read of the folder, in place of `storage.scan(progress=...)`; raises `ConfigError` for a broken file |
+    | `config.reload` | the same | the callable handed to spec 5's watcher |
+    | `ConfigError` | `vfs.exceptions` | `defect`, `table`, `entry`, `line`, `column`, and a text safe to print |
+    | `FOLDER_DENY_OPS` | `vfs.storage.backends.local` | the `deny_ops` of the file system of a served folder |
+    | read-only | `AsyncVirtualFileSystem(storage=storage, permissions="read" if read_only else "read_write", deny_ops=FOLDER_DENY_OPS)` | how the option is switched on |
+
+    The order at start is: build `LocalStorage` with no `exclude` and no `posture`; build the file system; `await config.start(...)`; start the watcher with `config.reload`; serve.
+
+## Cost
+
+Every figure below was counted with `tests/support/statements.py`'s recorder on SQLite, and each clock time is from one run on one machine and is asserted nowhere.
+
+- **Per verb call (150,000 a day): nothing.** No verb reads the file, the settings or a new row. Read-only and the mask are the mount's existing in-memory checks.
+- **Per file write, per index visit, per batch: nothing.**
+- **Per change to the file: a person's act, a few times a day.**
+  - The read of the file: one open, two `fstat`, at most 65,537 bytes, on a worker thread. Memory: the bytes and one dictionary of at most about 5,400 entries.
+  - The read of the stored rows: one `SELECT` for each 1,000 everyone rows, in one read transaction. 2,503 rows were 3 selects (`g_apply_end_to_end.out` case 10). Memory: one row a path any version of the file named.
+  - An unchanged file: 2 recorded statements, `BEGIN` and `SELECT`, and 0 writes (`g_apply_end_to_end.out` cases 1 and 3).
+  - A changed file, k rows written: 8 statements in the posture transaction, then about 12 statements and one transaction for each row's relabel: 12 + 12k statements in 2 + k transactions. Measured 24, 48, 252, 12,012 and 60,012 statements for k of 1, 3, 20, 1,000 and 5,000 (`e_chunked_statements.out` case 4). The tutorial's change is 38 recorded statements with its read (`g_apply_end_to_end.out` case 2).
+  - No statement grows past a budget. The deletes are cut at `membership_budget`. The inserts are cut by the parameter budget: 3 columns a mark is 10,900 rows a statement, 6 columns a row is 5,450, at SQLAlchemy's 32,700. A file at its cap is one or two statements of each.
+  - The relabel is `set_posture`'s own and is not changed: a row at `/` rewrites every entry whose level changes, at most 50,000 rows a transaction, so 200 transactions at 10,000,000 files.
+- **Per lock.** On SQLite the posture transaction holds the one writer from its first statement to its commit: 4.8 ms for 2 postures, 6.0 ms for 20, 18.2 ms for 1,000, 69.6 ms for 5,000 (`h_who_waits.out`). Each relabel transaction then holds it in turn, the longest 9 to 105 ms over the folders tried. Behind them wait: a write, an edit, a delete, the watcher's pass and a grant. Nothing else. **No read waits**: a read, a listing, a glob, a grep, a search and `grants` returned while the transaction was open, for every kind of caller (today 15). At the peak of about 20 calls a second, one in four of them a write, 5 writes a second times 0.005 seconds is 0.025 writes waiting on average behind a 5 ms transaction. No table lock is taken. On a server engine the grant write takes the lock its profile declares, as `set_posture` does; which calls wait behind that is measured in [the label memo](../../context/research/2026-11-14-a-mint-must-prove-its-label-against-a-posture-change-committed-inside-its-window.md) and is not changed.
+- **Per corpus: one whole pass when the exclude lines change, and at start.** It is spec 4's pass and its cost is spec 4's. It is the price of the order of decision 18 and is paid a few times a day at most.
+- **The worst file.** A file at its cap that changes every entry writes about 5,400 rows: about 65,000 statements in about 5,400 short transactions, 84 seconds for 5,000 here. Access follows the new file from the first commit; the time is the labels catching up. A hand-written file names tens of paths.
+
+## Left as it is
+
+- **`set_posture`, `grant`, `revoke` and the relabel.** Nothing in them changes. No verb gains an argument.
+- **A posture row is not removed** (decision 12). The rows a file once named stay, restated.
+- **`exclude` is not a rule of access.** A path newly left out is deleted through the storage's delete and its deleted row is kept for `trash_days`, where a caller that holds enough at the path can restore it; the next pass deletes it again. That is spec 4's decision 28 and its choice to confirm. A file that must not be read is closed with a posture of `none`.
+- **A file saved in place in two writes further apart than the watcher's wait can be applied half-written, when the half is valid TOML.** A file cut to nothing reads as the default, which is `read_write`. Decision 3's second `fstat` narrows this and does not close it. An editor that saves by writing a new file and renaming it never shows a half. The tutorial's `cat > .vfs/config.toml` creates the file in one short write.
+- **The mount of a file system a host builds.** `--db` and the `module:name` form serve a file system as the host made it. The mask and `FolderConfig` are for a served folder alone.
+- **`update_mount` can loosen the map in process** (`src/vfs/base.py:492-557`; `b_read_only.out` case 5). No tool reaches it: it is no verb, no shell program names a mount (`src/vfs/shell/programs.py:295-302`), and [spec 2](spec-2-the-verbs-are-served-as-tools-at-a-second-address.md)'s test `test_a_never_served_verb_is_an_unknown_tool_at_both_addresses` holds the tool list.
+
+## Tests
+
+Written before the code. Counts are statements recorded by `tests/support/statements.py:55`, rows read back from the tables, and calls of a spied function. No test reads a clock.
+
+`tests/storage/local/test_config.py`, the grammar and the two pure functions:
+
+- `test_the_six_levels_are_the_tree_s`: each word of `GRANT_LEVELS` is accepted as a value, and the set of accepted words equals `GRANT_LEVELS`.
+- `test_a_broken_file_names_its_defect_and_its_place`, parametrized over the 31 files of `g_apply_end_to_end.out` case 6 and the three that need a disk (`unreadable`, `not_a_file` for a symbolic link, a directory and a named pipe, `changing`): the defect, the table, the entry, and the line and column where given.
+- `test_an_accepted_file_gives_its_settings`, parametrized over the 12 files of case 7: empty, comments alone, an empty table, a byte-order mark, carriage returns, a trailing slash, a literal-quoted key, a decomposed name, a path to a file, a path that does not exist, the page's example, inline tables.
+- `test_no_entry_for_the_root_is_read_write` and `test_no_file_is_the_default`.
+- `test_an_unreadable_file_is_broken_and_never_the_default`: `os.open` is made to raise `PermissionError`; the defect is `unreadable`.
+- `test_a_read_that_raced_a_write_is_taken_again`: a staged `os.fstat` moves once; the file is read twice and accepted. Moved three times, the defect is `changing` after exactly three reads.
+- `test_a_file_over_the_cap_is_refused_after_one_bounded_read`: at most `CONFIG_MAX_BYTES + 1` bytes are asked of `os.read`.
+- `test_the_error_text_holds_nothing_from_the_file`: for every broken file, no key, value or pattern of the file is a substring of `str(error)`, and `error.__cause__` is `None`.
+- `test_the_position_is_read_on_every_interpreter`: a parser error with `lineno` and `colno`, one with the ending alone, and one with neither.
+- `test_the_difference_makes_every_path_hold_the_file_s_level`: every pair of posture maps over a seven-path tree with three levels, enumerated; after the difference, `level_at` equals the file's on every path of a thirteen-path set, and a second difference is empty.
+- `test_the_floor_holds_every_path_at_the_lower_of_old_and_new`: the same pairs; and the floor followed by the difference ends in the rows of the difference alone.
+- `test_an_unchanged_posture_has_an_empty_difference`.
+
+`tests/storage/database/test_postures.py`, the two operations, each parametrized `[pytest.param(None, id="sqlite"), *ENGINE_LEGS]` so that it runs on the Postgres leg:
+
+- `test_postures_lists_every_everyone_row_in_path_order_and_no_other`: with a grant to a named principal present.
+- `test_postures_reads_a_page_at_a_time`: 2,500 rows are 3 selects.
+- `test_set_postures_is_one_transaction_of_a_fixed_number_of_statements`: the posture transaction is 8 statements on SQLite for 1, 3 and 20 postures, and the count for 20 equals the count for 1 on each engine.
+- `test_set_postures_leaves_what_set_posture_called_once_a_path_leaves`: the rows, the labels of every entry, and what a caller with the posture alone may read and write, are equal between two storages.
+- `test_set_postures_is_all_or_nothing`: a failure staged at the insert leaves every row and no mark.
+- `test_a_reader_follows_the_new_rows_while_marks_are_pending`.
+- `test_set_postures_refuses_a_wrong_path_or_level_before_any_statement`, and `test_an_empty_mapping_issues_no_statement`.
+- `test_set_postures_never_touches_a_named_grant`: the rows whose principal is not `*` are equal before and after.
+- `test_statements_stay_inside_the_budgets`: with the parameter budget lowered, 40 postures are cut into more statements and the rows are the same.
+- `test_no_read_waits_on_an_open_posture_transaction`, on the server legs: with the transaction held open, a read, a search and an edit of an existing file each return, for the system actor, a named caller and the anonymous caller. On SQLite the same test asserts the reads return and the edit lands after the commit.
+
+`tests/storage/local/test_config_apply.py`, `FolderConfig` on a `LocalStorage` in `tmp_path`:
+
+- `test_the_tutorial_s_change_refuses_a_policy_and_allows_a_runbook`: after `reload`, the tutorial's line as `local_mcp` gives exactly `bash: line 1: /policies/passwords.md: Permission denied` and exit code 1, the entry is unchanged, and the runbook line exits 0.
+- `test_an_unchanged_file_writes_nothing`: a second `reload` is 2 recorded statements and 0 writes.
+- `test_a_change_is_seen_as_the_old_file_or_the_new_and_nothing_between`: a listener on the engine's commit reads the everyone rows on a second connection after every commit of the apply; the distinct row sets seen are exactly the old one and then the new one.
+- `test_an_entry_taken_out_is_restated_to_the_level_above`, and `test_a_deleted_file_gives_the_default_back`.
+- `test_a_host_s_posture_is_overwritten_at_the_next_apply`.
+- **Leak**, `test_a_broken_file_never_widens_access`, parametrized over every broken file: applied over a strict file, it records 0 statements, the rows of `vfs_grants` are equal before and after, the exclude lines are equal to those before, no pass ran, and a write by `local_mcp` at a closed path is still refused. One case is a file whose first table is valid and opens `/` and whose last line is a syntax error.
+- **Leak**, `test_a_posture_replaced_by_an_exclude_line_never_shows_the_path`: the old file holds `"/secrets" = "none"`, the new one `exclude = ["secrets/"]`. With the pass held at its first stride, a read under `/secrets` by `local_mcp` is refused; after the apply the row is gone. The mirror case, `test_an_exclude_line_replaced_by_a_posture_never_shows_the_path`, holds the pass the same way and asserts the files come in already closed.
+- `test_the_steps_run_in_order_when_the_lines_change`: spies record `set_postures`, `set_exclude`, `scan`, `set_postures`, and the first mapping is the floor.
+- `test_a_failed_pass_withholds_the_widening_and_the_next_reload_finishes_it`.
+- `test_a_broken_file_at_start_raises_before_any_statement_or_pass`.
+- `test_three_changes_close_together_cost_two_applies`: with the first apply held, two more `reload` calls are made; `read_settings` is called twice in all and the last file is the one applied.
+- `test_reload_never_raises`: a storage whose `set_postures` raises; `reload` returns and one `ERROR` record is written.
+- `test_one_record_an_apply_and_nothing_of_the_file_in_it`: with `caplog`, the level and the count for a broken file, a change, and no change; no key, value or pattern of the file is in any record's message, `exc_text` or arguments.
+- `test_a_named_grant_survives_every_apply`: a grant to `ada` is a row, and `ada` writes, after a change, an entry taken out, a broken file, a deleted file, and under read-only.
+
+`tests/storage/local/test_served_mount.py`, read-only and the mask, on a file system built as decision 30 says:
+
+- **Leak**, `test_read_only_refuses_every_changing_verb_to_every_caller`: each verb of `WRITE_GATED_OPS`, read from the set so that a verb added later is covered, for `local_mcp`, the anonymous caller and the system actor; each fails, and the rows of `vfs_entries` and `vfs_grants` are equal before and after. With the file's posture at `read_write` everywhere.
+- **Leak**, `test_read_only_refuses_every_changing_shell_line`: a redirection, `rm`, `mv`, `cp`, `mkdir`, `touch`, `chmod`, `sed -i`, `edit`, `grant`, `revoke`, `mkedge`; each exits non-zero and the tables are unchanged; `cat` and `grants` exit 0.
+- `test_a_refused_write_reads_permission_denied`: the tutorial's line gives the page's text.
+- `test_read_only_keeps_the_list_of_verbs`: `fs.capabilities()` equals the storage's, less `FOLDER_DENY_OPS`.
+- `test_the_pass_and_the_apply_still_write_under_read_only`: a file added on the disk is a row after `scan`, and a changed config file changes the rows.
+- **Leak**, `test_the_caller_cannot_grant_itself_past_the_posture`: without read-only, `grant /runbooks local_mcp read_write` exits 1 and writes no row; after the file lowers `/runbooks`, the caller's write there is refused.
+- `test_the_mask_is_the_grant_writing_verbs`: `FOLDER_DENY_OPS == GRANT_WRITE_OPS`.
+
+`tests/storage/local/test_ignore.py` gains `test_bad_exclude_line_names_the_first_line_that_does_not_compile_and_sets_nothing`.
+
+## Scope
+
+In:
+
+- `src/vfs/storage/backends/local/config.py`, new: the constants, `Settings`, `parse_settings`, `read_settings`, `posture_difference`, `posture_floor`, `FolderConfig`, `FOLDER_DENY_OPS`.
+- `src/vfs/storage/backends/local/__init__.py`: exports `FolderConfig` and `FOLDER_DENY_OPS`.
+- `src/vfs/storage/backends/local/ignore.py`: `bad_exclude_line`, which `set_exclude` calls.
+- `src/vfs/exceptions.py`: `ConfigError` and `ConfigDefect`.
+- `src/vfs/storage/backends/database/backend.py`, `rights.py`, `labels.py`: `postures`, `set_postures`, `POSTURE_PAGE` and their statements.
+- `src/vfs/results/__init__.py`: the two rows of `ANSWERS`.
+- The four test files above and the one test added to `test_ignore.py`.
+
+Out:
+
+- The option `--read-only`, the exit code of a broken file at start, what is printed, and the order of the command's start: [spec 8](spec-8-vfs-serve-is-one-command.md), from decision 30.
+- Noticing a change to the file: [spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md).
+- The exclude language, the pass, and what a path newly left out becomes: [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md).
+- A verb that removes a posture row: a spec of its own, if decision 12 is overturned.
+- Whether the `cli` tool offers `grant` and `revoke` for a file system a host builds: [spec 1](spec-1-serve-answers-mcp-over-stdio-and-http-each-call-as-its-caller.md).
+- Grants and memberships in the file. The file sets what everyone holds and nothing for a name.
+- The docs pages. They are not edited here.
+
+## What the docs must say
+
+The pages are not edited by this spec. Each sentence below cannot be built as written.
+
+1. **[The reference](../../documentation/reference/mcp-server.md), line 146.** "The server watches the file, and a saved change applies to the next call." A call that arrives before the watcher has handed the change on is judged by the old file ([study 09](research/studies/09-watching-a-folder-for-changes.md), point 10). Buildable: "The server watches the file, and a saved change applies within moments."
+2. **Line 146.** "A file that does not parse, or names a level that does not exist, changes nothing: the server keeps the settings it had and logs the error." At start there are no settings it had (decision 22). Buildable: the sentence as it is, followed by "At start, a config file with an error stops the command, which says where the error is."
+3. **Line 148.** "Each time the file changes, the server sets the postures it lists and removes any it no longer lists." No posture can be removed (decision 12). Buildable: "Each time the file changes, the server sets the postures it lists, and a path it no longer lists goes back to the level of the nearest folder above it that is named."
+4. **Line 143, the `[posture]` row.** "A key is a path in the served folder". It does not say how a key is written, and a pattern or a misspelt table would be read by a person as working. Buildable, added: "A key is an absolute path in quotes, such as `"/runbooks"`, and is not a pattern. A table or key the server does not know is an error."
+5. **Line 144, the `[files] exclude` row.** It does not say what a new line does to files already read. Buildable, added: "After a change to this list the server checks the whole folder again, and access the file widens applies when that check is done."
+6. **Line 150.** "It serves the folder with every verb that changes something turned off". The verbs stay listed and each call is refused (decision 27). Buildable: "It refuses every verb that changes something, for every caller".
+7. **Line 125.** "A folder is served to one caller, `local_mcp`, a principal of kind `service` that holds no grant." It is true only with the mask of decision 29. Buildable, added: "In a served folder the shell's `grant` and `revoke` are refused."
+8. **[The tutorial](../../documentation/tutorials/serve-a-folder-over-mcp.md), line 163.** "The running server picks the change up as soon as you save the file." Buildable: "The running server picks the change up within moments of the save."
+
+The tutorial's step 6 output, lines 170 to 172, is built as written. Run: `g_apply_end_to_end.out` case 2.
+
+Docstrings: `FolderConfig`, `ConfigError`, `postures` and `set_postures` each carry what their decision says, with no reference to this document. `set_postures` names its cost at a root posture over a large folder and the direction, a relabel that coalesces marks.
+
+## Not checked
+
+- **The Postgres leg.** `postures` and `set_postures` were run on SQLite alone, as a sketch outside the tree. The door lock a server profile declares, and the multi-row statements on asyncpg, were not run. The tests name the leg.
+- **`LocalStorage` does not exist.** Every probe used `SQLiteStorage`. `set_exclude`, `scan` and the four steps of decision 18 were not run end to end; the two pure functions and each posture write were.
+- **Specs 5, 6 and 8 were not read.** They were not on the branch. The watcher's shape is quoted from the plan.
+- **The reader's cost while thousands of marks are pending** was not measured. A reader builds its in-flight regions from the pending marks; 3 and 2 pending were run, 5,000 were not.
+- **A relabel chunk of 50,000 rows on SQLite** was not timed. The folders tried held 10,000 files, so the longest chunk measured rewrote about 10,000 rows.
+- **macOS and Windows.** `O_NOFOLLOW` and `O_NONBLOCK` where absent, an editor's in-place save, and a network file system were not tried.
+- **nginx, Prometheus and Caddy** were read as one documentation file each at the commits `sources.md` names. No code of theirs was read.
+- **The test suite was not run.** No file of `src/` or `tests/` was changed.
+- **Whether `/.vfs` would be refused by the storage as a posture path** was not run. Decision 6 refuses it in the file.
+
+## Choices to confirm
+
+1. **An entry taken out is restated, not removed** (decision 12). The other: a storage verb that deletes an everyone row, and a change to how a pending mark is read. Taken: restating, which needs no change to the rights and can be replaced later.
+2. **An unknown table or key is refused** (decision 5). The other: pass it over with a warning, for a file written for a later version. Taken: refusing, which can be relaxed with no file breaking.
+3. **A pattern character in a posture key is refused** (decision 6). The other: take it as a literal name. Taken: refusing, which leaves room for patterns later.
+4. **The file is capped at 65,536 bytes** (decision 2). The other: no cap, or a larger one.
+5. **Read-only is the permission map, and the verbs stay listed** (decisions 26 and 27). The other: mask them with `deny_ops`, which drops them from the list and answers "not declared by the storage mounted here" where the tutorial's page says "Permission denied". Taken: the map, which matches the page.
+6. **A served folder masks the grant-writing verbs** (decision 29). The other: leave them served, and accept that a caller's own grant outlives a posture the file takes back. Taken: the mask, which can be lifted later.
+7. **An apply overwrites a posture a host set** (decision 15). The others: keep it, or refuse the apply.
+8. **A broken file at start stops the start** (decision 22). The other: serve with the stored postures and no exclude lines, and log.
+9. **A change to the exclude lines runs a whole pass with the index** (decision 18). The other: `index=False` and leave the index to the next pass that brings something in.
+10. **A file not applied is logged at `ERROR`** (decision 25). The other: `WARNING`.
+11. **`postures` and `set_postures` are operations of `DatabaseStorage`** (decision 14). The other: private to `LocalStorage`, which would leave the Postgres leg untested and the statements outside the grant write's seam.
+12. **A symbolic link at `.vfs/config.toml` is refused** (decision 3). The other: follow it.
+13. **Spec 4's decision 5 gains `bad_exclude_line`** (Builds on). The other: none that keeps decision 18's order; without it the build of decision 18 waits.
+
+## One line
+
+`.vfs/config.toml` is read strictly, its posture table is made the whole stored posture in one transaction that writes only what differs and restates what the file no longer names, a broken file changes nothing and is logged without its contents, a change of exclude lines lowers access, runs a pass and only then widens, and `--read-only` is the root mount's permission map beside a mask that keeps the caller from granting to itself.
