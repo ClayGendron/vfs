@@ -1,0 +1,42 @@
+== 1. each changing verb on a row that exists
+mkdir on a held directory          success=False statuses=[] kinds=['vfs.exists']
+mkdir exist_ok on a held one       success=True statuses=['unchanged'] kinds=[]
+mkdir on a held file path          success=False statuses=[] kinds=['vfs.exists']
+copy onto a held file              success=False statuses=[] kinds=['vfs.exists']
+copies onto a held file            success=False statuses=[] kinds=['vfs.exists']
+copy a directory onto a held one   success=True statuses=['unchanged'] kinds=[]
+move onto a held file              success=False statuses=[] kinds=['vfs.exists']
+copy to a free path                success=True statuses=['created'] kinds=[]
+restore onto a held path           success=False statuses=[] kinds=['vfs.exists']
+restore a live row                 success=False statuses=[] kinds=['vfs.exists']
+mkedge new                         success=True statuses=['created'] kinds=[]
+mkedge again, same                 success=True statuses=['updated'] kinds=[]
+mkedge again, weight 9             success=True statuses=['updated'] kinds=[]
+chmod set                          success=True statuses=['updated'] kinds=[]
+chmod set again                    success=True statuses=['unchanged'] kinds=[]
+write over a held file             success=True statuses=['updated'] kinds=[]
+write if_absent on a held file     success=False statuses=[] kinds=['vfs.exists']
+== 2. a page of an answer, drawn and converted as one object
+rows 1000 | unbudgeted text 60999 | next_after None
+page rows 503 | draws 2 | text 30756 | tail: 02.txt /  / more: after=/deep/dddddddddddddddddddddddddddddddddddddddd/file-0502.txt
+payload rows 503 | next_after /deep/dddddddddddddddddddddddddddddddddddddddd/file-0502.txt | bytes 253638 | keys in order ['success', 'ops', 'errors', 'rows', 'next_after']
+continued: rows 497 | first file-0503.txt | total 1000
+== 3. a page with no key: the warning rides on the answer
+grep rows with max_count=1: 0
+Traceback (most recent call last):
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/04-the-verb-tools/probe3.py", line 77, in <module>
+    asyncio.run(main())
+    ~~~~~~~~~~~^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/home/user/vfs/agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/04-the-verb-tools/probe3.py", line 70, in main
+    data={"vfs.elided": {"rows": 990, "first": hits.rows[10].path}})
+                                               ~~~~~~~~~^^^^
+IndexError: tuple index out of range

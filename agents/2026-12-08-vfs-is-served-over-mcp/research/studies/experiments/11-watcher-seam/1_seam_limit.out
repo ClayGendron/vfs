@@ -1,0 +1,10 @@
+python 3.14.6; watchprobe with notify: True; kernel 6.18.44-fc-v1362
+== 8. the watch limit: what add() answers, and what is kept
+limit before: 128421
+limit while the case runs: 40
+directories: 101; placed: 33; refusal: limit; inotify watches held: 33
+a file in the last watched directory and one in a directory past the limit: paths=['d033/seen.txt'] lost=0 errors=[]
+one more add past the limit: placed 0, refusal limit
+limit restored: 128421
+the rest added once the limit is back: placed 68 of 68, refusal None
+

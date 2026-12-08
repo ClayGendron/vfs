@@ -1,0 +1,73 @@
+== toolchain
+rustc 1.97.0 (2d8144b78 2026-07-07)
+cargo 1.97.0 (c980f4866 2026-06-30)
+== notify as resolved
+notify v9.0.0
+14:rust-version = "1.91"
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-9.0.0/Cargo.toml:39:license = "CC0-1.0"
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/Cargo.toml:35:license = "MIT OR Apache-2.0"
+== packages under notify, this platform (normal dependencies)
+bitflags v2.13.2
+inotify v0.11.5
+inotify-sys v0.1.8
+libc v0.2.191
+log v0.4.35
+mio v1.2.5
+notify v9.0.0
+notify-types v2.3.1
+same-file v1.0.6
+walkdir v2.5.1
+xxhash-rust v0.8.21
+== packages under notify, every platform
+bitflags v2.13.2
+inotify v0.11.5
+inotify-sys v0.1.8
+kqueue v1.2.1
+kqueue-sys v1.1.2
+libc v0.2.191
+log v0.4.35
+mio v1.2.5
+notify v9.0.0
+notify-types v2.3.1
+objc2-core-foundation v0.3.2
+objc2-core-services v0.3.2
+same-file v1.0.6
+walkdir v2.5.1
+wasi v0.11.1+wasi-snapshot-preview1
+winapi-util v0.1.11
+windows-link v0.2.1
+windows-sys v0.61.2
+xxhash-rust v0.8.21
+== against vfs's lock file (/home/user/vfs/Cargo.lock)
+packages under notify on every platform: 18
+of which vfs's lock file already holds a package of that name: 6
+new names: 12: inotify inotify-sys kqueue kqueue-sys mio notify-types objc2-core-foundation objc2-core-services same-file walkdir wasi xxhash-rust
+== the Rust floor of what the extension already links
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wasmtime-51.0.0/Cargo.toml:14:rust-version = "1.97.0"
+/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pyo3-0.29.2/Cargo.toml:14:rust-version = "1.83"
+== clean release build, with notify
+crates compiled: 24
+seconds: 18.515610823
+stripped bytes: 885600
+== clean release build, without notify (the same extension, the watch feature off)
+crates compiled: 14
+seconds: 15.305374627
+stripped bytes: 358032
+== notify and the watch class add 527568 bytes to the stripped library
+== rebuild with notify, for the probes that follow
+    Finished `release` profile [optimized] target(s) in 14.06s
+
+== licences of the packages under notify, read from each Cargo.toml in the cargo registry on 2026-12-08
+notify-9.0.0: license = "CC0-1.0"
+notify-types-2.3.1: license = "MIT OR Apache-2.0"
+inotify-0.11.5: license = "ISC"
+inotify-sys-0.1.8: license = "ISC"
+mio-1.2.5: license = "MIT"
+same-file-1.0.6: license = "Unlicense/MIT"
+walkdir-2.5.1: license = "Unlicense/MIT"
+xxhash-rust-0.8.21: license = "BSL-1.0"
+kqueue-1.2.1: license = "MIT"
+kqueue-sys-1.1.2: license = "MIT"
+objc2-core-foundation-0.3.2: license = "Zlib OR Apache-2.0 OR MIT"
+objc2-core-services-0.3.2: license = "Zlib OR Apache-2.0 OR MIT"
+wasi-0.11.1+wasi-snapshot-preview1: license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"

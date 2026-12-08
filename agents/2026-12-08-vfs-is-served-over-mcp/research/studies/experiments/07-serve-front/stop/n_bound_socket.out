@@ -1,0 +1,4 @@
+bound before uvicorn exists: port is nonzero: True
+a second bind of the same port: OSError
+a request sent with no wait for uvicorn's start: ok | started flag when answered: True
+after the stop the socket is closed: True

@@ -1,0 +1,17 @@
+one path, no tick: 0 call(s) to the pass: []
+one path, one tick: 0 call(s) to the pass: []
+one path, two ticks: 1 call(s) to the pass: ['1 paths, 0 subtrees']
+one path named 1,000 times, two ticks: 1 call(s) to the pass: ['1 paths, 0 subtrees']
+one path named before every tick is handed on at tick 20: 1 call(s) to the pass: ['1 paths, 0 subtrees']
+a quiet path beside one still being named, two ticks: 1 call(s) to the pass: ['1 paths, 0 subtrees']
+10,000 paths, two ticks: 1 call(s) to the pass: ['10000 paths, 0 subtrees']
+25,000 paths, two ticks: 3 call(s) to the pass: ['10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '5000 paths, 0 subtrees']
+100,000 paths, two ticks: 10 call(s) to the pass: ['10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees', '10000 paths, 0 subtrees']
+100,001 paths: pending after the add = 0
+100,001 paths, then one more before the pass is taken: 1 call(s) to the pass: ['whole']
+one path named after the whole pass was taken, two ticks: 1 call(s) to the pass: ['1 paths, 0 subtrees']
+three pending, then a lost flag: 1 call(s) to the pass: ['whole']
+pending after it = 0
+a path and a new directory, two ticks: 1 call(s) to the pass: ['1 paths, 1 subtrees']
+a path that is ready and is named again before it is taken: 0 call(s) to the pass: []
+the same path, two ticks later: 1 call(s) to the pass: ['1 paths, 0 subtrees']
