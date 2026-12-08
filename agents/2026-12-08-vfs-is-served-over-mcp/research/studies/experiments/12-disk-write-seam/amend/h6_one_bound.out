@@ -1,0 +1,82 @@
+sqlite 3.53.1; python 3.13.18
+profile sqlite: membership_budget=32668 arm_budget(.., 2)=200 arm_budget(.., 3)=200
+
+== database base: 259,976 live rows, 12,127 directories, 10,000 deleted rows ==
+-- no planner statistics
+plan, 1 arm: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+plan, 200 arms: 797 lines; distinct: ['LEFT', 'MERGE (UNION ALL)', 'RIGHT', 'SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+(a) 1 directory, /d/d05007: rows=5 selects=1 arms sent=1 pages judged=1 steps=109 most in one select=109 steps/(rows+arms)=18.2 exact=True each once=True in order=True
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199: rows=366 selects=1 arms sent=200 pages judged=1 steps=38,594 most in one select=38,594 steps/(rows+arms)=68.2 exact=True each once=True in order=True
+(c) 10,000 directories, /d/d00000 to /d/d09999: rows=18,300 selects=50 arms sent=10,000 pages judged=10 steps=1,678,900 most in one select=33,578 steps/(rows+arms)=59.3 exact=True each once=True in order=True
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end: rows=100,004 selects=51 arms sent=51 pages judged=51 steps=802,176 most in one select=16,042 steps/(rows+arms)=8.0 exact=True each once=True in order=True
+(e) /m of 4,001 rows then 199 small directories after it in one chunk: rows=4,365 selects=3 arms sent=202 pages judged=3 steps=155,492 most in one select=136,486 steps/(rows+arms)=34.0 exact=True each once=True in order=True
+(e2) /big then 199 small directories after it in one chunk: rows=100,368 selects=51 arms sent=10,200 pages judged=51 steps=8,440,634 most in one select=168,135 steps/(rows+arms)=76.3 exact=True each once=True in order=True
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out: rows=4,006 selects=3 arms sent=4 pages judged=3 steps=44,274 most in one select=28,140 steps/(rows+arms)=11.0 exact=True each once=True in order=True
+(f) the same, the passed arm kept with lo = the key: rows=4,006 selects=3 arms sent=6 pages judged=3 steps=56,344 most in one select=28,090 steps/(rows+arms)=14.0 exact=True each once=True in order=True
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub: rows=4 selects=1 arms sent=1 pages judged=1 steps=76 most in one select=76 steps/(rows+arms)=15.2 exact=True each once=True in order=True
+-- after ANALYZE
+plan, 1 arm: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+plan, 200 arms: 797 lines; distinct: ['LEFT', 'MERGE (UNION ALL)', 'RIGHT', 'SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+(a) 1 directory, /d/d05007: rows=5 selects=1 arms sent=1 pages judged=1 steps=94 most in one select=94 steps/(rows+arms)=15.7 exact=True each once=True in order=True
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199: rows=366 selects=1 arms sent=200 pages judged=1 steps=35,578 most in one select=35,578 steps/(rows+arms)=62.9 exact=True each once=True in order=True
+(c) 10,000 directories, /d/d00000 to /d/d09999: rows=18,300 selects=50 arms sent=10,000 pages judged=10 steps=1,778,900 most in one select=35,578 steps/(rows+arms)=62.9 exact=True each once=True in order=True
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end: rows=100,004 selects=51 arms sent=51 pages judged=51 steps=802,686 most in one select=16,052 steps/(rows+arms)=8.0 exact=True each once=True in order=True
+(e) /m of 4,001 rows then 199 small directories after it in one chunk: rows=4,365 selects=3 arms sent=202 pages judged=3 steps=157,512 most in one select=138,486 steps/(rows+arms)=34.5 exact=True each once=True in order=True
+(e2) /big then 199 small directories after it in one chunk: rows=100,368 selects=51 arms sent=10,200 pages judged=51 steps=8,542,634 most in one select=170,135 steps/(rows+arms)=77.3 exact=True each once=True in order=True
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out: rows=4,006 selects=3 arms sent=4 pages judged=3 steps=44,264 most in one select=28,110 steps/(rows+arms)=11.0 exact=True each once=True in order=True
+(f) the same, the passed arm kept with lo = the key: rows=4,006 selects=3 arms sent=6 pages judged=3 steps=56,404 most in one select=28,110 steps/(rows+arms)=14.1 exact=True each once=True in order=True
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub: rows=4 selects=1 arms sent=1 pages judged=1 steps=86 most in one select=86 steps/(rows+arms)=17.2 exact=True each once=True in order=True
+-- the arm as decision 20 stated it before, first page, after = '' (counted every 1,000 steps)
+two bounds (a) 1 directory, /d/d05007: rows=5 steps~1,096,000
+two bounds (b) 200 directories, /d/d00000 to /d/d00199: rows=366 steps~200,439,000
+two bounds (d) /big, first page: rows=2,000 steps~518,000
+
+== database grown: 559,977 live rows, 12,128 directories, 110,000 deleted rows ==
+-- no planner statistics
+plan, 1 arm: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+plan, 200 arms: 797 lines; distinct: ['LEFT', 'MERGE (UNION ALL)', 'RIGHT', 'SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+(a) 1 directory, /d/d05007: rows=5 selects=1 arms sent=1 pages judged=1 steps=109 most in one select=109 steps/(rows+arms)=18.2 exact=True each once=True in order=True
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199: rows=366 selects=1 arms sent=200 pages judged=1 steps=38,594 most in one select=38,594 steps/(rows+arms)=68.2 exact=True each once=True in order=True
+(c) 10,000 directories, /d/d00000 to /d/d09999: rows=18,300 selects=50 arms sent=10,000 pages judged=10 steps=1,678,900 most in one select=33,578 steps/(rows+arms)=59.3 exact=True each once=True in order=True
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end: rows=100,004 selects=51 arms sent=51 pages judged=51 steps=802,176 most in one select=16,042 steps/(rows+arms)=8.0 exact=True each once=True in order=True
+(e) /m of 4,001 rows then 199 small directories after it in one chunk: rows=4,365 selects=3 arms sent=202 pages judged=3 steps=155,492 most in one select=136,486 steps/(rows+arms)=34.0 exact=True each once=True in order=True
+(e2) /big then 199 small directories after it in one chunk: rows=100,368 selects=51 arms sent=10,200 pages judged=51 steps=8,440,634 most in one select=168,135 steps/(rows+arms)=76.3 exact=True each once=True in order=True
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out: rows=4,006 selects=3 arms sent=4 pages judged=3 steps=44,274 most in one select=28,140 steps/(rows+arms)=11.0 exact=True each once=True in order=True
+(f) the same, the passed arm kept with lo = the key: rows=4,006 selects=3 arms sent=6 pages judged=3 steps=56,344 most in one select=28,090 steps/(rows+arms)=14.0 exact=True each once=True in order=True
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub: rows=4 selects=1 arms sent=1 pages judged=1 steps=76 most in one select=76 steps/(rows+arms)=15.2 exact=True each once=True in order=True
+-- after ANALYZE
+plan, 1 arm: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+plan, 200 arms: 797 lines; distinct: ['LEFT', 'MERGE (UNION ALL)', 'RIGHT', 'SEARCH vfs_entries USING INDEX ix_vfs_entries_live_path (path>? AND path<?)']
+(a) 1 directory, /d/d05007: rows=5 selects=1 arms sent=1 pages judged=1 steps=94 most in one select=94 steps/(rows+arms)=15.7 exact=True each once=True in order=True
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199: rows=366 selects=1 arms sent=200 pages judged=1 steps=35,578 most in one select=35,578 steps/(rows+arms)=62.9 exact=True each once=True in order=True
+(c) 10,000 directories, /d/d00000 to /d/d09999: rows=18,300 selects=50 arms sent=10,000 pages judged=10 steps=1,778,900 most in one select=35,578 steps/(rows+arms)=62.9 exact=True each once=True in order=True
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end: rows=100,004 selects=51 arms sent=51 pages judged=51 steps=802,686 most in one select=16,052 steps/(rows+arms)=8.0 exact=True each once=True in order=True
+(e) /m of 4,001 rows then 199 small directories after it in one chunk: rows=4,365 selects=3 arms sent=202 pages judged=3 steps=157,512 most in one select=138,486 steps/(rows+arms)=34.5 exact=True each once=True in order=True
+(e2) /big then 199 small directories after it in one chunk: rows=100,368 selects=51 arms sent=10,200 pages judged=51 steps=8,542,634 most in one select=170,135 steps/(rows+arms)=77.3 exact=True each once=True in order=True
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out: rows=4,006 selects=3 arms sent=4 pages judged=3 steps=44,264 most in one select=28,110 steps/(rows+arms)=11.0 exact=True each once=True in order=True
+(f) the same, the passed arm kept with lo = the key: rows=4,006 selects=3 arms sent=6 pages judged=3 steps=56,404 most in one select=28,110 steps/(rows+arms)=14.1 exact=True each once=True in order=True
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub: rows=4 selects=1 arms sent=1 pages judged=1 steps=86 most in one select=86 steps/(rows+arms)=17.2 exact=True each once=True in order=True
+-- the arm as decision 20 stated it before, first page, after = '' (counted every 1,000 steps)
+two bounds (a) 1 directory, /d/d05007: rows=5 steps~2,596,000
+two bounds (b) 200 directories, /d/d00000 to /d/d00199: rows=366 steps~500,440,000
+two bounds (d) /big, first page: rows=2,000 steps~1,518,000
+
+== the same case on both databases: steps base -> grown (selects) ==
+(a) 1 directory, /d/d05007 [False]: 109 -> 109 (difference +0); selects 1 -> 1
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199 [False]: 38,594 -> 38,594 (difference +0); selects 1 -> 1
+(c) 10,000 directories, /d/d00000 to /d/d09999 [False]: 1,678,900 -> 1,678,900 (difference +0); selects 50 -> 50
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end [False]: 802,176 -> 802,176 (difference +0); selects 51 -> 51
+(e) /m of 4,001 rows then 199 small directories after it in one chunk [False]: 155,492 -> 155,492 (difference +0); selects 3 -> 3
+(e2) /big then 199 small directories after it in one chunk [False]: 8,440,634 -> 8,440,634 (difference +0); selects 51 -> 51
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out [False]: 44,274 -> 44,274 (difference +0); selects 3 -> 3
+(f) the same, the passed arm kept with lo = the key [False]: 56,344 -> 56,344 (difference +0); selects 3 -> 3
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub [False]: 76 -> 76 (difference +0); selects 1 -> 1
+(a) 1 directory, /d/d05007 [True]: 94 -> 94 (difference +0); selects 1 -> 1
+(b) 200 directories in one chunk, /d/d00000 to /d/d00199 [True]: 35,578 -> 35,578 (difference +0); selects 1 -> 1
+(c) 10,000 directories, /d/d00000 to /d/d09999 [True]: 1,778,900 -> 1,778,900 (difference +0); selects 50 -> 50
+(d) /big, 100,004 live rows below (/big/s and its 3 files among them) and 10,000 deleted, paged to its end [True]: 802,686 -> 802,686 (difference +0); selects 51 -> 51
+(e) /m of 4,001 rows then 199 small directories after it in one chunk [True]: 157,512 -> 157,512 (difference +0); selects 3 -> 3
+(e2) /big then 199 small directories after it in one chunk [True]: 8,542,634 -> 8,542,634 (difference +0); selects 51 -> 51
+(f) /a/sub of 5 rows, wholly before the key from page 2 on, and /m; arm left out [True]: 44,264 -> 44,264 (difference +0); selects 3 -> 3
+(f) the same, the passed arm kept with lo = the key [True]: 56,404 -> 56,404 (difference +0); selects 3 -> 3
+(g) a directory and one below it, /d/d00100 and /d/d00100/sub [True]: 86 -> 86 (difference +0); selects 1 -> 1
