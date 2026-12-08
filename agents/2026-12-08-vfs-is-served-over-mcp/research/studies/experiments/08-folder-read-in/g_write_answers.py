@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -119,6 +120,14 @@ async def main(scratch: str) -> None:
         print("   a control character was accepted")
     except Exception as failure:  # noqa: BLE001
         print("   a control character raised", type(failure).__name__, str(failure).splitlines()[0][:160])
+
+    print("11 the engine's cap on one stored value, read two ways")
+    async with storage.engine.connect() as connection:
+        options = [row[0] for row in await connection.execute(text("PRAGMA compile_options"))]
+    plain = sqlite3.connect(":memory:")
+    print("   PRAGMA compile_options on the storage's connection:", [option for option in options if option.startswith("MAX_LENGTH")])
+    print("   getlimit(SQLITE_LIMIT_LENGTH) on a plain connection:", plain.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), "sqlite", sqlite3.sqlite_version)
+    plain.close()
 
     await storage.close()
 
