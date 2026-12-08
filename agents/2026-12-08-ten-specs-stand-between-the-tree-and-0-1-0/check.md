@@ -85,3 +85,49 @@ Written on 2026-12-08, after each finding was checked against the roadmap, the i
 - M7, taken, in spec 10's folds and choices.
 - M8, taken in part. Spec 9 is written out in two parts, as spec 3 is, and whether it is one spec or two is put for a ruling. The count stays at ten until that ruling, because the count was set as a constraint on the plan.
 - L1, taken: 120. L2, taken: the two items say a directory owns them and why they are still listed. L3 and L5, taken: the pairs are named under the order of work. L4, taken. L6, answered by M1. L7 and L8, taken under "Found with no spec". L9, taken under the choices of specs 4 and 5. L10, taken in spec 9's folds. L11, taken in part: the how-to is in spec 3's folds and "no mode bits" in spec 10's; `jq` stays in spec 6 until the split is ruled. L12, taken in spec 1.
+
+## Re-read of the ten-spec plan after its amendment
+
+Read on 2026-12-08: `work.md` at commit `ac42fd85` on branch `claude/ten-specs-to-0-1-0-17966894654671`, and the Disposition section of `check.md`. Each finding was judged from the plan's own text, not from the disposition. The figures were recomputed from `data/inventory.json`, `data/mapping.json` and `data/stories.json`, and the new claims were checked against `context/standards/roadmap.md` and the rulings write-up of 2026-12-05. No test suite was run, and nothing in the checkout or in git was changed.
+
+## The earlier findings
+
+H1, answered. Spec 6 names the JavaScript guest in its core, which is now 7 weeks for the two guests, the QuickJS-NG study, the guests' half of H5 and three weeks of wasiverse. Its folds include "a study of whether wasiverse hosts QuickJS-NG". Its choices say "Whether the JavaScript guest stays is not a choice", and a fallback "if wasiverse cannot host QuickJS-NG" is put as a choice. That fallback is consistent with the fixed promise only if it means how the guest is hosted, never whether it ships.
+
+H2, answered. Spec 3's folds name "the preview of a change". The "Today" paragraph places the preview in the second part, with the reason (its only design computes it when a job is stored) and the fact that no directory designs `plan=`. Choice D37 is put with its consequence for the order.
+
+H3, answered. Spec 3's table row reads "H5 but for its guests", and spec 6's row reads "the guests' half of H5". Spec 3's folds say a guest asking from inside a run is in spec 6. The order of work says nothing in the other nine waits on spec 6. That matches the roadmap: H5 depends on T5a and T5b, and T5a's "H5 adds the guest's asks".
+
+M1, answered. The core is redefined to include what core work depends on, whatever its rank. Spec 3's first part names the judgement function and the step classes it is built with. Spec 4's core is the session row, clipped output and read memory: 3 + 7.5 + 7.5 days, 3.6 weeks against the table's 3.5. Spec 4's full adds turns and rewind, 33 days or 6.6 weeks against 6.5. Spec 6's full is core 7 plus T6 at 3 and jq at 1.5, 11.5. Spec 7 lands the seam the rewind uses. Spec 5's core of 8 already includes T4 and I4 through the story sum. folded.md keeps the inventory's ranks, and its first paragraph says so.
+
+M2, answered. The count of 48 directories and 34.5 agent-weeks recomputes from `freezes_surface`. The ruling is put first, for all ten specs.
+
+M3, answered. The edges are listed: spec 1 on spec 8's deadline, spec 3's second part on specs 1, 2, 4 and 5, rewind after spec 7's seam, the topology lock on spec 7's slices, and `sed` on read memory. The five two-way pairs are named as single landings. No listed edge contradicts a spec's own section.
+
+M4, answered. The sixteen programs are named in spec 8's "Today" and under "Found with no spec", with a home that depends on the builtin-or-wasiverse ruling. The choice is under spec 8, `awk` first. The figures state that these programs are in neither total, which is honest; the core will rise if any is ruled in.
+
+M5, answered in part. The grant revision, the event loop held by `upsert_rows`, ranked search over the tool catalogue and render-at-write each have a home. But "Ranked search over the tool catalogue is required by the roadmap" is not supported by the roadmap: no tool-search criterion is in it. The source is the 2026-12-05 write-up's list "Required by the roadmap and with no spec" and the code-mode study's recommendation, so the earlier check carried the same wording. Smallest change: "named by the rulings write-up of 2026-12-05 and recommended by the code-mode study; the roadmap has no story for it". With that wording it is a should for spec 5, not a promise item.
+
+M6, answered. The derived verbs are under "What waits until after 0.1.0", with their two choices ruled together with spec 10's protocols, and are listed under spec 10's choices.
+
+M7, answered. Spec 10's folds name the truing of AGENTS.md's audiences, the beta gates, "no mode bits" and the overturned criteria. Spec 10's choices put "trued in place or retired".
+
+M8, taken in part, as intended. Spec 9's text says it is written out in two parts, and the one-or-two question is under its choices. Nothing in spec 9's folds is lost by the count of ten. The folds do not say which part holds the index build from either face or the schema's life across versions, both of which a reader could place in either part. That is a writing-out detail, not a missing home.
+
+## What the amendment broke or left loose
+
+The figures add up. Core: 4 + 4.5 + 7 + 3.5 + 8 + 7 + 5 + 7 + 4 + 3.5 = 53.5, stated as about 54. Full: 4.5 + 5.5 + 9.5 + 6.5 + 11 + 11.5 + 11.5 + 20 + 18 + 5 = 103, stated as about 103.
+
+Low. Spec 3's "Today" says the first part "unblocks seven specs". Two of the seven that depend on the policy spec (the judgement function and the step classes) are built inside that first part, so it unblocks five.
+
+Low. The `upsert_rows` stall is given to spec 4 but is not sized in spec 4's core. It is small, and the figure is rough.
+
+Low, voice. The new sentence "A fresh reader checked the fold" and "The readers and the check found these" name a reader. "The owner's ruling" and "without the developer carrying a version" were already in the first version, the latter quoting the promise. Under the rule for `agents/` (no human, developer or agent mentioned), "the check of the same day found" and "Choices that need a ruling" would be cleaner. No "I", "we" or "you" appears.
+
+Low. "What ships if wasiverse cannot host QuickJS-NG" should be worded as "how the JavaScript guest is hosted if wasiverse cannot host QuickJS-NG", so that it does not read as reopening H1.
+
+## Verdict
+
+Holds, 2026-12-08. Every High and Medium finding is answered, M5 in part through one unsupported attribution that changes no placement, and the totals of about 54 and 103 recompute. Four Lows remain: the "seven" count in spec 3, the unsized `upsert_rows` fix, the voice of "reader" and "owner", and the wording of the QuickJS-NG fallback.
+
+The five findings the re-read left standing are taken in the commit that adds it: the tool-catalogue search is sourced to the write-up and the study and not to the roadmap, the first part of spec 3 unblocks five other specs, the event-loop stall is marked as unsized, the two new sentences that named a reader are reworded, and spec 6's choice asks what hosts the JavaScript guest, not whether it ships.

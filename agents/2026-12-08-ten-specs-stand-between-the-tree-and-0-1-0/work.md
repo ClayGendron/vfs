@@ -1,6 +1,6 @@
 # Ten specs stand between the tree and 0.1.0
 
-Written on 2026-12-08 against `dev` at `03f24e16`. It folds every open work directory under `agents/` and every open story of [the roadmap](../../context/standards/roadmap.md) into ten specs. It is a plan, not a spec: each of the ten is written out as its own spec before it is built. Four rulings of 2026-12-08 shape it: the promise of 0.1.0 is fixed as the roadmap's three sentences state it; agents over MCP, host developers, pipelines and human approvers are all first-class at 0.1.0; there is no target date; and 0.1.0 ships without a beta, so the freeze and the fourteen-day hold are dropped. A fresh reader checked the fold on the same day and found it did not yet hold; [check.md](check.md) holds its findings and what was done with each, and this page is as amended.
+Written on 2026-12-08 against `dev` at `03f24e16`. It folds every open work directory under `agents/` and every open story of [the roadmap](../../context/standards/roadmap.md) into ten specs. It is a plan, not a spec: each of the ten is written out as its own spec before it is built. Four rulings of 2026-12-08 shape it: the promise of 0.1.0 is fixed as the roadmap's three sentences state it; agents over MCP, host developers, pipelines and human approvers are all first-class at 0.1.0; there is no target date; and 0.1.0 ships without a beta, so the freeze and the fourteen-day hold are dropped. The fold was checked on the same day and found not yet to hold; [check.md](check.md) holds the findings, what was done with each, and the re-read that says the amended page holds.
 
 ## How it was made
 
@@ -63,7 +63,7 @@ A host hands vfs one policy function that allows, denies or asks about each step
 
 Its value: the fourth audience, a human approver, exists at all, and a long pipeline that needs one approval does not start again from the top.
 
-Today: no code. There is no policy, interrupt, job, `resume` or preview. Seven specs wait on the policy spec alone. This is the largest block of unbuilt design, and it lands in two parts. The first is the policy that allows or denies, built together with the rights judgement as one function and the typed step classes, which it depends on; it unblocks seven specs. The second is the stored job, its resume, and the preview. The preview sits in the second part because its only design computes it once, when a job is stored; no directory designs a `plan=` argument on the verbs, and story H2's three criteria for one are open.
+Today: no code. There is no policy, interrupt, job, `resume` or preview. Seven specs wait on the policy spec alone. This is the largest block of unbuilt design, and it lands in two parts. The first is the policy that allows or denies, built together with the rights judgement as one function and the typed step classes, which it depends on; it unblocks the five other specs that wait on the policy. The second is the stored job, its resume, and the preview. The preview sits in the second part because its only design computes it once, when a job is stored; no directory designs a `plan=` argument on the verbs, and story H2's three criteria for one are open.
 
 It folds: the policy that judges each step, the policy that asks its caller, a session's own policies, the typed step classes, the rights judgement as one function, the order of a keyed resend against a policy, the job that is interrupted and resumed, the preview of a change, the line that replays its replies, a host tool and a connected server asking from inside a run, the approval asked and answered over MCP, and the how-to that shows an approval in a host's own graph. A guest asking from inside a run is in spec 6, so that nothing here waits on wasiverse.
 
@@ -157,7 +157,7 @@ Five pairs of directories each depend on the other and are built as one landing:
 
 ## Found with no spec
 
-The readers and the check found these. No directory owns them, but for the two marked. Each is taken into the spec named.
+The inventory and the check found these. No directory owns them, but for the two marked. Each is taken into the spec named.
 
 - A user of the sync face cannot build the index: `rebuild` and `refresh` are async storage methods on neither face, and `asyncio.run(storage.rebuild())` beside a `VirtualFileSystem` deadlocks. Spec 9.
 - On SQLite a name holding an unpaired surrogate raises `UnicodeEncodeError` out of a verb. Spec 9.
@@ -170,8 +170,8 @@ The readers and the check found these. No directory owns them, but for the two m
 - The doc test patterns point at `docs/` and the pages live under `documentation/`, so pages may go unrun. Spec 10.
 - The renderer prints a kind's retry class and ignores the error's `retryable` flag, so a refusal no retry helps reads "Retry shortly". Fixing it reverses an archived rule and two pinned tests. A directory in spec 9 owns it; it is listed because of what it reverses.
 - `grants` and `grant` disagree on one row: the listing answers `revision=None` and the grant answers `revision=4`. Spec 9, beside the time zone on an answer.
-- `KernelStore.upsert_rows` holds the event loop about 200 ms on a full flush of a wide kind, and the session and job kinds are the first to meet it. Spec 4.
-- Ranked search over the tool catalogue is required by the roadmap and has no spec. Spec 5.
+- `KernelStore.upsert_rows` holds the event loop about 200 ms on a full flush of a wide kind, and the session and job kinds are the first to meet it. Spec 4; it is not sized, and is in neither of spec 4's figures.
+- Ranked search over the tool catalogue is named by the rulings write-up of 2026-12-05 and by the code-mode study, and has no spec; the roadmap has no story for it. Spec 5.
 - `awk`, `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man` and `less` answer 127 and no spec covers them. Spec 8 for those ruled builtins, spec 6 for those ruled to come from wasiverse.
 - The study of whether wasiverse hosts QuickJS-NG. Spec 6.
 - The preview of a change has no design beyond the job's own. Spec 3.
@@ -199,7 +199,7 @@ Each blocks the spec named. They are put once, when that spec is written out. Th
 - Spec 3: whether the job's preview is the whole of the preview or the verbs also take `plan=`, which also decides whether the preview can land with the first part; the exit code of a stopped shell stage; what a caller is answered when a rights proof refuses; whether vfs ships an `ask_user` tool.
 - Spec 4: whether turns, fork and rewind are in 0.1.0, which a ruling of 2026-11-22 says and the promise does not name; the session row's two standing findings; whether a session's folder is destroyed before its id is used again; the words of the marker for a line that saves nothing; per-session grants at 2,000 to 5,000 rights changes a day against the few a day the reference deployment assumes.
 - Spec 5: per-principal credentials for a connected server; whether the run record's status document is kept; what a tool call's reply says when its blocks are cut and there is no session folder.
-- Spec 6: which programs are builtins and which come from wasiverse; whether the generic WebAssembly host is in 0.1.0 or 0.2; how 0.1.0 depends on a project outside the repository, and what ships if wasiverse cannot host QuickJS-NG. Whether the JavaScript guest stays is not a choice: the promise names it and the promise is fixed.
+- Spec 6: which programs are builtins and which come from wasiverse; whether the generic WebAssembly host is in 0.1.0 or 0.2; how 0.1.0 depends on a project outside the repository, and what hosts the JavaScript guest if wasiverse cannot host QuickJS-NG. Whether the JavaScript guest ships is not a choice: the promise names it and the promise is fixed.
 - Spec 7: who is recorded as the creator of a file's first version.
 - Spec 8: whether acting as bash for `eval`, `source` and `trap` is in the core or the full size; which of the sixteen programs with no spec ship in 0.1.0, `awk` first, and whether each is a builtin or comes from wasiverse.
 - Spec 9: whether it is written out as one spec or as two, search and engines, which would make eleven; a mount's `timeout=` or a call's `deadline=`; the default local embedder; whether crash injection at every mutating statement stays in 0.1.0; the shape of the schema's life across versions.
