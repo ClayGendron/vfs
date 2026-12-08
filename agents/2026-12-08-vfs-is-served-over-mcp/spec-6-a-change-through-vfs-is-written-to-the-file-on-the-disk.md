@@ -488,7 +488,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | `DISK_CHUNK_FILES` | `64` | `settle.py` | Paths settled in one hop and one commit, and so the files flushed while `_disk_lock` is held |
     | `DISK_CHUNK_BYTES` | `CONTENT_BYTE_BUDGET` | `settle.py` | Bytes of bodies in memory for one hop |
     | `HASH_PIECE_BYTES` | `1_048_576` | `disk.py` | Bytes read at a time when a file on the disk is hashed |
-    | `TREE_PAGE_ROWS` | `2_000` | `settle.py` | Rows read in one `tree` page below a marked directory |
+    | `TREE_PAGE_ROWS` | `2_000` | `settle.py` | Rows read in one `tree` page below a marked directory, and live paths judged in one page below a directory a call restored, copied or moved (decision 20) |
     | `DISK_WARNINGS` | `100` | `settle.py` | Warnings a call carries, and kept paths below one directory |
     | `FILE_ON_DISK_KEY` | `"vfs.file_on_disk"` | `src/vfs/result_errors.py`, re-exported by `vfs.results.kinds` | The `data` key by which a shell line knows a fact names the file on the disk (decision 34) |
 
@@ -598,6 +598,8 @@ A night of 100 batches is 466 s of file work measured, 2.2% of the six-hour wind
 No table lock is taken. No lock is held for a batch's body: the writer is released at the commit, before any file is written. `_disk_lock` is held for file work, which is more than a commit; it is held by one chunk at a time, and a chunk is sized to keep the hold under a second where a flush is honoured.
 
 **A directory.** A move of a directory is one rename and one statement that rewrites one record a file below, beside the database's own rewrite of one row a file below. A delete, a restore or a copy of a directory of N files is N file operations in chunks of 64, read by pages of 2,000 rows or 10,000 records; no step holds more than a page in memory.
+
+**A directory a call restores, copies or moves: the paths below are judged by `left_out` (decision 20).** For a directory of N live rows below it: ceil(N / 2,000) range selects and as many hops inside the transaction, each a page of at most 2,000 paths in memory. For 10,000 files that is 5 selects and 5 hops; for the reference shape's directory of thousands of children it is a few. Each hop matches 2,000 paths against the rules in memory and reads the `.gitignore` of each distinct ancestor directory, an open that finds nothing for a directory not yet on the disk: at the reference shape's 6 to 12 files a directory, about 170 to 330 opens a page. It runs while SQLite's one writer is held, so another write waits that much longer; a read does not wait. The time of a page was not measured (Not checked). A call on a file adds nothing: its answered row is the one path judged, as before. It rides on directory restores, copies and moves, which the reference deployment does not count; a single-file write, a batch of files and every read add nothing.
 
 **A conflict.** One pass over the changed paths, at spec 4's cost for a pass over given paths. It rides on a person's save meeting a client's write on the same file, not on any multiplier above.
 
