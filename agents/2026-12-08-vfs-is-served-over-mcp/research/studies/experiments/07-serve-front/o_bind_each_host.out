@@ -1,0 +1,21 @@
+socket.has_ipv6: True | has_dualstack_ipv6: False
+an AF_INET6 socket cannot be opened on this machine: OSError errno 97 Address family not supported by protocol
+-- the bind of the spec as it stood: create_server((host, 0)), family left at AF_INET
+  '127.0.0.1': binds
+  'localhost': binds
+  '': binds
+  '0.0.0.0': binds
+  '::1': OSError [Errno -9] Address family for hostname not supported (while attempting to bind on address ('::1', 0))
+  '::': OSError [Errno -9] Address family for hostname not supported (while attempting to bind on address ('::', 0))
+-- the decided bind, each admitted form, then a GET through uvicorn on that socket
+  '127.0.0.1': family=AF_INET bound='127.0.0.1' v6only=- GET via 127.0.0.1: 200 ok | ::1: OSError errno 97
+  'localhost': family=AF_INET bound='127.0.0.1' v6only=- GET via 127.0.0.1: 200 ok | ::1: OSError errno 97
+  '': family=AF_INET bound='0.0.0.0' v6only=- GET via 127.0.0.1: 200 ok | ::1: OSError errno 97
+  '0.0.0.0': family=AF_INET bound='0.0.0.0' v6only=- GET via 127.0.0.1: 200 ok | ::1: OSError errno 97
+  '::1': OSError errno 97: Address family not supported by protocol
+  '::': OSError errno 97: Address family not supported by protocol
+-- forms the decided bind does not take
+  '[::1]': OSError [Errno 97] Address family not supported by protocol
+  '::1%lo': OSError [Errno 97] Address family not supported by protocol
+  'fe80::1%lo': OSError [Errno 97] Address family not supported by protocol
+  'no-such-host.invalid': OSError [Errno -2] Name or service not known (while attempting to bind on address ('no-such-host.invalid', 0))

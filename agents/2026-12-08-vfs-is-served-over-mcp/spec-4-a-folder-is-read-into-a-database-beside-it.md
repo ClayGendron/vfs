@@ -56,7 +56,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
 ### The storage
 
-1. **Decided 2026-12-08: `LocalStorage` is a subclass of `SQLiteStorage` that fixes the database's path, in a new package `src/vfs/storage/backends/local/`.** Every verb, capability and trait is `DatabaseStorage`'s. It adds one operation, `scan`, and the state it needs. The precedent is `InMemoryStorage` (today 2). Composition was weighed: a class that holds a `SQLiteStorage` and forwards every verb would repeat the storage protocol's whole surface to change none of it.
+1. **Decided 2026-12-08: `LocalStorage` is a subclass of `SQLiteStorage` that fixes the database's path, in a new package `src/vfs/storage/backends/local/`.** Every verb, capability and trait is `DatabaseStorage`'s. It adds one operation, `scan`, and the state it needs. The precedent is `InMemoryStorage` (today 2). Composition was weighed: a class that holds a `SQLiteStorage` and forwards every verb would repeat the storage protocol's whole surface to change none of it. The package's modules, this spec's and those specs 5, 6 and 7 add, are listed in decision 34.
 
 2. **Decided 2026-12-08: the constructor is keyword-only and takes `folder`, `exclude`, and every argument `SQLiteStorage` takes but `path`, each with `SQLiteStorage`'s default.**
 
@@ -91,7 +91,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
 3. **Decided 2026-12-08: `LocalStorage` is exported from `vfs` and from `vfs.storage.backends`, and there is no `LocalFileSystem`.** A file system on a folder is `VirtualFileSystem(storage=LocalStorage(folder=...))` or its async form, as for every other storage (today 2). A class that only saved that line would be a second way to do one thing.
 
-4. **Decided 2026-12-08: the constructor resolves the folder, makes the state directory, and takes the folder's lock, in that order, and raises when any of the three cannot be done.** `folder` is resolved once with `os.path.realpath`, so a folder named through a symbolic link is served at its target. The work is in the constructor because the database file is opened lazily from two places, the storage's first call and the kernel's records (today 3), and the directory and the lock must come before both. No seam exists that runs before both, and the constructor is the one point that does. A storage's constructor already raises for an argument that cannot work (`sqlite.py:93-97`). The constructor opens no database connection.
+4. **Decided 2026-12-08: the constructor resolves the folder, makes the state directory, takes the folder's lock, and makes and empties the staging directory, in that order, and raises when any of the four cannot be done.** `folder` is resolved once with `os.path.realpath`, so a folder named through a symbolic link is served at its target. The work is in the constructor because the database file is opened lazily from two places, the storage's first call and the kernel's records (today 3), and the directory and the lock must come before both. No seam exists that runs before both, and the constructor is the one point that does. A storage's constructor already raises for an argument that cannot work (`sqlite.py:93-97`). The constructor opens no database connection.
 
    | Condition | Raised | Message |
    |---|---|---|
@@ -100,10 +100,15 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
    | `.vfs` cannot be made or written | `ValueError` | `LocalStorage cannot write {folder!r}/.vfs: {reason}` |
    | an `exclude` line does not compile | `ValueError` | `LocalStorage exclude= line {line!r} is not a pattern: {defect}` |
    | another process holds the folder | `FolderInUseError` | `{folder!r} is already served by another process (pid {pid}); one process serves a folder at a time` |
+   | `.vfs/tmp` exists and is a symbolic link or not a directory, or cannot be made or emptied | `ValueError` | `LocalStorage cannot use {folder!r}/.vfs/tmp: {reason}` |
 
    `FolderInUseError` is new in `src/vfs/exceptions.py`, a subclass of `VFSError`. It is a state of the machine and not a wrong argument, so it is not a `ValueError`. Where the holder's process number cannot be read, the words in brackets are left out. When a later step raises, the steps before it are undone: the lock is released, and a `.vfs` the constructor made is left in place, empty.
 
-5. **Decided 2026-12-08: `LocalStorage` has four public members beyond `DatabaseStorage`'s: `folder`, `exclude`, `set_exclude` and `scan`.** `folder` is a property that returns the resolved folder as `str`. `exclude` is a property that returns the present lines as a tuple. `set_exclude(lines: Sequence[str]) -> None` replaces them, raises the `ValueError` of decision 4 for a line that does not compile and then changes nothing, and takes effect at the next pass. `scan` is decision 20. `close()` closes the storage as today and then releases the lock.
+   The fourth step is [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md)'s staging directory, landed here so that spec 6's build does not rewrite the constructor. Where a file is staged, and that the directory is emptied at construction, are spec 6's decisions 13 and 14. After the lock is taken, `.vfs/tmp` is made with `os.mkdir` and mode `0o700` when absent, and every name in it that is not a directory is removed with `os.unlink`: one listing, which finds nothing in this spec, since nothing here stages a file. The lock comes first because it says no other process is writing there (decision 8).
+
+5. **Decided 2026-12-08: `LocalStorage` has six public members beyond `DatabaseStorage`'s: `folder`, `exclude`, `set_exclude`, `scan`, `index` and `entered_directories`.** `folder` is a property that returns the resolved folder as `str`. `exclude` is a property that returns the present lines as a tuple. `set_exclude(lines: Sequence[str]) -> None` replaces them, raises the `ValueError` of decision 4 for a line that does not compile and then changes nothing, and takes effect at the next pass. `scan` is decision 20, `index` decision 33, and `entered_directories` decision 24. `close()` closes the storage as today and then releases the lock.
+
+   **The check of exclude lines is also a function that sets nothing.** `bad_exclude_line(lines: Sequence[str]) -> int | None`, in `src/vfs/storage/backends/local/ignore.py`, compiles every line and answers the 1-based position of the first that does not compile, or `None` when all do. `set_exclude` and the constructor call it before they keep any line, so it is the first half of `set_exclude` under a name. [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md) calls it to check a config file's lines before its apply writes anything (its decision 18), which a check that also sets cannot do. It costs this spec nothing: the compile runs once either way.
 
 ### The state directory
 
@@ -115,10 +120,11 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
    | `.vfs/storage.db` | `DATABASE_NAME = "storage.db"` | The SQLite database: the storage's tables, the kernel's records, and the record table of decision 21 | the storage's first call |
    | `.vfs/storage.db-wal`, `.vfs/storage.db-shm` | | SQLite's own two side files while the database is open | SQLite |
    | `.vfs/lock` | `LOCK_NAME = "lock"` | An empty-bodied file held under an operating-system lock while a `LocalStorage` is open; it holds the holder's process number as text | the constructor |
-   | `.vfs/.gitignore` | `IGNORE_NAME = ".gitignore"` | Two lines, `/storage.db*` and `/lock`, which keep the database out of version control | the constructor, when the file is absent; never rewritten |
-   | `.vfs/config.toml` | | [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md)'s file. `LocalStorage` neither reads nor writes it | a person |
+   | `.vfs/tmp/` | `STAGING_DIRECTORY = "tmp"` | Where [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) stages a file before it renames it into place; the name and its use are spec 6's decision 13, landed here | the constructor, `os.mkdir` with mode `0o700`, emptied at each construction (decision 4) |
+   | `.vfs/.gitignore` | `IGNORE_NAME = ".gitignore"` | Three lines, `/storage.db*`, `/lock` and `/tmp/`, which keep the database, the lock and the staging directory out of version control | the constructor, when the file is absent; never rewritten |
+   | `.vfs/config.toml` | `CONFIG_NAME = "config.toml"` | [Spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md)'s file. `LocalStorage` neither reads nor writes it. The name is the plan's ruling, and specs 5 and 7 take it from here | a person |
 
-   The ignore file names the database and the lock and not `*`, so that a team can commit `config.toml`. The reference page says the state directory holds such a file.
+   The ignore file names the database, the lock and the staging directory and not `*`, so that a team can commit `config.toml`. The reference page says the state directory holds such a file. Every constant is declared `Final`.
 
 7. **Decided 2026-12-08: the state directory is made for its owner alone.** It is created with mode `0o700`. When the constructor finds a `.vfs` that holds no `storage.db` yet, it sets the directory's mode to `0o700`. A `.vfs` that already holds a database keeps the mode its owner gave it. The reason: the database holds the body of every file, including a file whose own mode lets nobody else read it, so the database must not be more readable than the most private file. Inside a directory nobody else can enter, the modes of the files do not matter, so none is set. On a platform whose `os.chmod` cannot express this, the call is made and its result is not checked.
 
@@ -139,7 +145,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     def to_disk_path(folder: str, path: Path) -> str: ...
     ```
 
-    `relative` is a path under the folder as the operating system spells it. `to_disk_path` joins the folder and the segments of `path`. Where a segment is not found under its own spelling, it lists the parent once and takes the first name, in byte order, whose NFC form is the segment; where none is found it returns the joined path as it is. Spec 6 writes to the path this function returns.
+    `relative` is a path under the folder as the operating system spells it. The full signature of the second function is `to_disk_path(folder: str, path: Path, listings: dict[str, list[str]] | None = None) -> str`. It joins the folder and the segments of `path`. A segment that is all ASCII is taken as it is: its NFC form is itself, so by decision 9 the disk spells it the same way, and no directory is listed for it. A segment that holds a character outside ASCII and is not found under its own spelling is looked up in a listing of its parent, and the first name, in byte order, whose NFC form is the segment is taken; where none is found the joined path is returned as it is. `listings` maps a directory on the disk to its sorted names; when it is given, a directory already in it is not listed again and a directory listed is added to it. The caller owns its life: [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) keeps one for a hop (its decision 11), and writes to the path this function returns. Without the ASCII rule, each of 10,000 creates in one directory would list that directory once, since a file not yet made is never found under its own spelling.
 
 11. **Decided 2026-12-08: a path that cannot be read is skipped, counted by its reason, and never fails a batch.** `SkipReason` is a `Literal` of ten words, declared in `src/vfs/results/scan.py`.
 
@@ -165,7 +171,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 13. **Decided 2026-12-08: four things are left out of the read: the state directory, version control's own directory, reserved temporary names, and what the folder's ignore rules name.**
 
     - A directory or file named `.vfs` or `.git`, at any depth. `LEFT_OUT_NAMES = frozenset({".vfs", ".git"})` in `layout.py`. A `.vfs` deeper in the folder is another served folder's database, and a `.git` that is a file is a work tree's pointer.
-    - A name that begins with `TEMPORARY_PREFIX = ".vfs-tmp-"`, at any depth. Nothing in this spec writes one. The prefix is reserved here for the temporary files spec 6 writes beside a target, which study 10 asks for.
+    - A name that begins with `TEMPORARY_PREFIX = ".vfs-tmp-"`, at any depth. Nothing in this spec writes one. The prefix is reserved here for the temporary files spec 6 writes, which study 10 asks for: in `.vfs/tmp`, and beside a target on another file system (spec 6, decisions 12 and 14). What the pass and the watcher leave out because of spec 6's staging is spec 6's rule, its decision 15, and it is met by this decision's two names with nothing added.
     - A path that a `.gitignore` file in the folder leaves out (decisions 15 and 16).
     - A path that an `exclude` line leaves out (decision 17).
 
@@ -212,7 +218,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     ) -> Scan: ...
     ```
 
-    With `paths=None` it compares the whole folder. With paths it compares each named path and what is below it (decision 30). `index` is decision 33 and `progress` decision 32. It is an administrative operation beside `rebuild`, `refresh` and `close`, outside the routed surface (`backend.py:1285`): no caller reaches it through the file system, and it checks no rights. That is the constitution's rule for a storage's extension: a new named operation, never an overload (today 12). The name is `scan` and not `sync`, because in this spec nothing flows from the database to the disk, and `sync` is already a module of the package (`src/vfs/sync.py`).
+    With `paths=None` it compares the whole folder. With paths it compares each named path and what is below it (decision 30). `index` is decision 33 and `progress` decision 32. It is an administrative operation beside `rebuild`, `refresh` and `close`, outside the routed surface (`backend.py:1285`): no caller reaches it through the file system, and it checks no rights. That is the constitution's rule for a storage's extension: a new named operation, never an overload (today 12). The name is `scan` and not `sync`, because in this spec nothing flows from the database to the disk, and `sync` is already a module of the package (`src/vfs/sync.py`). When spec 6 lands, a pass begins, once it holds its lock, by settling the file writes that are owed; that step is spec 6's decision 28, and spec 6 adds it to `scan.py`. This spec's pass has no such step.
 
 21. **Decided 2026-12-08: the record is a table of `LocalStorage`'s own in the same database, `vfs_local_files`, one row a path.** It is declared in `src/vfs/storage/backends/local/records.py` as a SQLAlchemy `Table` on a `MetaData` of its own.
 
@@ -227,7 +233,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | `content_hash` | `String(64)`, null for a directory | The SHA-256 of the bytes last read, in the form of `vfs_entries.content_hash` |
     | `settled` | `Boolean`, not null | Whether the record can be trusted by its stat alone (decision 23); true for a directory |
 
-    On SQLite the table is made `WITHOUT ROWID`, so a row is stored in the primary key's tree and a page of records is one range read. The primary key compares bytes, which for UTF-8 is the order of code points and the order Python compares `str` in. The table is in the storage's database and not a file of its own, so that one commit can change records, and so that a copy of `storage.db` is whole. A table the storage does not define is left alone by first touch, by a write and by a full index pass (`g_write_answers.out` case 12), as the kernel's tables already are (`sqlite.py:55-58`). `SCHEMA_FORMAT_VERSION` does not move (`src/vfs/models/rows.py:143`).
+    The `MetaData` is `LOCAL_METADATA` in `records.py`, and every table of `LocalStorage`'s own is declared on it (decision 34). On SQLite the table is made `WITHOUT ROWID`, so a row is stored in the primary key's tree and a page of records is one range read. The primary key compares bytes, which for UTF-8 is the order of code points and the order Python compares `str` in. The table is in the storage's database and not a file of its own, so that one commit can change records, and so that a copy of `storage.db` is whole. A table the storage does not define is left alone by first touch, by a write and by a full index pass (`g_write_answers.out` case 12), as the kernel's tables already are (`sqlite.py:55-58`). `SCHEMA_FORMAT_VERSION` does not move (`src/vfs/models/rows.py:143`).
 
     The fields are Mutagen's set, and git's without the change time, the device, the owner and the group (study 08, sections 2 and 3). The change time is left out for three reasons: three of the four tools studied keep none; git has a switch to ignore it because crawlers and backup tools move it; and it does not survive a replace by rename, which is how spec 6 writes a file (study 10, section 5). The executable bit is in the record so that a `chmod`, which moves nothing else the record holds, is seen.
 
@@ -254,15 +260,17 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
 24. **Decided 2026-12-08: a pass over the whole folder walks the disk in the byte order of the vfs path and merges the walk with the records, read a page at a time in the same order.** The walk lists a directory with `os.scandir`, maps and judges its names, sorts them, and yields each directory twice in the order: once under its own name, as the directory itself, and once under its name followed by `/`, as what is below it. That is the order of the full paths as bytes, in which `/a/b-c` comes between `/a/b` and `/a/b/x`. The records are read with `SELECT ... WHERE path > :after ORDER BY path LIMIT 10000`, `RECORD_PAGE = 10_000`. Where the two streams agree on a path, the table of decision 23 applies. A path on the disk alone is new. A record alone is decision 28. Memory is one page of records, the sorted names of the directories on one path from the root, and one batch. Run as a sketch: 100,000 files and 10,000 directories were compared in 0.6 to 0.8 seconds with 11 selects, no row changed, no file read, and 7.5 MB held (`d_later_start.out`).
 
+    **The directories the walk enters are handed out by one public method, so that a watcher holds no rule of its own.** `def entered_directories(self, below: str = "/") -> Iterator[str]` on `LocalStorage` yields, for each directory at or below the vfs path `below` that the walk would enter (mapped, not skipped and not left out, by decisions 10, 11, 13 and 14), its path under the folder as the operating system spells it. `below` itself comes first, as the empty string when it is the root. It yields nothing when `below` is left out, is not canonical, or is not a directory on the disk. It is the walk of this decision with no `stat` of a file, no read of a record and no write: one `os.scandir` a directory, the judgement of the ignore rules a listing, and the sorted names of the directories on one path from the root in memory. It blocks, and is called off the event loop. [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md) places its watches from it (its decision 22). It costs this spec nothing: the walk it reuses is the count phase's (decision 32) with the files dropped.
+
 25. **Decided 2026-12-08: the pass runs in strides, each on one worker thread, and the event loop does the SQL.** The loop fetches a page of records and hands it to a stride through `call_offloaded` on the process's pool (`src/vfs/offload.py:134-183`). The stride advances the walk against the page: it lists, stats, reads, hashes and decodes, and builds the entries. It ends when the page is used up, when `SCAN_BATCH_FILES = 5_000` entries are waiting, or when the bodies waiting reach `SCAN_BATCH_BYTES = 64 * 1024 * 1024`. The loop then flushes a batch if one is full, reports progress, and starts the next stride. One thread, because reading and hashing 100,000 files took 2.0 seconds on one thread and 17.4 on four (`b_walk_100k.out`). The docstring names the direction for a larger folder: a kernel in `crates/vfs-core` that stats, reads and hashes off the interpreter lock.
 
 26. **Decided 2026-12-08: a batch is three steps in a fixed order, each its own commit: the deletes, the writes, the records.**
 
-    1. `self.delete(paths=..., cascade=True, authority=Authority.system())` for every path of the batch that is gone, was left out, or changed kind.
-    2. `self.write(entries=..., parents=True, authority=Authority.system())` for every new or changed file and every new directory.
+    1. `SQLiteStorage.delete(self, paths=..., cascade=True, authority=Authority.system())` for every path of the batch that is gone, was left out, or changed kind.
+    2. `SQLiteStorage.write(self, entries=..., parents=True, authority=Authority.system())` for every new or changed file and every new directory.
     3. One transaction through the storage's maintenance seam (`backend.py:1551-1558`) that removes the records of the paths deleted and inserts or replaces the records of every path read in the batch.
 
-    The deletes come first so that a path that changed kind is gone before its new kind is written. The records come last so that a stop between any two steps is repaired by the next pass with no journal (decision 29). The batch size is 5,000 and not the ingest contract's 10,000 because a batch holds SQLite's one writer for its length: 3.9 to 4.9 seconds at 5,000 and 7.8 to 11.0 at 10,000, with files a second no worse (`f_index_steps.out`, `c_write_rate.out`).
+    The pass names the inherited methods and not `self.write` and `self.delete`. In this spec the two are the same call. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) overrides the changing verbs to reach the disk (its decisions 2 and 3), and the pass writes what the disk already holds, so it must reach the database alone; naming the inherited methods now means spec 6 changes no line of the pass for it. The deletes come first so that a path that changed kind is gone before its new kind is written. The records come last so that a stop between any two steps is repaired by the next pass with no journal (decision 29). The batch size is 5,000 and not the ingest contract's 10,000 because a batch holds SQLite's one writer for its length: 3.9 to 4.9 seconds at 5,000 and 7.8 to 11.0 at 10,000, with files a second no worse (`f_index_steps.out`, `c_write_rate.out`).
 
     Nothing grows with the batch past a declared budget. The storage's write and delete chunk by their own budgets. The record statements are multi-row and are cut with `chunked()` by the parameter budget over the table's eight columns, 4,087 rows a statement at SQLAlchemy's 32,700, and a removal by path is cut by `membership_budget(profile, parameter_budget)` (`src/vfs/storage/backends/database/dialects.py:685-692`, `:721`). A removal of everything below a directory is one statement over a range, `path >= :below AND path < :after`, where `:below` is the directory's path and `/` and `:after` is the directory's path and `0`, the character after `/`.
 
@@ -272,11 +280,21 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     **What cannot be examined is never taken as deleted.** A directory that cannot be listed, and a path whose `lstat` fails with anything but "no such file" or "not a directory", is skipped as `unreadable`, and its records and the records below it are kept. A folder that cannot be listed at its root refuses the pass with `vfs.unavailable`, detail `the folder cannot be listed: {reason}`, and nothing is deleted.
 
-29. **Decided 2026-12-08: a pass can stop anywhere, and the next pass repairs it.** After a stop between the write and the records, the files have no record, or an old one: the next pass reads them again, the storage answers `unchanged`, and the records are written. After a stop between the delete and the records, the next pass deletes again, is told `vfs.not_found`, and removes the records (decision 27). A cancelled `scan` raises `CancelledError` at its next await, as any call on the storage does; a stride in flight finishes on its thread and its result is dropped (`offload.py`, the third law of a hop); a write that was in flight has landed whole or not at all. The pass adds no cleanup and keeps no journal. One pass runs at a time on a storage: `scan` holds an `asyncio.Lock`, and a second call waits for the first. No verb waits on that lock.
+29. **Decided 2026-12-08: a pass can stop anywhere, and the next pass repairs it.** After a stop between the write and the records, the files have no record, or an old one: the next pass reads them again, the storage answers `unchanged`, and the records are written. After a stop between the delete and the records, the next pass deletes again, is told `vfs.not_found`, and removes the records (decision 27). A cancelled `scan` raises `CancelledError` at its next await, as any call on the storage does; a stride in flight finishes on its thread and its result is dropped (`offload.py`, the third law of a hop); a write that was in flight has landed whole or not at all. The pass adds no cleanup and keeps no journal. One pass runs at a time on a storage: `scan` holds an `asyncio.Lock`, `self._pass_lock`, and a second call waits for the first. No verb waits on that lock. A private reader, `LocalStorage._pass_running() -> bool`, answers `self._pass_lock.locked()`, so that a caller can learn a pass is running without waiting for it; [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) reads it so that a verb never joins that wait (its decision 23). Nothing in this spec reads it.
 
-30. **Decided 2026-12-08: a pass over given paths is the same comparison, limited to those paths and what is below them.** Each path is an absolute vfs path. A path that is not canonical, by decision 10's test, refuses the whole call with `vfs.invalid` before any work. The paths are sorted, and a path below another given path is dropped. Their records are fetched together, cut by `membership_budget`, never one statement a path. Each path is then resolved with `to_disk_path` and examined with one `lstat`. A file is compared by the table of decision 23. A directory on the disk, or a path whose record is a directory, is compared as a subtree by decisions 24 to 28 over its range. A path that is not on the disk and has a record is deleted; one that has neither does nothing. A path at or below a name that is left out, or that the ignore rules leave out, is treated as left out; the rules are read from the `.gitignore` files of its ancestors, each read once a pass. Spec 5 hands the paths it gathered to this form.
+30. **Decided 2026-12-08: a pass over given paths is the same comparison, limited to those paths and what is below them.** Each path is an absolute vfs path. A path that is not canonical, by decision 10's test, refuses the whole call with `vfs.invalid` before any work. The folder is then checked as a whole pass checks it: one `os.scandir` of the folder, opened and closed without reading a name, and when it fails the call is refused with `vfs.unavailable`, detail `the folder cannot be listed: {reason}`, before any path is examined, and nothing is deleted (decision 28). Without it a path under a root that is gone answers "no such file" to its `lstat` and would be deleted. The paths are sorted, and a path below another given path is dropped. Their records are fetched together, cut by `membership_budget`, never one statement a path. Each path is then resolved with `to_disk_path` and examined with one `lstat`. A file is compared by the table of decision 23. A directory on the disk, or a path whose record is a directory, is compared as a subtree by decisions 24 to 28 over its range. A path that is not on the disk and has a record is deleted; one that has neither does nothing. A path at or below a name that is left out, or that the ignore rules leave out, is treated as left out; the rules are read from the `.gitignore` files of its ancestors, each read once a pass. Spec 5 hands the paths it gathered to this form.
 
-31. **Decided 2026-12-08: the first read writes as the system actor, and a re-read adds history under the same actor.** Every file of a first read is a create: the row has no owner, so the posture decides who may reach it, and no version row is made. A file that changed on the disk is an update: the row's version rises by one and the body it replaced is kept as a version row with `actor: system`, `provenance: system` and no source identity (`g_write_answers.out` cases 5 to 7). A file whose content is the same and whose executable bit moved is an update with no version row. The system actor is the one the how-to page uses for a load (`documentation/how-to/load-a-folder-of-files.md:258-272`): the files of a folder belong to the folder and to no caller. When a file was changed through vfs and then changes on the disk, the disk's body is written and vfs's body is the version kept. That is the rule only until spec 6, which owns what happens when both sides changed.
+    **That judgement is one public function of `ignore.py`, so that the write to the disk judges a path by the same code.**
+
+    ```python
+    LeftOutRule = Literal["name", "temporary", "gitignore", "exclude"]
+
+    def left_out(folder: str, paths: Iterable[Path], exclude: Sequence[str]) -> dict[Path, LeftOutRule]: ...
+    ```
+
+    It answers, for each path that is left out, the first rule that leaves it out, in this order: `name` for a segment in `LEFT_OUT_NAMES`, `temporary` for a segment that begins with `TEMPORARY_PREFIX`, `gitignore` for a `.gitignore` inside the folder, `exclude` for an `exclude` line. A path that is not left out is not in the answer. It reads the `.gitignore` files of the paths' ancestors, each once a call, and compiles `exclude` once a call; it blocks and is called off the event loop. The pass over given paths calls it once for its paths. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) calls it for the paths a changing verb names (its decision 20). It costs this spec nothing: the judgement exists for the pass either way.
+
+31. **Decided 2026-12-08: the first read writes as the system actor, and a re-read adds history under the same actor.** Every file of a first read is a create: the row has no owner, so the posture decides who may reach it, and no version row is made. A file that changed on the disk is an update: the row's version rises by one and the body it replaced is kept as a version row with `actor: system`, `provenance: system` and no source identity (`g_write_answers.out` cases 5 to 7). A file whose content is the same and whose executable bit moved is an update with no version row. The system actor is the one the how-to page uses for a load (`documentation/how-to/load-a-folder-of-files.md:258-272`): the files of a folder belong to the folder and to no caller. When a file was changed through vfs and then changes on the disk, the disk's body is written and vfs's body is the version kept. That is the rule only until spec 6, which owns what happens when both sides changed: its decisions 22 to 26 replace these two sentences when it lands.
 
 ### Counts, progress and the index
 
@@ -321,7 +339,7 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
 
     **The total is known when the compare begins.** When no record exists, the pass first counts the files it will read, with the same walk and no `stat`: 0.12 seconds for 100,000 files warm and 0.75 cold, which also warms the walk that follows (`b_walk_100k.out`). The count phase reports after every `COUNT_STRIDE = 50_000` files with `files_total=None`. When records exist, the total is the number of file records, one `SELECT count(*)`, and the folder is walked once. For a pass over given paths, `files_total` is `None`.
 
-33. **Decided 2026-12-08: with `index=True`, a pass that brought anything in ends with one index pass: `refresh` where an index can be refreshed, `rebuild` otherwise; and a pass that brought nothing in runs `rebuild` only when no index was ever published.** After the last batch, when `new + changed + deleted` is above zero, the pass makes the read `refresh` itself makes first, `refresh_refusal` (`src/vfs/storage/backends/database/indexing.py:516-529`, called at `src/vfs/storage/backends/database/maintenance.py:182`). When it answers a refusal, which it does before any full pass, for an index that holds no text, and after a change of index options (today 9), the pass calls `self.rebuild()`; when it answers none, the pass calls `self.refresh()`. No error is interpreted and no message is read. When the pass brought nothing in and records exist, it reads the published epoch once (`current_epoch`, `src/vfs/storage/backends/database/indexing.py:489`), and runs `rebuild` when there is none. That is the start after a first read that was stopped before its index pass: without it the folder would stay unindexed until a file changed. A pass that found nothing and has an index runs no index pass and issues no write. A first read of an empty folder runs none. The errors of the index pass join the answer's errors as they are, so an index pass that fails makes the answer a failure whose report still holds the counts. With `index=False` no index pass runs and the epoch is not read, and the caller runs a pass when it chooses; spec 5 uses this to keep its own cadence. Rows a later pass wrote and did not index, because it was stopped, are indexed by the next `refresh`, and are served from the scan until then.
+33. **Decided 2026-12-08: with `index=True`, a pass that brought anything in ends with one index pass: `refresh` where an index can be refreshed, `rebuild` otherwise; and a pass that brought nothing in runs `rebuild` only when no index was ever published.** The choice between the two is one public operation of `LocalStorage`, `async def index(self) -> Maintenance`, an administrative operation beside `rebuild` and `refresh`, outside the routed surface. It makes the read `refresh` itself makes first, `refresh_refusal` (`src/vfs/storage/backends/database/indexing.py:516-529`, called at `src/vfs/storage/backends/database/maintenance.py:182`). When that answers a refusal, which it does before any full pass, for an index that holds no text, and after a change of index options (today 9), `index` answers `await self.rebuild()`; when it answers none, `index` answers `await self.refresh()`. No error is interpreted and no message is read. After the last batch, when `new + changed + deleted` is above zero, the pass calls `self.index()`. [Spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md) calls it on its own cadence after passes it ran with `index=False` (its decision 17), so that it does not copy the choice. When the pass brought nothing in and records exist, it reads the published epoch once (`current_epoch`, `src/vfs/storage/backends/database/indexing.py:489`), and runs `rebuild` when there is none. That is the start after a first read that was stopped before its index pass: without it the folder would stay unindexed until a file changed. A pass that found nothing and has an index runs no index pass and issues no write. A first read of an empty folder runs none. The errors of the index pass join the answer's errors as they are, so an index pass that fails makes the answer a failure whose report still holds the counts. With `index=False` no index pass runs and the epoch is not read, and the caller runs `index()` when it chooses; spec 5 uses this to keep its own cadence. Rows a later pass wrote and did not index, because it was stopped, are indexed by the next `refresh`, and are served from the scan until then.
 
     One full pass at the end, and not one pass a batch, because the two cost the same, 86.6 against 84.8 seconds for 20,000 files, and the incremental pass builds no segment, edge, flag or signal data (`f_index_steps.out`, today 9). Between the read and the index a search is correct and scans what the index does not cover (today 9), so nothing a caller sees is wrong in that window. The index pass reports no count of its own, so the progress has one event, `phase="index"`, when it begins, and the next event is `done`.
 
@@ -332,16 +350,41 @@ Three pages state the behaviour: [The MCP Server](../../documentation/reference/
     | Relied on by | Shape | Decision |
     |---|---|---|
     | 5, 6, 7, 8 | `LocalStorage(folder=..., exclude=(), ...)`, `.folder`, `FolderInUseError` | 2, 4, 5, 8 |
-    | 5, 6, 7 | The layout of `.vfs/`: `STATE_DIRECTORY`, `DATABASE_NAME`, `LOCK_NAME`, `IGNORE_NAME` | 6 |
+    | 5, 6, 7 | The layout of `.vfs/`: `STATE_DIRECTORY`, `DATABASE_NAME`, `LOCK_NAME`, `STAGING_DIRECTORY`, `IGNORE_NAME` and its three lines, `CONFIG_NAME` | 6 |
+    | 6 | `.vfs/tmp` made with mode `0o700` and emptied by the constructor after the lock is taken | 4 |
     | 5, 6 | `LEFT_OUT_NAMES`, `TEMPORARY_PREFIX` | 13 |
-    | 5, 6 | `to_vfs_path(relative) -> Mapped`, `to_disk_path(folder, path) -> str`, `SkipReason` | 10, 11 |
-    | 7 | `set_exclude(lines)` and `exclude`; what a newly left-out path becomes | 5, 17, 28 |
-    | 6 | The table `vfs_local_files` and its eight columns; "settled"; `file_system_now` | 21, 23 |
-    | 5, 8 | `scan(paths=None, *, index=True, progress=None) -> Scan` | 20, 30 |
+    | 5, 6 | `to_vfs_path(relative) -> Mapped`, `to_disk_path(folder, path, listings=None) -> str`, `SkipReason` | 10, 11 |
+    | 6 | `left_out(folder, paths, exclude) -> dict[Path, LeftOutRule]` and `LeftOutRule` | 30 |
+    | 7 | `set_exclude(lines)`, `exclude`, `bad_exclude_line(lines) -> int \| None`; what a newly left-out path becomes | 5, 17, 28 |
+    | 6 | The table `vfs_local_files` and its eight columns; `LOCAL_METADATA`; "settled"; `file_system_now` | 21, 23 |
+    | 6 | The table `vfs_local_pending`, made with the record table by `_ensure_tables()` | 34 |
+    | 5, 6, 7, 8 | `scan(paths=None, *, index=True, progress=None) -> Scan`; a pass over paths refuses `vfs.unavailable` when the folder cannot be listed | 20, 28, 30 |
+    | 6 | The pass writes through `SQLiteStorage.write(self, ...)` and `SQLiteStorage.delete(self, ...)` | 26 |
+    | 6 | `self._pass_lock` and `_pass_running() -> bool` | 29 |
     | 8 | `Scan`, `ScanReport`, `ScanSkips`, `ScanProgress` and when each event comes | 32 |
-    | 5, 8 | Which index pass ends a pass, and `index=False` | 33 |
+    | 5, 8 | Which index pass ends a pass, `index=False`, and `index() -> Maintenance` | 33 |
+    | 5 | `entered_directories(below="/") -> Iterator[str]` | 24 |
 
-    The statements of the record table are made in `records.py` and run through two seams the storage already has: a read through `_rows` and a commit through `_execute_maintenance` (`backend.py:1511-1524`, `:1551-1558`). The table is made by the first pass that finds it absent: one read of the schema, then `CREATE TABLE` in one commit. A later build that changes the record's columns gives the table a new name and drops the old one; the pass after it reads every file once and writes records alone.
+    Each row a later spec relies on is built and tested here, so that no later spec rewrites code this spec lands. Two behaviours are the later specs' own and are not built here: the step that settles owed disk writes at the start of a pass (spec 6, decision 28, which edits `scan.py`), and the rule for a file changed through vfs and on the disk (spec 6, decisions 22 to 26, which replace the last two sentences of decision 31).
+
+    **The tables.** The statements of the record table are made in `records.py` and run through two seams the storage already has: a read through `_rows` and a commit through `_execute_maintenance` (`backend.py:1511-1524`, `:1551-1558`). The tables are made by one private method, `LocalStorage._ensure_tables() -> None`: when a flag on the storage object says it has not yet run, one read of the schema, then `CREATE TABLE` for every table of `LOCAL_METADATA` that is absent, in one commit, and the flag is set. The first pass calls it. [Spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md) calls it from the first changing call too (its decision 2). `LOCAL_METADATA` holds two tables: `vfs_local_files` (decision 21) and `vfs_local_pending`, the mark table whose shape is spec 6's decision 5, declared here in `src/vfs/storage/backends/local/pending.py` with the constant `PENDING_TABLE = "vfs_local_pending"` so that it is made from the first pass. Nothing in this spec reads or writes it; its statements are spec 6's. A later build that changes the record's columns gives the table a new name and drops the old one; the pass after it reads every file once and writes records alone.
+
+    **The package.** `src/vfs/storage/backends/local/` holds every module of a served folder. Each file is made by one spec, and a later spec that edits a file names it under its own Scope.
+
+    | Module | Made by | What it holds |
+    |---|---|---|
+    | `__init__.py` | 4 | The package's exports: `LocalStorage`; spec 5 adds `FolderWatcher`, spec 7 `FolderConfig` and `FOLDER_DENY_OPS` |
+    | `storage.py` | 4 | `LocalStorage`; spec 6 adds the verb overrides (its decision 32) |
+    | `layout.py` | 4 | The constants of decision 6, the lock, `file_system_now` |
+    | `mapping.py` | 4 | `Mapped`, `to_vfs_path`, `to_disk_path` |
+    | `ignore.py` | 4 | The translation of decision 15, `bad_exclude_line`, `left_out`, `LeftOutRule` |
+    | `records.py` | 4 | `LOCAL_METADATA`, the record table and its statements; spec 6 adds the statement that moves a range of records (its decision 21) |
+    | `pending.py` | 4 | The mark table's declaration and `PENDING_TABLE`; spec 6 adds its statements (its decision 5) |
+    | `walk.py` | 4 | The ordered walk, the count, and `entered_directories`' walk |
+    | `scan.py` | 4 | The strides, the batches and their constants; spec 6 adds the opening settle (its decision 28) |
+    | `disk.py`, `settle.py` | 6 | The file work and settle (its decisions 9 to 12 and 32) |
+    | `watch.py`, `watch_source.py` | 5 | The watcher and its sources (its decisions 1, 7, 8 and 13) |
+    | `config.py` | 7 | The config file and its apply (its decision 1) |
 
 ## Cost
 
@@ -358,6 +401,8 @@ The pass rides on no multiplier of the reference deployment's table as it stands
 | Read records | one select for every 10,000 records | 10,000 rows in memory |
 | Write a batch | about 100 statements whatever the batch holds: 31 for 3 files, 86 to 116 for 10,000 | 5,000 entries; the storage's own chunks |
 | Write records | one commit a batch; a statement for every 4,087 rows | 32,700 parameters |
+| Fixed, once a construction | one `mkdir` of `.vfs/tmp` and one listing of it, which is empty in this spec | none held |
+| Fixed, once a pass over given paths | one `os.scandir` of the folder opened and closed with no name read (decision 30); one read of each ancestor's `.gitignore` | none held |
 | Fixed, once a pass | three reads: the schema, the count of records, and the index's published epoch when nothing was brought in; when a file is read, the engine's cap, and when something was brought in, the read that chooses the index pass, up to three selects | |
 
 **Three sizes.**
@@ -380,6 +425,7 @@ The pass rides on no multiplier of the reference deployment's table as it stands
 - **Memory.** One page of records, 10,000 rows. The names of the directories on one path of the walk; the largest directory of the reference shape holds thousands of names. One batch: up to 64 MiB of bodies, twice while a body is decoded, or one file of up to the engine's cap. At most 100 warnings. None of these grows with the folder.
 - **Re-reads the stat cannot avoid.** A file touched with its content unchanged is read once and writes its record. A file modified within two seconds of a pass is read again at the next. A file dated in the future is read at every pass until its date passes. A file system that hands back a different inode at each mount makes every start read every file and write records alone: 9.8 seconds cold for 100,000 files (`b_walk_100k.out`), and no row changes.
 - **The ignore rules.** Judging 100,000 paths against 28 rules as one native set took 0.30 seconds (`e_gitignore_parity.out`). In a walk the call is made once a directory listing.
+- **The seams for later specs.** `index`, `entered_directories`, `left_out`, `bad_exclude_line`, `_pass_running` and the listing cache of `to_disk_path` add no statement and no file read to a pass; each is code a pass runs anyway, under a name. The mark table adds one `CREATE TABLE` to the first pass's one commit of tables, and one page of an empty table to the database. `entered_directories` over the reference shape is the count phase's walk: one `scandir` for each of 1,000,000 directories, 12 to 75 seconds by decision 32's figure, run by spec 5 at its start and after a loss of events, never once a call.
 
 ## Left as it is
 
@@ -398,7 +444,10 @@ Every test is written and seen failing before the code it pins. Each folder is m
 
 `tests/storage/local/test_layout.py`:
 
-- `test_a_folder_gets_a_state_directory_with_a_lock_and_an_ignore_file`: after construction `.vfs/` exists with mode `0o700`, `lock` and `.gitignore` are in it, the ignore file holds the two lines, and no `storage.db` exists yet.
+- `test_a_folder_gets_a_state_directory_with_a_lock_and_an_ignore_file`: after construction `.vfs/` exists with mode `0o700`, `lock`, `tmp` and `.gitignore` are in it, `tmp` has mode `0o700`, the ignore file holds the three lines, and no `storage.db` exists yet.
+- `test_the_staging_directory_is_emptied_at_construction`: a file left in `.vfs/tmp` is gone after a new construction, and a directory there is left.
+- `test_a_staging_directory_that_is_a_symbolic_link_is_refused`: `ValueError`, and the lock is released.
+- `test_the_layout_constants_are_the_decided_names`: the six constants of decision 6, `CONFIG_NAME` among them.
 - `test_the_database_is_made_at_the_first_call_in_the_state_directory`.
 - `test_an_ignore_file_already_there_is_left_as_it_is`.
 - `test_a_state_directory_that_holds_a_database_keeps_its_mode`.
@@ -426,6 +475,8 @@ Every test is written and seen failing before the code it pins. Each folder is m
 - `test_a_path_under_the_folder_is_that_path_under_the_root`.
 - `test_a_decomposed_name_is_read_under_its_composed_form`.
 - `test_to_disk_path_finds_a_decomposed_name_by_its_composed_form`, and lists the parent once, counted.
+- `test_to_disk_path_lists_no_directory_for_an_ascii_segment`: 10,000 paths not yet on the disk in one directory, zero `scandir` calls.
+- `test_to_disk_path_lists_a_directory_once_for_a_cache`: two non-ASCII names in one directory with one `listings`, one `scandir` call, and the directory is in `listings` after.
 - `test_two_names_that_differ_by_case_are_two_files`, where the temporary folder keeps case.
 - `test_an_empty_directory_is_a_directory_in_the_file_system`.
 - `test_a_name_that_is_not_utf8_is_skipped_and_counted`.
@@ -457,6 +508,10 @@ Every test is written and seen failing before the code it pins. Each folder is m
 - `test_an_ignore_line_that_does_not_compile_is_skipped_with_one_warning`.
 - `test_an_exclude_line_leaves_out_more_and_cannot_bring_back_what_an_ignore_file_left_out`.
 - `test_a_directory_listing_is_judged_in_one_call_for_each_ignore_file`: counted on the native set's `judge`.
+- `test_bad_exclude_line_names_the_first_line_that_does_not_compile_and_sets_nothing`: the 1-based position, `None` for good lines, and the storage's `exclude` unchanged.
+- `test_left_out_names_the_first_rule_for_each_path_left_out`: one case a rule, `name`, `temporary`, `gitignore` and `exclude`, and a path that is not left out is absent from the answer.
+- `test_left_out_reads_each_ancestor_ignore_file_once_a_call`: counted opens.
+- `test_left_out_agrees_with_the_walk`: every path of the parity table is left out by `left_out` exactly when the walk leaves it out.
 
 `tests/pattern_matching/test_glob.py`:
 
@@ -487,20 +542,25 @@ Every test is written and seen failing before the code it pins. Each folder is m
 - `test_a_vanished_directory_is_one_delete_and_one_range_statement`: counted.
 - `test_a_file_that_became_a_directory_is_deleted_and_then_written`.
 - `test_a_change_made_through_vfs_stands_while_the_disk_is_as_it_was`.
-- `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version`.
+- `test_the_disk_wins_when_both_changed_and_the_replaced_body_is_a_version`. It pins decision 31's last two sentences, and spec 6 replaces it with its own test when it lands (spec 6, Tests).
 - `test_a_file_deleted_through_vfs_and_then_on_the_disk_is_not_an_error`.
 - `test_a_newly_left_out_file_is_deleted_from_the_database_and_restorable`.
 - `test_a_pass_stopped_after_its_write_and_before_its_records_repairs_itself`: a fault is raised at the record step; the second pass writes records and no row; the third issues no write.
 - `test_a_pass_stopped_after_its_delete_and_before_its_records_repairs_itself`.
-- `test_a_refused_batch_is_sent_again_without_the_named_paths`: counted calls of `write`.
+- `test_a_refused_batch_is_sent_again_without_the_named_paths`: counted calls of `SQLiteStorage.write`.
 - `test_a_ninth_refusal_ends_the_pass_with_the_refusal_and_the_counts`.
 - `test_a_cancelled_pass_leaves_what_landed_and_the_next_pass_finishes`.
 - `test_a_folder_that_cannot_be_listed_refuses_and_deletes_nothing`.
 - `test_two_passes_at_once_run_one_after_the_other`: the second's first stride begins after the first's answer.
+- `test_pass_running_is_true_only_while_a_pass_holds_its_lock`: false before, true at a stride held by a seam, false after.
+- `test_the_pass_writes_through_the_inherited_methods`: a subclass that overrides `write` and `delete` to raise sees neither called by a pass that writes and deletes.
+- `test_the_tables_are_made_once_by_the_first_pass`: both `vfs_local_files` and `vfs_local_pending` exist after the first pass, and a second pass on the same storage reads the schema zero times.
 - `test_a_later_pass_runs_the_incremental_index_pass_only_when_something_changed`.
 - `test_a_pass_runs_the_full_index_pass_where_the_incremental_one_would_be_refused`: after the index options change, a pass that brings one file in calls `rebuild` once and `refresh` never.
 - `test_a_first_read_stopped_before_its_index_pass_is_indexed_at_the_next_start`: the second pass brings nothing in, reads the epoch once, and calls `rebuild` once.
 - `test_index_false_runs_no_index_pass`.
+- `test_index_runs_rebuild_where_refresh_would_be_refused_and_refresh_otherwise`: one call of each, counted, and the answer is the one that ran.
+- `test_a_pass_that_brought_something_in_calls_index_once`: counted on a spy of `index`.
 - `test_a_failed_index_pass_fails_the_answer_and_keeps_the_report`.
 - `test_the_report_counts_what_was_found`.
 - `test_the_records_can_be_dropped_and_the_next_pass_writes_records_alone`.
@@ -515,6 +575,8 @@ Every test is written and seen failing before the code it pins. Each folder is m
 - `test_a_given_path_that_is_not_canonical_refuses_the_call_before_any_work`: `vfs.invalid`, zero `lstat`.
 - `test_many_given_paths_fetch_their_records_in_chunks`: the record selects for 2,000 paths are at most `ceil(2000 / budget)`.
 - `test_a_given_path_under_another_is_compared_once`.
+- `test_a_pass_over_paths_under_a_folder_that_cannot_be_listed_refuses_and_deletes_nothing`: the folder is renamed away; `vfs.unavailable`, zero `lstat`, every row and record still there.
+- `test_entered_directories_yields_what_the_walk_enters_and_stats_no_file`: the root as the empty string first, a left-out directory and a symbolic link to a directory absent, zero `lstat` of a file, and a `below` that is left out yields nothing.
 
 `tests/storage/local/test_progress.py`:
 
@@ -527,7 +589,7 @@ Every test is written and seen failing before the code it pins. Each folder is m
 
 `tests/storage/local/test_scan_scale.py`:
 
-- `test_ten_thousand_files_are_read_in_two_batches`, marked `slow`: two calls of `write`, 10,000 file records, and at most three record statements a batch.
+- `test_ten_thousand_files_are_read_in_two_batches`, marked `slow`: two calls of `SQLiteStorage.write`, 10,000 file records, and at most three record statements a batch.
 - `test_a_later_start_over_ten_thousand_files_reads_two_pages_and_writes_nothing`, marked `slow`.
 - `test_a_batchs_statements_do_not_grow_with_its_files`: the statements of a pass over 400 files and over 800 differ by no more than a fixed few.
 - `test_the_walk_yields_paths_in_the_byte_order_of_the_records`: a tree with `b`, `b-c` and `b/x` is yielded in the order the table's primary key sorts.
@@ -547,7 +609,7 @@ No Postgres leg: `LocalStorage` is SQLite by the plan's ruling, and nothing in `
 
 In:
 
-- `src/vfs/storage/backends/local/`: `__init__.py`, `storage.py` (`LocalStorage`), `layout.py` (the constants, the lock, `file_system_now`), `mapping.py`, `ignore.py`, `records.py`, `walk.py` (the ordered walk and the count), `scan.py` (the strides, the batches, the constants `SCAN_BATCH_FILES`, `SCAN_BATCH_BYTES`, `RECORD_PAGE`, `RACY_WINDOW_NS`, `SCAN_RETRIES`, `SCAN_WARNINGS`, `COUNT_STRIDE`).
+- `src/vfs/storage/backends/local/`, the nine modules decision 34 lists as made by this spec: `__init__.py`, `storage.py` (`LocalStorage` with `index`, `entered_directories`, `_ensure_tables`, `_pass_lock` and `_pass_running`, and the staging directory of decision 4), `layout.py` (the six names of decision 6, the lock, `file_system_now`), `mapping.py` (`to_disk_path` with its listing cache), `ignore.py` (with `bad_exclude_line`, `left_out` and `LeftOutRule`), `records.py` (with `LOCAL_METADATA`), `pending.py` (the mark table's declaration and `PENDING_TABLE`), `walk.py` (the ordered walk, the count, and the walk of `entered_directories`), `scan.py` (the strides, the batches, the constants `SCAN_BATCH_FILES`, `SCAN_BATCH_BYTES`, `RECORD_PAGE`, `RACY_WINDOW_NS`, `SCAN_RETRIES`, `SCAN_WARNINGS`, `COUNT_STRIDE`).
 - `src/vfs/results/scan.py`, and the exports in `src/vfs/results/__init__.py`.
 - `src/vfs/exceptions.py`: `FolderInUseError`.
 - `src/vfs/pattern_matching/glob.py`: `glob_atoms`.
@@ -558,7 +620,7 @@ In:
 Out:
 
 - Watching the disk while the server runs, and how events become paths: [spec 5](spec-5-a-change-on-the-disk-reaches-the-database-while-the-server-runs.md).
-- Writing a change made through vfs to the disk, what happens when both sides changed, and the temporary files: [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md).
+- Writing a change made through vfs to the disk, what happens when both sides changed, the temporary files, the statements of the mark table, and the step that settles owed writes at the start of a pass: [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md).
 - `.vfs/config.toml`, the posture table and `--read-only`: [spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md).
 - The command, what it prints, how the progress is drawn, and whether the first request waits for the read: [spec 8](spec-8-vfs-serve-is-one-command.md).
 - Progress inside an index pass: the maintenance pipeline, in a spec of its own.
@@ -591,19 +653,19 @@ The pages are not edited by this spec. Each sentence below cannot be built as wr
 - How many incremental index passes a search can sit on before a full pass is needed. The probe ran three.
 - The time of first touch. Its 123 statements were counted.
 - `tests/conftest.py`'s list of constructors was read at lines 73 to 82 only.
-- The other specs of the plan as written. Specs 5 to 8 were not on the branch when this was written; their shapes are quoted from the plan and from study 10.
+- Spec 8 as written: it is not written. Specs 5, 6 and 7 were read after they were written, and the seams they need of this spec are decisions 4, 5, 6, 10, 24, 26, 29, 30, 33 and 34; their own decisions were read where they name this spec and not checked further.
 - No test of the suite was run, and nothing was built.
 
 ## Choices to confirm
 
 1. **Two processes on one folder.** Taken: the second is refused with `FolderInUseError` (decision 8). The other: both open the database, which SQLite allows, and specs 5 and 6 design for two watchers and two writers to the disk. Refusing can be lifted later without breaking a caller. Its cost is that two client sessions in one folder cannot each start a server over stdio; one HTTP server can serve both.
 2. **A path that a rule newly leaves out is deleted from the database** (decision 28). The other: the row stays and is no longer compared, as a file git already tracks stays tracked. The plan gives the `exclude` half of this to spec 7, which may overturn it there. Deleting loses nothing the disk does not hold, and the deleted row is kept.
-3. **`LocalStorage` writes `.vfs/.gitignore`** with two lines (decision 6). The plan lists whether `.vfs` keeps itself out of version control under spec 8; the reference page already says the file is there, and the layout is this spec's. The other content: one line, `*`, which would also keep `config.toml` out.
+3. **`LocalStorage` writes `.vfs/.gitignore`** with three lines (decision 6). The plan lists whether `.vfs` keeps itself out of version control under spec 8; the reference page already says the file is there, and the layout is this spec's. The other content: one line, `*`, which would also keep `config.toml` out.
 4. **A symbolic link that points inside the folder is not read** (decision 12). The other: read a link to a file as a copy of its target. Reading it later is additive.
 5. **The record holds no change time** (decision 21). The other: git's default, which also catches a same-size rewrite in place whose modification time was put back, and which reads every file again after a backup tool or a crawler has passed.
 6. **A decomposed name is read under its composed form** (decision 9). The other: skip it, which leaves out every accented name on a Mac file system that decomposes.
 7. **`.vfs`, `.git` and the reserved temporary prefix are left out at any depth, and dot files are read** (decision 13). The other for the first: the root's `.vfs` alone, as the page's words say.
-8. **The disk wins when a file changed through vfs and on the disk** (decision 31), until spec 6 decides the rule for good. The other: keep vfs's body and skip the file with a warning.
+8. **The disk wins when a file changed through vfs and on the disk** (decision 31), until spec 6's decisions 22 to 26 replace the rule. The other: keep vfs's body and skip the file with a warning.
 9. **A batch is 5,000 files** (decision 26). The other: 10,000, the ingest contract's size, which holds the writer twice as long.
 10. **`scan` runs the index pass itself by default** (decision 33). The other: `index=False` as the default, leaving the index to the caller.
 

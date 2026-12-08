@@ -1,0 +1,8 @@
+error[invalid-argument-type]: Argument is incorrect
+  --> agents/2026-12-08-vfs-is-served-over-mcp/research/studies/experiments/07-serve-front/p_stdio_type.py:16:29
+   |
+16 |     async with stdio_server(stdin=lines, stdout=None):
+   |                             ^^^^^^^^^^^ Expected `AsyncFile[str] | None`, found `AsyncIterator[str]`
+   |
+
+Found 1 diagnostic
