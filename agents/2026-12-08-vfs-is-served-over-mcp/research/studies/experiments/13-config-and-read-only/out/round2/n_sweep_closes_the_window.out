@@ -1,0 +1,39 @@
+== a restore of /old in the window
+  the pass deletes /old (newly left out)
+  window, between the pass and the sweep:
+    restore /old -> success=True errors=[]
+  rows (path, deleted) before the sweep: [('/', 0), ('/keep.md', 0), ('/old', 0), ('/old/a.md', 0)]
+  the sweep:
+    page of 4 paths, left out ['/old', '/old/a.md'], purge success=True
+  rows (path, deleted) after the sweep: [('/', 0), ('/keep.md', 0)]
+    $ cat /old/a.md -> exit=1 out=''
+    $ cat /.vfs/trash/old/a.md -> exit=1 out=''
+    restore /old -> success=False errors=['vfs.not_found']
+    $ cat /keep.md -> exit=0 out='kept\n'
+== restore, delete, restore, delete in the window, leaving a live /old and a deleted /old/a.md
+  the pass deletes /old (newly left out)
+  window, between the pass and the sweep:
+    restore /old -> success=True errors=[]
+    rm /old/a.md -> success=True
+    restore /old/a.md -> success=True errors=[]
+    rm /old/a.md -> success=True
+  rows (path, deleted) before the sweep: [('/', 0), ('/keep.md', 0), ('/old', 0), ('/old/a.md', 1)]
+  the sweep:
+    page of 4 paths, left out ['/old', '/old/a.md'], purge success=True
+  rows (path, deleted) after the sweep: [('/', 0), ('/keep.md', 0)]
+    $ cat /old/a.md -> exit=1 out=''
+    $ cat /.vfs/trash/old/a.md -> exit=1 out=''
+    restore /old -> success=False errors=['vfs.not_found']
+    $ cat /keep.md -> exit=0 out='kept\n'
+== no call in the window
+  the pass deletes /old (newly left out)
+  window, between the pass and the sweep:
+    no call
+  rows (path, deleted) before the sweep: [('/', 0), ('/keep.md', 0), ('/old', 1), ('/old/a.md', 1)]
+  the sweep:
+    page of 4 paths, left out ['/old', '/old/a.md'], purge success=True
+  rows (path, deleted) after the sweep: [('/', 0), ('/keep.md', 0)]
+    $ cat /old/a.md -> exit=1 out=''
+    $ cat /.vfs/trash/old/a.md -> exit=1 out=''
+    restore /old -> success=False errors=['vfs.not_found']
+    $ cat /keep.md -> exit=0 out='kept\n'

@@ -1,0 +1,20 @@
+== stored /old at read_write; the new file gives /old read_write (by /) and adds exclude old/; floor at /old = read_write
+  the start pass deletes /old (newly left out), before the index event
+  window, between admission and finish:
+    $ cat /.vfs/trash/old/a.md -> exit=0 out='secret body\n'
+    restore /old -> success=True errors=[]
+  rows (path, deleted): [('/old', 0), ('/old/a.md', 0)]
+  finish: purge of deleted rows at /old and /old/a.md
+  rows (path, deleted): [('/old', 0), ('/old/a.md', 0)]
+    $ cat /old/a.md -> exit=0 out='secret body\n'
+    $ echo more >> /old/a.md -> exit=0 out=''
+== stored /old at read; the new file gives /old read_write (by /) and adds exclude old/; floor at /old = read
+  the start pass deletes /old (newly left out), before the index event
+  window, between admission and finish:
+    $ cat /.vfs/trash/old/a.md -> exit=0 out='secret body\n'
+    restore /old -> success=False errors=['vfs.permission_denied']
+  rows (path, deleted): [('/old', 1), ('/old/a.md', 1)]
+  finish: purge of deleted rows at /old and /old/a.md
+  rows (path, deleted): []
+    $ cat /old/a.md -> exit=1 out=''
+    $ echo more >> /old/a.md -> exit=1 out=''
