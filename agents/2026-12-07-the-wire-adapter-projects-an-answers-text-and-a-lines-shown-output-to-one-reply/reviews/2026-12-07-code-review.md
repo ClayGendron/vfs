@@ -140,3 +140,5 @@ New finding. N1 (Tests, survived mutant; major, ranked Medium after verification
 Mutants on the re-read: killed W8, W9, W10, R2, E4, E1, E2, E3, E5, R1, R3, W13, W16, E6, E7; survived R4 (N1). W5 stays equivalent and unranked.
 
 2026-12-08, re-read on ee142fdc: Does not land yet: N1 (R4 survives because the fix of L1 deleted the one assertion that pinned `render_output`'s forwarding of `hint`, budget and errors) closes by restoring that line, or by folding `render_output` into `fit_output`. H1, H2, L2, L3 and L4 are closed and M1 is kept because with facts that hold. Every other mutant tried is killed.
+
+2026-12-08, re-read on 72678b6a: Lands. N1 is fixed: the restored assertion is the one deleted, and R4 is killed by `test_fit_output_counts_what_it_shows` (EXECUTED, restored from its copy and checked with `cmp`); `ruff check`, `ruff format --check` and the four test files, 607 passed, are green, nothing under `src/` moved, and no High or Medium stands.
