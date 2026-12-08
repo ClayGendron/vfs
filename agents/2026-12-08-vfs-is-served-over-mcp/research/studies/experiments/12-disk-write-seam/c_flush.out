@@ -1,0 +1,9 @@
+root mount: 27 1 254:0 / / rw,relatime - ext4 /dev/vda rw,discard,nobarrier,no_prefetch_block_bitmaps,resv_strict,resuid=65534,resgid=65534
+new files, no flush: 10000 files in 0.25 s, 39,774 files a second
+replaced, no flush: 10000 files in 0.43 s, 23,150 files a second
+replaced, each file flushed: 10000 files in 4.38 s, 2,281 files a second
+    10000 file flushes, 2.28 s in all; microseconds each: median 151, 99th in 100 2737, max 8268
+replaced, each file and each changed directory of a chunk flushed: 10000 files in 4.66 s, 2,147 files a second
+    10000 file flushes, 2.30 s in all; microseconds each: median 160, 99th in 100 2588, max 11066
+    3916 directory flushes, 0.20 s in all; microseconds each: median 44, 99th in 100 156, max 1823
+replaced, no flush, again: 10000 files in 1.55 s, 6,471 files a second

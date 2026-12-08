@@ -1,0 +1,33 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+1. The tutorial's change, one call a posture: / -> read, then /runbooks -> read_write
+  between the two calls, a write under /runbooks: False ['vfs.permission_denied']
+  statements for two calls: 49  transactions: 6  mutations: 23
+
+2. The same change in one transaction
+  posture rows seen by a second connection: {'/': 'read_write'}
+  a read by local_mcp while the write is open: True
+  success: True  relabel: rows=4 statements=4 transactions=2
+  statements: 50  transactions: 5  mutations: 21
+  stored: {'/': 'read', '/runbooks': 'read_write'}  labels agree with the rows: True
+  write under /policies as local_mcp: False
+  write under /runbooks as local_mcp: True
+
+3. A failure at the second posture leaves the first unwritten
+  the staged failure was raised
+  stored unchanged: True  marks left: 0
+
+4. An empty difference issues nothing
+  statements for an empty mapping through the sketch: 3 (the spec's apply does not call it at all)
+
+5. Statements against the number of postures written, three files in the folder
+    1 postures:   25 statements,   3 transactions, the posture transaction 9
+    2 postures:   42 statements,   4 transactions, the posture transaction 14
+    4 postures:   77 statements,   6 transactions, the posture transaction 25
+    8 postures:  147 statements,  10 transactions, the posture transaction 47
+   16 postures:  287 statements,  18 transactions, the posture transaction 91
+
+6. Time, not asserted anywhere: postures over 10,000 files
+      1 postures:   0.20 s,     24 statements,     3 transactions, the posture transaction 8 statements, relabel rows=10054 statements=2 transactions=1
+    labels agree with the rows: True
+     50 postures:   1.00 s,    907 statements,    52 transactions, the posture transaction 303 statements, relabel rows=10047 statements=100 transactions=50
+    labels agree with the rows: True

@@ -1,0 +1,12 @@
+lstat("notes/a.txt", {..}) = 0
+openat(AT_FDCWD, ".vfs/tmp/.vfs-tmp-PID-1", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 3
+write(3, "new body\n", 9)         = 9
+fchmod(3, 0755)                   = 0
+fsync(3)                          = 0
+fstat(3, {..}) = 0
+close(3)                          = 0
+lstat("notes/a.txt", {..}) = 0
+rename(".vfs/tmp/.vfs-tmp-PID-1", "notes/a.txt") = 0
+openat(AT_FDCWD, "notes", O_RDONLY|O_CLOEXEC|O_DIRECTORY) = 3
+fsync(3)                          = 0
+close(3)                          = 0

@@ -1,0 +1,36 @@
+v1=7692c3 v2=3fc4cc v3=8b5b9d another writer's=c9616c
+# 0 no stop: write v1, then v2
+  mark=no row=3fc4cc file=3fc4cc record=3fc4cc temporary files=0; files written 2
+# a write of v3 over v2, stopped after the commit
+  after the stop:   mark=yes row=8b5b9d file=3fc4cc record=3fc4cc temporary files=0
+  after the repair: mark=no row=8b5b9d file=8b5b9d record=8b5b9d temporary files=0; swept 0, files written 1, removed 0
+  a second repair:  files written 0, removed 0
+# a write of v3 over v2, stopped after the temporary file
+  after the stop:   mark=yes row=8b5b9d file=3fc4cc record=3fc4cc temporary files=1
+  after the repair: mark=no row=8b5b9d file=8b5b9d record=8b5b9d temporary files=0; swept 1, files written 1, removed 0
+  a second repair:  files written 0, removed 0
+# a write of v3 over v2, stopped after the files
+  after the stop:   mark=yes row=8b5b9d file=8b5b9d record=3fc4cc temporary files=0
+  after the repair: mark=no row=8b5b9d file=8b5b9d record=8b5b9d temporary files=0; swept 0, files written 0, removed 0
+    /a.txt: the file already holds the row's body; the record is written, no file
+  a second repair:  files written 0, removed 0
+# a write of v3 over v2, stopped after the commit, and another writer saves the file before the repair
+  after the stop:   mark=yes row=8b5b9d file=c9616c record=3fc4cc temporary files=0
+  after the repair: mark=no row=c9616c file=c9616c record=c9616c temporary files=0; swept 0, files written 0, removed 0
+    /a.txt: the file was changed by another writer; it is kept and brought in
+  a second repair:  files written 0, removed 0
+    version rows kept in the database: 9
+# a write of v3, and another writer saves the file between the last look and the rename
+  the call answered success=True; ['the target changed while the file was staged; nothing was renamed, and the mark stays']
+  after the stop:   mark=yes row=8b5b9d file=c9616c record=3fc4cc temporary files=0
+  after the repair: mark=no row=c9616c file=c9616c record=c9616c temporary files=0; swept 0, files written 0, removed 0
+    /b.txt: the file was changed by another writer; it is kept and brought in
+  a second repair:  files written 0, removed 0
+# a delete, stopped after the commit
+  after the stop:   mark=yes row=none file=3fc4cc record=3fc4cc temporary files=0
+  after the repair: mark=no row=none file=none record=none temporary files=0; swept 0, files written 0, removed 1
+  a second repair:  files written 0, removed 0
+# a write of a new file, stopped after the commit
+  after the stop:   mark=yes row=7692c3 file=none record=none temporary files=0
+  after the repair: mark=no row=7692c3 file=7692c3 record=7692c3 temporary files=0; swept 0, files written 1, removed 0
+  a second repair:  files written 0, removed 0

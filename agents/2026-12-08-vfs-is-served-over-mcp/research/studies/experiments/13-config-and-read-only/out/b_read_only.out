@@ -1,0 +1,136 @@
+WRITE_GATED_OPS: ['add_member', 'chmod', 'copy', 'delete', 'destroy', 'edit', 'grant', 'mkdir', 'mkedge', 'move', 'remove_member', 'restore', 'revoke', 'rmedge', 'set_posture', 'write']
+not gated: ['exec', 'glob', 'grants', 'grep', 'ls', 'read', 'search', 'stat', 'traverse', 'tree']
+stored posture at /: [('*', '/', 'read_write')]
+the storage declares: ['add_member', 'chmod', 'copy', 'delete', 'destroy', 'edit', 'glob', 'grant', 'grants', 'grep', 'ls', 'mkdir', 'mkedge', 'move', 'read', 'remove_member', 'restore', 'revoke', 'rmedge', 'search', 'set_posture', 'stat', 'traverse', 'tree', 'write']
+the file system declares the same under the map: True
+exec declared: False
+
+1. Every write-gated verb through the file system as local_mcp, root permissions='read'
+  write: success=False ['vfs.read_only:Read-only: by the mount default']
+  write over: success=False ['vfs.read_only:Read-only: by the mount default']
+  write append: success=False ['vfs.read_only:Read-only: by the mount default']
+  edit: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkdir: success=False ['vfs.read_only:Read-only: by the mount default']
+  delete: success=False ['vfs.read_only:Read-only: by the mount default']
+  restore: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy one: success=False ['vfs.read_only:Read-only: by the mount default']
+  move: success=False ['vfs.read_only:Read-only: by the mount default']
+  copy: success=False ['vfs.read_only:Read-only: by the mount default']
+  chmod: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  rmedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  grant: success=False ['vfs.read_only:Read-only: by the mount default']
+  revoke: success=False ['vfs.read_only:Read-only: by the mount default']
+  set_posture: success=False ['vfs.read_only:Read-only: by the mount default']
+  add_member: success=False ['vfs.read_only:Read-only: by the mount default']
+  remove_member: success=False ['vfs.read_only:Read-only: by the mount default']
+
+1. Every write-gated verb through the file system as anonymous, root permissions='read'
+  write: success=False ['vfs.read_only:Read-only: by the mount default']
+  write over: success=False ['vfs.read_only:Read-only: by the mount default']
+  write append: success=False ['vfs.read_only:Read-only: by the mount default']
+  edit: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkdir: success=False ['vfs.read_only:Read-only: by the mount default']
+  delete: success=False ['vfs.read_only:Read-only: by the mount default']
+  restore: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy one: success=False ['vfs.read_only:Read-only: by the mount default']
+  move: success=False ['vfs.read_only:Read-only: by the mount default']
+  copy: success=False ['vfs.read_only:Read-only: by the mount default']
+  chmod: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  rmedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  grant: success=False ['vfs.read_only:Read-only: by the mount default']
+  revoke: success=False ['vfs.read_only:Read-only: by the mount default']
+  set_posture: success=False ['vfs.read_only:Read-only: by the mount default']
+  add_member: success=False ['vfs.read_only:Read-only: by the mount default']
+  remove_member: success=False ['vfs.read_only:Read-only: by the mount default']
+
+1. Every write-gated verb through the file system as system, root permissions='read'
+  write: success=False ['vfs.read_only:Read-only: by the mount default']
+  write over: success=False ['vfs.read_only:Read-only: by the mount default']
+  write append: success=False ['vfs.read_only:Read-only: by the mount default']
+  edit: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkdir: success=False ['vfs.read_only:Read-only: by the mount default']
+  delete: success=False ['vfs.read_only:Read-only: by the mount default']
+  restore: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy: success=False ['vfs.read_only:Read-only: by the mount default']
+  destroy one: success=False ['vfs.read_only:Read-only: by the mount default']
+  move: success=False ['vfs.read_only:Read-only: by the mount default']
+  copy: success=False ['vfs.read_only:Read-only: by the mount default']
+  chmod: success=False ['vfs.read_only:Read-only: by the mount default']
+  mkedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  rmedge: success=False ['vfs.read_only:Read-only: by the mount default']
+  grant: success=False ['vfs.read_only:Read-only: by the mount default']
+  revoke: success=False ['vfs.read_only:Read-only: by the mount default']
+  set_posture: success=False ['vfs.read_only:Read-only: by the mount default']
+  add_member: success=False ['vfs.read_only:Read-only: by the mount default']
+  remove_member: success=False ['vfs.read_only:Read-only: by the mount default']
+
+  entries unchanged: True  grants unchanged: True
+
+2. Reads still answer
+  read: success=True []
+  grep: success=True []
+  grants: success=True []
+  ls: success=True []
+
+3. Shell lines as local_mcp
+  $ echo 'Passphrases are allowed.' >> /policies/passwords.md
+    exit=1 success=True stdout='' stderr='bash: line 1: /policies/passwords.md: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ echo x > /policies/new.md
+    exit=1 success=True stdout='' stderr='bash: line 1: /policies/new.md: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ rm /policies/mfa.md
+    exit=1 success=True stdout='' stderr="rm: cannot remove '/policies/mfa.md': Permission denied\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ mv /policies/mfa.md /policies/moved.md
+    exit=1 success=True stdout='' stderr="mv: cannot move '/policies/mfa.md' to '/policies/moved.md': Permission denied\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ cp /policies/mfa.md /policies/copied.md
+    exit=1 success=True stdout='' stderr="cp: cannot create regular file '/policies/copied.md': Permission denied\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ mkdir /made
+    exit=1 success=True stdout='' stderr='mkdir: cannot create directory ‘/made’: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ touch /policies/touched.md
+    exit=1 success=True stdout='' stderr="touch: cannot touch '/policies/touched.md': Permission denied\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ chmod +x /policies/mfa.md
+    exit=1 success=True stdout='' stderr="chmod: changing permissions of '/policies/mfa.md': Operation not permitted\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ sed -i s/a/b/ /policies/mfa.md
+    exit=4 success=True stdout='' stderr="sed: couldn't open file /policies/mfa.md: Permission denied\n"
+    errors=[('vfs.read_only', 'warning')]
+  $ edit /policies/mfa.md a b
+    exit=1 success=True stdout='' stderr='edit: /policies/mfa.md: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ grant /policies ada read_write
+    exit=1 success=True stdout='' stderr='grant: /policies: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ revoke /policies ada
+    exit=1 success=True stdout='' stderr='revoke: /policies: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ mkedge -t cites /policies/mfa.md /runbooks/reset-mfa.md
+    exit=1 success=True stdout='' stderr='mkedge: /policies/mfa.md: Permission denied\n'
+    errors=[('vfs.read_only', 'warning')]
+  $ cat /policies/mfa.md
+    exit=0 success=True stdout='a policy text\n' stderr=''
+    errors=[]
+  $ grants /
+    exit=0 success=True stdout='/\t*\tread_write\n' stderr=''
+    errors=[]
+  entries unchanged: True
+
+4. A direct storage call does not pass the mount's permission map: the pass still writes
+  storage.write as system: success=True []
+  storage.delete as system: success=True []
+  storage.set_posture as system: success=True []
+  write to /runbooks through the file system as local_mcp, stored posture read_write: success=False ['vfs.read_only:Read-only: by the mount default']
+
+5. The map can be put on and taken off a running file system
+  before: success=True []
+  after update_mount('/', permissions='read'): success=False ['vfs.read_only:Read-only: by the mount default']
+  local_mcp loosened the map: allowed

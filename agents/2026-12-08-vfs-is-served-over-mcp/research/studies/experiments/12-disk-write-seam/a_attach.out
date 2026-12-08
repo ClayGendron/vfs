@@ -1,0 +1,38 @@
+== a mark is committed with the change, and only with a change ==
+write, a new file: success=True statements=30 (on the mark table 1) commits=1 rows=1 [('/a.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: ['/a.txt']
+write, an overwrite: success=True statements=25 (on the mark table 1) commits=1 rows=1 [('/a.txt', 'updated', 'file')] errors=[]
+    paths marked for the first time by it: []
+write, the body it holds: success=True statements=11 (on the mark table 0) commits=1 rows=1 [('/a.txt', 'unchanged', 'file')] errors=[]
+    paths marked for the first time by it: []
+write, a stale if_vid: success=False statements=7 (on the mark table 0) commits=0 rows=0 [] errors=['vfs.conflict']
+    paths marked for the first time by it: []
+write with parents, two directories missing: success=True statements=29 (on the mark table 1) commits=1 rows=1 [('/p/q/deep.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: ['/p/q/deep.txt']
+edit: success=True statements=21 (on the mark table 1) commits=1 rows=1 [('/a.txt', 'updated', 'file')] errors=[]
+    paths marked for the first time by it: []
+move of a file (the source comes from the arguments): success=True statements=32 (on the mark table 1) commits=1 rows=1 [('/p/b.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: ['/p/b.txt']
+delete of a directory of 2 files and 1 directory: success=True statements=19 (on the mark table 1) commits=1 rows=1 [('/p', 'deleted', 'directory')] errors=[]
+    paths marked for the first time by it: ['/p']
+== a request key sent twice, and a retried attempt ==
+keyed, first: success=True statements=27 (on the mark table 1) commits=1 rows=1 [('/k.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: ['/k.txt']
+keyed, sent again: success=True statements=2 (on the mark table 0) commits=0 rows=1 [('/k.txt', 'created', 'file')] errors=['vfs.replayed']
+    paths marked for the first time by it: []
+    the wrapped body ran 2 times
+write retried once: success=True statements=45 (on the mark table 1) commits=1 rows=1 [('/r.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: ['/r.txt']
+== a call made past the override, as the pass over the folder makes it ==
+SQLiteStorage.write(storage, ...) by the system actor: success=True statements=14 (on the mark table 0) commits=1 rows=1 [('/from-disk.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: []
+== a batch of 10,000 ==
+write 10,000 new files: success=True statements=54 (on the mark table 1) commits=1 rows=10000 [('/batch/d00/f00000.txt', 'created', 'file'), ('/batch/d01/f00001.txt', 'created', 'file'), ('/batch/d02/f00002.txt', 'created', 'file'), ('/batch/d03/f00003.txt', 'created', 'file'), ('/batch/d04/f00004.txt', 'created', 'file'), ('/batch/d05/f00005.txt', 'created', 'file')] errors=[]
+    paths marked for the first time by it: 10000 marks
+write 10,000 overwrites: success=True statements=28 (on the mark table 1) commits=1 rows=10000 [('/batch/d00/f00000.txt', 'updated', 'file'), ('/batch/d01/f00001.txt', 'updated', 'file'), ('/batch/d02/f00002.txt', 'updated', 'file'), ('/batch/d03/f00003.txt', 'updated', 'file'), ('/batch/d04/f00004.txt', 'updated', 'file'), ('/batch/d05/f00005.txt', 'updated', 'file')] errors=[]
+    paths marked for the first time by it: []
+== reading bodies back after the commit ==
+read of one file: statements=2 (on the mark table 0) commits=0 content='keyed\n' hash=8e6ad3ff
+read of 10,000 files by path: statements=8 (on the mark table 0) commits=0 rows=10000 characters=1977800
+stat of 10,000 files by path: statements=2 (on the mark table 0) commits=0 rows=10000 fields=['content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid']
+tree of the directory in pages of 2,000: statements=18 (on the mark table 0) commits=0 pages=6 rows=10100 fields=['content_hash', 'created_at', 'deleted_at', 'executable', 'kind', 'mime_type', 'path', 'render_status', 'size_bytes', 'source', 'updated_at', 'version', 'vid']

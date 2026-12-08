@@ -1,0 +1,20 @@
+folder: mnt-ramfs/folder; file system: ramfs; python 3.13.18; umask 022
+# 1 the stat taken before the rename against the target's stat after it, 2,000 files, half of them replaced
+  size, mtime_ns, inode and the owner's execute bit equal: 2000 of 2000
+  temporary files left under .vfs/tmp: 0
+# 2 modes
+  a new file: -rw-r--r--
+  a new file whose row is executable: -rwxr-xr-x
+  a file of mode 0640, replaced with the bit unstated: -rw-r-----
+  the same, replaced as executable: -rwxr-x---
+  the same, replaced as not executable: -rw-r-----
+  a file of mode 0700, replaced with the bit unstated: -rwx------
+# 3 from the last look at the target to the end of the rename, 2,000 replaces
+  nanoseconds: min 4759, median 6910, 99th in 100 29778, max 556243
+# 4 a record trusted at once when the file system's clock has moved past the file's time
+  one file at a time, flushed: trusted at once 7 of 2000
+    a same-size write in place straight after: unseen by a stat 1988 of 2000; unseen and trusted 0
+  one file at a time, not flushed: trusted at once 5 of 2000
+    a same-size write in place straight after: unseen by a stat 1990 of 2000; unseen and trusted 0
+  ten chunks of 256 files, the clock read once after each chunk: trusted at once 250 of 2560
+  distinct mtime_ns among those 2,560 files: 11

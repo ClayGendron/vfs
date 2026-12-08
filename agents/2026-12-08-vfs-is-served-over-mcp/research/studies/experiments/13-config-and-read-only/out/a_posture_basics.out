@@ -1,0 +1,69 @@
+RUNGS: ('none', 'list', 'read', 'add', 'contribute', 'read_write')
+
+1. A fresh file system: what everyone holds at / is a stored row
+  grants('/'): [('/', '*', 'read_write', 'system')]
+  vfs_grants rows: [('*', '/', 'read_write', 'system', 0)]
+
+2. Three files written as the system actor
+  write: success=True errors=[]
+  labels: [('/', 5), ('/policies', 5), ('/policies/mfa.md', 5), ('/policies/passwords.md', 5), ('/runbooks', 5), ('/runbooks/reset-mfa.md', 5)]
+
+3. set_posture('/', 'read') directly on the storage, as the system actor: statements counted
+  set_posture: success=True errors=[]
+  relabel: rows=6 statements=2 transactions=1
+  statements: 24 verbs: ['UPDATE', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'INSERT', 'UPDATE', 'UPDATE', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'DELETE', 'UPDATE', 'SELECT', 'UPDATE', 'SELECT', 'SELECT']
+  transactions (BEGIN): 3
+  vfs_grants rows: [('*', '/', 'read', 'system')]
+  labels: [('/', 2), ('/policies', 2), ('/policies/mfa.md', 2), ('/policies/passwords.md', 2), ('/runbooks', 2), ('/runbooks/reset-mfa.md', 2)]
+
+4. set_posture('/runbooks', 'read_write'): statements counted
+  set_posture: success=True errors=[]
+  relabel: rows=2 statements=2 transactions=1
+  statements: 25 verbs: ['UPDATE', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'INSERT', 'UPDATE', 'INSERT', 'UPDATE', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'DELETE', 'UPDATE', 'SELECT', 'UPDATE', 'SELECT', 'SELECT']
+  labels: [('/', 2), ('/policies', 2), ('/policies/mfa.md', 2), ('/policies/passwords.md', 2), ('/runbooks', 5), ('/runbooks/reset-mfa.md', 5)]
+
+5. The same posture set again: is anything written?
+  set_posture again: success=True errors=[]
+  relabel: rows=0 statements=2 transactions=1
+  statements: 24 mutations: 11 verbs: ['UPDATE', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'INSERT', 'UPDATE', 'UPDATE', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'UPDATE', 'UPDATE', 'DELETE', 'UPDATE', 'SELECT', 'UPDATE', 'SELECT', 'SELECT']
+
+6. A posture at a path that holds no row
+  set_posture at an absent path: success=True errors=[]
+  statements: 25
+  system write under a 'none' posture: success=True errors=[]
+  labels: [('/not', 2), ('/not/there', 2), ('/not/there/yet', 0), ('/not/there/yet/new.md', 0)]
+
+7. What the caller local_mcp sees: inherited from the nearest posture above
+  read /policies/passwords.md: success=True errors=[]
+  read /runbooks/reset-mfa.md: success=True errors=[]
+  read /not/there/yet/new.md: success=False errors=[(<ErrorKind.not_found: 'vfs.not_found'>, '/not/there/yet', 'Not found')]
+  write over /policies/passwords.md: success=False errors=[(<ErrorKind.permission_denied: 'vfs.permission_denied'>, '/policies/passwords.md', 'Permission denied')]
+  write new /policies/new.md: success=False errors=[(<ErrorKind.permission_denied: 'vfs.permission_denied'>, '/policies/new.md', 'Permission denied')]
+  write over /runbooks/reset-mfa.md: success=True errors=[]
+  system write under 'read' through the file system: success=True errors=[]
+
+8. Is there a way to remove a posture row?
+  revoke('/runbooks', '*'): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, None, "Invalid: revoke: '*' is not a grantable principal id")]
+  fs.revoke('/runbooks', '*'): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, None, "Invalid: revoke: '*' is not a grantable principal id")]
+  fs.grant('/runbooks', '*', 'read'): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, None, "Invalid: grant: '*' is not a grantable principal id")]
+
+9. Restating the inherited level at /runbooks gives what removal would
+  set_posture('/runbooks', 'read'): success=True errors=[]
+  relabel: rows=2 statements=2 transactions=1 statements: 24
+  write over /runbooks/reset-mfa.md: success=False errors=[(<ErrorKind.permission_denied: 'vfs.permission_denied'>, '/runbooks/reset-mfa.md', 'Permission denied')]
+  grants('/runbooks'): [('/', '*', 'read'), ('/runbooks', '*', 'read')]
+
+10. A grant to a named principal is a different row and is untouched by a posture write
+  grant ada read_write at /policies: success=True errors=[]
+  vfs_grants rows: [('*', '/', 'none'), ('*', '/not/there/yet', 'none'), ('*', '/policies', 'list'), ('ada', '/policies', 'read_write'), ('*', '/runbooks', 'read')]
+  ada writes /policies/mfa.md: success=True errors=[]
+  local_mcp reads /policies/mfa.md: success=False errors=[(<ErrorKind.permission_denied: 'vfs.permission_denied'>, '/policies/mfa.md', 'Permission denied')]
+
+11. Every level is accepted by set_posture, and a word that is no level is refused
+  none: success=True
+  list: success=True
+  read: success=True
+  add: success=True
+  contribute: success=True
+  read_write: success=True
+  set_posture('/x', 'write'): success=False errors=[(<ErrorKind.invalid: 'vfs.invalid'>, None, "Invalid: set_posture posture must be one of ['add', 'contribute', 'list', 'none', 'read', 'read_write'], got 'write'")]
