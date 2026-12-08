@@ -455,8 +455,9 @@ Every test is written and seen failing before the code it pins. No test reads a 
 - `test_a_changed_ignore_file_hands_on_its_directory`.
 - `test_a_name_the_namespace_cannot_hold_is_dropped_and_makes_no_call`.
 - `test_arrivals_during_a_pass_are_handed_on_after_it`: the second `scan` begins after the first's answer.
-- `test_a_config_arrival_awaits_the_callable_once_then_runs_one_whole_pass`: three config arrivals inside one tick give one await; the config path is in no call's `paths`.
-- `test_a_callable_that_raises_is_logged_and_the_whole_pass_still_runs`.
+- `test_a_config_arrival_awaits_the_callable_once_and_runs_no_pass_of_its_own`: three config arrivals inside one tick give one await, zero calls to the pass by the watcher, and the watches placed again after the await; the config path is in no call's `paths`.
+- `test_a_callable_that_raises_is_logged_and_the_watcher_goes_on`: one `ERROR`, zero calls to the pass, and the next arrival is handed on.
+- The count of passes for a config change with spec 7's callable is pinned in spec 7's `test_a_config_change_through_the_watcher_is_one_pass_when_the_lines_change_and_none_otherwise` (spec 7, Tests), built after this spec.
 - `test_with_no_callable_a_config_arrival_does_nothing`.
 - `test_a_failed_pass_is_tried_again_with_the_same_paths_after_the_floor`: zero calls before the clock reaches one second, one after, with the same `paths`.
 - `test_failures_in_a_row_double_the_wait_to_a_minute_and_a_success_resets_it`: the calls counted at each advance.
@@ -534,7 +535,6 @@ In:
 - `src/vfs/_native.pyi`, `src/vfs/native.py`: the stub, the protocol number, the docstring's list of owners.
 - `src/vfs/storage/backends/local/watch.py`: `Hint`, `Gatherer`, `Clock`, `FolderWatcher`, `WatchState`, and the constants `QUIET_SECONDS`, `MAX_WAIT_TICKS`, `PASS_PATHS`, `PENDING_PATHS`, `LINGER_MS`, `ADD_DIRECTORIES`, `SAFETY_SHARE`, `SAFETY_FLOOR_SECONDS`, `POLL_SHARE`, `POLL_FLOOR_SECONDS`, `INDEX_FLOOR_SECONDS`, `INDEX_CEILING_SECONDS`, `RETRY_FLOOR_SECONDS`, `RETRY_CEILING_SECONDS`, `GONE_CHECK_SECONDS`, `TASK_NAME`, `THREAD_NAME`.
 - `src/vfs/storage/backends/local/watch_source.py`: `Arrival`, `HintSource`, `NativeSource`, `mount_type`, `NO_EVENT_FILE_SYSTEMS`, `NO_EVENT_PREFIX`.
-- `src/vfs/storage/backends/local/layout.py`: `CONFIG_NAME`, if spec 7 has not added it.
 - `src/vfs/storage/backends/local/__init__.py`: the export of `FolderWatcher`.
 - `src/vfs/offload.py`: two threads added to the docstring's list.
 - `.github/workflows/test.yml`: the `watch` job. `scripts/ci.sh`: the `watch crate` step.
@@ -542,7 +542,7 @@ In:
 
 Out:
 
-- The pass, the record, what is left out and the walk: [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md), with the three changes named under Builds on.
+- The pass, the record, what is left out, the walk, `index`, `entered_directories` and `CONFIG_NAME`: [spec 4](spec-4-a-folder-is-read-into-a-database-beside-it.md). This spec edits no file spec 4 makes but the package's `__init__.py`.
 - Writing a file to the disk, where it is staged, and what happens when both sides changed: [spec 6](spec-6-a-change-through-vfs-is-written-to-the-file-on-the-disk.md).
 - What the callable does, and the format of `.vfs/config.toml`: [spec 7](spec-7-a-config-file-sets-the-posture-of-a-served-folder.md).
 - Starting and stopping the watcher beside `serve`, the option that asks for polling, how the log is shown, and what the server does when `state` is `gone`: [spec 8](spec-8-vfs-serve-is-one-command.md).
@@ -567,7 +567,7 @@ The pages are not edited by this spec. Each sentence below cannot be built as wr
 - The binding's contract, "bytes and ints in, bytes and ints out", in the module docstring at `crates/vfs-core/src/python.rs:3-4`. A path crosses as `str` (decision 5), for the reason given there. The docstring gains the exception in words.
 - "These are the tree's deliberate threads, and there are no others", in the docstring at `src/vfs/offload.py:44-53`. Two threads are added to the list (decision 6); the sentence stands once they are named.
 - The plan's wording of the second option, "the `notify` crate inside `crates/vfs-core`", under "Choices no ruling settles" (`plan.md:83`). The crate is a member beside `vfs-core` (decision 3), and the choice is under Choices to confirm.
-- No ruling of the plan and no decision of spec 4 is reversed. The three changes spec 4 needs are additions and are under Builds on.
+- No ruling of the plan and no decision of spec 4 is reversed. The three shapes this spec needs of spec 4 are spec 4's decisions 24, 30 and 33.
 
 ## Not checked
 
@@ -584,7 +584,7 @@ The pages are not edited by this spec. Each sentence below cannot be built as wr
 - An overflow of the kernel's queue under the callback's real speed. It did not overflow at 240,000 files from four processes; the lost flag was seen by slowing the callback on purpose.
 - Symbolic links to directories under a watch, hard links, and a case-folding disk.
 - Python other than 3.14 for the probes, which ran with `uv run --no-project`; the abi3 library was not loaded on 3.11.
-- Specs 6, 7 and 8 as written. Spec 6 was not read, and specs 7 and 8 were not in the folder when this was written; their shapes are quoted from the plan, and the links to them use the plan's file names.
+- Spec 8 as written: it is not in the folder, and the link to it uses the plan's file name. Specs 6 and 7 were read where they name this spec, and not further.
 - The limit probe lowered `fs.inotify.max_user_watches` for the whole machine for about a second, and an earlier attempt left it at 40 for a few minutes before it was put back to 128,421. A write made inside `unshare -U -r` changed the value outside it.
 - No test of the suite was run, and nothing was built but the probe.
 
@@ -594,7 +594,7 @@ The pages are not edited by this spec. Each sentence below cannot be built as wr
 2. **The crate is a workspace member beside `vfs-core`, and not a module inside it** (decision 3). The other: `crates/vfs-core/src/watch.rs`, as the plan's words say, which keeps one crate and makes a three-system test build every grammar.
 3. **Watches are placed directory by directory on Linux** (decision 22). The other: one recursive registration, which `notify` extends by itself. It is far less code, takes a watch for every left-out directory, and floods on every build into one.
 4. **The server keeps answering from the database when its folder is gone** (decision 26). The others: the server exits, as git's daemon does on an unmount, which spec 8 would own; or every call is refused with `vfs.unavailable`, which needs a gate in `LocalStorage`. Keeping on is the side that changes no other spec and survives a folder that comes back.
-5. **The watcher owes a whole pass after every config change** (decision 25). The other: spec 7's callable says whether what is left out changed, which needs an argument the plan's seam does not have.
+5. **The watcher runs no pass after a config change, and spec 7's callable runs the one pass a change of exclude lines needs** (decision 25; spec 7, decision 18). The other: the watcher runs a whole pass after every config change, which is a second walk where the callable ran one, and a walk that finds nothing where the lines did not change. The cost of the side taken: a directory the new lines let in is watched only after the callable returns.
 6. **`start` runs the first whole pass itself** (decision 9). The other: `start` places the watches and the caller calls `storage.scan`, which leaves the order to the caller.
 7. **The watcher runs the index step, a minute apart at the soonest** (decision 17). The other: every pass runs it, `index=True`, which is simpler and runs an index pass for every save in a burst.
 8. **A folder on a network drive is detected on Linux alone** (decision 21). The other: read the file system's type on macOS and Windows in the crate, which is platform code that only the `watch` job would run.
