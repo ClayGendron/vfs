@@ -1,0 +1,21 @@
+== warm: uv run python b_walk.py tree100k ==
+root /tmp/claude-0/s/286915972956/scratchpad/spec-4/tree100k warm cpus 4
+os.walk + lstat per file (files, directories): 0.42s -> (100000, 9999)
+scandir, count only, no stat (files, directories): 0.12s -> (100000, 9999)
+scandir + stat per file (files, directories, bytes): 0.38s -> (100000, 9999, 675848299)
+ordered walk + stat per file (files, directories, in byte order): 0.47s -> (100000, 9999, True)
+ordered walk + read + sha256, one thread (files, bytes): 2.02s -> (100000, 675848299)
+read + sha256, four threads (files, bytes): 17.39s -> (100000, 675848299)
+read + utf-8 decode, one thread (text, not utf-8, holds NUL): 1.77s -> (100000, 0, 0)
+ordered walk peak traced memory bytes 1663944
+
+== cold, the page cache dropped before each step: uv run python b_walk.py tree100k cold ==
+root /tmp/claude-0/s/286915972956/scratchpad/spec-4/tree100k cold cpus 4
+os.walk + lstat per file (files, directories): 1.68s -> (100000, 9999)
+scandir, count only, no stat (files, directories): 0.75s -> (100000, 9999)
+scandir + stat per file (files, directories, bytes): 1.47s -> (100000, 9999, 675848299)
+ordered walk + stat per file (files, directories, in byte order): 1.66s -> (100000, 9999, True)
+ordered walk + read + sha256, one thread (files, bytes): 9.76s -> (100000, 675848299)
+read + sha256, four threads (files, bytes): 18.52s -> (100000, 675848299)
+read + utf-8 decode, one thread (text, not utf-8, holds NUL): 7.40s -> (100000, 0, 0)
+ordered walk peak traced memory bytes 1663944

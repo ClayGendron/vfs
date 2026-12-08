@@ -1,0 +1,18 @@
+'/' -> True 0 '/\nnotes\n' '' []
+'/notes' -> True 0 '/notes\na.md\n' '' []
+'notes' -> True 0 'notes\na.md\n' '' []
+'/nope' -> True 2 '/nope\n' "ls: cannot access '.': No such file or directory\n" []
+'' -> True 0 '\nnotes\n' '' []
+'/notes/' -> True 0 '/notes/\na.md\n' '' []
+'/notes/../notes' -> True 0 '/notes/../notes\na.md\n' '' []
+'/a\x00b' -> True 2 '/a\x00b\n' "ls: cannot access '.': No such file or directory\n" []
+'/notes/a.md' -> True 0 '/notes/a.md\n.\n' '' []
+'xxxxxxxxxxxxxxxxxxxx' -> True 2 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' "ls: cannot access '.': No such file or directory\n" []
+'' -> False '' True
+'true' -> False '' True
+'false' -> False '[exit status: 1]' True
+'echo hi >&2; exit 3' -> False 'hi\n[exit status: 3]' True
+'exit 124' -> False '[exit status: 124]' True
+system: False 2 [(<ErrorKind.invalid: 'vfs.invalid'>, "Invalid: a line never runs as the system actor; name the caller's authority")]
+raised: False 2 [(<ErrorKind.invalid: 'vfs.invalid'>, 'Invalid: a line may lower a budget, never raise it: fuel 1000000000000 is above 20000000000')]
+'\nERROR: Invalid: a line may lower a budget, never raise it: fuel 1000000000000 is above 20000000000 — Fix the flagged parameter and retry. (retry: never)\n[exit status: 2]'

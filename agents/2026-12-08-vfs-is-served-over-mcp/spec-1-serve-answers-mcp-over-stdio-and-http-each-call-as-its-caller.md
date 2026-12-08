@@ -1,0 +1,628 @@
+# `serve` answers MCP over stdio and over HTTP, and every call runs as its own caller
+
+A draft, written on 2026-12-08. It is not reviewed, and nothing is built. It was checked against `dev` at `c6a16bb4`. It is spec 1 of [the plan](plan.md), which splits spec 1 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md): `vfs.mcp.serve(fs, transport=...)` answers the Model Context Protocol (MCP) over stdio and over HTTP, offers the `cli` tool at `/mcp`, and runs every call as a named caller or, with `allow_anonymous=True`, as the anonymous caller. It is converted from two earlier drafts, [serve answers each request under its own authority](../2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount/spec.md) and [the `cli` tool runs one shell line per call at the wire](../2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire/spec.md), and it rests on [the research memo](research/2026-12-08-serve-is-buildable-as-ruled-on-the-sdks-low-level-server-and-the-evidence-changes-fifteen-points-of-the-draft.md), on the probes of [experiment 08](research/studies/experiments/08-serve-front/), and on the wire adapter built on `dev` (`src/vfs/mcp/adapter.py:69`).
+
+## The outcome wanted
+
+A host writes `await serve(fs, transport="stdio")` or `await serve(fs, transport="http", token_verifier=verifier)` and a client that speaks MCP reaches the file system. What is seen:
+
+- Over stdio the SDK's own client lists one tool, `cli`, calls it with `{"command": "ls /"}`, and reads the listing. The call ran as `local_mcp`, or as the authority the host passed.
+- Over HTTP the same client, sending `Authorization: Bearer <token>`, gets the same reply at `/mcp`. The call ran as the subject the token proves. Two clients with two tokens on one server each see their own files and never the other's.
+- A request with no token is answered 401 before a byte of its body is read. A request with a token that fails its proof is answered 401, with or without `allow_anonymous`.
+- A setting that cannot work raises `ValueError` naming the argument, before a socket is opened or a byte of input is read.
+- Each tool call leaves one log record that names the subjects, the actor, the client, the tool and the outcome, and holds no argument.
+- A signal, the end of input, or a cancel of the awaiting task stops the server, and the host's `finally: await fs.close()` runs.
+
+The target behaviour is [The MCP Server](../../documentation/reference/mcp-server.md) from the heading "`serve`" to the end, [Serve Many People over HTTP](../../documentation/how-to/serve-many-people-over-http.md), and [How VFS Is Served over MCP](../../documentation/explanation/how-vfs-is-served-over-mcp.md). Each sentence there is a decision with a test below, or is named under "What the docs must say".
+
+## Builds on
+
+- **The wire adapter, built on `dev`.** `to_call_tool_result(answer, *, revision, projection=None, budget=RENDER_CHARACTER_BUDGET)` (`src/vfs/mcp/adapter.py:69-75`). Decisions 30 to 32 change it.
+- **The shell host, built on `dev`.** `fs.cli(line, *, cwd="/", stdin=b"", limits=None, authority=None)` (`src/vfs/base.py:1913-1931`) and `run_cli` (`src/vfs/shell/host.py:292-319`). Decision 27 adds one budget to it.
+- **The kernel's doors, built on `dev`.** `Authority.of`, `Authority.on_behalf_of`, `Authority.anonymous` (`src/vfs/authority.py:212-248`) and `authority_from_token` (`src/vfs/authority.py:286`).
+- **The storage cancellation contract, built on `dev`.** "A cancelled write has changed nothing or has landed whole" ([Cancellation](../../documentation/maintainers/cancellation.md)). Decision 36 rests on it.
+- **Spec 3, [the token verifier](spec-3-the-token-verifier-takes-a-key-set-by-url-and-a-leeway.md), a unit of this plan, written as a draft.** Four shapes are relied on. Its decision 24: a verifier is any object with `async verify_token(self, token: str) -> Mapping[str, object] | ResultError` (`src/vfs/mcp/auth.py:80-83`, unchanged). Its decision 18: every failed proof is the one `vfs.unauthenticated` error, the shipped verifier raises nothing but its caller's cancel, and a proof may wait on a fetch of the key set. Its decision 19: `authority_from_token(claims, *, default_actor=None) -> Authority | ResultError`, which with `default_actor` given reads the actor from `act`, then `client_id`, then `azp`, and falls to `default_actor`. Its decision 22: `MCP_ACTOR: Final = Principal("service:mcp", kind="service")`, declared in `src/vfs/mcp/auth.py` and exported from `vfs.mcp`. This spec calls those two functions and decides nothing inside them.
+- **Spec 2, [the verb tools](spec-2-the-verbs-are-served-as-tools-at-a-second-address.md), a unit of this plan, written as a draft.** It relies on the seam of decisions 16 to 18. Its decision 19 states the shape it expected, and the paragraph "What spec 2 is reconciled to" under Decisions lists the six places where the two differ.
+- **Build order.** Spec 3, then this spec, then spec 2, as spec 3's "Builds on" also states. This spec lands with the `verbs` list empty (decision 18), so `/mcp/verbs` is not routed until spec 2 lands.
+- **[Shell runtime termination](../2026-11-22-shell-runtime-termination/spec.md), specified and built in part.** Its rule that a verb's wait is bounded by the line's deadline is not built. Decision 35 says what holds without it.
+
+## Terms
+
+- **Gate.** The code of vfs that stands in front of the SDK on an HTTP route. It answers a request it refuses and hands on a request it admits, with the caller attached.
+- **Era.** One of the two shapes the protocol has had. The handshake era is revisions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25, where a client first sends `initialize`. The modern era is 2026-07-28, where each request carries its revision and stands alone (`.venv/lib/python3.13/site-packages/mcp_types/version.py:24-44`, read in the project environment at mcp-types 2.3.0).
+- **Tool list.** A fixed set of tools served at one address. There are two, `cli` and `verbs`.
+- **Proof.** One call of the verifier's `verify_token`.
+- **The SDK.** The `mcp` distribution, version 2.3.0 in the project environment, and its low-level `Server` class.
+
+## What the code does today
+
+- `vfs.mcp` holds a verifier and an adapter and nothing that serves. It exports `PyJWTVerifier` and `TokenVerifier` alone (`src/vfs/mcp/__init__.py:20-22`), and its docstring says the package needs the `vfs-py[mcp]` extra (`src/vfs/mcp/__init__.py:3`).
+- Both modules guard their import and name the extra when the library is missing (`src/vfs/mcp/adapter.py:34-38`, `src/vfs/mcp/auth.py:34-41`).
+- The extra holds `pyjwt[crypto]` and `mcp-types` (`pyproject.toml:66`), and `all` names it (`pyproject.toml:67`). The core install holds seven distributions (`pyproject.toml:34-42`). `mcp`, `starlette` and `uvicorn` are installed in the project environment, and no line of `pyproject.toml` names any of them.
+- A `Run` that did not exit 0 ends its text `[exit status: N]` (`src/vfs/mcp/adapter.py:59`). A silent success replies the empty string. Run: [i_cwd_and_reply.out](research/studies/experiments/08-serve-front/kernel/i_cwd_and_reply.out), the lines for `true` and `false`.
+- A `Run`'s reply carries a structured answer on three revisions (`src/vfs/mcp/adapter.py:98`).
+- A cut keeps a head of `stdout + stderr` joined (`src/vfs/results/execution.py:162`), so standard error is the first thing to go.
+- A line runs under `DEADLINE_SECONDS`, 30.0 (`src/vfs/shell/host.py:102`). `run_cli` passes no deadline (`src/vfs/shell/host.py:318-319`), so `run_line` takes the default (`src/vfs/shell/host.py:203`). Neither a host nor a call can set it. `BUDGETS` is the machine's limits and `fuel` (`src/vfs/shell/host.py:87`).
+- The file system keeps its shell budgets and its default authority in private attributes (`src/vfs/base.py:320`, `src/vfs/base.py:334`). No public name reads either.
+- `fs.cli` hands `cwd` to the machine as given. It is not made canonical. Run: the same file, where `pwd` prints `notes` under `cwd="notes"` and prints `/notes/../notes` under `cwd="/notes/../notes"`.
+- A line as the system actor is refused inside `run_line` with `vfs.invalid` (`src/vfs/shell/host.py:208-210`).
+- A line that prints a file of bytes replies with a replacement character for each byte that is no text, and `isError` false. Run: [j_bytes.out](research/studies/experiments/08-serve-front/kernel/j_bytes.out).
+- With no `act` claim, `authority_from_token` makes the subject its own actor (`src/vfs/authority.py:297-298`). Spec 3's decision 19 adds the reading that does not.
+- A cancelled line cancels its machine and raises the cancel again (`src/vfs/shell/host.py:254-256`).
+- The SDK cancels a handler over stdio on a cancel notice and at the end of input, and over HTTP in the stateless JSON shape it cancels nothing. Run: [c_stdio_stop.out](research/studies/experiments/08-serve-front/stop/c_stdio_stop.out), lines "end of input mid-call" and "cancel notice mid-call"; and [f_cancel_disconnect_shutdown.out](research/studies/experiments/02-python-sdk/f_cancel_disconnect_shutdown.out).
+- With the SDK's own reader of standard input, a signal leaves the process running while input stays open. Run: [c_stdio_stop.out](research/studies/experiments/08-serve-front/stop/c_stdio_stop.out), "reader=sdk, SIGTERM with input open: still running 8 s after the stop". The reader is a worker thread that is not a daemon (`.venv/lib/python3.13/site-packages/anyio/_backends/_asyncio.py:934-943`).
+- uvicorn, left with its own signal handlers, raises the signal again after it has shut down, and the process dies before the code after `serve` runs. Run: [f_http_stop.out](research/studies/experiments/08-serve-front/stop/f_http_stop.out), "uvicorn's handlers alone, SIGTERM: exit code -15" with no `released` line.
+- h11 refuses a request whose headers pass 16 KiB (`.venv/lib/python3.13/site-packages/h11/_connection.py:69`), which is the size of the largest token alone (`src/vfs/authority.py:83`).
+
+## The problem
+
+1. **Nothing serves.** The pages describe a server, and the tree has two of its parts. A client cannot reach a file system at all.
+2. **A shared server is 150,000 calls a day from 1,000 people, about 20 a second at peak.** Every one must run as the right caller. One caller's authority reaching another caller's call is the fault that leaks files, so the caller cannot live in a global, a context variable set once, or anything kept between requests.
+3. **The SDK's ready-made front does not fit the rulings.** Its authentication middleware has its own token type and no anonymous rule. Its Host check compares case-sensitively, and it runs after the whole body is read (`.venv/lib/python3.13/site-packages/mcp/server/transport_security.py:126-183`). A request with no token would cost the server 4 MiB of memory before it is refused.
+4. **The adapter's reply is not the ruled reply.** The rulings want `[exit code: N]`, `(no output)`, a cut that spares standard error, and text alone for `cli`. The adapter does none of the four.
+5. **The deadline cannot be set.** The page gives `timeout_ms` a largest value, "the file system's own deadline for a line, 30,000 unless its host set another". A host cannot set another today.
+6. **A stop loses the host's cleanup or hangs.** Over HTTP a signal kills the process before `fs.close()`. Over stdio a signal does not end the process while the client holds the pipe open.
+7. **The dependencies are an extra.** The ruling is that `pip install vfs-py` brings everything serving needs.
+
+## Decisions
+
+### The package and its dependencies
+
+1. **Decided 2026-12-08: vfs is built on the SDK's low-level `Server`, and `mcp>=2.3,<2.4` joins the core dependencies.** The other course was to depend on `mcp-types` alone and write the protocol by hand. The SDK carries two eras of protocol, five revisions, the JSON-RPC framing, version negotiation, the stateless HTTP transport and the stdio transport. Writing those is thousands of lines that every new revision would change. The saving would be 6,194 KiB of 22,728 KiB (decision 3), since the verifier needs `cryptography` either way. The bound admits one minor, as the adapter's bound on `mcp-types` already does, because the revisions the adapter places are tied to it (`src/vfs/mcp/adapter.py:52-57`). A later minor is admitted by the commit that moves both bounds and the lock, where the end-to-end tests of this spec run on it.
+
+2. **Decided 2026-12-08: the `mcp` extra is removed, and six lines join `dependencies` in `pyproject.toml`.** They are `mcp>=2.3,<2.4`, `mcp-types>=2.3,<2.4`, `pyjwt[crypto]>=2.10.1,<3`, `starlette>=0.48,<2`, `uvicorn>=0.31.1,<1` and `anyio>=4.10,<5`. The extra's line (`pyproject.toml:66`) is deleted and `mcp` leaves the `all` line (`pyproject.toml:67`). `anyio` leaves the dev group (`pyproject.toml:89`). vfs imports `starlette`, `uvicorn` and `anyio` by name, so each is declared and not left to arrive through `mcp`. The three floors are the ones `mcp` 2.3.0 itself declares for the newest Python, read from its metadata in the project environment, so the lines narrow nothing a host could install. The import guards go: `src/vfs/mcp/adapter.py:34-38` becomes `import mcp_types`, and `src/vfs/mcp/auth.py:34-41` becomes a plain import. Reason: the ruling "There is no `mcp` extra" in [the plan](plan.md).
+
+3. **Decided 2026-12-08: 23 distributions join the core install, 22,728 KiB of source on disk, and none can be left out.** [h_weight.out](research/studies/experiments/02-python-sdk/h_weight.out) lists 28 distributions under `mcp`. Five are in the core already through pydantic: `pydantic`, `pydantic-core`, `annotated-types`, `typing-extensions` and `typing-inspection`. Five more are in today's extra: `cryptography` 15,093, `cffi` 718, `mcp-types` 348, `pycparser` 256 and `pyjwt` 119, which sum to 16,534 KiB. The other eighteen sum to 6,194 KiB, the figure the probe prints. 16,534 + 6,194 = 22,728 KiB, about 22.2 MiB. Each of the eighteen is required by `mcp` 2.3.0 or by something it requires, on every platform vfs ships, so the only way to leave one out is to leave `mcp` out, which decision 1 does not take. `cryptography` alone is two thirds of the weight and is what proves a token.
+
+4. **Decided 2026-12-08: the wheel budget is not touched.** `scripts/ci.sh` measures the vfs wheel alone against 50 MB (`scripts/ci.sh:25`, `scripts/ci.sh:55-56`). A dependency is a separate download and is not in it.
+
+5. **Decided 2026-12-08: `import vfs` imports no serving module, and `import vfs.mcp` imports all of them.** `vfs/__init__.py` does not import `vfs.mcp`, as today. Nothing under `src/vfs/` outside `src/vfs/mcp/` imports `mcp`, `mcp_types`, `starlette`, `uvicorn`, `anyio`, `jwt` or `cryptography`. The layer lint already places `vfs.mcp` above every other package and below `vfs` (`tests/lint/test_code_shape.py:91`), so a lower module that imported it would fail there. Run: [a_import.out](research/studies/experiments/08-serve-front/a_import.out). `import vfs` loads 709 modules and none of the watched ones. The serving stack loads 1,079. The clock readings in that file, 0.8 s and 1.4 to 1.6 s, are facts about one machine and no budget. `from vfs.mcp import PyJWTVerifier` now loads the whole stack, where today it loads 782 modules. That is paid once by a process that serves, and all imports stay at the top of each file.
+
+6. **Decided 2026-12-08: the package has eleven files, and `vfs.mcp` adds one name, `serve`, to its exports.** After spec 3 `__all__` is `["MCP_ACTOR", "PyJWTVerifier", "TokenVerifier", "serve"]`. The ASGI application is not exported (Choices to confirm, 2).
+
+   | Module | Holds |
+   |---|---|
+   | `src/vfs/mcp/__init__.py` | the exports |
+   | `src/vfs/mcp/auth.py` | the verifier and `MCP_ACTOR`, as spec 3 leaves them |
+   | `src/vfs/mcp/adapter.py` | the reply projection, changed by decisions 30 to 32 |
+   | `src/vfs/mcp/tools.py` | the seam: `ToolCall`, `ToolReply`, `ToolList`, `tool_reply`, `argument_error`, `CLI_PATH`, `VERBS_PATH` |
+   | `src/vfs/mcp/cli_tool.py` | `cli_list`, the `cli` definition, its description and its handler |
+   | `src/vfs/mcp/verbs.py` | `VERB_TOOLS` and `verbs_list`; empty in this landing, filled by spec 2 |
+   | `src/vfs/mcp/callers.py` | `LOCAL_MCP`, `CALLER_KEY`, `stdio_caller`, `request_caller`, `Refusal` |
+   | `src/vfs/mcp/protocol.py` | `build_server`: one SDK `Server` for one tool list, with the call record |
+   | `src/vfs/mcp/http.py` | the gate, the routes, the metadata documents, the run under uvicorn |
+   | `src/vfs/mcp/stdio.py` | the reader of standard input and the run over stdio |
+   | `src/vfs/mcp/server.py` | `serve` and the check of its arguments |
+
+   Spec 2 adds `schemas.py`, and the directory then holds twelve files.
+
+### `serve` and what it refuses
+
+7. **Decided 2026-12-08: the signature is the page's, unchanged.**
+
+   ```python
+   async def serve(
+       fs: AsyncVirtualFileSystem,
+       *,
+       transport: Literal["stdio", "http"],
+       authority: Authority | None = None,
+       token_verifier: TokenVerifier | None = None,
+       allow_anonymous: bool = False,
+       tools: Literal["cli", "verbs"] | Collection[str] | None = None,
+       host: str = "127.0.0.1",
+       port: int = 8000,
+       public_url: str | None = None,
+       authorization_servers: Collection[str] = (),
+       allowed_hosts: Collection[str] = (),
+       allowed_origins: Collection[str] = (),
+   ) -> None
+   ```
+
+   `serve` returns when its transport closes or a stop is asked for (decisions 37 to 39). It never closes `fs`. It reads no folder and no config file. `allow_open` and `open_postures` of the earlier draft are gone, by the ruling that the server adds no rule of its own.
+
+8. **Decided 2026-12-08: every argument is checked before a socket is opened, a thread is started or a byte of input is read, and each refusal is a `ValueError` whose message begins with the argument's name.** The checks run in the order of this table, and the first that fails raises.
+
+   | Argument named | Refused when |
+   |---|---|
+   | `transport` | it is neither `"stdio"` nor `"http"` |
+   | `token_verifier` | it is given over stdio, which carries no token |
+   | `allow_anonymous` | it is true over stdio, where the caller always has a name |
+   | `public_url`, `authorization_servers`, `allowed_hosts`, `allowed_origins` | one is given over stdio; the first given is named |
+   | `authority` | it is given over HTTP; or it is the system actor; or it is the anonymous caller |
+   | `fs` | its `default_authority` is the system actor |
+   | `token_verifier` | over HTTP it is `None` and `allow_anonymous` is false; the message also names `allow_anonymous` |
+   | `tools` | a string other than `"cli"` and `"verbs"`; an empty collection; a name that is neither `cli` nor in `VERB_TOOLS`; over stdio, `cli` named beside a verb; a list that was named and holds no tool this file system offers |
+   | `port` | not an integer from 1 to 65,535 |
+   | `host` | empty, `0.0.0.0` or `::`, with no `public_url` and no `allowed_hosts` |
+   | `public_url` | not `http://` or `https://` with a host; or it has a path other than `/`, a query or a fragment |
+   | `authorization_servers`, `allowed_hosts`, `allowed_origins` | a bare string; an authorization server that is not an `http` or `https` URL; a host that is not `name` or `name:port`; an origin that is not `scheme://host` or `scheme://host:port`; any value holding `*` |
+
+   `host` and `port` are ignored over stdio, since their defaults cannot be told from a value given. A bare string is refused where a collection is wanted because a string is a collection of its characters, and `allowed_hosts="example.com"` would otherwise accept eleven one-letter hosts. The page lists three of these cases; the rest follow its sentences "It is refused over HTTP" and "It is refused over stdio" and its rule that a setting that cannot work is refused.
+
+9. **Decided 2026-12-08: `serve` refuses the system actor in both places it could enter.** An `authority` that is the system actor is refused, and so is a file system whose `default_authority` is the system actor. `serve` passes an explicit authority on every call, so the default is never used. It is refused all the same, because a later code path that forgot the argument would then run a client's call with every right, and the refusal costs one comparison at start. This carries the "`serve()` refusing the system actor" item of [the work list](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). The kernel keeps its own refusal for a line (`src/vfs/shell/host.py:208-210`).
+
+10. **Decided 2026-12-08: two read-only properties join `AsyncVirtualFileSystem`, mirrored on `VirtualFileSystem`: `default_authority -> Authority | None` and `shell_budgets -> Mapping[str, int]`.** The first returns `self._default_authority` (`src/vfs/base.py:334`). The second returns a `types.MappingProxyType` over `self._shell_budgets` (`src/vfs/base.py:320`), built once in the constructor. Decision 9 needs the first, and decision 25 needs the second for the largest `timeout_ms`. A serving module that read the private attributes would be a second owner of the kernel's fields.
+
+### The caller of a call
+
+11. **Decided 2026-12-08: over stdio there is one caller, fixed at start, and it is `local_mcp` unless an authority is given.** `callers.py` declares `LOCAL_MCP: Final = Principal("local_mcp", kind="service")` and `stdio_caller(authority: Authority | None) -> Authority`.
+   - With no authority, the caller is `Authority.on_behalf_of({LOCAL_MCP}, actor=LOCAL_MCP)`: `local_mcp` is the one subject and the actor. It holds no grant unless the host grants to the name, so it holds what the posture gives everyone.
+   - With an authority whose actor is one of its subjects, the shape `Authority.of` builds, the caller is `Authority.on_behalf_of(authority.subjects, actor=LOCAL_MCP, source_identity=authority.source_identity)`. A person does not type an MCP call, so the server never records one as its own actor.
+   - With any other authority, the caller is the authority as given. It names an actor that is not a subject, which only `Authority.on_behalf_of` builds.
+
+   `Authority.of(p)` and `Authority.on_behalf_of({p}, actor=p)` are equal values (`src/vfs/authority.py:212-237`), so the second case cannot tell them apart and rebuilds both. Reason for the name: the ruling of 2026-12-08 that the stdio caller defaults to `local_mcp`.
+
+12. **Decided 2026-12-08: over HTTP the caller is built again for every request by `request_caller`, from that request's headers alone.** `async def request_caller(headers: Sequence[tuple[bytes, bytes]], *, verifier: TokenVerifier | None, allow_anonymous: bool) -> Authority | Refusal`. `Refusal` is a `NamedTuple` of `status: int`, `words: str` and `failed_proof: bool`; the gate builds the challenge header from it (decision 23). The rule, in order:
+   - No `Authorization` header: `Authority.anonymous()` when `allow_anonymous` is true, else 401 with the challenge of decision 23.
+   - More than one `Authorization` header, a scheme other than `Bearer` in any letter case, an empty token, a token longer than `MAX_TOKEN_BYTES` (`src/vfs/authority.py:83`), or no verifier: 401 `invalid_token`. The verifier is not called.
+   - Otherwise one proof, `await verifier.verify_token(token)`. A `ResultError`, or any exception the verifier raises, is 401 `invalid_token`. An exception is also logged at ERROR with its type name and nothing else.
+   - On proven claims, `authority_from_token(claims, default_actor=MCP_ACTOR)`, spec 3's decisions 19 to 22. A `ResultError` is 400. An `Authority` is the caller. Its actor is never read by the server but for the record.
+
+   A failed proof is never treated as no proof: a request that carries a header is never anonymous. The function keeps nothing between calls. The token is passed to the verifier and to nothing else. The gate puts no clock of its own around a proof: a proof that waits on a fetch of the key set is bounded by spec 3's fetch deadline, and the request holds only its headers while it waits. No reason word of spec 3's decision 18 reaches a header or a body.
+
+13. **Decided 2026-12-08: the caller rides on the request and nowhere else.** The gate writes it to the ASGI scope under `CALLER_KEY: Final = "vfs.mcp.caller"`. The tool handler reads it back through `ctx.request.scope[CALLER_KEY]`. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out), "handler saw: caller: bob" in both eras. There is no module global, no context variable and no cache of callers, so there is nothing one request could leave for the next. Over stdio the one caller is a value closed over at start.
+
+14. **Decided 2026-12-08: two addresses are two resources, and the server holds no token for one back from the other.** Each address has its own metadata document (decision 23). The server is given one verifier, and that verifier decides which audiences it accepts. A host that serves both lists gives the verifier both audiences, which spec 3's `audience` takes as a collection. The server does not compare a token's `aud` with the address the request came to. Reason: an issuer's audience is often not a URL, and a check that the audience equals the address would refuse those issuers' tokens. This is the memo's point 9 as it took it (Choices to confirm, 4).
+
+15. **Decided 2026-12-08: the server passes a caller's token to nothing but its verifier, and logs none.** No handler, no tool and no record receives it.
+
+### The seam for a tool list
+
+16. **Decided 2026-12-08: a tool list reaches the server as one `ToolList`, declared in `src/vfs/mcp/tools.py`.**
+
+   ```python
+   CLI_PATH: Final = "/mcp"
+   VERBS_PATH: Final = "/mcp/verbs"
+
+
+   @dataclass(frozen=True, slots=True)
+   class ToolCall:
+       """One call of one listed tool, as its handler is told of it."""
+
+       fs: AsyncVirtualFileSystem
+       name: str
+       arguments: Mapping[str, object]
+       caller: Authority
+       revision: str
+
+
+   class ToolReply(NamedTuple):
+       """What a handler answers: the reply to send, and the word the call's log record carries."""
+
+       result: mcp_types.CallToolResult
+       outcome: str
+
+
+   @dataclass(frozen=True, slots=True)
+   class ToolList:
+       """The tools served at one address: their names, their definitions for a revision, and the one handler."""
+
+       key: Literal["cli", "verbs"]
+       path: str
+       names: tuple[str, ...]
+       definitions: Callable[[str], Sequence[mcp_types.Tool]]
+       call: Callable[[ToolCall], Awaitable[ToolReply]]
+   ```
+
+   `names` is every name the list holds, in the order served, and it is the same on every revision. `definitions(revision)` returns one `mcp_types.Tool` for each name, in that order, shaped for that revision. `call` is given only a `ToolCall` whose `name` is in `names`. `arguments` is the request's `arguments` object, or an empty mapping when the request sent none or sent `null`. A list is built once at start and is never changed.
+
+17. **Decided 2026-12-08: `tools.py` holds the two helpers every handler answers through.**
+   - `tool_reply(answer: Outcome, result: mcp_types.CallToolResult) -> ToolReply`. The outcome is `ok` when `answer.errors` is empty. Otherwise it is the kind of the first error whose severity is not `warning` or `info`, and with none, the kind of the first warning, and with none, `ok`. Run: [d_outcome.out](research/studies/experiments/08-serve-front/kernel/d_outcome.out). A line that exits 1 on a refused read carries `vfs.not_found`, `vfs.unauthenticated` or `vfs.permission_denied` as a warning, so the record of that call names the refusal though the reply's `isError` is false.
+   - `argument_error(tool: str, detail: str) -> ToolReply`. The reply is one text block, `f"{tool}: {detail}"`, with `isError` true and no structured answer. The outcome is `vfs.invalid`.
+
+18. **Decided 2026-12-08: `serve` builds its lists from two functions, `cli_list(fs)` in `cli_tool.py` and `verbs_list(fs, names=None)` in `verbs.py`, and a list with no tool is refused when it was named and is not routed when it was not.** Both return `ToolList | None`. `verbs_list` takes the chosen names as a `frozenset[str]`, or `None` for every verb tool the file system offers. In this landing `verbs.py` holds `VERB_TOOLS: Final[tuple[str, ...]] = ()` and a `verbs_list` that returns `None`, and spec 2 replaces both. The rule for `tools`:
+
+   | `tools` | stdio | HTTP |
+   |---|---|---|
+   | `None` | the `cli` list | each of the two lists that holds a tool, at its address |
+   | `"cli"` | the `cli` list | `/mcp` alone |
+   | `"verbs"` | the `verbs` list | `/mcp/verbs` alone |
+   | a collection | the one list its names lie in | `cli`, if named, at `/mcp`; the verbs named at `/mcp/verbs` |
+
+   A name the file system does not offer is left out without an error, which is spec 2's decision 3. A list that was asked for by name and is left with no tool raises `ValueError` naming `tools`. So until spec 2 lands, `tools="verbs"` is refused, and `tools=None` over HTTP serves `/mcp` alone. An address with no list answers 404. Reason for a list-level structure over one record for each tool: spec 2 builds its definitions by revision and dispatches by name through one coroutine, and the server needs nothing finer than the list.
+
+19. **Decided 2026-12-08: `build_server(tools: ToolList, fs, *, caller_of, instructions) -> Server` in `protocol.py` builds one SDK `Server` for one list, and writes four things around the handler.** `caller_of` is a function of the SDK's request context that returns the call's `Authority`.
+   - **The list.** `on_list_tools` returns `tools.definitions(ctx.protocol_version)`. The server is built with `cache_hints={"tools/list": CacheHint(ttl_ms=0, scope="private")}`, so on 2026-07-28 the list says it is private and not to be kept. This carries decision 9 of the earlier draft. The list is behind the gate, so a shared cache must not hold it.
+   - **The schema lookup.** `get_tool_input_schema` is a lookup in a dictionary built once from `tools.definitions("2026-07-28")`. Without it the SDK runs the list handler on every modern `tools/call` that has arguments (`.venv/lib/python3.13/site-packages/mcp/server/_streamable_http_modern.py:346-372`). Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out), "list handler calls caused by that one call: 0".
+   - **The unknown tool.** A `tools/call` whose name is not in `tools.names` raises `MCPError(INVALID_PARAMS, "unknown tool")`. The message does not repeat the name. No handler runs and no call record is written. Over HTTP it is status 200 with error `-32602` in the handshake era and status 400 with the same error on 2026-07-28, as the SDK frames it. Run: the same file, the two "unknown tool" lines.
+   - **The handler and its failure.** The server builds one `ToolCall` and awaits `tools.call`. Any `Exception` out of it is caught. The reply is one text block, `f"{name}: internal error; the call may or may not have run"`, with `isError` true. One ERROR record is written on `vfs.mcp` with the exception's type name and the last 20 frames of its traceback, formatted with `traceback.format_tb`, which prints file, line and function and never the exception's message. The call record's outcome is `vfs.internal`. `asyncio.CancelledError` is not an `Exception` and passes through.
+
+   The SDK refuses a malformed call by itself, before any of this runs: `arguments` that is a string or a list, a missing name, and a name that is not a string are each error `-32602`. Run: [e_bad_requests.out](research/studies/experiments/08-serve-front/e_bad_requests.out). `resources/list` and `prompts/list` are `-32601`, method not found, in the same file, because no handler is registered for them. The server registers `on_list_tools` and `on_call_tool` and nothing else, so it offers tools alone, sends no notification, and its capabilities say `listChanged` is false.
+
+20. **Decided 2026-12-08: the server names itself `vfs` with the package's version, and sends instructions of under 4,096 characters.** `Server("vfs", version=vfs.__version__, instructions=...)`. `protocol.py` declares two strings. `INSTRUCTIONS_CLI` is "This server serves one virtual file system through one tool, cli, which runs a line of bash inside it. Every call runs as the caller the server named for it, and that caller's access decides what the call may see and change. A path the caller may not see reads as not found." `INSTRUCTIONS_VERBS` is the same with its first sentence replaced by "This server serves one virtual file system, one tool for each verb." They are 274 and 239 characters. Run: [h_description.out](research/studies/experiments/08-serve-front/h_description.out). The SDK's OpenTelemetry middleware is left as shipped: it records the method, the request id, the tool name and an error type, and no argument.
+
+    **What spec 2 is reconciled to.** Its decision 19 expected "a function of the revision that returns the list, and a coroutine that takes a listed name, the arguments, the caller and the revision and returns a reply". Six things differ. (a) Spec 2 supplies `verbs_list(fs, names=None) -> ToolList | None` in `verbs.py`, built from its `verb_tools` and `call_verb`. (b) The call returns `ToolReply`, so `call_verb` ends with `tool_reply(answer, to_call_tool_result(...))`; the record's outcome cannot be read back from a reply's text. (c) `to_call_tool_result` gains the keyword `structured: bool = True` (decision 32), where spec 2's decision 16 says the signature is kept. (d) Every `Run`, a reply of `exec` included, ends `[exit code: N]` and answers a silent success `(no output)` (decisions 30 and 31). (e) The outcome is the first fatal kind and then the first warning's, where spec 2 says "the answer's first error". (f) A list asked for by name that holds no tool is refused at start, which decides the case spec 2's decision 3 leaves to this spec.
+
+### The HTTP front
+
+21. **Decided 2026-12-08: the HTTP front is one Starlette application under one uvicorn server, with one SDK session manager for each list, both stateless and both answering in JSON.** `http.py` builds, for each `ToolList`, `StreamableHTTPSessionManager(app=server, json_response=True, stateless=True, security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=False), max_request_body_size=REQUEST_BODY_BYTES)`, with `REQUEST_BODY_BYTES: Final = 4 * 1024 * 1024`. One lifespan enters both managers. The routes are `/mcp` and `/mcp/verbs`, each a `Gate` around its manager's ASGI application, and the two metadata paths of decision 23. The router's `redirect_slashes` is false, so `/mcp/` is 404 and not a redirect. The SDK's Host check is turned off because the gate's is the one check (decision 22). The SDK's authentication middleware, its `AccessToken` type and its `streamable_http_app()` helper are not used. uvicorn is configured with `http="h11"`, `log_config=None`, `access_log=False`, `proxy_headers=False`, `lifespan="on"`, `h11_max_incomplete_event_size=HEADER_BYTES` where `HEADER_BYTES: Final = 32 * 1024`, and the graceful timeout of decision 38. Reasons: `stateless=True` is the ruling that the server keeps no session, and the SDK then issues no session id; JSON replies are the page's "one JSON body"; `proxy_headers=False` keeps a forwarded header from changing what the gate reads; 32 KiB of headers lets a token of the largest size, 16 KiB, arrive beside the other headers; and `http="h11"` keeps that limit true where a host has `httptools` installed.
+
+22. **Decided 2026-12-08: the gate checks Host, then Origin, then the method, then the credentials, and reads no byte of the body.** Each refusal is a JSON body `{"error": "<fixed words>"}` that repeats nothing from the request.
+
+   | Order | Check | Refusal |
+   |---|---|---|
+   | 1 | Exactly one `Host` header, and its lower-cased value is an accepted host | 421, `host not accepted` |
+   | 2 | No `Origin` header, or exactly one whose lower-cased value is an accepted origin | 403, `origin not accepted` |
+   | 3 | The method is `POST` | 405 with `Allow: POST`, `method not allowed` |
+   | 4 | `request_caller` returns an authority (decision 12) | 401 with `WWW-Authenticate`, `credentials required` or `token not accepted`; or 400, `invalid token identity` |
+
+   The order puts the cheapest checks first and the proof last, so a request from a web page on another site costs no proof, and no check costs a read of the body. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out). "bad Origin, no token" is 403, "OPTIONS, no token" is 405, and "body one byte over the cap, no token" is 401. A request the gate admits goes to the SDK, which answers 413 for a body over 4 MiB, 400 for a content type that is not JSON, 406 for an `Accept` that takes no JSON, 202 for a notification, and 200 otherwise. A cross-site preflight is an `OPTIONS` request and is answered 405: the server sends no CORS header (Scope).
+
+   The accepted hosts and origins are two frozen sets of lower-cased strings, built once at start:
+   - When `host` is a loopback address or `localhost`: `127.0.0.1`, `localhost` and `[::1]`, each with the port, and the three `http://` origins of the same.
+   - The authority of `public_url` and its origin. Where the port is the scheme's own, 80 or 443, both the bare host and the host with the port are accepted.
+   - Each value of `allowed_hosts` and of `allowed_origins`, as given.
+
+   `public_url` left out is `http://` followed by the host and port, with an IPv6 host in brackets. A match is exact. No pattern and no wildcard is read. The check is what stops a page in a browser from reaching a server on the same machine.
+
+23. **Decided 2026-12-08: a 401 always carries `WWW-Authenticate: Bearer`, and names a metadata document only when the host named an authorization server.**
+
+   | Case | Header |
+   |---|---|
+   | No credentials, no authorization server | `Bearer` |
+   | No credentials, an authorization server | `Bearer resource_metadata="<public URL>/.well-known/oauth-protected-resource<path>"` |
+   | A failed proof | the same, with `error="invalid_token"` placed first after `Bearer` |
+
+   `<path>` is `/mcp` or `/mcp/verbs`, the address that was asked. The document is RFC 9728's protected-resource metadata: `{"resource": "<public URL><path>", "authorization_servers": [...], "bearer_methods_supported": ["header"]}`, with the servers in the order given. It is served at `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource/mcp/verbs`, to `GET` alone (any other method is 405 with `Allow: GET`), under the same Host and Origin checks, with no token. With no authorization server, and for an address that has no list, the path is 404. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out), the first three lines and the last two. No failure says which check of the proof failed.
+
+24. **Decided 2026-12-08: the five revisions served are the five the SDK and the adapter both place, and a request that names none is answered in 2025-03-26.** They are 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28 (`src/vfs/mcp/adapter.py:52-57`). The SDK negotiates the revision and routes the era by the request's headers (`.venv/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py:183-204`). A request that names no revision is read as `DEFAULT_NEGOTIATED_VERSION`, 2025-03-26 (`.venv/lib/python3.13/site-packages/mcp_types/_types.py:26`, `.venv/lib/python3.13/site-packages/mcp/server/streamable_http_manager.py:240`). In the handshake era over stateless HTTP a client may send `tools/call` with no `initialize` first, as `curl` does. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out), "a request as curl sends it". The reply to such a request is the text-only shape, since 2025-03-26 carries no structured answer.
+
+### The `cli` tool
+
+25. **Decided 2026-12-08: the `cli` tool is defined once at start by `cli_list(fs)`, with a closed input schema of three arguments.** The definition as sent, where `D` is the file system's `shell_budgets["deadline_ms"]`:
+
+   ```json
+   {
+     "name": "cli",
+     "description": "<decision 26>",
+     "inputSchema": {
+       "type": "object",
+       "properties": {
+         "command": {"type": "string", "description": "The line of bash to run."},
+         "cwd": {"type": "string", "description": "The directory the line starts in. The default is /.", "default": "/"},
+         "timeout_ms": {"type": "integer", "minimum": 1, "maximum": D, "description": "The line's deadline in milliseconds. The default and the largest value are D.", "default": D}
+       },
+       "required": ["command"],
+       "additionalProperties": false
+     },
+     "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+     "_meta": {"anthropic/alwaysLoad": true}
+   }
+   ```
+
+   The list is shaped by revision, as spec 2's decision 13 shapes its own: on 2024-11-05 the tool is `name`, `description` and `inputSchema`; from 2025-03-26 it also carries `annotations`; from 2025-06-18 it also carries `_meta`. The tool has no output schema, since its reply carries no structure. All four hints are stated because the protocol's defaults for a tool that states none include open-world, and a line reaches nothing outside the file system. `anthropic/alwaysLoad` keeps a client that defers tools from hiding the only one (the memo's point 12). The wire name `command` is the ruling of 2026-12-08; the Python call `fs.cli(line)` is unchanged.
+
+26. **Decided 2026-12-08: the description is `CLI_DESCRIPTION`, five paragraphs with the deadline filled in, at most 1,384 characters under a declared budget of 2,048.** `cli_tool.py` declares `CLI_DESCRIPTION_CHARACTERS: Final = 2_048` and the text below, where `{seconds}` is `f"{D / 1000:g}"`.
+
+   ```text
+   Run one line of bash inside a virtual file system and get back what it printed. The file system is all the line can reach: there is no network and no interpreter of another language, so curl, git, python and node do not exist.
+
+   The shell is bash 5.3: pipes, redirections, loops, functions, arrays and command substitution. The commands are bash's builtins and basename, cat, chmod, cp, cut, dirname, env, find, grep, head, ls, mkdir, mv, nl, printenv, rm, sed, seq, sort, tail, tee, touch, tr, uniq, wc and which, and the file system's own glob, search, traverse, edit, grants, grant, revoke, mkedge and rmedge. Each prints its options with --help. eval, source, exec, trap, alias and job control are refused.
+
+   Each call is a new shell. A variable, a function or a cd is gone in the next call, and only files last. Pass cwd to start in a directory other than /.
+
+   One pipeline does the work of many calls: grep -rn TODO /src | head -20 is one call. Send a large output to a file and read the part that is needed.
+
+   The reply is the line's standard output, then its standard error. A line that prints nothing replies (no output). A line that does not exit 0 ends its reply with [exit code: N]. A reply is at most 32,768 characters: a longer one is cut, and a marker line says how much was removed. The line is stopped at its deadline, {seconds} seconds unless timeout_ms asks for less.
+   ```
+
+   Run: [h_description.out](research/studies/experiments/08-serve-front/h_description.out): 1,375 characters at the default deadline and 1,384 at the largest value a budget can hold. The command names are the builtins [The Shell](../../documentation/reference/shell.md) lists. One text serves both a server with `cli` alone and one with a verbs address, as the earlier `cli` draft's decision 2 chose.
+
+27. **Decided 2026-12-08: the line's deadline becomes a budget named `deadline_ms`, an integer of milliseconds with the default 30,000, which a host sets and a call may lower.** In `src/vfs/shell/host.py`: `DEADLINE_MS: Final = 30_000` is declared, and `DEADLINE_SECONDS` becomes `DEADLINE_MS / 1000`; `BUDGETS` becomes `LIMITS | {"fuel", "deadline_ms"}` (`src/vfs/shell/host.py:87`), which puts the name in `LOWERABLE` too; `host_budgets` adds `"deadline_ms": DEADLINE_MS` to the extension's defaults before the host's values; and `run_cli` pops `deadline_ms` beside `fuel` (`src/vfs/shell/host.py:318`) and passes `deadline=Deadline.after(deadline_ms / 1000)` to `run_line`. No Rust changes: the name is handled in Python, as `fuel` is. So `AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 120_000})` is how "its host set another", and the kernel's existing rule refuses a call's value above the host's (`src/vfs/shell/host.py:313-316`). An integer of milliseconds answers the objection the verb-budget spec had to "a float among counts". This reverses a line of that spec (Earlier decisions this reverses).
+
+28. **Decided 2026-12-08: the handler checks the three arguments itself, in a fixed order, and a wrong argument runs no line.** The SDK checks nothing here (decision 19). Each refusal is `argument_error("cli", detail)`: one sentence, `isError` true, no exit-code line since no line ran. `fs.cli` is called zero times.
+
+   | Check, in order | `detail` |
+   |---|---|
+   | A key other than the three; the first in sorted order is named, JSON-quoted and cut to 64 characters | `unknown argument "line"; the arguments are command, cwd and timeout_ms` |
+   | `command` is missing | `command is required; the arguments are command, cwd and timeout_ms` |
+   | `command` is not a string | `command must be a string, not a number` |
+   | `cwd` is given and is not a string | `cwd must be a string, not a number` |
+   | `cwd` does not pass `resolve_path` | `cwd is not a path: ` and the reason `resolve_path` gives |
+   | `timeout_ms` is given and is not an integer; a boolean is not one | `timeout_ms must be an integer from 1 to D, not a string` |
+   | `timeout_ms` is below 1 or above `D` | `timeout_ms must be an integer from 1 to D, not 60000` |
+
+   The type is named in JSON's words: `string`, `number`, `boolean`, `null`, `array` or `object`. No value is repeated but a key cut to 64 characters and an integer. `cwd` goes through `resolve_path` (`src/vfs/paths.py:400`), the one gate for a caller's path, which makes it canonical and probes no storage; a directory that does not exist is the shell's to report. A `timeout_ms` above the host's deadline is refused and not lowered, as a `limits` value above the host's is (the memo's last paragraph). An empty `command` is passed on, and the shell answers it.
+
+29. **Decided 2026-12-08: an accepted call is one call of the kernel and one projection.** `run = await call.fs.cli(command, cwd=str(canonical), authority=call.caller, limits=limits)`, where `limits` is `{"deadline_ms": timeout_ms}` when the argument was given and `None` otherwise. Then `tool_reply(run, to_call_tool_result(run, revision=call.revision, structured=False))`. Standard input is empty. Each call is a new shell, so nothing lasts from call to call but files. The reply for each ending:
+
+   | Ending | Text | `isError` |
+   |---|---|---|
+   | The line printed and exited 0 | standard output, then standard error | false |
+   | The line printed nothing and exited 0 | `(no output)` | false |
+   | The line exited N, not 0 | the output, then `[exit code: N]` on a line of its own | false |
+   | The output passed 32,768 characters | a head of standard output, one marker line, standard error whole, then the facts and the exit-code line (decision 33) | as the line ended |
+   | The deadline passed | the output so far, the fact `vfs.timeout`, `[exit code: 124]` | true |
+   | A budget ended the line | the output so far, the fact `vfs.budget_exhausted`, `[exit code: 137]` | true |
+   | The line did not parse or held a refused word | the shell's message, the fact `vfs.invalid`, `[exit code: 2]` | true |
+   | The kernel refused the call before the line started | the fact, `[exit code: 2]` | true |
+   | A wrong argument (decision 28) | `cli: ` and one sentence | true |
+
+   `isError` is `not run.success`, as the adapter has it (`src/vfs/mcp/adapter.py:99`). No reply of `cli` carries `structuredContent`, on any revision. The image capture of the earlier `cli` draft's decisions 5 and 6 is not built (Scope).
+
+### The adapter and the renderer
+
+30. **Decided 2026-12-08: the last line of a `Run` that did not exit 0 is `[exit code: N]`.** `_STATUS_LINE` becomes `"[exit code: {}]"` (`src/vfs/mcp/adapter.py:59`). Reason: the ruling of 2026-12-08.
+
+31. **Decided 2026-12-08: a `Run` whose text would be empty replies `(no output)`.** `adapter.py` declares `_NO_OUTPUT: Final = "(no output)"` and uses it when the fitted text with its status line is the empty string. That is a line that exited 0, printed nothing and carries no fact. A reply is then never empty. It holds for every `Run`, a reply of `exec` included.
+
+32. **Decided 2026-12-08: `to_call_tool_result` gains one keyword, `structured: bool = True`, and with `False` no payload is built.** The line `payload = _shown_payload(answer, fitted) if structured else None` (`src/vfs/mcp/adapter.py:98`) reads `if structured and carries` where `carries` is the revision's answer today. The `cli` handler passes `False`, so `Run.to_payload` is called zero times for a `cli` reply. Reason: the ruling that a `cli` reply carries text alone, because some clients show the structured copy in place of the text. What `True` yields for each answer is spec 2's.
+
+33. **Decided 2026-12-08: a cut `Run` loses standard output first.** `fit_run` (`src/vfs/results/execution.py:152-166`) stops joining the streams. `render.py` gains `fit_streams(first: str, second: str, errors, *, budget, hint) -> FittedStreams`, a `NamedTuple` of `text`, `first_shown`, `second_shown` and `rows_remaining`, and `fit_run` calls it once with standard output and standard error.
+   - Nothing is cut when the two streams and the facts fit the budget. The text is as today.
+   - When standard error fits whole beside the marker at its widest and the facts: a head of standard output is kept, whole printed lines, then the marker line, then standard error whole, then the facts. The marker stands where the cut is.
+   - When standard error does not fit even alone: standard output is dropped whole, a head of standard error is kept, whole printed lines, then the marker, then the facts.
+
+   There is one marker in each case, the renderer's own (`src/vfs/results/render.py:385-388`), and it counts every character and every printed line removed, of both streams. `FittedRun.stdout` and `FittedRun.stderr` are the parts shown, and the docstring of `stderr` (`src/vfs/results/execution.py:142-143`) changes to say it is whole unless standard output is shown not at all. The text is still never longer than the unbudgeted text, and at most the budget whenever the marker and the facts fit. `Run.to_str(budget=...)` changes with it for an in-process caller, since there is one renderer. Reason: the ruling of 2026-12-08, and that a line's error message is what a reader of a cut reply needs most.
+
+### The log
+
+34. **Decided 2026-12-08: the server logs to the `vfs.mcp` logger: one record at start, one for each tool call, and one warning for anonymous callers on a network.**
+   - **Start, INFO.** `serving transport=%s addresses=%s tools=%s admitted=%s`. `addresses` is the public URL of each served address joined by commas, or `-` over stdio. `tools` is the names of every list joined by commas. `admitted` is `tokens`, `anonymous` or `tokens,anonymous` over HTTP, and the caller's subjects over stdio.
+   - **Warning.** When `allow_anonymous` is true and `host` is neither a loopback address nor `localhost`: `anonymous callers are admitted on %s, which is not this machine's own address; they hold what the posture gives everyone`.
+   - **Call, INFO.** `call subjects=%s actor=%s client=%s tool=%s outcome=%s`. The five values are also attributes of the record, under the same names, for a handler that formats its own. `subjects` is `authority.subject_names` joined by commas (`src/vfs/authority.py:259-261`). `actor` is `authority.actor.sub`. `client` is the name and version the client sent in `clientInfo`, joined by `/`, and `-` when the request carries none. `tool` is the listed name. `outcome` is the handler's (decision 17).
+
+   Each value is escaped before it is written: every character that is not printable, and the space, becomes its backslash escape, so a subject that holds a line break cannot forge a second record. `client` is then cut to `CLIENT_FIELD_CHARACTERS: Final = 128`, since a client chooses it and a request may be 4 MiB. A record holds no argument, no path, no file content and no token. A request refused by the gate, and a call of an unknown tool, write no call record: neither reached a tool. Over stateless HTTP in the handshake era a request carries no `clientInfo`, so `client` is `-` there. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out), "handler saw: client: None" at 2025-11-25 and "client: mcp/0.1.0" at 2026-07-28. No database row is written for a call: a row for each read would turn three calls in four into writes.
+
+### Cancellation and shutdown
+
+35. **Decided 2026-12-08: over HTTP nothing cancels a call, and the line's deadline is the stop.** With no session and one JSON body for each request, neither a dropped connection nor a cancel notice reaches a handler (What the code does today). A line that has started runs to its end or to its deadline, and its writes are kept. The deadline is the kernel's, `deadline_ms`, and a call may lower it with `timeout_ms`. Until [shell runtime termination](../2026-11-22-shell-runtime-termination/spec.md) bounds a verb's wait by the deadline, a line whose verb is waiting on storage can run past it; this spec adds no second clock. This is the memo's point 11 (Choices to confirm, 6).
+
+36. **Decided 2026-12-08: over stdio a cancel reaches the line, and the server shields nothing.** A cancel notice, the end of input, and a stop each cancel the handlers in flight. Run: [c_stdio_stop.out](research/studies/experiments/08-serve-front/stop/c_stdio_stop.out), "handler: ended by CancelledError" in every such case, and the next call is answered. `run_line` cancels its machine and raises the cancel again. A verb that is writing at that moment follows the storage contract: it has changed nothing, or it has landed whole. The two shields that were considered are not taken. A shield around the whole line would make a cancel do nothing for up to the deadline. A shield around each write inside the shell host would change what a cancel of `fs.cli` does for every in-process caller, and would undo the termination spec's rule that an in-flight write is cancelled under the storage contract. A handler that must not be cut may shield itself, and the server does not prevent it. The memo's point 11 took the other side, "the shield is needed over stdio alone" (Choices to confirm, 7).
+
+37. **Decided 2026-12-08: over stdio vfs reads standard input itself, so that a signal can stop the server while input stays open.** `stdio.py` declares `StdinLines`, an async iterator of lines. A daemon thread named `vfs-mcp-stdin` reads descriptor 0 with `os.read`, 64 KiB at a time, splits on the line feed, and hands each line to a queue of size 1 on the event loop. It is passed to the SDK as `stdio_server(stdin=lines)`, and the SDK still owns standard output. The serving scope is one `anyio.CancelScope`. Run: [c_stdio_stop.out](research/studies/experiments/08-serve-front/stop/c_stdio_stop.out). With the SDK's reader a signal leaves the process running. With a reader over `sys.stdin.buffer` the interpreter dies at exit, code -6, on the buffer's lock. With `os.read` on the descriptor every case exits 0 and prints `released`. `serve` returns at the end of input, and at a stop.
+
+38. **Decided 2026-12-08: over HTTP a stop lets a request in flight finish for the length of a line's deadline and five seconds, and then cancels it.** uvicorn's `timeout_graceful_shutdown` is `math.ceil(D / 1000) + SHUTDOWN_GRACE_SECONDS`, with `SHUTDOWN_GRACE_SECONDS: Final = 5` in `http.py` and `D` the file system's `deadline_ms`. That is 35 seconds by default. Run: [f_http_stop.out](research/studies/experiments/08-serve-front/stop/f_http_stop.out). A request shorter than the grace is answered 200 after the signal, and one longer is cancelled when the grace ends. The listener is closed at once, so no new request is taken.
+
+39. **Decided 2026-12-08: a stop is SIGINT, SIGTERM, or a cancel of the task that awaits `serve`, and after each the host's own cleanup runs.**
+   - **Signals.** When `serve` runs on the main thread it installs its own handlers for SIGINT and SIGTERM before the transport starts, and puts the earlier handlers back when it returns. Over HTTP the handler sets uvicorn's `should_exit`. uvicorn installs its handlers inside ours, and when it has shut down it raises the signal again (`.venv/lib/python3.13/site-packages/uvicorn/server.py:329-353`), which lands in the vfs handler and repeats a stop already done. Over stdio the handler cancels the serving scope from the loop. `serve` then returns normally. Off the main thread no handler is installed, since Python allows none there, and the cancel is the stop.
+   - **A cancel.** Over HTTP the server runs in a task of its own that `serve` awaits under a shield. A cancel of `serve` asks for the same graceful stop, waits for the server to finish, and raises the cancel again, the same exception. Over stdio the cancel ends the scope.
+   - **What is released.** The listener, the two session managers and the signal handlers. `fs` is not closed.
+
+   Run: [f_http_stop.out](research/studies/experiments/08-serve-front/stop/f_http_stop.out). With the vfs handlers every case exits 0, the port is closed afterwards, and `released` is printed by the code after `serve`. The cancel case prints "run raised CancelledError after its stop".
+
+40. **Decided 2026-12-08: the server sends no progress and, over HTTP, carries no cancellation, and this is a named departure from the constitution's Article 5.** The article says "Long-running ops expose progress and cancellation when the transport allows. MCP surfaces MUST carry them" (`context/standards/constitution.md:124`). Over stdio cancellation is carried (decision 36). Over HTTP the transport as ruled, no session and no stream, does not allow either. Progress is not sent on either transport: a notification needs a stream the HTTP shape does not hold, a line is bounded at its deadline, and one behaviour on both transports is the page's rule. The departure ends when a tool is served whose run is not bounded by a line's deadline, or when a streamed reply is ruled in.
+
+### Limits
+
+41. **Decided 2026-12-08: the limits are five declared values, each owned in one place.**
+
+   | Limit | Value | Declared |
+   |---|---|---|
+   | Text of one reply | 32,768 characters | `RENDER_CHARACTER_BUDGET`, the renderer's |
+   | A line's deadline | 30,000 ms, or the host's | `deadline_ms` (decision 27) |
+   | A request's body over HTTP | 4 MiB | `REQUEST_BODY_BYTES` in `http.py` |
+   | A request's headers over HTTP | 32 KiB | `HEADER_BYTES` in `http.py` |
+   | A token | 16 KiB | `MAX_TOKEN_BYTES` (`src/vfs/authority.py:83`) |
+   | A caller's name | 255 characters | `MAX_PRINCIPAL_ID_LENGTH` (`src/vfs/authority.py:79`) |
+
+   None bounds the corpus, the number of callers or the number of calls. The server sets no limit on connections, on calls at once, or on calls a second: the page leaves rate and quota to a gateway. Over stdio there is no body cap, since the client is the process that started the server.
+
+## Cost
+
+The multiplier is per verb call: 150,000 tool calls a day, about 5 a second and about 20 a second at peak. The server adds no statement, no lock, and no structure that grows with the corpus, the callers or the calls.
+
+- **Statements.** Zero. The gate, the caller, the check of arguments, the reply and the record touch no storage. Everything a call costs in the database is the kernel's, under the call's own caller.
+- **Locks.** None taken and none held. No state is shared between two requests but the tool lists and the two accepted sets, which are frozen at start. A read never waits on anything the server holds.
+- **Proofs.** One for each HTTP request that carries a token. Run: [b_front.out](research/studies/experiments/08-serve-front/b_front.out). A handshake-era client cost 5 proofs for one list and two calls, which is one a call and three a connection (`initialize`, its notice, the list). A modern client cost 4. At 1,000 people and at most 5 sessions each a day, connections add 5,000 × 3 = 15,000 requests, so about 165,000 proofs a day, and about 22 a second at peak. What one proof costs is spec 3's: the signature check and the key set it keeps.
+- **Per request, before the tool.** One pass over the headers, bounded at 32 KiB. Two set lookups. Two `Principal` objects and one `Authority`. One dictionary lookup for the tool. At most three argument checks and one `resolve_path` over a `cwd` of at most 1,024 bytes (`src/vfs/paths.py:41`).
+- **Memory for each request.** The body, at most 4 MiB over HTTP, held by the SDK while it parses, and the parsed objects beside it. The reply, at most 32,768 characters, which is at most 131,072 bytes of UTF-8, and its JSON frame. A request refused by the gate holds none of the body: zero `receive` calls. At 20 calls a second and tens of milliseconds a call, one or two requests are in memory at once. The worst case is the number of open connections times 4 MiB, which the server does not bound and a gateway does. With `allow_anonymous=True` that worst case is open to anyone who can reach the port, and the page's advice to put a proxy in front covers it.
+- **The cut of a long reply.** `fit_streams` makes one pass over the stream it cuts and one count of line feeds over the stream it drops. Both are bounded by the line's `output_bytes` budget, 16 MiB, as today's single pass is.
+- **The record.** One for each call. Over HTTP it is at most 255 + 255 + 128 characters of values and under 100 of fixed text, so under 1 KiB, and about 100 bytes in the common case. 150,000 a day is 15 MB a day in the common case and at most 150 MB. Over stdio a caller may have 64 subjects (`src/vfs/authority.py:75`), so a record is at most 64 × 256 characters, about 16 KiB.
+- **At start.** One definition and one schema dictionary for each tool, built once. One description of at most 1,384 characters.
+- **The reader of standard input.** One thread and one queue of one line. A line has no cap over stdio, so the bytes held are the longest line the client sends.
+- **Shutdown.** Bounded: the deadline and five seconds, 35 by default.
+- **Import.** `import vfs` is unchanged at 709 modules. A process that serves loads 1,079.
+- **Install.** 22,728 KiB more on disk for every install (decision 3).
+
+## Left as it is
+
+- The Python call `fs.cli(line, *, cwd, stdin, limits, authority)` keeps its signature. Only `limits` gains a name it accepts.
+- `authority_from_token` and the verifier, which are spec 3's. `serve` makes no proof and fetches no key set at start; spec 3's choice 8 leaves that open, and it is not taken here.
+- The kernel's rules for who may do what. The server adds none, inspects no posture, and refuses no open file system.
+- The SDK's negotiation, framing, body cap and OpenTelemetry middleware.
+- The Rust engine. `SHELL_BUDGETS` in the extension does not gain `deadline_ms`.
+- `PAYLOAD_ERROR_BUDGET`, the revision sets and the budget check of the adapter.
+
+## Tests
+
+Written before the code, each at the layer the behaviour lives. None asserts a clock. A test that waits on a child process carries a deadline of its own and kills the child when it passes. `tests/mcp/support.py` holds two helpers: `call_asgi(app, method, path, headers, body)`, which drives an ASGI application in process and returns the status, the headers, the body and the number of `receive` calls; and `CountingVerifier`, which maps fixed token strings to claims and counts its calls.
+
+`tests/mcp/test_serve_arguments.py`:
+
+- `test_serve_refuses_each_setting_that_cannot_work`, one case for each row of decision 8's table. Each asserts `ValueError`, that the message begins with the argument's name, zero uvicorn servers built and zero reader threads started.
+- `test_serve_refuses_a_system_authority_and_a_system_default`.
+- `test_a_bare_string_is_refused_where_a_collection_is_wanted`.
+- `test_tools_chooses_the_lists_on_each_transport`, the eight cells of decision 18's table, with a stand-in `verbs_list` that holds two tools.
+- `test_a_named_list_with_no_tool_is_refused_and_an_unnamed_one_is_not_routed`.
+
+`tests/mcp/test_callers.py`:
+
+- `test_the_stdio_caller_is_local_mcp_with_no_authority`.
+- `test_an_authority_that_is_its_own_actor_acts_through_local_mcp`, and `test_an_authority_that_names_another_actor_is_kept`.
+- `test_a_request_with_no_header_is_anonymous_only_when_admitted`.
+- `test_a_request_with_a_header_is_never_anonymous`, over: a bad token, two headers, the `Basic` scheme, an empty token, a token one character over 16 KiB, and no verifier. Each is 401 `invalid_token` with `allow_anonymous` true and false. The verifier's count is 1 for the bad token and 0 for the rest.
+- `test_a_verifier_that_raises_is_a_failed_proof_and_its_message_is_not_logged`.
+- `test_proven_claims_that_cannot_be_a_caller_are_a_400`, with the subjects `system`, `anon` and the empty string.
+
+`tests/mcp/test_gate.py`, through `call_asgi`:
+
+- `test_the_gate_checks_host_then_origin_then_method_then_credentials`. A request wrong in all four ways is 421; with the host mended, 403; then 405 with `Allow: POST`; then 401. The verifier's count is 0 for the first three, and `receive` calls are 0 for all four.
+- `test_a_refused_request_reads_no_body`, with a body one byte over the cap and no token: 401 and zero `receive` calls.
+- `test_a_host_and_an_origin_match_exactly_in_any_letter_case`.
+- `test_a_loopback_bind_accepts_its_three_names_and_a_public_url_adds_its_own`, including the bare host at the scheme's own port.
+- `test_a_request_with_no_origin_is_accepted`.
+- `test_the_challenge_names_the_document_only_when_a_server_is_named`, the three rows of decision 23's table.
+- `test_the_metadata_document_names_its_own_address_and_needs_no_token`, at both paths, with 404 when no server is named and 405 for `POST`.
+- `test_a_body_over_the_cap_is_a_413_and_reaches_no_handler`, with a good token, counting handler entries.
+- `test_a_trailing_slash_is_a_404_and_not_a_redirect`.
+- `test_no_response_carries_a_session_id`, over an `initialize`, a list and a call in each era.
+- `test_no_refusal_repeats_anything_the_request_sent`, with a canary in the host, the origin, the token and the body.
+
+`tests/mcp/test_protocol.py`, through the SDK's `Server.run` over two in-memory streams:
+
+- `test_an_unknown_tool_is_a_protocol_error_and_runs_no_handler`, with zero call records.
+- `test_a_handler_that_raises_is_answered_in_fixed_words`, where the exception's message is a canary found in no reply and no record.
+- `test_one_record_is_written_for_each_call_and_holds_no_argument`. A canary is placed in the command, the `cwd`, a file's content and the token, and is found in no record of any logger.
+- `test_the_outcome_is_ok_or_the_first_fatal_kind_or_the_first_warning`, the three branches of decision 17.
+- `test_a_value_with_a_line_break_cannot_forge_a_record`, and `test_the_client_field_is_cut_to_128_characters`.
+- `test_the_list_is_private_and_not_kept_on_the_newest_revision`.
+- `test_a_modern_call_runs_the_list_handler_zero_times`.
+- `test_the_server_offers_tools_alone`: `resources/list` and `prompts/list` are method-not-found, and the capabilities hold `tools` alone.
+- `test_the_instructions_fit_4096_characters`.
+
+`tests/mcp/test_cli_tool.py`:
+
+- `test_the_definition_is_closed_and_states_four_hints`, and `test_the_definition_is_shaped_by_revision`.
+- `test_the_description_fits_its_budget_at_the_widest_deadline`.
+- `test_each_wrong_argument_is_answered_in_words_and_runs_no_line`, the seven rows of decision 28, with `fs.cli` called zero times.
+- `test_a_timeout_at_the_hosts_deadline_runs_and_one_above_is_refused`, on a file system built with `shell_budgets={"deadline_ms": 5_000}`.
+- `test_cwd_is_canonical_before_the_line_starts`, where `cwd="notes/../notes/"` makes `pwd` print `/notes`.
+- `test_each_ending_of_a_line_has_its_reply`, the nine rows of decision 29.
+- `test_a_cli_reply_carries_no_structure_on_any_revision`, with `Run.to_payload` called zero times.
+- `test_a_host_call_is_no_command_of_a_line`: `destroy`, `set_posture`, `add_member` and `add_mount` each end 127. Run today: [g_host_calls.out](research/studies/experiments/08-serve-front/kernel/g_host_calls.out). This carries decision 7 of the earlier `cli` draft.
+
+`tests/mcp/test_adapter.py`, changed and added:
+
+- `test_a_nonzero_exit_ends_the_text_with_the_exit_code_line`, replacing the nodes that hold `[exit status: N]`.
+- `test_a_silent_success_replies_no_output`, for a `cli` line and an `exec` run.
+- `test_structured_false_builds_no_payload`.
+
+`tests/results/test_execution.py` and `tests/results/test_render.py`:
+
+- `test_a_cut_run_keeps_standard_error_whole_and_cuts_standard_output`. The marker's counts equal the characters and lines removed.
+- `test_a_run_whose_standard_error_alone_does_not_fit_drops_standard_output`.
+- `test_a_fitted_run_is_never_longer_than_the_whole_and_fits_the_budget`, over every budget from 1 to the whole length.
+- `test_fit_streams_counts_what_it_shows`.
+
+`tests/shell/test_budgets.py` and `tests/shell/test_host.py`:
+
+- `test_deadline_ms_is_a_budget_a_host_sets_and_a_call_lowers`. A value above the host's is refused with the `RAISED` words and exit code 2, and the machine is never built.
+- `test_the_extensions_budgets_are_the_hosts_less_the_deadline`, replacing the equality at `tests/shell/test_budgets.py:100`.
+- `test_a_lowered_deadline_ends_a_loop_with_timeout_and_124`.
+
+`tests/base/test_authority.py`: `test_the_file_system_shows_its_default_authority`. `tests/shell/test_budgets.py`: `test_the_file_system_shows_its_shell_budgets_and_they_cannot_be_written`. `tests/test_sync.py`: `test_the_facade_shows_its_default_authority_and_its_shell_budgets`.
+
+`tests/mcp/test_serve_stdio.py`, each through the SDK's own client starting a child process:
+
+- `test_the_sdk_client_lists_and_calls_cli_over_stdio`. The list holds `cli` alone. A call of `echo hi > /a.md && cat /a.md` replies `hi`. A second call does not see a variable the first set.
+- `test_the_stdio_call_ran_as_local_mcp`, read from the version row the write made.
+- `test_standard_output_carries_protocol_lines_alone`: every line the child wrote there parses as JSON-RPC.
+- `test_a_cancel_notice_ends_a_running_line_and_the_next_call_is_answered`.
+- `test_a_write_cut_by_a_cancel_changed_nothing_or_landed_whole`, with a barrier at the storage's commit seam and the cancel placed before it and after it. The file is absent in the first case and whole in the second.
+- `test_end_of_input_returns_serve_and_leaves_the_file_system_open`.
+- `test_a_signal_stops_the_stdio_server_while_its_input_stays_open`, SIGTERM and SIGINT: the child exits 0 and prints the marker its `finally` writes.
+
+`tests/mcp/test_serve_http.py`, each against `serve` on a free port:
+
+- `test_the_sdk_client_lists_and_calls_cli_over_http_in_each_era`. The negotiated revisions are 2025-11-25 and 2026-07-28, the reply is the same text, and the verifier's count equals the number of requests.
+- `test_interleaved_callers_each_see_their_own_files_and_never_anothers`, the leak test. Three callers share one server: two tokens and the anonymous caller. Each owns one file the others may not read. Fifty calls for each are sent interleaved on concurrent connections. Every reply holds the caller's own file and none holds another's, and each call record names its own subject. It runs once with a verifier that yields to the event loop inside each proof, so a caller kept anywhere but on its own request would cross.
+- `test_a_revoked_grant_is_refused_on_the_next_request`, on one open connection.
+- `test_a_request_as_curl_sends_it_is_answered`, with no handshake and no revision header.
+- `test_a_token_of_the_largest_size_reaches_the_verifier`, through uvicorn and its header limit.
+- `test_a_signal_stops_the_http_server_and_the_code_after_serve_runs`, in a child process: exit code 0, the marker printed, the port closed.
+- `test_a_request_in_flight_is_answered_after_a_stop`, and `test_a_cancelled_serve_closes_its_listener_and_raises_the_same_cancel`.
+- `test_anonymous_callers_on_a_network_address_are_warned_of_once`, and `test_the_start_record_names_transport_addresses_tools_and_who_is_admitted`.
+
+`tests/test_package.py`:
+
+- `test_importing_vfs_loads_no_serving_module`: in a fresh interpreter, after `import vfs`, none of `vfs.mcp`, `mcp`, `mcp_types`, `starlette`, `uvicorn`, `anyio`, `jwt` and `cryptography` is in `sys.modules`. It replaces `test_importing_vfs_loads_no_mcp_types` (`tests/test_package.py:112`).
+- `test_core_identity_imports_without_the_serving_extra` (`tests/test_package.py:82`) is renamed `test_core_identity_imports_with_every_serving_module_blocked` and keeps its body.
+- `test_the_serving_package_names_its_extra_when_the_library_is_missing` (`tests/test_package.py:97`) is deleted with the guard it tested.
+- `test_vfs_mcp_exports_serve_beside_the_verifier`.
+
+No storage changes, so there is no Postgres leg. The leak test runs on the default storage; the rights it exercises are the kernel's and are held on both engines by the kernel's own suite.
+
+## Scope
+
+In:
+
+- `src/vfs/mcp/`: `__init__.py`, `adapter.py`, `tools.py`, `cli_tool.py`, `verbs.py` (the two empty names), `callers.py`, `protocol.py`, `http.py`, `stdio.py`, `server.py`. `auth.py` loses its import guard and nothing else.
+- `src/vfs/shell/host.py`: the `deadline_ms` budget.
+- `src/vfs/base.py` and `src/vfs/sync.py`: the two read-only properties.
+- `src/vfs/results/execution.py` and `src/vfs/results/render.py`: the cut that spares standard error.
+- `pyproject.toml` and the lock: the six dependency lines, the extra removed.
+- The tests named above.
+
+Out, and where each stays:
+
+- **The verb tools**, their schemas, hints, structured answers and their arguments' checks. [Spec 2](spec-2-the-verbs-are-served-as-tools-at-a-second-address.md).
+- **The verifier's arguments, the key set, the leeway, and the rule from claims to an authority.** [Spec 3](spec-3-the-token-verifier-takes-a-key-set-by-url-and-a-leeway.md).
+- **The `vfs serve` command**, what it prints, its options and its exit codes. [Spec 8](spec-8-vfs-serve-is-one-command.md).
+- **The seven folded directories of [the folding list](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/folded.md), section 1.** (1) The earlier draft of serve: carried here, less `allow_open`, the posture inspection, resources and the listing page. (2) The earlier `cli` draft: carried here, less the image capture. (3) [The wire adapter's later landings](../2026-11-25-the-wire-adapter-projects-a-result-to-mcp-blocks-within-budget/spec.md): spec 2. (4) [The attested members of a room](../2026-11-25-a-trusted-subsystem-names-the-members-of-a-room-and-the-authority-says-attested/spec.md): out, and it stays in its directory; no door of this spec builds an attested authority. (5) [A payload never raises on bytes outside a row](../2026-12-04-a-payload-never-raises-on-bytes-outside-a-row/spec.md): out here, since a `cli` reply builds no payload; spec 2's decision 17 builds it. (6) [The verifier's key set and leeway](../2026-12-04-the-token-verifier-takes-a-set-of-keys-and-a-leeway-the-host-sets/spec.md): spec 3. (7) [A run read from a payload with a bad field](../2026-12-07-a-run-read-from-a-payload-with-a-bad-field-does-not-read-as-success/spec.md): out, and it stays in its directory; the server writes replies and reads no payload back.
+- **[A budget refusal names the budget that was spent](../2026-12-08-a-budget-refusal-names-the-budget-that-was-spent/spec.md).** Out. A line ended by a budget replies with the fact the kernel gives it today, and that spec changes the fact's words in the kernel.
+- **Resources and prompts.** Not served. The earlier draft's decisions 10 to 12, the `vfs:///{+path}` template, the 12 MiB read budget and `read_bounded`, are dropped. The verbs read files under the same rights. A new spec would add them.
+- **The image capture of a line's last read**, decisions 5 and 6 of the earlier `cli` draft. Not built. It needs a mark inside the shell machine that the tree does not have. Bytes a line prints reach the text as replacement characters, as today.
+- **CORS.** No `Access-Control` header is sent and a preflight is 405. A client that runs in a browser page is not served. A new spec would add it.
+- **Rate limits, quotas, a cap on connections, TLS, and sign-in.** A gateway's or the identity provider's, as the page says.
+- **Exporting the ASGI application** for a host to mount in its own. Not taken here (Choices to confirm, 2).
+- **A shield for a write over stdio**, and bounding a verb's wait by the deadline. The second is the termination spec's.
+
+## What the docs must say
+
+The pages are not edited here. Each entry names a sentence that cannot be built as written, or that the evidence is against, with wording that can be built.
+
+1. **[The how-to](../../documentation/how-to/serve-many-people-over-http.md), lines 97 to 104 and 144 to 147.** The `serve` call of Step 4 passes no `authorization_servers`, and Step 6 shows a 401 that names a metadata document. With no authorization server the challenge is `WWW-Authenticate: Bearer` and nothing more (decision 23). Buildable: add `authorization_servers=["https://login.example.com/"]` to the call in Step 4 and in "Serving Callers with No Name".
+2. **The how-to, lines 112 to 114.** The printed line `vfs: serving https://files.example.com/mcp (cli) and /mcp/verbs (verbs), callers named by tokens from https://login.example.com/` follows a Python program that calls `serve`. `serve` prints nothing. It writes an INFO record on `vfs.mcp`, which a program that has not set up logging does not show, and the record's words are decision 34's. The `vfs:` line is the command's, and spec 8 owns it. Buildable: show that line under the `vfs serve` command, and say of the Python program that it logs its start on the `vfs.mcp` logger.
+3. **The how-to, line 130.** "The proxy must pass the `Authorization` header through unchanged." It must also pass `Host` through, or the host the proxy sends is named in `allowed_hosts`. A proxy that rewrites `Host` to its upstream address gets 421 for every request.
+4. **The how-to, lines 62 and 93, and [the reference](../../documentation/reference/mcp-server.md), line 244.** "A token for the `cli` tool carries the audience `<public URL>/mcp`, and a token for the verb tools carries `<public URL>/mcp/verbs`." The server has one verifier and does not compare a token's audience with the address (decision 14). Buildable, to add: "A host that serves both lists gives the verifier both audiences. The server accepts at either address any token its verifier proves."
+5. **The reference, lines 187 to 191.** "These are the cases" lists three refusals. Decision 8 has twelve rows. Buildable: replace the list with decision 8's table, or say "among the cases".
+6. **The reference, line 362.** "Over stdio, a client's cancel stops a line between its commands, and a write that has begun is finished first." A cancel stops the line where it is, and the write in flight follows the storage rule (decision 36). Buildable: "Over stdio, a client's cancel stops a line, and a write that was under way has changed nothing or has landed whole."
+7. **The reference, line 362.** "A line that has started runs to its end or to its deadline." It holds once a verb's wait is bounded by the deadline, which is the termination spec's and is not built (decision 35). Buildable until then, to add: "A call that is waiting on the database when the deadline passes ends when that wait ends."
+8. **The reference, line 311.** "A line's output that is not text, such as an image, is not sent. The reply names the path and the size." Nothing in the tree marks a line's output as bytes, and the capture that would is not built. Buildable: "A line's output that is not text is sent as text with a replacement character for each byte that is not one. Read such a file with a verb tool." Or the sentence is removed until the capture is specified.
+9. **The reference, lines 339 to 347.** The table of statuses leaves out four answers the server gives: 202 for a notification, 404 for a path that is not served, 406 for an `Accept` header that takes no JSON, and 400 for a content type that is not JSON, for a 2026-07-28 request whose headers and body disagree, and for an unknown tool on 2026-07-28. Buildable: add the rows. The 400 row as written covers the token's identity alone.
+10. **The reference, line 349.** "the header also names a document, served at `/.well-known/oauth-protected-resource/mcp`". There are two documents, one for each address. Buildable: add "and at `/.well-known/oauth-protected-resource/mcp/verbs` for the verbs address".
+11. **The reference, lines 183 and 351.** A server that listens on `0.0.0.0` with no `public_url` and no `allowed_hosts` is refused at start (decision 8), since no `Host` a client sends could be accepted. Buildable, to add to the `host` row: "A host of `0.0.0.0` or `::` needs `public_url` or `allowed_hosts`."
+12. **The reference, line 283, and [The Shell](../../documentation/reference/shell.md), line 235.** "30,000 unless its host set another" needs a name. Buildable, in the shell page's budgets table: the row "Seconds from the line's start to its end" becomes "Milliseconds from the line's start to its end, its verbs included (`deadline_ms`) | 30,000".
+13. **The reference, line 385.** "where its revision sends them" is true of the stdio transport and of 2026-07-28. Over HTTP in the four older revisions a request carries no client name, so the field is `-` there. Buildable: add that sentence.
+14. **The reference, line 321.** "No tool changes access or mounts." A `cli` line runs `grant`, `revoke` and `grants` as its caller, who may change access where it holds `read_write` ([g_host_calls.out](research/studies/experiments/08-serve-front/kernel/g_host_calls.out)). Spec 2 words the sentence for the verb tools. Buildable, to add under "The `cli` Tool": "A line may run `grant` and `revoke`, under the same rule as any caller."
+15. **The reference, line 393, to add.** "It sends no CORS header, so a client that runs inside a web page cannot call it."
+16. **[The explanation](../../documentation/explanation/how-vfs-is-served-over-mcp.md), line 51.** "Over MCP the two are never the same". For the default stdio caller the one subject and the actor are both `local_mcp` (decision 11). Buildable: "Over MCP a person is never recorded as the actor."
+17. **`documentation/reference/python-api/authority.md:31`.** "The verifier is optional. It needs the `vfs-py[mcp]` extra, which brings PyJWT, and it lives in `vfs.mcp`:" becomes "The verifier comes with `vfs-py` and lives in `vfs.mcp`:".
+18. **Docstrings.** `src/vfs/mcp/__init__.py` (the package no longer needs an extra, and exports `serve`), `src/vfs/mcp/adapter.py` (the exit-code line, `(no output)`, `structured`), `fit_run` and `FittedRun.stderr`, `BUDGETS` and `run_cli` in the shell host, and the `shell_budgets` paragraph of `AsyncVirtualFileSystem`. A docstring under `src/vfs/` is a page's content, so the build runs `scripts/docs.sh check`.
+
+## Earlier decisions this reverses
+
+- [The earlier draft of serve](../2026-11-25-serve-answers-each-request-under-its-own-authority-and-refuses-an-open-mount/spec.md): decision 1's `allow_open`; decision 2's "Stdio requires a host-supplied non-system authority" and "HTTP requires a verifier"; decisions 3 and 4, the inspection of postures and `open_postures`; decisions 10 to 12, resources. Each by a ruling of 2026-12-08 in [the plan](plan.md), or by the memo's point 10.
+- [The earlier `cli` draft](../2026-11-25-the-cli-tool-runs-one-shell-line-per-call-at-the-wire/spec.md): decision 1's argument name `line`, by the ruling that the wire argument is `command`; decision 3's "take the least of the requested and the host's", replaced by a refusal; decisions 5 and 6, the image capture, left out.
+- [The wire adapter as landed](../2026-12-07-the-wire-adapter-projects-an-answers-text-and-a-lines-shown-output-to-one-reply/spec.md): decision 5's status line `[exit status: N]`; decision 6's head of the joined streams; decision 8 for a `cli` reply, which now carries no structure; decision 11, the extra.
+- [A line has a verb budget](../2026-11-21-a-line-has-a-verb-budget-and-cli-tightens-it/spec.md), line 44: "The deadline is not a budget a host or a `cli` call sets here". It becomes one, in milliseconds.
+
+## Not checked
+
+- Specs 2 and 3 were each read as a draft at one moment, and may have changed since. Spec 8 was not written.
+- The cost of one proof was not measured. No RS256 check was timed here.
+- The front was run at `mcp` 2.3.0, `starlette` 1.10.0, `uvicorn` 0.56.0 and `anyio` 4.12.1 alone. The floors of decision 2 were not installed or run.
+- Whether every distribution of decision 3 ships a wheel for each platform and Python version vfs ships was not read.
+- The header limit of decision 21 was read in h11 and uvicorn and was not run: no 16 KiB token was sent through uvicorn.
+- Signals, the reader over `os.read`, and the stop were run on Linux alone. Windows and macOS were not run.
+- `ctx.protocol_version` and `ctx.request` were read through the probes over HTTP. That `ctx.request` is absent over stdio was not printed; the stdio path does not read it.
+- No probe ran a real `fs.cli` behind the HTTP front. The front probes used stand-in handlers, and the kernel probes called `fs.cli` in process.
+- The cut of decision 33 was not prototyped. Its bound, never longer than the whole and within the budget, is stated from the existing `fit_output` and is held by a test over every budget.
+- The three client applications of the client guide were not run against anything here.
+- The revision from which a tool may carry `_meta`, taken as 2025-06-18 in decision 25, was not read in the protocol's text. The probe sent `_meta` and annotations on every revision and the SDK's client accepted both.
+- The earlier drafts' roadmap criteria were not traced one by one.
+
+## Choices to confirm
+
+1. **The four HTTP arguments** (the memo's point 8). Taken: `public_url`, `authorization_servers`, `allowed_hosts` and `allowed_origins`, as the page has them. The other: read the authorization server from the verifier's issuer, which would make the how-to's Step 4 true as written and would tie `serve` to an attribute no verifier protocol declares.
+2. **The ASGI application is not exported.** Taken: `vfs.mcp` exports `serve` alone. The other: a function that returns the application for a host to mount in its own. Adding it later is additive; the lifespan, the signals and the accepted hosts would then be the host's to wire.
+3. **23 distributions join the core** (decisions 1 to 3). Taken: depend on `mcp`. The other: `mcp-types` alone and a protocol written here, 6,194 KiB lighter.
+4. **Two addresses, one verifier** (the memo's point 9, decision 14). Taken: the server does not compare a token's audience with the address. The other: it does, which makes the page's sentence exact and refuses every issuer whose audience is not the URL. Spec 3's Scope names that check as this spec's to decide.
+5. **Resources are left out** (the memo's point 10).
+6. **Over HTTP the deadline is the only stop** (the memo's point 11, decision 35).
+7. **No shield over stdio** (decision 36). Taken: a cancel reaches the line, and a write lands whole or not at all. The other, the memo's side: a write that has begun is finished first, by a shield in the shell host around each changing verb. Taking it later changes no reply and no signature.
+8. **A `timeout_ms` above the host's deadline is refused**, not lowered (decision 28).
+9. **One log record for each call, and none for a refused request or an unknown tool** (the memo's point 14, decision 34). The other: a record for each refused request, which an unauthenticated sender could then write at will.
+10. **Server instructions and `anthropic/alwaysLoad` on `cli`** (the memo's point 12), and all four hints stated with `openWorldHint` false (its point 13).
+11. **`local_mcp` as the name**, over `mcp`. Taken: the page's name.
+12. **`deadline_ms` as a shell budget** (decision 27). The other: an argument of `serve`, which would leave `fs.cli` in process with no way to set it and give one fact two owners.
+13. **A wildcard `host` with no `public_url` and no `allowed_hosts` is refused at start.** The other: start, and answer 421 to every request.
+14. **A list asked for by name that holds no tool is refused, and an address with no list is 404.** The earlier draft's choice 6 took the other side: such an address answers and lists nothing.
+15. **`(no output)` and `[exit code: N]` hold for every `Run`**, a reply of `exec` included. The other: for `cli` alone, with a second constant for `exec`.
+16. **A cut that cannot keep standard error whole keeps its head and drops standard output.** The other: keep its tail, where a program's last message is.
+17. **The tool list on 2026-07-28 is private with a lifetime of zero.** The other: a lifetime of minutes, since the list is the same for every caller while a server runs.
+
+## One line
+
+`vfs.mcp.serve` is a gate and a tool list on the SDK's low-level server: it names the caller of every request from that request alone, runs `cli` as that caller, replies in text, logs who called and never what, and stops cleanly.

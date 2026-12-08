@@ -1,0 +1,39 @@
+1 a directory and files under it, in one batch, in byte order
+  first : ok True rows [('/docs', 'created'), ('/docs/a.md', 'created'), ('/docs/empty', 'created'), ('/LICENSE', 'created'), ('/Makefile', 'created')] errors []
+  second: ok True rows [('/docs', 'unchanged'), ('/docs/a.md', 'unchanged'), ('/docs/empty', 'unchanged'), ('/LICENSE', 'unchanged'), ('/Makefile', 'unchanged')] errors []
+2 a directory entry for a directory that a file write already made as a parent
+   ok True rows [('/made/by/parent.md', 'created')] errors []
+   ok True rows [('/made', 'unchanged'), ('/made/by', 'unchanged')] errors []
+3 a file where a directory row stands, with one good entry in the same batch
+   ok False rows [] errors [(<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/docs', 'Wrong kind: directory')]
+   /good.md written: False
+4 a file beneath a path that is a file, with one good entry in the same batch
+   ok False rows [] errors [(<ErrorKind.wrong_kind: 'vfs.wrong_kind'>, '/LICENSE', 'Wrong kind: file')]
+   /good.md written: False
+5 bytes that are not UTF-8, written twice; and text, against the sha256 of the same bytes
+  first : ok True rows [('/blob.bin', 'created'), ('/words.txt', 'created')] errors []
+  second: ok True rows [('/blob.bin', 'unchanged'), ('/words.txt', 'unchanged')] errors []
+   bytes row: (10, 'bytes', 0) hash equals sha256 of the bytes: True
+   text row : (10, 'text', 0) hash equals sha256 of the UTF-8: True
+   owner of a row the system actor wrote: None
+6 the same body with the executable bit changed, then unchanged
+   ok True rows [('/run.sh', 'created')] errors []
+   ok True rows [('/run.sh', 'updated')] errors []
+   ok True rows [('/run.sh', 'unchanged')] errors []
+   row: (1, 2)
+7 a file's body replaced: the version table afterwards
+   ok True rows [('/docs/a.md', 'updated')] errors []
+   version rows: [{'size_bytes': 6, 'actor': 'system', 'provenance': 'system', 'source_identity': None}]
+8 a delete of one path that exists and one that does not
+   ok False rows [] errors [(<ErrorKind.not_found: 'vfs.not_found'>, '/never-was.md', 'Not found')]
+   /LICENSE deleted_at set: False
+  only the one that does not: ok False rows [] errors [(<ErrorKind.not_found: 'vfs.not_found'>, '/never-was.md', 'Not found')]
+  the one that exists, alone: ok True rows [('/LICENSE', 'deleted')] errors []
+  the same one again, now deleted: ok False rows [] errors [(<ErrorKind.not_found: 'vfs.not_found'>, '/LICENSE', 'Not found')]
+9 a delete of a directory with what is under it, then a write at a deleted path
+   ok True rows [('/docs', 'deleted')] errors []
+   ok True rows [('/docs/a.md', 'created')] errors []
+10 a name the namespace does not take, with one good entry in the same batch
+   the entry was built with path '/ends-with-space/x.md'
+   ok True rows [('/ends-with-space/x.md', 'created'), ('/good2.md', 'created')] errors []
+   a control character raised ValidationError 1 validation error for Entry

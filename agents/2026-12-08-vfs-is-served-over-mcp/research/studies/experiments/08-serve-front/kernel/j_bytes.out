@@ -1,0 +1,4 @@
+write: True []
+'cat /pixel.png' -> False '�PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15ĉ\x00��\x00��\x00��\x00��\x00��\x00��\x00��\x00��\x00��\x00��' []
+'cat /pixel.png | wc -c' -> False '63\n' []
+'head -c 8 /pixel.png' -> False '�PNG\r\n\x1a\n' []

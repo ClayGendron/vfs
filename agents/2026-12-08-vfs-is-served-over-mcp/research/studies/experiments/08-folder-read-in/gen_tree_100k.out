@@ -1,0 +1,7 @@
+root /tmp/claude-0/s/286915972956/scratchpad/spec-4/tree100k
+files 100000 directories 10000 bytes 675848299
+file size: median 4090 mean 6758 max 262144
+files per directory: median 3 mean 10.0 max 1533 empty share 0.289
+directory depth: mean 6.4 max 14 share at 8 or more 0.246
+file depth: mean 7.38
+generated in seconds 70.2

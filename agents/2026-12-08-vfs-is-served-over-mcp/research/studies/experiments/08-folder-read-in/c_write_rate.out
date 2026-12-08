@@ -1,0 +1,40 @@
+== the first 10,000 files: uv run python c_write_rate.py tree100k db/c10k.db 10000 ==
+first touch ok True statements 123
+batch 0: files 10000 ok True read 0.12s entries 0.85s write 8.25s statements 104 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 27, 'INSERT': 33, 'RELEASE': 27, 'UPDATE': 1, 'PRAGMA': 11}
+first read: files 10000 bytes 67423092 in 9.3s = 1079 files/s; read 0.1s entries 0.8s write 8.3s
+database bytes after the writes 200851368
+rebuild: ok True in 34.3s = 291 files/s statements 1139 {'BEGIN': 86, 'UPDATE': 199, 'SAVEPOINT': 71, 'PRAGMA': 85, 'RELEASE': 71, 'SELECT': 382, 'ANALYZE': 13, 'DELETE': 138, 'INSERT': 94}
+database bytes after the rebuild 302202792
+refresh with nothing dirty: ok True in 0.06s statements 30 {'BEGIN': 6, 'UPDATE': 3, 'SAVEPOINT': 4, 'PRAGMA': 4, 'RELEASE': 4, 'SELECT': 9}
+second write of every batch, nothing changed: 3.4s = 2926 files/s statements 5 of which changing {}
+
+== all 100,000 files: uv run python c_write_rate.py tree100k db/c100k.db ==
+first touch ok True statements 123
+batch 0: files 10000 ok True read 0.13s entries 0.74s write 7.81s statements 104 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 27, 'INSERT': 33, 'RELEASE': 27, 'UPDATE': 1, 'PRAGMA': 11}
+batch 1: files 10000 ok True read 0.13s entries 0.76s write 8.67s statements 114 {'BEGIN': 2, 'SELECT': 6, 'PRAGMA': 2, 'ANALYZE': 6, 'SAVEPOINT': 30, 'INSERT': 37, 'RELEASE': 30, 'UPDATE': 1}
+batch 2: files 10000 ok True read 0.15s entries 1.07s write 8.63s statements 104 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 30, 'INSERT': 37, 'RELEASE': 30, 'UPDATE': 1, 'PRAGMA': 1}
+batch 3: files 10000 ok True read 0.10s entries 0.87s write 9.67s statements 104 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 30, 'INSERT': 37, 'RELEASE': 30, 'UPDATE': 1, 'PRAGMA': 1}
+batch 4: files 10000 ok True read 0.12s entries 0.76s write 8.71s statements 116 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 34, 'INSERT': 41, 'RELEASE': 34, 'UPDATE': 1, 'PRAGMA': 1}
+batch 5: files 10000 ok True read 0.11s entries 0.86s write 9.57s statements 103 {'BEGIN': 2, 'SELECT': 6, 'PRAGMA': 2, 'ANALYZE': 1, 'SAVEPOINT': 28, 'INSERT': 35, 'RELEASE': 28, 'UPDATE': 1}
+batch 6: files 10000 ok True read 0.15s entries 0.98s write 11.00s statements 86 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 24, 'INSERT': 31, 'RELEASE': 24, 'UPDATE': 1, 'PRAGMA': 1}
+batch 7: files 10000 ok True read 0.19s entries 1.22s write 9.19s statements 103 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 30, 'INSERT': 36, 'RELEASE': 30, 'UPDATE': 1, 'PRAGMA': 1}
+batch 8: files 10000 ok True read 0.10s entries 0.73s write 9.50s statements 108 {'BEGIN': 2, 'SELECT': 6, 'PRAGMA': 2, 'ANALYZE': 1, 'SAVEPOINT': 30, 'INSERT': 36, 'RELEASE': 30, 'UPDATE': 1}
+batch 9: files 10000 ok True read 0.10s entries 0.85s write 8.54s statements 99 {'BEGIN': 2, 'SELECT': 6, 'PRAGMA': 2, 'ANALYZE': 1, 'SAVEPOINT': 27, 'INSERT': 33, 'RELEASE': 27, 'UPDATE': 1}
+first read: files 100000 bytes 675848299 in 102.2s = 979 files/s; read 1.3s entries 8.8s write 91.3s
+database bytes after the writes 1130608384
+rebuild: ok True in 392.1s = 255 files/s statements 10426 {'BEGIN': 681, 'UPDATE': 1972, 'SAVEPOINT': 663, 'PRAGMA': 678, 'RELEASE': 663, 'SELECT': 3553, 'ANALYZE': 10, 'DELETE': 1310, 'INSERT': 896}
+database bytes after the rebuild 2221580632
+refresh with nothing dirty: ok True in 0.07s statements 30 {'BEGIN': 6, 'UPDATE': 3, 'SAVEPOINT': 4, 'PRAGMA': 4, 'RELEASE': 4, 'SELECT': 9}
+second write of every batch, nothing changed: 47.4s = 2110 files/s statements 50 of which changing {}
+exit 0
+
+== a folder of three files in two directories: uv run python c_write_rate.py work_h/handbook db/c3.db ==
+first touch ok True statements 123
+batch 0: files 3 ok True read 0.00s entries 0.00s write 0.04s statements 31 {'BEGIN': 1, 'SELECT': 4, 'SAVEPOINT': 4, 'INSERT': 6, 'RELEASE': 4, 'UPDATE': 1, 'PRAGMA': 11}
+first read: files 3 bytes 110 in 0.0s = 72 files/s; read 0.0s entries 0.0s write 0.0s
+database bytes after the writes 1673624
+rebuild: ok True in 0.2s = 16 files/s statements 113 {'BEGIN': 18, 'UPDATE': 7, 'SAVEPOINT': 7, 'PRAGMA': 18, 'RELEASE': 7, 'SELECT': 27, 'ANALYZE': 12, 'DELETE': 10, 'INSERT': 7}
+database bytes after the rebuild 2165864
+refresh with nothing dirty: ok True in 0.08s statements 30 {'BEGIN': 6, 'UPDATE': 3, 'SAVEPOINT': 4, 'PRAGMA': 4, 'RELEASE': 4, 'SELECT': 9}
+second write of every batch, nothing changed: 0.0s = 441 files/s statements 5 of which changing {}
+whole process, interpreter start and imports included: 1.574974992 s

@@ -1,0 +1,19 @@
+platform Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39
+python 3.13.18
+filesystem encoding utf-8 surrogateescape
+stat fields ['st_atime', 'st_atime_ns', 'st_blksize', 'st_blocks', 'st_ctime', 'st_ctime_ns', 'st_dev', 'st_gid', 'st_ino', 'st_mode', 'st_mtime', 'st_mtime_ns', 'st_nlink', 'st_rdev', 'st_size', 'st_uid']
+st_mtime_ns 1796758989081710597 st_ctime_ns 1796758989081710597 st_ino 1130691 st_dev 65024
+st_size 6 st_mode 0o100644 st_nlink 1
+burst: files 2000 distinct mtime_ns 2000 elapsed_ms 64
+burst: smallest nonzero gap ns 19555 trailing zeros of stamps (ns digits) 0
+quiet: files 2000 distinct mtime_ns 2000 smallest nonzero gap ns 17637
+same-size rewrite right after a stat: trials 2000 size+mtime_ns unchanged 0 ctime_ns unchanged 0
+same-size rewrite after an fstat on the writing handle: trials 2000 size+mtime_ns unchanged 0
+chmod: mtime changed False ctime changed True
+rename: mtime changed False ctime changed True inode changed False
+replace keeping size and mtime: size same True mtime same True inode changed True ctime changed True
+utime round trip True
+directory mtime: after child content change moved False after child added moved True
+non-UTF-8 name as str ["'bad-\\udcff-name.txt'"]
+non-UTF-8 name encodes as utf-8: no, surrogates not allowed
+case-sensitive folder True

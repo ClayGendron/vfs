@@ -1,0 +1,25 @@
+files 20000 bytes 136346218
+a storage that never ran an index pass
+  grep ok True matches 1; search ok True hits 1 errors [(<ErrorKind.unavailable: 'vfs.unavailable'>, 'Unavailable: no embedding provider is configured; the lexical leg alone answered')]
+arrangement 1: four batches written, then one full index pass
+  write batch 0: ok True 3.9s statements 206
+  write batch 1: ok True 4.0s statements 89
+  write batch 2: ok True 4.1s statements 84
+  write batch 3: ok True 4.6s statements 82
+  rebuild: ok True 70.0s statements 2198
+  writes 16.6s, index 70.0s, total 86.6s
+arrangement 2: the full pass after the first batch, the incremental pass after each later one
+  refresh before any index: ok False [(<ErrorKind.unavailable: 'vfs.unavailable'>, 'Unavailable: no index is published yet; run rebuild')]
+  write batch 0: ok True 4.9s statements 86
+  rebuild: ok True 18.0s statements 634
+  write batch 1: ok True 4.5s statements 84
+  refresh: ok True 16.9s statements 498
+  write batch 2: ok True 4.0s statements 89
+  refresh: ok True 15.8s statements 564
+  write batch 3: ok True 4.7s statements 86
+  refresh: ok True 16.0s statements 510
+  writes 18.1s, index 66.7s, total 84.8s
+  before the incremental pass: grep ok True matches 1 search ok True hits 1 search errors [(<ErrorKind.unavailable: 'vfs.unavailable'>, 'Unavailable: no embedding provider is configured; the lexical leg alone answered')]
+  refresh over one file: ok True 0.2s statements 120
+  after the incremental pass: grep ok True matches 1 search ok True hits 1 search errors [(<ErrorKind.unavailable: 'vfs.unavailable'>, 'Unavailable: no embedding provider is configured; the lexical leg alone answered')]
+exit 0

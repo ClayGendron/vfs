@@ -1,0 +1,10 @@
+git git version 2.43.0
+ripgrep ripgrep 14.1.0
+pathspec 1.1.1
+files in the tree 75 kept by git 33
+git keeps: ['.gitignore', 'a/b.txt', 'ax.dat', 'brace.txt', 'build.txt', 'by.dat', 'docs/sub/a.tmp', 'keep.log', 'litXstar', 'm.py', 'other/docs/a.tmp', 'p/cachex/c3', 'plain.txt', 'rooted/s/a.cfg', 'src/build.txt', 'src/dist/pkg.tar', 'sub/keep.txt', 'sub2/.gitignore', 'sub2/README.md', 'sub2/keep.log', 'sub2/run.log', 'sub2/x/only-here.txt', 'sub2/x/run.log', 'temp', 'temp12', 'upper.txt', 'vendor/x/gen/g1', 'x/foo/four', 'x/keep.log', 'x/logs/debug.txt', 'x/plain.txt', 'x/rooted/a.cfg', 'xdigit.txt']
+ripgrep: keeps 34; keeps what git drops ['1digit.txt', '{brace}.txt']; drops what git keeps ['brace.txt']
+pathspec: keeps 34; keeps what git drops ['1digit.txt']; drops what git keeps []
+vfs-glob sketch: keeps 33; keeps what git drops []; drops what git keeps []
+100,000 paths against 28 rules: sketch one program a rule 0.91s, pathspec 1.04s
+one native set of 26 groups over 100,000 rows: build and rows 0.05s, judge 0.296s, completed True, agrees with the loop on the first 5,000 True

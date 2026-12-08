@@ -1,0 +1,11 @@
+== nothing changed since the records were taken: uv run python d_later_start.py tree100k db/records.db ==
+filled 109999 records in 2.58s (every file read and hashed); table bytes 14614528
+later start, warm: 0.79s {'selects': 11, 'seen_files': 100000, 'seen_directories': 9999, 'unchanged': 109999, 'stat_differs': 0, 'new': 0, 'gone': 0} rows changed by the pass 0
+later start, cold (page cache dropped, table and tree): 2.26s {'selects': 11, 'seen_files': 100000, 'seen_directories': 9999, 'unchanged': 109999, 'stat_differs': 0, 'new': 0, 'gone': 0}
+peak traced memory of the pass, bytes 7354690
+
+== fresh records, then 100 files rewritten, 10 deleted, 10 added: uv run python d_later_start.py tree100k db/records.db mutate ==
+filled 109999 records in 2.05s (every file read and hashed); table bytes 14614528
+mutated: 100 rewritten in place at the same size, 10 deleted, 10 added
+later start, warm: 0.60s {'selects': 11, 'seen_files': 100000, 'seen_directories': 9999, 'unchanged': 109889, 'stat_differs': 100, 'new': 10, 'gone': 10} rows changed by the pass 0
+peak traced memory of the pass, bytes 7542482
