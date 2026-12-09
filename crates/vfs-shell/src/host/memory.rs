@@ -492,6 +492,13 @@ impl MemoryHost {
                     };
                 }
                 if *parents {
+                    let mut ancestor = path.as_str();
+                    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                        if matches!(self.nodes.get(parent), Some(Node::File { .. })) {
+                            return Err(HostError::NotADirectory);
+                        }
+                        ancestor = parent;
+                    }
                     self.add_dir(path);
                     return Ok(Reply::Done);
                 }
@@ -540,6 +547,18 @@ impl MemoryHost {
                         }
                         if to.starts_with(&format!("{from}/")) || to == from {
                             return Err(HostError::Invalid);
+                        }
+                        // A file never lands on a directory nor a directory on a file, anywhere in the tree.
+                        let clash = self.subtree(from).into_iter().any(|key| {
+                            let target =
+                                format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
+                            let file =
+                                |node: Option<&Node>| matches!(node, Some(Node::File { .. }));
+                            let found = self.nodes.get(&target);
+                            found.is_some() && file(self.nodes.get(&key)) != file(found)
+                        });
+                        if clash {
+                            return Err(HostError::Exists);
                         }
                         for key in self.subtree(from) {
                             let target =
