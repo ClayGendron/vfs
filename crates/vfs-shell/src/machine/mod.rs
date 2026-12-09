@@ -492,9 +492,11 @@ impl Machine {
             if self.hub.borrow().cancelled {
                 return Status::Ended(Fatal::Cancelled, CANCELLED_STATUS);
             }
-            match root.as_mut().poll(&mut cx) {
-                Poll::Ready(Ok(status)) => return Status::Done(status),
-                Poll::Ready(Err(fatal)) => {
+            let polled = root.as_mut().poll(&mut cx);
+            // A stop a job latched ends the line whatever the foreground did since: the first stop wins.
+            let latched = self.hub.borrow().fatal.clone();
+            match (latched, polled) {
+                (Some(fatal), _) | (None, Poll::Ready(Err(fatal))) => {
                     let status = match fatal {
                         Fatal::Budget(..) => BUDGET_STATUS,
                         Fatal::Cancelled => CANCELLED_STATUS,
@@ -502,7 +504,8 @@ impl Machine {
                     };
                     return Status::Ended(fatal, status);
                 }
-                Poll::Pending => {}
+                (None, Poll::Ready(Ok(status))) => return Status::Done(status),
+                (None, Poll::Pending) => {}
             }
             let hub = self.hub.borrow();
             if hub.yielded || !hub.requests.is_empty() {

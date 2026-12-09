@@ -240,10 +240,8 @@ impl Future for Checkpoint {
         if this.waited {
             return Poll::Ready(Ok(()));
         }
-        let spent = match hub.probe.as_mut() {
-            Some(probe) => probe(),
-            None => hub.ticks >= hub.slice_end,
-        };
+        // The machine's own count and its host's fuel probe each end a slice; the first spent wins.
+        let spent = hub.ticks >= hub.slice_end || hub.probe.as_mut().is_some_and(|probe| probe());
         if !spent {
             return Poll::Ready(Ok(()));
         }

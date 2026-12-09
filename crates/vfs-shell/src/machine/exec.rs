@@ -266,9 +266,16 @@ async fn run_item<'a>(
         let and_or = &item.and_or;
         jobs.push(Box::pin(async move {
             let result = exec_and_or(ctx, &mut child, and_or).await;
-            let status = match result {
+            let status = match result.or_else(subshell_status) {
                 Ok(status) => status,
-                Err(flow) => subshell_status(flow).unwrap_or(1),
+                Err(flow) => {
+                    // A fatal stop in a job is the line's: latched first-seen, with no final writes.
+                    if let Flow::Fatal(fatal) = flow {
+                        hub.borrow_mut().fatal.get_or_insert(fatal);
+                    }
+                    child.fds.clear();
+                    return;
+                }
             };
             let _ = flush_all(&mut child).await;
             child.fds.clear();
