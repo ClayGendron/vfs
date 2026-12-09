@@ -1870,7 +1870,11 @@ impl<'a> Parser<'a> {
         }
         self.token(1)?;
         self.leave();
-        Ok(WordPart::FunctionSub(value, Box::new(list), self.span_from(start)))
+        Ok(WordPart::FunctionSub(
+            value,
+            Box::new(list),
+            self.span_from(start),
+        ))
     }
 
     fn read_ansi_c(&mut self) -> Parsed<String> {

@@ -1542,8 +1542,7 @@ async fn declare_one(
             assign_array(ctx, sh, &base, &elements, append).await?;
         }
         None => {
-            if set_attrs & vars::ASSOC != 0
-                && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
+            if set_attrs & vars::ASSOC != 0 && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
             {
                 // Declared, still unset.
             }
@@ -1619,7 +1618,11 @@ async fn print_functions(
     for name in names {
         match sh.functions.get(&name).cloned() {
             Some(def) => {
-                let flags = if sh.readonly_functions.contains(&name) { "fr" } else { "f" };
+                let flags = if sh.readonly_functions.contains(&name) {
+                    "fr"
+                } else {
+                    "f"
+                };
                 let text = if names_only {
                     format!("{name}\n")
                 } else if declarations {
@@ -1658,7 +1661,12 @@ async fn unset(sh: &mut Shell, args: &[String]) -> Status {
         }
         if functions && !variables {
             if sh.readonly_functions.contains(arg) {
-                err(sh, "unset", &format!("{arg}: cannot unset: readonly function")).await?;
+                err(
+                    sh,
+                    "unset",
+                    &format!("{arg}: cannot unset: readonly function"),
+                )
+                .await?;
                 status = 1;
                 continue;
             }
@@ -1884,7 +1892,11 @@ async fn getopts(sh: &mut Shell, args: &[String]) -> Status {
                             assign_scalar(sh, &name, ":".to_owned(), false).await?;
                             set_value(sh, "OPTARG", Value::Scalar(option.to_string()))?;
                         } else {
-                            getopts_complain(sh, &format!("option requires an argument -- {}", option)).await?;
+                            getopts_complain(
+                                sh,
+                                &format!("option requires an argument -- {}", option),
+                            )
+                            .await?;
                             assign_scalar(sh, &name, "?".to_owned(), false).await?;
                             sh.vars.unset("OPTARG");
                         }

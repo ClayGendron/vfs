@@ -687,7 +687,8 @@ fn assignment_tildes(sh: &Shell, fields: &mut [Field]) {
                 }
                 let first_of_value = index == 0 && n == 0;
                 // A prefix running on into a quoted or expanded piece is no tilde prefix.
-                let runs_on = n == last && index.saturating_add(1) < count && !segment.contains('/');
+                let runs_on =
+                    n == last && index.saturating_add(1) < count && !segment.contains('/');
                 if (n > 0 || first_of_value) && segment.starts_with('~') && !runs_on {
                     let (expanded, rest) = tilde_prefix(sh, segment, None);
                     match expanded {
@@ -1301,7 +1302,10 @@ fn before_first(sh: &Shell, name: &str, n: i64) -> bool {
         return false;
     }
     let end = match sh.vars.get(name).and_then(|var| var.value.as_ref()) {
-        Some(Value::Indexed(map)) => map.keys().next_back().map_or(0, |last| last.saturating_add(1)),
+        Some(Value::Indexed(map)) => map
+            .keys()
+            .next_back()
+            .map_or(0, |last| last.saturating_add(1)),
         Some(Value::Scalar(_)) => 0,
         Some(Value::Assoc(_)) | None => return false,
     };

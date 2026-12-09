@@ -588,7 +588,10 @@ pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Comman
             Command::Simple(simple) => exec_simple(ctx, sh, simple, staged).await,
             Command::Function(def) => {
                 if sh.readonly_functions.contains(&def.name) {
-                    let text = format!("bash: line {}: {}: readonly function\n", sh.lineno, def.name);
+                    let text = format!(
+                        "bash: line {}: {}: readonly function\n",
+                        sh.lineno, def.name
+                    );
                     sh.error_text(&text).await?;
                     return Ok(1);
                 }
@@ -1399,7 +1402,8 @@ async fn perform_assignment(
                         let (start, end) = (sub.span.start as usize, sub.span.end as usize);
                         let written = sh.source.get(start..end).unwrap_or_default().to_owned();
                         let line = sh.lineno;
-                        let text = format!("bash: line {line}: {name}[{written}]: bad array subscript\n");
+                        let text =
+                            format!("bash: line {line}: {name}[{written}]: bad array subscript\n");
                         sh.error_text(&text).await?;
                         return Err(Flow::Discard(1));
                     }
@@ -1551,7 +1555,10 @@ async fn bind_integers(
     map: BTreeMap<i64, String>,
     bound: Vec<(i64, String, bool)>,
 ) -> Result<(), Flow> {
-    let original = sh.vars.get_mut(name).and_then(|var| var.value.replace(Value::Indexed(map)));
+    let original = sh
+        .vars
+        .get_mut(name)
+        .and_then(|var| var.value.replace(Value::Indexed(map)));
     let mut result = Ok(());
     for (index, text, append) in bound {
         let computed = match eval_arith(ctx, sh, &text).await {
@@ -1709,7 +1716,9 @@ fn case_attr(attrs: u16, value: String) -> String {
 /// An integer element's new text: its value, added to the current one for `+=`.
 fn integer_element(current: Option<&String>, computed: i64, append: bool) -> String {
     let base = if append {
-        current.and_then(|text| text.parse::<i64>().ok()).unwrap_or(0)
+        current
+            .and_then(|text| text.parse::<i64>().ok())
+            .unwrap_or(0)
     } else {
         0
     };
