@@ -15,14 +15,10 @@
 
 use crate::machine::{Flow, io};
 
-use super::{CommandSpec, OptKey, Parsed, Prog, describe, long, unserved, usage};
+use super::{OptKey, Parsed, Prog, describe, usage};
 
 /// The status of a misuse for most of these programs.
 const USAGE: i32 = 1;
-/// The status `printenv` and `which` exit with on a misuse.
-const USAGE_TWO: i32 = 2;
-/// The status `env` exits with when it cannot do what it was asked.
-const ENV_FAILED: i32 = 125;
 /// Bytes a program gathers before it writes and returns to the slice.
 pub const CHUNK: usize = 4096;
 /// The widest `nl -w` GNU takes: C's `INT_MAX`.
@@ -81,22 +77,6 @@ impl Sink {
 // basename and dirname
 // ---------------------------------------------------------------------------
 
-pub(super) const BASENAME: CommandSpec = CommandSpec {
-    flags: "az",
-    valued: "s",
-    long: &[
-        long("multiple", 'a', false),
-        long("suffix", 's', true),
-        long("zero", 'z', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
-
 pub async fn basename(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut multiple = false;
     let mut suffix = String::new();
@@ -147,18 +127,6 @@ pub fn base_of(name: &str, suffix: &str) -> String {
     }
 }
 
-pub(super) const DIRNAME: CommandSpec = CommandSpec {
-    flags: "z",
-    valued: "",
-    long: &[long("zero", 'z', false)],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
-
 pub async fn dirname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     if parsed.operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
@@ -193,22 +161,6 @@ pub fn dir_of(name: &str) -> &str {
 // ---------------------------------------------------------------------------
 // seq
 // ---------------------------------------------------------------------------
-
-pub(super) const SEQ: CommandSpec = CommandSpec {
-    flags: "w",
-    valued: "s",
-    long: &[
-        unserved("format"),
-        long("separator", 's', true),
-        long("equal-width", 'w', false),
-    ],
-    unserved: "f",
-    numbers: true,
-    stops: true,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn seq(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut separator = "\n".to_owned();
@@ -309,30 +261,6 @@ fn padded(value: i128, width: usize) -> String {
 // ---------------------------------------------------------------------------
 // nl
 // ---------------------------------------------------------------------------
-
-pub(super) const NL: CommandSpec = CommandSpec {
-    flags: "p",
-    valued: "bhfnwsvi",
-    long: &[
-        long("body-numbering", 'b', true),
-        long("header-numbering", 'h', true),
-        long("footer-numbering", 'f', true),
-        long("starting-line-number", 'v', true),
-        long("line-increment", 'i', true),
-        long("no-renumber", 'p', false),
-        unserved("join-blank-lines"),
-        long("number-separator", 's', true),
-        long("number-width", 'w', true),
-        long("number-format", 'n', true),
-        unserved("section-delimiter"),
-    ],
-    unserved: "dl",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -588,18 +516,6 @@ fn width(value: &str) -> Result<u64, (String, bool)> {
 // printenv, env and which
 // ---------------------------------------------------------------------------
 
-pub(super) const PRINTENV: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[unserved("null")],
-    unserved: "0",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE_TWO,
-};
-
 pub async fn printenv(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     print_exported(prog, &parsed.operands).await
 }
@@ -625,37 +541,6 @@ pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Res
     prog.out(out.as_bytes()).await?;
     Ok(status)
 }
-
-pub(super) const ENV: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[
-        unserved("ignore-environment"),
-        unserved("null"),
-        unserved("unset"),
-        unserved("chdir"),
-        unserved("split-string"),
-        unserved("debug"),
-    ],
-    unserved: "i0uCSv",
-    numbers: false,
-    stops: true,
-    attached: "",
-    unknown_as_unserved: false,
-    status: ENV_FAILED,
-};
-
-pub(super) const WHICH: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[],
-    unserved: "as",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE_TWO,
-};
 
 /// `which NAME...` prints the file each NAME runs. A command word of the shell
 /// is a builtin, at no path, so no NAME has a file: it prints nothing and exits

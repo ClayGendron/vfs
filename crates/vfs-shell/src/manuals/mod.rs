@@ -21,16 +21,20 @@ mod text;
 use crate::machine::is_keyword;
 use crate::machine::shell::Shell;
 use crate::machine::{builtin_names, is_builtin};
+use crate::specs::{self, ArgKind, CommandSpec, LongAction, OptForm};
 
 /// The default brand printed in `NAME --version` when a host sets none.
 pub const DEFAULT_BRAND: &str = "shell";
 
 /// One name's manual. `follows` names the program whose options the name serves a subset
-/// of, such as `GNU sed`, or is empty.
+/// of, such as `GNU sed`, or is empty. For commands with a [`CommandSpec`], `text` holds
+/// the usage/description header and `tail` holds the exit-status/examples trailer while
+/// `Options:` and `Not served:` are rendered from the spec.
 pub struct Manual {
     pub name: &'static str,
     pub follows: &'static str,
     pub text: &'static str,
+    pub tail: &'static str,
 }
 
 /// Which heading of `help`'s listing a group's names fall under.
@@ -96,9 +100,156 @@ pub fn manual_of(sh: &Shell, name: &str) -> Option<String> {
     entry(spelled).map(printed)
 }
 
-/// The text an entry prints.
+/// The text an entry prints, rendering `Options:` and `Not served:` from [`CommandSpec`]
+/// when the command has one.
 pub fn printed(manual: &Manual) -> String {
-    manual.text.to_owned()
+    let Some(spec) = specs::spec_of(manual.name) else {
+        return manual.text.to_owned();
+    };
+    let mut out = String::from(manual.text.trim_end_matches('\n'));
+    out.push_str("\n\n");
+    out.push_str(&render_spec(spec));
+    if !manual.tail.is_empty() {
+        out.push('\n');
+        out.push_str(manual.tail);
+    }
+    out
+}
+
+/// Format one concrete option form from `spec`'s declared [`ArgKind`].
+fn format_form(spec: &CommandSpec, (form, meta): (OptForm, &str)) -> String {
+    let arg = spec.arg_of(form).unwrap_or(ArgKind::None);
+    match form {
+        OptForm::Short(letter) => match arg {
+            ArgKind::Optional => format!("-{letter}[{meta}]"),
+            ArgKind::Required if !meta.is_empty() => format!("-{letter} {meta}"),
+            ArgKind::Required | ArgKind::None => format!("-{letter}"),
+        },
+        OptForm::Long(name) => match arg {
+            ArgKind::None => format!("--{name}"),
+            ArgKind::Required => format!("--{name}={meta}"),
+            ArgKind::Optional => format!("--{name}[={meta}]"),
+        },
+    }
+}
+
+/// Word-wrap `text` into lines of at most `width` bytes.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ') {
+        if !line.is_empty() && line.len().saturating_add(1).saturating_add(word.len()) > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Render `rows` with description column `col` (at most 80 columns per line).
+fn layout_rows(rows: &[(String, &str)], col: usize) -> Vec<String> {
+    let width = 80usize.saturating_sub(col).max(16);
+    let pad = " ".repeat(col);
+    let mut out = Vec::new();
+    for (left, doc) in rows {
+        let wrapped = wrap_words(doc, width);
+        if left.len().saturating_add(2) <= col {
+            let gap = " ".repeat(col.saturating_sub(left.len()));
+            if let Some((first, rest)) = wrapped.split_first() {
+                out.push(format!("{left}{gap}{first}"));
+                for line in rest {
+                    out.push(format!("{pad}{line}"));
+                }
+            } else {
+                out.push(left.clone());
+            }
+        } else {
+            out.push(left.clone());
+            for line in wrapped {
+                out.push(format!("{pad}{line}"));
+            }
+        }
+    }
+    out
+}
+
+/// Render `Options:`, the fixed refusal line, and `Not served:` directly from `spec`.
+fn render_spec(spec: &CommandSpec) -> String {
+    let mut rows: Vec<(String, &str)> = Vec::with_capacity(spec.docs.len().saturating_add(2));
+    for entry in spec.docs {
+        let indent = match entry.forms.first() {
+            Some((OptForm::Short(_), _)) => "  ",
+            _ => "      ",
+        };
+        let joined = entry
+            .forms
+            .iter()
+            .map(|form| format_form(spec, *form))
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push((format!("{indent}{joined}"), entry.doc));
+    }
+    rows.push(("      --help".to_owned(), "print this manual and exit"));
+    rows.push((
+        "      --version".to_owned(),
+        "print the shell's version and exit",
+    ));
+
+    let mut candidates: Vec<usize> = rows
+        .iter()
+        .map(|(left, _)| left.len().saturating_add(2))
+        .filter(|col| *col <= 46)
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    let best = candidates
+        .into_iter()
+        .map(|col| (layout_rows(&rows, col), col))
+        .min_by_key(|(lines, col)| (lines.len(), *col))
+        .map(|(lines, _)| lines)
+        .unwrap_or_else(|| layout_rows(&rows, 17));
+
+    let mut out = String::from("Options:\n");
+    for line in best {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str("\n  Any option not listed here is refused.\n");
+
+    let mut unserved: Vec<String> = spec.unserved.chars().map(|c| format!("-{c}")).collect();
+    for entry in spec.long {
+        if matches!(entry.action, LongAction::Unserved) {
+            unserved.push(format!("--{}", entry.name));
+        }
+    }
+    if !unserved.is_empty() {
+        out.push('\n');
+        let mut line = String::from("Not served:");
+        let last = unserved.len().saturating_sub(1);
+        for (idx, item) in unserved.iter().enumerate() {
+            let suffix = if idx == last { "." } else { "," };
+            let piece = format!("{item}{suffix}");
+            if line.len().saturating_add(1).saturating_add(piece.len()) > 80 {
+                out.push_str(&line);
+                out.push('\n');
+                line.clear();
+                line.push_str("  ");
+                line.push_str(&piece);
+            } else {
+                line.push(' ');
+                line.push_str(&piece);
+            }
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
 }
 
 /// What `NAME --version` prints: the shell's configured brand and version, and for a name

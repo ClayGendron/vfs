@@ -10,9 +10,10 @@
 //! chmod go-w s.sh      # one Stat: the bit is kept, and the file must exist
 //! ```
 
-use super::{CommandSpec, Prog, describe, getopt, long, misuse, unserved};
+use super::{Prog, describe, getopt, misuse};
 use crate::machine::exec::sync_path;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
+use crate::specs::CHMOD;
 
 /// The bits a mode may name: the setuid, setgid and sticky bits and the nine permission bits.
 const MODE_BITS: u32 = 0o7777;
@@ -34,30 +35,6 @@ const WITHOUT_BIT: u32 = 0o644;
 
 /// The umask the shell's `umask` prints.
 const UMASK: u32 = 0o022;
-
-/// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
-pub(super) const CHMOD: CommandSpec = CommandSpec {
-    flags: "f",
-    valued: "",
-    long: &[
-        unserved("changes"),
-        unserved("dereference"),
-        unserved("recursive"),
-        unserved("no-dereference"),
-        unserved("no-preserve-root"),
-        unserved("preserve-root"),
-        long("quiet", 'f', false),
-        unserved("reference"),
-        long("silent", 'f', false),
-        unserved("verbose"),
-    ],
-    unserved: "Rcvh",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 /// The letters that open a mode written as an option, as GNU's `chmod -x` reads it.
 const MODE_LETTERS: &str = "rwxXstugoa,+=01234567";

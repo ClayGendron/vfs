@@ -4,24 +4,12 @@
 //! `man 1 sort` prints `sort`'s manual. The messages and statuses are man-db's: a NAME with
 //! no manual is 16, no NAME at all is 1.
 
-use super::{CommandSpec, Parsed, Prog};
+use super::{Parsed, Prog};
 use crate::machine::Flow;
 use crate::manuals;
 
 /// The status when a NAME has no manual.
 const NOT_FOUND: i32 = 16;
-
-pub(super) const MAN: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: true,
-    status: 1,
-};
 
 pub async fn man(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut names: Vec<&str> = parsed.operands.iter().map(String::as_str).collect();

@@ -18,6 +18,7 @@ Exit status: 0 when PIPELINE fails; 1 when it succeeds.
 Example:
   if ! grep -q needle a.txt; then echo absent; fi
 "#,
+        tail: "",
     },
     Manual {
         name: "((",
@@ -36,6 +37,7 @@ Examples:
   (( n > 10 )) && echo big
   (( count++ ))
 "#,
+        tail: "",
     },
     Manual {
         name: "[[",
@@ -55,6 +57,7 @@ Examples:
   [[ -f $f && $f == *.txt ]] && echo text
   [[ $v =~ ^([0-9]+)$ ]] && echo "${BASH_REMATCH[1]}"
 "#,
+        tail: "",
     },
     Manual {
         name: "case",
@@ -72,6 +75,7 @@ Exit status: the status of the last command run; 0 when no pattern matches.
 Example:
   case $f in *.txt|*.md) echo doc;; *) echo other;; esac
 "#,
+        tail: "",
     },
     Manual {
         name: "for",
@@ -91,6 +95,7 @@ Examples:
   for f in *.txt; do wc -l "$f"; done
   for ((i = 0; i < 3; i++)); do echo "$i"; done
 "#,
+        tail: "",
     },
     Manual {
         name: "function",
@@ -109,6 +114,7 @@ Exit status: 0 when defined; a call returns its last command's status.
 Example:
   greet() { echo "hello $1"; }; greet world
 "#,
+        tail: "",
     },
     Manual {
         name: "if",
@@ -126,6 +132,7 @@ Exit status: the status of the part that ran; 0 when no part ran.
 Example:
   if [[ -d $d ]]; then ls "$d"; else echo "no $d"; fi
 "#,
+        tail: "",
     },
     Manual {
         name: "select",
@@ -143,6 +150,7 @@ Exit status: 1 when the input ends.
 Example:
   printf '2\n' | { select c in red green; do echo "$c"; done; }
 "#,
+        tail: "",
     },
     Manual {
         name: "time",
@@ -162,6 +170,7 @@ Exit status: the status of PIPELINE; 0 with no PIPELINE.
 Example:
   time sort big.txt > sorted.txt
 "#,
+        tail: "",
     },
     Manual {
         name: "until",
@@ -178,6 +187,7 @@ Exit status: the status of the last command of COMMANDS-2; 0 if none ran.
 Example:
   i=0; until (( i >= 3 )); do echo "$i"; (( i++ )); done
 "#,
+        tail: "",
     },
     Manual {
         name: "while",
@@ -194,6 +204,7 @@ Exit status: the status of the last command of COMMANDS-2; 0 if none ran.
 Example:
   while read -r line; do echo "[$line]"; done < list.txt
 "#,
+        tail: "",
     },
     Manual {
         name: "{",
@@ -210,5 +221,6 @@ Exit status: the status of the last command of the group.
 Example:
   { echo header; cat body.txt; } > out.txt
 "#,
+        tail: "",
     },
 ];

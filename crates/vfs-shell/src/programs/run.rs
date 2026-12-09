@@ -40,7 +40,7 @@
 
 use super::clock::interval;
 use super::pure;
-use super::{CommandSpec, OptKey, Parsed, Prog, long, long_only, optional_long};
+use super::{OptKey, Parsed, Prog};
 use crate::machine::children::{self, Child};
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow};
@@ -66,26 +66,6 @@ const ENV_NOT_FOUND: i32 = 127;
 // ---------------------------------------------------------------------------
 // xargs
 // ---------------------------------------------------------------------------
-
-pub(super) const XARGS: CommandSpec = CommandSpec {
-    flags: "0rt",
-    valued: "nPId",
-    long: &[
-        long("null", '0', false),
-        long("delimiter", 'd', true),
-        long("max-args", 'n', true),
-        optional_long("replace", "replace"),
-        long("no-run-if-empty", 'r', false),
-        long("verbose", 't', false),
-        long("max-procs", 'P', true),
-    ],
-    unserved: "LsEeapxil",
-    numbers: false,
-    stops: true,
-    attached: "",
-    unknown_as_unserved: false,
-    status: XARGS_USAGE,
-};
 
 /// How `xargs` splits its input.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -345,24 +325,6 @@ fn items(
 // ---------------------------------------------------------------------------
 // timeout
 // ---------------------------------------------------------------------------
-
-pub(super) const TIMEOUT: CommandSpec = CommandSpec {
-    flags: "v",
-    valued: "sk",
-    long: &[
-        long_only("preserve-status", "preserve-status", false),
-        long("kill-after", 'k', true),
-        long("signal", 's', true),
-        long_only("foreground", "foreground", false),
-        long("verbose", 'v', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: true,
-    attached: "",
-    unknown_as_unserved: false,
-    status: TIMEOUT_FAILED,
-};
 
 pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut preserve = false;

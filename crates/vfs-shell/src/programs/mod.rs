@@ -32,9 +32,8 @@ use crate::manuals;
 pub use self::files::{FindHostParse, FindHostTest, parse_find_host};
 pub use self::grep::{GrepHostParse, grep_long_names, parse_grep_host};
 pub use crate::specs::{
-    ArgKind, CommandSpec, LongAction, LongSpec, Misuse, OptKey, Parsed, ParsedOptions,
-    ResolvedLong, argument, getopt, long, long_only, optional, optional_long, parse_options,
-    resolve, unserved,
+    self, ArgKind, CommandSpec, LongAction, LongSpec, Misuse, OptDoc, OptForm, OptKey, Parsed,
+    ParsedOptions, ResolvedLong, argument, getopt, parse_options, resolve,
 };
 
 /// One library program's descriptor: its name and its `CommandSpec` (`None` only for `find`,
@@ -48,39 +47,39 @@ pub struct ProgramDef {
 pub const PROGRAMS: &[ProgramDef] = &[
     ProgramDef {
         name: "basename",
-        spec: Some(&pure::BASENAME),
+        spec: Some(&specs::BASENAME),
     },
     ProgramDef {
         name: "cat",
-        spec: Some(&text::CAT),
+        spec: Some(&specs::CAT),
     },
     ProgramDef {
         name: "chmod",
-        spec: Some(&modes::CHMOD),
+        spec: Some(&specs::CHMOD),
     },
     ProgramDef {
         name: "cp",
-        spec: Some(&files::CP),
+        spec: Some(&specs::CP),
     },
     ProgramDef {
         name: "cut",
-        spec: Some(&text::CUT),
+        spec: Some(&specs::CUT),
     },
     ProgramDef {
         name: "date",
-        spec: Some(&clock::DATE),
+        spec: Some(&specs::DATE),
     },
     ProgramDef {
         name: "dirname",
-        spec: Some(&pure::DIRNAME),
+        spec: Some(&specs::DIRNAME),
     },
     ProgramDef {
         name: "env",
-        spec: Some(&pure::ENV),
+        spec: Some(&specs::ENV),
     },
     ProgramDef {
         name: "file",
-        spec: Some(&inspect::FILE),
+        spec: Some(&specs::FILE),
     },
     ProgramDef {
         name: "find",
@@ -88,115 +87,115 @@ pub const PROGRAMS: &[ProgramDef] = &[
     },
     ProgramDef {
         name: "grep",
-        spec: Some(&grep::GREP),
+        spec: Some(&specs::GREP),
     },
     ProgramDef {
         name: "head",
-        spec: Some(&text::HEAD),
+        spec: Some(&specs::HEAD),
     },
     ProgramDef {
         name: "hostname",
-        spec: Some(&identity::HOSTNAME),
+        spec: Some(&specs::HOSTNAME),
     },
     ProgramDef {
         name: "ls",
-        spec: Some(&files::LS),
+        spec: Some(&specs::LS),
     },
     ProgramDef {
         name: "man",
-        spec: Some(&man::MAN),
+        spec: Some(&specs::MAN),
     },
     ProgramDef {
         name: "mkdir",
-        spec: Some(&files::MKDIR),
+        spec: Some(&specs::MKDIR),
     },
     ProgramDef {
         name: "mv",
-        spec: Some(&files::MV),
+        spec: Some(&specs::MV),
     },
     ProgramDef {
         name: "nl",
-        spec: Some(&pure::NL),
+        spec: Some(&specs::NL),
     },
     ProgramDef {
         name: "printenv",
-        spec: Some(&pure::PRINTENV),
+        spec: Some(&specs::PRINTENV),
     },
     ProgramDef {
         name: "rm",
-        spec: Some(&files::RM),
+        spec: Some(&specs::RM),
     },
     ProgramDef {
         name: "rmdir",
-        spec: Some(&files::RMDIR),
+        spec: Some(&specs::RMDIR),
     },
     ProgramDef {
         name: "sed",
-        spec: Some(&sed::SED),
+        spec: Some(&specs::SED),
     },
     ProgramDef {
         name: "seq",
-        spec: Some(&pure::SEQ),
+        spec: Some(&specs::SEQ),
     },
     ProgramDef {
         name: "sleep",
-        spec: Some(&clock::SLEEP),
+        spec: Some(&specs::SLEEP),
     },
     ProgramDef {
         name: "sort",
-        spec: Some(&text::SORT),
+        spec: Some(&specs::SORT),
     },
     ProgramDef {
         name: "stat",
-        spec: Some(&inspect::STAT),
+        spec: Some(&specs::STAT),
     },
     ProgramDef {
         name: "tail",
-        spec: Some(&text::TAIL),
+        spec: Some(&specs::TAIL),
     },
     ProgramDef {
         name: "tee",
-        spec: Some(&text::TEE),
+        spec: Some(&specs::TEE),
     },
     ProgramDef {
         name: "timeout",
-        spec: Some(&run::TIMEOUT),
+        spec: Some(&specs::TIMEOUT),
     },
     ProgramDef {
         name: "touch",
-        spec: Some(&files::TOUCH),
+        spec: Some(&specs::TOUCH),
     },
     ProgramDef {
         name: "tr",
-        spec: Some(&text::TR),
+        spec: Some(&specs::TR),
     },
     ProgramDef {
         name: "tree",
-        spec: Some(&inspect::TREE),
+        spec: Some(&specs::TREE),
     },
     ProgramDef {
         name: "uname",
-        spec: Some(&identity::UNAME),
+        spec: Some(&specs::UNAME),
     },
     ProgramDef {
         name: "uniq",
-        spec: Some(&text::UNIQ),
+        spec: Some(&specs::UNIQ),
     },
     ProgramDef {
         name: "wc",
-        spec: Some(&text::WC),
+        spec: Some(&specs::WC),
     },
     ProgramDef {
         name: "which",
-        spec: Some(&pure::WHICH),
+        spec: Some(&specs::WHICH),
     },
     ProgramDef {
         name: "whoami",
-        spec: Some(&identity::WHOAMI),
+        spec: Some(&specs::WHOAMI),
     },
     ProgramDef {
         name: "xargs",
-        spec: Some(&run::XARGS),
+        spec: Some(&specs::XARGS),
     },
 ];
 
@@ -244,14 +243,14 @@ pub async fn run(
         "head" => text::head(&mut prog, &args).await?,
         "tail" => text::tail(&mut prog, &args).await?,
         "grep" => {
-            let parsed = getopt(&args, &grep::GREP);
+            let parsed = getopt(&args, &specs::GREP);
             if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
                 return Ok(Some(answer(&mut prog, asked).await?));
             }
             grep::grep(&mut prog, parsed).await?
         }
         "sed" => {
-            let parsed = getopt(&args, &sed::SED);
+            let parsed = getopt(&args, &specs::SED);
             if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
                 return Ok(Some(answer(&mut prog, asked).await?));
             }

@@ -5,10 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::modes::{Mode, effect};
-use super::{
-    ARGUMENT_STATUS, CommandSpec, Misuse, OptKey, Parsed, Prog, answer, argument, describe, long,
-    long_only, optional, optional_long, unserved, usage,
-};
+use super::{ARGUMENT_STATUS, Misuse, OptKey, Parsed, Prog, answer, argument, describe, usage};
 use crate::machine::exec::sync_path;
 use crate::machine::files::{list_all, list_page};
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
@@ -68,63 +65,6 @@ const WHEN: &[&[&str]] = &[
     &["never", "no", "none"],
     &["auto", "tty", "if-tty"],
 ];
-
-/// `-1`, `-C`, `-x`, `-h`, `-N`, `-U`, `-f` and `--color` change nothing a pipe shows, so
-/// they are taken and change nothing here.
-pub(super) const LS: CommandSpec = CommandSpec {
-    flags: "aARdrFpl1CxhNUf",
-    valued: "",
-    long: &[
-        long("all", 'a', false),
-        unserved("escape"),
-        long("directory", 'd', false),
-        unserved("dired"),
-        unserved("full-time"),
-        unserved("group-directories-first"),
-        long("human-readable", 'h', false),
-        unserved("inode"),
-        unserved("kibibytes"),
-        unserved("numeric-uid-gid"),
-        unserved("no-group"),
-        unserved("hide-control-chars"),
-        long("reverse", 'r', false),
-        unserved("size"),
-        unserved("width"),
-        long("almost-all", 'A', false),
-        unserved("ignore-backups"),
-        optional("classify", 'F'),
-        unserved("file-type"),
-        unserved("si"),
-        unserved("dereference-command-line"),
-        unserved("dereference-command-line-symlink-to-dir"),
-        unserved("hide"),
-        unserved("ignore"),
-        unserved("indicator-style"),
-        unserved("dereference"),
-        long("literal", 'N', false),
-        unserved("quote-name"),
-        unserved("quoting-style"),
-        long("recursive", 'R', false),
-        unserved("format"),
-        unserved("show-control-chars"),
-        unserved("sort"),
-        unserved("tabsize"),
-        unserved("time"),
-        unserved("time-style"),
-        unserved("zero"),
-        optional_long("color", "color"),
-        unserved("hyperlink"),
-        unserved("block-size"),
-        unserved("context"),
-        unserved("author"),
-    ],
-    unserved: "St",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 2,
-};
 
 pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut operands = parsed.operands;
@@ -1117,76 +1057,6 @@ impl Walk {
 /// The words `--update` takes; `all` and `older` copy as a plain `cp` does here.
 const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
 
-/// `-f`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
-pub(super) const CP: CommandSpec = CommandSpec {
-    flags: "rRanvfipPLdu",
-    valued: "t",
-    long: &[
-        long("archive", 'a', false),
-        unserved("attributes-only"),
-        unserved("backup"),
-        unserved("copy-contents"),
-        unserved("debug"),
-        long("dereference", 'L', false),
-        long("force", 'f', false),
-        long("interactive", 'i', false),
-        unserved("link"),
-        long("no-clobber", 'n', false),
-        long("no-dereference", 'P', false),
-        unserved("no-preserve"),
-        unserved("no-target-directory"),
-        unserved("one-file-system"),
-        unserved("parents"),
-        unserved("keep-directory-symlink"),
-        optional("preserve", 'p'),
-        long("recursive", 'r', false),
-        unserved("remove-destination"),
-        unserved("sparse"),
-        unserved("reflink"),
-        unserved("strip-trailing-slashes"),
-        unserved("suffix"),
-        unserved("symbolic-link"),
-        long("target-directory", 't', true),
-        optional("update", 'u'),
-        long("verbose", 'v', false),
-        unserved("context"),
-    ],
-    unserved: "Tl",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
-/// `-u` is taken and changes nothing here.
-pub(super) const MV: CommandSpec = CommandSpec {
-    flags: "fnuvi",
-    valued: "t",
-    long: &[
-        unserved("backup"),
-        unserved("context"),
-        unserved("debug"),
-        unserved("exchange"),
-        long("force", 'f', false),
-        long("interactive", 'i', false),
-        long("no-clobber", 'n', false),
-        unserved("no-copy"),
-        unserved("no-target-directory"),
-        unserved("strip-trailing-slashes"),
-        unserved("suffix"),
-        long("target-directory", 't', true),
-        optional("update", 'u'),
-        long("verbose", 'v', false),
-    ],
-    unserved: "T",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 async fn copy_or_move(prog: &mut Prog<'_>, parsed: Parsed, moving: bool) -> Result<i32, Flow> {
     let operands = parsed.operands;
     let mut recursive = false;
@@ -1595,27 +1465,6 @@ enum Walked {
     Failed,
 }
 
-pub(super) const RM: CommandSpec = CommandSpec {
-    flags: "dfirvIR",
-    valued: "",
-    long: &[
-        long("dir", 'd', false),
-        long("force", 'f', false),
-        optional_long("interactive", "interactive"),
-        unserved("one-file-system"),
-        unserved("no-preserve-root"),
-        unserved("preserve-root"),
-        long("recursive", 'r', false),
-        long("verbose", 'v', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 pub async fn rm(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;
     let (mut force, mut recursive, mut verbose, mut empty_dirs) = (false, false, false, false);
@@ -1860,24 +1709,6 @@ fn walk<'a, 's: 'a>(
     })
 }
 
-/// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
-pub(super) const MKDIR: CommandSpec = CommandSpec {
-    flags: "pv",
-    valued: "m",
-    long: &[
-        long("mode", 'm', true),
-        long("parents", 'p', false),
-        long("verbose", 'v', false),
-        unserved("context"),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 pub async fn mkdir(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     // The mode is checked as `chmod` reads it and not applied: a directory here keeps none.
     if let Some((_, Some(mode))) = parsed.options.iter().find(|(key, mode)| {
@@ -1941,26 +1772,6 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
     }
     Ok(None)
 }
-
-pub(super) const RMDIR: CommandSpec = CommandSpec {
-    flags: "pv",
-    valued: "",
-    long: &[
-        long_only(
-            "ignore-fail-on-non-empty",
-            "ignore-fail-on-non-empty",
-            false,
-        ),
-        long("parents", 'p', false),
-        long("verbose", 'v', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 /// GNU `rmdir`: remove each empty directory, and under `-p` each ancestor named in turn.
 pub async fn rmdir(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
@@ -2052,25 +1863,6 @@ async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), Host
     )
     .await
 }
-
-/// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
-pub(super) const TOUCH: CommandSpec = CommandSpec {
-    flags: "acfhm",
-    valued: "",
-    long: &[
-        unserved("time"),
-        long("no-create", 'c', false),
-        unserved("date"),
-        unserved("reference"),
-        long("no-dereference", 'h', false),
-    ],
-    unserved: "drt",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 pub async fn touch(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let no_create = parsed.has_short('c');

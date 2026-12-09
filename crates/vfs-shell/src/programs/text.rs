@@ -5,10 +5,10 @@
 use std::cmp::Ordering;
 
 use super::{
-    ARGUMENT_STATUS, CommandSpec, Misuse, OptKey, Parsed, Prog, argument, describe, getopt, long,
-    long_only, misuse, optional, unserved, usage,
+    ARGUMENT_STATUS, Misuse, OptKey, Parsed, Prog, argument, describe, getopt, misuse, usage,
 };
 use crate::machine::{EntryKind, Flow, HostError};
+use crate::specs::{HEAD, TAIL};
 
 /// The operands, or standard input when there are none.
 fn operands_or_stdin(operands: Vec<String>) -> Vec<String> {
@@ -42,27 +42,6 @@ fn strip_newline(line: &[u8]) -> &[u8] {
 // ---------------------------------------------------------------------------
 // cat
 // ---------------------------------------------------------------------------
-
-/// `-u` is taken and changes nothing here.
-pub(super) const CAT: CommandSpec = CommandSpec {
-    flags: "AbeEnstTuv",
-    valued: "",
-    long: &[
-        long("number-nonblank", 'b', false),
-        long("number", 'n', false),
-        long("squeeze-blank", 's', false),
-        long("show-nonprinting", 'v', false),
-        long("show-ends", 'E', false),
-        long("show-tabs", 'T', false),
-        long("show-all", 'A', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 pub async fn cat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;
@@ -217,51 +196,6 @@ fn parse_size(text: &str) -> Option<u64> {
     };
     digits.parse::<u64>().ok()?.checked_mul(multiplier)
 }
-
-pub(super) const HEAD: CommandSpec = CommandSpec {
-    flags: "qv",
-    valued: "cn",
-    long: &[
-        long("bytes", 'c', true),
-        long("lines", 'n', true),
-        long("quiet", 'q', false),
-        long("silent", 'q', false),
-        long("verbose", 'v', false),
-        unserved("zero-terminated"),
-    ],
-    unserved: "z",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
-/// `-f`, `-F` and `--follow` are taken: a file here does not grow while it is read.
-pub(super) const TAIL: CommandSpec = CommandSpec {
-    flags: "qvfF",
-    valued: "cn",
-    long: &[
-        long("bytes", 'c', true),
-        optional("follow", 'f'),
-        long("lines", 'n', true),
-        unserved("max-unchanged-stats"),
-        unserved("pid"),
-        long("quiet", 'q', false),
-        unserved("retry"),
-        long("silent", 'q', false),
-        unserved("sleep-interval"),
-        long("verbose", 'v', false),
-        unserved("zero-terminated"),
-        unserved("debug"),
-    ],
-    unserved: "z",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 /// Parse `head`'s and `tail`'s options: the count, whether headers are forced or hidden, and operands.
 async fn head_tail_options(
@@ -574,27 +508,6 @@ fn count(bytes: &[u8]) -> Counts {
     counts
 }
 
-pub(super) const WC: CommandSpec = CommandSpec {
-    flags: "lwcmL",
-    valued: "",
-    long: &[
-        long("bytes", 'c', false),
-        long("chars", 'm', false),
-        long("lines", 'l', false),
-        unserved("debug"),
-        unserved("files0-from"),
-        long("max-line-length", 'L', false),
-        long("words", 'w', false),
-        unserved("total"),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 pub async fn wc(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;
     let (mut l, mut w, mut c, mut m, mut big) = (false, false, false, false, false);
@@ -752,31 +665,6 @@ fn selected(ranges: &[(usize, Option<usize>)], position: usize) -> bool {
         .iter()
         .any(|(start, end)| position >= *start && end.is_none_or(|e| position <= e))
 }
-
-/// `-n` is taken and changes nothing here. `--complement` and `--output-delimiter` have no
-/// short letter and read as `C` and `O`.
-pub(super) const CUT: CommandSpec = CommandSpec {
-    flags: "sn",
-    valued: "bcdf",
-    long: &[
-        long("bytes", 'b', true),
-        long("characters", 'c', true),
-        long("delimiter", 'd', true),
-        long("fields", 'f', true),
-        long("only-delimited", 's', false),
-        long_only("output-delimiter", "output-delimiter", true),
-        long_only("complement", "complement", false),
-        unserved("zero-terminated"),
-        unserved("whitespace-delimited"),
-        unserved("no-partial"),
-    ],
-    unserved: "z",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 pub async fn cut(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut mode: Option<char> = None;
@@ -1218,48 +1106,6 @@ fn version_compare(a: &str, b: &str) -> Ordering {
     pa.len().cmp(&pb.len())
 }
 
-/// `-S` and `-T` take their value and change nothing here.
-pub(super) const SORT: CommandSpec = CommandSpec {
-    flags: "nghrfbdVMuscCz",
-    valued: "ktoST",
-    long: &[
-        long("ignore-leading-blanks", 'b', false),
-        optional("check", 'c'),
-        unserved("compress-program"),
-        unserved("debug"),
-        long("dictionary-order", 'd', false),
-        long("ignore-case", 'f', false),
-        unserved("files0-from"),
-        long("general-numeric-sort", 'g', false),
-        unserved("ignore-nonprinting"),
-        long("key", 'k', true),
-        unserved("merge"),
-        long("month-sort", 'M', false),
-        long("numeric-sort", 'n', false),
-        long("human-numeric-sort", 'h', false),
-        long("version-sort", 'V', false),
-        unserved("random-sort"),
-        unserved("random-source"),
-        unserved("sort"),
-        long("output", 'o', true),
-        long("reverse", 'r', false),
-        long("stable", 's', false),
-        unserved("batch-size"),
-        long("buffer-size", 'S', true),
-        long("field-separator", 't', true),
-        long("temporary-directory", 'T', true),
-        long("unique", 'u', false),
-        long("zero-terminated", 'z', false),
-        unserved("parallel"),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 2,
-};
-
 pub async fn sort(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut global = KeyOptions::default();
     let mut keys: Vec<Key> = Vec::new();
@@ -1458,30 +1304,6 @@ pub async fn sort(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 // uniq
 // ---------------------------------------------------------------------------
-
-/// `--all-repeated[=METHOD]` is `-D`, with GNU's `none`, `prepend` and `separate`.
-pub(super) const UNIQ: CommandSpec = CommandSpec {
-    flags: "cdDui",
-    valued: "fsw",
-    long: &[
-        long("count", 'c', false),
-        long("repeated", 'd', false),
-        optional("all-repeated", 'D'),
-        unserved("group"),
-        long("ignore-case", 'i', false),
-        long("unique", 'u', false),
-        long("skip-fields", 'f', true),
-        long("skip-chars", 's', true),
-        long("check-chars", 'w', true),
-        unserved("zero-terminated"),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 /// A count of `uniq`'s: blanks, an optional `+` and decimal digits, as GNU reads one; a
 /// count too large for a `usize` is read as the largest.
@@ -1743,24 +1565,6 @@ fn tr_set(text: &str) -> Result<Vec<char>, String> {
     Ok(out)
 }
 
-/// GNU's `tr` ends its options at the first set.
-pub(super) const TR: CommandSpec = CommandSpec {
-    flags: "cCdst",
-    valued: "",
-    long: &[
-        long("complement", 'c', false),
-        long("delete", 'd', false),
-        long("squeeze-repeats", 's', false),
-        long("truncate-set1", 't', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: true,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 pub async fn tr(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut delete = false;
     let mut squeeze = false;
@@ -1925,23 +1729,6 @@ pub async fn tr(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 // tee
 // ---------------------------------------------------------------------------
-
-/// `-i`, `-p` and `--output-error` are taken and change nothing here.
-pub(super) const TEE: CommandSpec = CommandSpec {
-    flags: "aip",
-    valued: "",
-    long: &[
-        long("append", 'a', false),
-        long("ignore-interrupts", 'i', false),
-        optional("output-error", 'p'),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 1,
-};
 
 pub async fn tee(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let modes: &[&[&str]] = &[&["warn"], &["warn-nopipe"], &["exit"], &["exit-nopipe"]];

@@ -15,6 +15,7 @@ Examples:
   while :; do read -r line || break; echo "$line"; done < list.txt
   : "${OUT:=out.txt}"   # give OUT a value when it has none
 "#,
+        tail: "",
     },
     Manual {
         name: "[",
@@ -29,6 +30,7 @@ Exit status: 0 true; 1 false; 2 a missing ']' or a bad expression.
 Example:
   [ -f a.txt ] && echo present
 "#,
+        tail: "",
     },
     Manual {
         name: "break",
@@ -45,6 +47,7 @@ shell with status 2.
 Example:
   for f in *.txt; do grep -q needle "$f" && break; done
 "#,
+        tail: "",
     },
     Manual {
         name: "builtin",
@@ -63,6 +66,7 @@ builtin; 2 an invalid option.
 Example:
   cd() { builtin cd "$@" && pwd; }
 "#,
+        tail: "",
     },
     Manual {
         name: "caller",
@@ -83,6 +87,7 @@ made from the top level or is past the outermost call.
 Example:
   die() { caller 0 >&2; exit 1; }
 "#,
+        tail: "",
     },
     Manual {
         name: "cd",
@@ -105,6 +110,7 @@ invalid option.
 Example:
   cd /w/src && ls
 "#,
+        tail: "",
     },
     Manual {
         name: "command",
@@ -126,6 +132,7 @@ Exit status: the status of NAME; 127 when it is not found; with -v or -V,
 Example:
   command -v rg >/dev/null && rg needle
 "#,
+        tail: "",
     },
     Manual {
         name: "continue",
@@ -142,6 +149,7 @@ shell with status 2.
 Example:
   for f in *; do [ -d "$f" ] && continue; wc -l "$f"; done
 "#,
+        tail: "",
     },
     Manual {
         name: "declare",
@@ -178,6 +186,7 @@ Exit status: 0; 1 an invalid NAME, a read-only one or one not found;
 Example:
   declare -A size=([a]=1 [b]=2)
 "#,
+        tail: "",
     },
     Manual {
         name: "dirs",
@@ -202,6 +211,7 @@ Exit status: 0; 1 an index past the stack; 2 an invalid option.
 Example:
   pushd /w/src >/dev/null; dirs
 "#,
+        tail: "",
     },
     Manual {
         name: "echo",
@@ -222,6 +232,7 @@ Exit status: 0; 1 when standard output cannot be written.
 Example:
   echo -e 'name\tsize'
 "#,
+        tail: "",
     },
     Manual {
         name: "exit",
@@ -238,6 +249,7 @@ Exit status: N, modulo 256; 1 with more than one N, and the shell ends;
 Example:
   [ -f a.txt ] || exit 1
 "#,
+        tail: "",
     },
     Manual {
         name: "export",
@@ -258,6 +270,7 @@ Exit status: 0; 1 an invalid NAME or a read-only one; 2 an invalid option.
 Example:
   export LC_ALL=C
 "#,
+        tail: "",
     },
     Manual {
         name: "false",
@@ -270,6 +283,7 @@ Exit status: 1 always.
 Example:
   false || echo 'false failed'
 "#,
+        tail: "",
     },
     Manual {
         name: "getopts",
@@ -293,6 +307,7 @@ invalid option.
 Example:
   while getopts 'vo:' opt; do case $opt in o) out=$OPTARG;; esac; done
 "#,
+        tail: "",
     },
     Manual {
         name: "hash",
@@ -314,6 +329,7 @@ Exit status: 0; 2 an invalid option.
 Example:
   hash -r   # does nothing
 "#,
+        tail: "",
     },
     Manual {
         name: "kill",
@@ -332,6 +348,7 @@ Exit status: 1.
 Example:
   wait   # wait for the background jobs instead
 "#,
+        tail: "",
     },
     Manual {
         name: "let",
@@ -348,6 +365,7 @@ is none.
 Example:
   let 'n = n + 1'
 "#,
+        tail: "",
     },
     Manual {
         name: "local",
@@ -383,6 +401,7 @@ Exit status: 0; 1 outside a function, an invalid NAME or a read-only one;
 Example:
   f() { local IFS=, n=0; }
 "#,
+        tail: "",
     },
     Manual {
         name: "mapfile",
@@ -412,6 +431,7 @@ option.
 Example:
   mapfile -t lines < list.txt; echo "${#lines[@]}"
 "#,
+        tail: "",
     },
     Manual {
         name: "popd",
@@ -434,6 +454,7 @@ index is past the stack; 2 an invalid option.
 Example:
   pushd /w/src >/dev/null; popd
 "#,
+        tail: "",
     },
     Manual {
         name: "printf",
@@ -457,6 +478,7 @@ Exit status: 0; 1 an ARG that is not a number where one is needed;
 Example:
   printf '%-10s %5d\n' "$name" "$size"
 "#,
+        tail: "",
     },
     Manual {
         name: "pushd",
@@ -480,6 +502,7 @@ word or an index past the stack; 2 an invalid option.
 Example:
   pushd /w/src >/dev/null; ls; popd >/dev/null
 "#,
+        tail: "",
     },
     Manual {
         name: "pwd",
@@ -498,6 +521,7 @@ Exit status: 0; 2 an invalid option.
 Example:
   here=$(pwd)
 "#,
+        tail: "",
     },
     Manual {
         name: "read",
@@ -529,6 +553,7 @@ Exit status: 0; 1 at the end of input, or a bad NAME, N or descriptor;
 Example:
   while IFS=, read -r name size; do echo "$name"; done < data.csv
 "#,
+        tail: "",
     },
     Manual {
         name: "readarray",
@@ -559,6 +584,7 @@ option.
 Example:
   readarray -t lines < list.txt
 "#,
+        tail: "",
     },
     Manual {
         name: "readonly",
@@ -582,6 +608,7 @@ option.
 Example:
   readonly LIMIT=100
 "#,
+        tail: "",
     },
     Manual {
         name: "return",
@@ -598,6 +625,7 @@ number.
 Example:
   is_dir() { [ -d "$1" ] || return 1; }
 "#,
+        tail: "",
     },
     Manual {
         name: "set",
@@ -632,6 +660,7 @@ Exit status: 0; 2 an invalid option or OPTNAME.
 Example:
   set -euo pipefail
 "#,
+        tail: "",
     },
     Manual {
         name: "shift",
@@ -648,6 +677,7 @@ number.
 Example:
   while [ $# -gt 0 ]; do echo "$1"; shift; done
 "#,
+        tail: "",
     },
     Manual {
         name: "shopt",
@@ -674,6 +704,7 @@ option.
 Example:
   shopt -s nullglob globstar
 "#,
+        tail: "",
     },
     Manual {
         name: "test",
@@ -693,6 +724,7 @@ Exit status: 0 true; 1 false; 2 a bad expression.
 Example:
   test -d /w/src && echo directory
 "#,
+        tail: "",
     },
     Manual {
         name: "times",
@@ -712,6 +744,7 @@ Exit status: 0; 2 an invalid option.
 Example:
   times
 "#,
+        tail: "",
     },
     Manual {
         name: "true",
@@ -724,6 +757,7 @@ Exit status: 0 always.
 Example:
   while true; do read -r line || break; done < list.txt
 "#,
+        tail: "",
     },
     Manual {
         name: "type",
@@ -749,6 +783,7 @@ Exit status: 0 every NAME found; 1 a NAME not found; 2 an invalid option.
 Example:
   type -t cd
 "#,
+        tail: "",
     },
     Manual {
         name: "typeset",
@@ -785,6 +820,7 @@ Exit status: 0; 1 an invalid NAME, a read-only one or one not found;
 Example:
   typeset -i n=1+2
 "#,
+        tail: "",
     },
     Manual {
         name: "umask",
@@ -808,6 +844,7 @@ Exit status: 0; 1 a MODE that cannot be read; 2 an invalid option.
 Example:
   umask
 "#,
+        tail: "",
     },
     Manual {
         name: "unset",
@@ -832,6 +869,7 @@ Exit status: 0; 1 a read-only variable, or an invalid NAME with -v;
 Example:
   unset 'size[a]' tmp
 "#,
+        tail: "",
     },
     Manual {
         name: "wait",
@@ -855,5 +893,6 @@ no job of this shell; 2 an invalid option.
 Example:
   grep -r needle /w > hits.txt & wait $!
 "#,
+        tail: "",
     },
 ];

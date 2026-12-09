@@ -1,13 +1,11 @@
 //! GNU `grep`: basic, extended or fixed patterns over files, standard input
 //! or, with `-r`, directory trees walked through the machine's requests.
 
-use super::{
-    ArgKind, CommandSpec, LongAction, Misuse, OptKey, Parsed, Prog, ResolvedLong, describe, long,
-    long_only, optional_long, resolve, unserved,
-};
+use super::{ArgKind, LongAction, Misuse, OptKey, Parsed, Prog, ResolvedLong, describe, resolve};
 use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow, HostError};
+use crate::specs::GREP;
 
 #[derive(Default)]
 struct Options {
@@ -54,69 +52,6 @@ fn escape_fixed(text: &str) -> String {
 
 /// How GNU's grep is called, printed before the `Try` line of a misuse.
 const SYNOPSIS: &str = "Usage: grep [OPTION]... PATTERNS [FILE]...\n";
-
-/// `-I`, `-a`, `-U`, `--color` and `--line-buffered` are taken and change nothing here.
-/// `--files-from`, which GNU's grep has not, is answered in words when handed back to the library.
-pub(super) const GREP: CommandSpec = CommandSpec {
-    flags: "0123456789EFGiyvclLnorRwxqshHbIaUZ",
-    valued: "efmABC",
-    long: &[
-        long("basic-regexp", 'G', false),
-        long("extended-regexp", 'E', false),
-        long("fixed-regexp", 'F', false),
-        long("fixed-strings", 'F', false),
-        unserved("perl-regexp"),
-        long("after-context", 'A', true),
-        long("before-context", 'B', true),
-        unserved("binary-files"),
-        long("byte-offset", 'b', false),
-        long("context", 'C', true),
-        optional_long("color", "color"),
-        optional_long("colour", "color"),
-        long("count", 'c', false),
-        unserved("devices"),
-        unserved("directories"),
-        long("dereference-recursive", 'R', false),
-        unserved("exclude"),
-        unserved("exclude-from"),
-        unserved("exclude-dir"),
-        long("file", 'f', true),
-        long("files-with-matches", 'l', false),
-        long("files-without-match", 'L', false),
-        unserved("group-separator"),
-        unserved("include"),
-        long("ignore-case", 'i', false),
-        unserved("no-ignore-case"),
-        unserved("initial-tab"),
-        unserved("label"),
-        long_only("line-buffered", "line-buffered", false),
-        long("line-number", 'n', false),
-        long("line-regexp", 'x', false),
-        long("max-count", 'm', true),
-        long("no-filename", 'h', false),
-        unserved("no-group-separator"),
-        long("no-messages", 's', false),
-        long("null", 'Z', false),
-        unserved("null-data"),
-        long("only-matching", 'o', false),
-        long("quiet", 'q', false),
-        long("recursive", 'r', false),
-        long("regexp", 'e', true),
-        long("invert-match", 'v', false),
-        long("silent", 'q', false),
-        long("text", 'a', false),
-        long("binary", 'U', false),
-        long("with-filename", 'H', false),
-        long("word-regexp", 'w', false),
-        optional_long("files-from", "files-from"),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: 2,
-};
 
 pub async fn grep(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result<i32, Flow> {
     let mut options = Options::default();

@@ -15,6 +15,7 @@ Run the lines in the line itself, or define the functions there.
 
 Exit status: 2, and no part of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "alias",
@@ -30,6 +31,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   ll() { ls -l "$@"; }; ll /w
 "#,
+        tail: "",
     },
     Manual {
         name: "bg",
@@ -46,6 +48,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   sort a.txt > s.txt & sort b.txt > t.txt & wait
 "#,
+        tail: "",
     },
     Manual {
         name: "bind",
@@ -63,6 +66,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "compgen",
@@ -84,6 +88,7 @@ Exit status: 1, and the rest of the line runs.
 Example:
   declare -F   # the functions of the line
 "#,
+        tail: "",
     },
     Manual {
         name: "complete",
@@ -101,6 +106,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "compopt",
@@ -118,6 +124,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "coproc",
@@ -133,6 +140,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   while read -r l; do echo "[$l]"; done < <(sort a.txt)
 "#,
+        tail: "",
     },
     Manual {
         name: "disown",
@@ -149,6 +157,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   sort a.txt > s.txt & sort b.txt > t.txt & wait
 "#,
+        tail: "",
     },
     Manual {
         name: "enable",
@@ -169,6 +178,7 @@ Exit status: 1, and the rest of the line runs.
 Example:
   type -t cd   # builtin
 "#,
+        tail: "",
     },
     Manual {
         name: "eval",
@@ -187,6 +197,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   cmd=(ls -l /w); "${cmd[@]}"
 "#,
+        tail: "",
     },
     Manual {
         name: "exec",
@@ -203,6 +214,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   { echo header; cat body.txt; } > out.txt
 "#,
+        tail: "",
     },
     Manual {
         name: "fc",
@@ -221,6 +233,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "fg",
@@ -237,6 +250,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   sort a.txt > s.txt & sort b.txt > t.txt & wait
 "#,
+        tail: "",
     },
     Manual {
         name: "history",
@@ -256,6 +270,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "jobs",
@@ -273,6 +288,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   sort a.txt > s.txt & sort b.txt > t.txt & wait
 "#,
+        tail: "",
     },
     Manual {
         name: "logout",
@@ -293,6 +309,7 @@ Exit status: 1, and the rest of the line runs.
 Example:
   exit 3
 "#,
+        tail: "",
     },
     Manual {
         name: "source",
@@ -306,6 +323,7 @@ Run the lines in the line itself, or define the functions there.
 
 Exit status: 2, and no part of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "suspend",
@@ -318,6 +336,7 @@ The line runs to its end in one call and cannot be stopped and resumed.
 
 Exit status: 2, and no part of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "trap",
@@ -334,6 +353,7 @@ Exit status: 2, and no part of the line runs.
 Example:
   sort a.txt > s.txt || echo "sort failed"
 "#,
+        tail: "",
     },
     Manual {
         name: "ulimit",
@@ -351,6 +371,7 @@ Options:
 
 Exit status: 1, and the rest of the line runs.
 "#,
+        tail: "",
     },
     Manual {
         name: "unalias",
@@ -366,5 +387,6 @@ Exit status: 2, and no part of the line runs.
 Example:
   ll() { ls -l "$@"; }; ll /w
 "#,
+        tail: "",
     },
 ];

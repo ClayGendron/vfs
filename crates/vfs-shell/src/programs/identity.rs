@@ -14,7 +14,7 @@
 //! does not give prints `unknown`.
 
 use super::Prog;
-use super::{CommandSpec, OptKey, Parsed, long, unserved, usage};
+use super::{OptKey, Parsed, usage};
 use crate::machine::{Flow, Reply, Request, ValueKind};
 
 const USAGE: i32 = 1;
@@ -30,18 +30,6 @@ pub const KERNEL_VERSION: &str = "shell";
 pub const MACHINE: &str = "wasm32";
 /// The user ID GNU's `whoami` names when it finds no name.
 const USER_ID: u32 = 1000;
-
-pub(super) const WHOAMI: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn whoami(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     if let Some(extra) = parsed.operands.first() {
@@ -59,30 +47,6 @@ pub async fn whoami(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         }
     }
 }
-
-pub(super) const HOSTNAME: CommandSpec = CommandSpec {
-    flags: "sf",
-    valued: "",
-    long: &[
-        long("short", 's', false),
-        long("fqdn", 'f', false),
-        long("long", 'f', false),
-        unserved("alias"),
-        unserved("domain"),
-        unserved("file"),
-        unserved("ip-address"),
-        unserved("all-ip-addresses"),
-        unserved("all-fqdns"),
-        unserved("nis"),
-        unserved("boot"),
-    ],
-    unserved: "adFiIAybVh",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn hostname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     if !parsed.operands.is_empty() {
@@ -103,28 +67,6 @@ async fn host_value(prog: &mut Prog<'_>, kind: ValueKind) -> Result<Option<Strin
         _ => None,
     })
 }
-
-pub(super) const UNAME: CommandSpec = CommandSpec {
-    flags: "snrvmpioa",
-    valued: "",
-    long: &[
-        long("all", 'a', false),
-        long("kernel-name", 's', false),
-        long("nodename", 'n', false),
-        long("kernel-release", 'r', false),
-        long("kernel-version", 'v', false),
-        long("machine", 'm', false),
-        long("processor", 'p', false),
-        long("hardware-platform", 'i', false),
-        long("operating-system", 'o', false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn uname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     if let Some(extra) = parsed.operands.first() {

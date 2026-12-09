@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::regex::{Captures, Regex, bre_to_ere};
 
-use super::{CommandSpec, Misuse, OptKey, Parsed, getopt, long, long_only, optional};
+use super::{Misuse, OptKey, Parsed, getopt};
 use crate::manuals;
+use crate::specs::SED;
 
 /// The files a run was given: each name maps to its bytes or the error text a read gave.
 type Files = BTreeMap<String, Result<Vec<u8>, String>>;
@@ -29,37 +30,6 @@ const SPACE_PER_INPUT: usize = 8;
 const EXTRA_CHARACTERS: &str = "extra characters after command";
 /// The status of a read error, which ends the run as GNU's does.
 const READ_ERROR: i32 = 4;
-/// `sed`'s options in GNU's order. `-u`, `-b`, `--debug`, `--posix` and `--follow-symlinks`
-/// are taken and change nothing here.
-pub(super) const SED: CommandSpec = CommandSpec {
-    flags: "nErszub",
-    valued: "efl",
-    long: &[
-        long("binary", 'b', false),
-        long("regexp-extended", 'r', false),
-        long_only("debug", "debug", false),
-        optional("in-place", 'i'),
-        long("expression", 'e', true),
-        long("file", 'f', true),
-        long("line-length", 'l', true),
-        long("null-data", 'z', false),
-        long("zero-terminated", 'z', false),
-        long("quiet", 'n', false),
-        long_only("posix", "posix", false),
-        long("silent", 'n', false),
-        long_only("sandbox", "sandbox", false),
-        long("separate", 's', false),
-        long("unbuffered", 'u', false),
-        long_only("follow-symlinks", "follow-symlinks", false),
-    ],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "i",
-    unknown_as_unserved: false,
-    status: 1,
-};
-
 /// What a `sed` run produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SedOutput {

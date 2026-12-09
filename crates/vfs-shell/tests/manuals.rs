@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use shell::host::{MemoryHost, Outcome};
 use shell::machine::ProgramKind;
 use shell::manuals::{self, DEFAULT_BRAND, GROUPS, Kind, Manual};
-use shell::programs::{self, ArgKind, CommandSpec, LongAction, NAMES, OptKey, PROGRAMS};
+use shell::programs::{ArgKind, LongAction, NAMES, OptForm, OptKey, PROGRAMS};
+use shell::specs;
 
 /// The builtins of bash the shell runs, less `help` and the refused ones.
 const BASH: &[&str] = &[
@@ -190,189 +191,42 @@ fn written() -> impl Iterator<Item = (&'static manuals::Group, &'static Manual)>
 }
 
 // ---------------------------------------------------------------------------
-// The parser of a manual's forms
+// Builtin / expression-grammar prose form reader (for bash builtins and find)
 // ---------------------------------------------------------------------------
-
-/// Whether a form takes a value: never, always, or only attached.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Takes {
-    No,
-    Yes,
-    Optional,
-}
-
-/// What a manual's options block and `Not served` paragraph list.
-#[derive(Default, Debug)]
-struct Listed {
-    forms: BTreeMap<String, Takes>,
-    /// Forms whose text begins `on vfs, `.
-    on_vfs: BTreeSet<String>,
-    not_served: BTreeSet<String>,
-    fixed_line: bool,
-}
 
 const FIXED: &str = "  Any option not listed here is refused.";
 
-/// Read the forms of a manual's options block and of its `Not served` paragraph.
-fn listed(manual: &str) -> Listed {
-    let mut found = Listed::default();
+/// Option names read from a prose manual (bash builtins and `find`, which have no `CommandSpec`).
+fn prose_forms(manual: &str) -> (BTreeSet<String>, BTreeSet<String>, bool) {
+    let (mut forms, mut not_served, mut fixed) = (BTreeSet::new(), BTreeSet::new(), false);
     let mut lines = manual.lines().peekable();
     while let Some(line) = lines.next() {
         if line == "Options:" {
-            while let Some(line) = lines.next_if(|line| !line.is_empty()) {
-                option_line(line, &mut found);
+            while let Some(row) = lines.next_if(|l| !l.is_empty()) {
+                let body = row.trim_start();
+                if row.len() - body.len() > 6 || !body.starts_with('-') {
+                    continue;
+                }
+                let left = body.split("  ").next().unwrap_or(body);
+                for part in left.split(", ") {
+                    let name = part.split(['=', ' ', '[']).next().unwrap_or(part);
+                    forms.insert(name.to_owned());
+                }
             }
-            lines.next_if(|line| line.is_empty());
-            found.fixed_line = lines.next_if(|line| *line == FIXED).is_some();
+            lines.next_if(|l| l.is_empty());
+            fixed = lines.next_if(|l| *l == FIXED).is_some();
         }
         if let Some(rest) = line.strip_prefix("Not served: ") {
             let mut text = rest.to_owned();
-            while let Some(more) = lines.next_if(|line| line.starts_with("  ")) {
+            while let Some(more) = lines.next_if(|l| l.starts_with("  ")) {
                 text.push(' ');
                 text.push_str(more.trim());
             }
             let text = text.strip_suffix('.').unwrap();
-            found
-                .not_served
-                .extend(text.split(", ").map(|form| form.trim().to_owned()));
+            not_served.extend(text.split(", ").map(|form| form.trim().to_owned()));
         }
     }
-    found
-}
-
-/// One line of an options block: its forms, if it begins with one.
-fn option_line(line: &str, found: &mut Listed) {
-    let indent = line.len() - line.trim_start().len();
-    let body = line.trim_start();
-    if indent > 6 || !body.starts_with('-') {
-        return;
-    }
-    let (forms, text) = match body.find("  ") {
-        Some(at) => (&body[..at], body[at..].trim_start()),
-        None => (body, ""),
-    };
-    let parsed: Vec<(String, Option<Takes>)> = forms.split(", ").map(form).collect();
-    let named = parsed
-        .iter()
-        .filter(|(name, _)| name.starts_with("--"))
-        .find_map(|(_, takes)| *takes);
-    for (name, takes) in parsed {
-        let takes = takes.or(if name.starts_with("--") { None } else { named });
-        if text.starts_with("on vfs, ") {
-            found.on_vfs.insert(name.clone());
-        }
-        found.forms.insert(name, takes.unwrap_or(Takes::No));
-    }
-}
-
-/// One form and the value it names, if any.
-fn form(text: &str) -> (String, Option<Takes>) {
-    if let Some((name, _)) = text.split_once("[=") {
-        return (name.to_owned(), Some(Takes::Optional));
-    }
-    if let Some((name, _)) = text.split_once('=') {
-        return (name.to_owned(), Some(Takes::Yes));
-    }
-    if let Some((name, _)) = text.split_once('[') {
-        return (name.to_owned(), Some(Takes::Optional));
-    }
-    if let Some((name, _)) = text.split_once(' ') {
-        return (name.to_owned(), Some(Takes::Yes));
-    }
-    (text.to_owned(), None)
-}
-
-#[test]
-fn the_parser_of_forms_reads_every_shape_of_an_option_line() {
-    let text = "Usage: x [OPTION]...\nDo x.\n\nOptions:\n\
-        \x20 -S SIZE, -T DIR        accepted and has no effect\n\
-        \x20 -c, -C                 check\n\
-        \x20 -k, --key=KEYDEF       sort by a key\n\
-        \x20     --color[=WHEN]     colour\n\
-        \x20 -t, --field-separator=SEP\n\
-        \x20                        separate fields by SEP\n\
-        \x20 -i[SUFFIX]             edit in place\n\
-        \x20     --include=GLOB     on vfs, only files matching GLOB\n\
-        \x20     --help             print this manual and exit\n\
-        \n\
-        \x20 Any option not listed here is refused.\n\
-        \n\
-        Not served: -R, --random-sort,\n\
-        \x20 --merge.\n";
-    let found = listed(text);
-    let expected: BTreeMap<String, Takes> = [
-        ("-S", Takes::Yes),
-        ("-T", Takes::Yes),
-        ("-c", Takes::No),
-        ("-C", Takes::No),
-        ("-k", Takes::Yes),
-        ("--key", Takes::Yes),
-        ("--color", Takes::Optional),
-        ("-t", Takes::Yes),
-        ("--field-separator", Takes::Yes),
-        ("-i", Takes::Optional),
-        ("--include", Takes::Yes),
-        ("--help", Takes::No),
-    ]
-    .into_iter()
-    .map(|(name, takes)| (name.to_owned(), takes))
-    .collect();
-    assert_eq!(found.forms, expected);
-    assert!(found.fixed_line, "the fixed line closes the block");
-    let open = listed(&text.replace("  Any option not listed here is refused.\n", ""));
-    assert!(!open.fixed_line);
-    assert_eq!(
-        found.not_served,
-        ["-R", "--random-sort", "--merge"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    );
-    assert_eq!(found.on_vfs, BTreeSet::from(["--include".to_owned()]));
-}
-
-/// The forms a reader's table serves, each with whether it takes a value, and the forms
-/// it declares unserved.
-fn declared(forms: &CommandSpec) -> (BTreeMap<String, Takes>, BTreeSet<String>) {
-    let mut served = BTreeMap::new();
-    for letter in forms.flags.chars() {
-        served.insert(format!("-{letter}"), Takes::No);
-    }
-    for letter in forms.valued.chars() {
-        served.insert(format!("-{letter}"), Takes::Yes);
-    }
-    for letter in forms.attached.chars() {
-        served.insert(format!("-{letter}"), Takes::Optional);
-    }
-    let mut unserved: BTreeSet<String> = forms.unserved.chars().map(|c| format!("-{c}")).collect();
-    for long in forms.long {
-        let name = format!("--{}", long.name);
-        match long.action {
-            LongAction::Unserved => {
-                unserved.insert(name);
-            }
-            LongAction::Served {
-                arg: ArgKind::None, ..
-            } => {
-                served.insert(name, Takes::No);
-            }
-            LongAction::Served {
-                arg: ArgKind::Required,
-                ..
-            } => {
-                served.insert(name, Takes::Yes);
-            }
-            LongAction::Served {
-                arg: ArgKind::Optional,
-                ..
-            } => {
-                served.insert(name, Takes::Optional);
-            }
-        }
-    }
-    served.insert("--help".to_owned(), Takes::No);
-    served.insert("--version".to_owned(), Takes::No);
-    (served, unserved)
+    (forms, not_served, fixed)
 }
 
 // ---------------------------------------------------------------------------
@@ -403,25 +257,70 @@ fn every_command_prints_one_manual_three_ways() {
 
 #[test]
 fn every_manual_lists_what_its_reader_declares() {
-    let mut held = 0;
-    for (_, entry) in written() {
-        let Some(forms) = programs::declared(entry.name) else {
-            continue;
-        };
-        let found = listed(entry.text);
-        let (served, unserved) = declared(forms);
-        let listed: BTreeMap<String, Takes> = found
-            .forms
-            .iter()
-            .filter(|(form, _)| !found.on_vfs.contains(*form))
-            .map(|(form, takes)| (form.clone(), *takes))
-            .collect();
-        assert_eq!(listed, served, "{}: the options block", entry.name);
-        assert_eq!(found.not_served, unserved, "{}: Not served", entry.name);
-        assert!(found.fixed_line, "{}: the fixed line", entry.name);
-        held += 1;
+    assert!(!specs::ALL.is_empty(), "no CommandSpec registered");
+    for &(name, spec) in specs::ALL {
+        let mut expected = BTreeSet::new();
+        for c in spec
+            .flags
+            .chars()
+            .chain(spec.valued.chars())
+            .chain(spec.attached.chars())
+        {
+            expected.insert(OptForm::Short(c));
+        }
+        for long in spec.long {
+            if matches!(long.action, LongAction::Served { .. }) {
+                expected.insert(OptForm::Long(long.name));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for row in spec.docs {
+            assert!(!row.forms.is_empty(), "{name}: empty OptDoc row");
+            assert!(!row.doc.is_empty(), "{name}: empty OptDoc description");
+            for &(form, meta) in row.forms {
+                let arg = spec
+                    .arg_of(form)
+                    .unwrap_or_else(|| panic!("{name}: OptDoc references unserved {form:?}"));
+                assert!(
+                    seen.insert(form),
+                    "{name}: OptDoc lists {form:?} more than once"
+                );
+                match (form, arg) {
+                    (_, ArgKind::None) => {
+                        assert!(
+                            meta.is_empty(),
+                            "{name}: flag {form:?} has metavar {meta:?}"
+                        )
+                    }
+                    (OptForm::Short(_), ArgKind::Optional)
+                    | (OptForm::Long(_), ArgKind::Required | ArgKind::Optional) => {
+                        assert!(!meta.is_empty(), "{name}: valued {form:?} missing metavar")
+                    }
+                    (OptForm::Short(_), ArgKind::Required) => {}
+                }
+            }
+        }
+        assert_eq!(
+            seen, expected,
+            "{name}: OptDoc forms must match served CommandSpec forms 1:1"
+        );
+        let rendered = manual(name);
+        assert!(
+            rendered.contains("\nOptions:\n"),
+            "{name}: missing Options:"
+        );
+        assert!(rendered.contains(FIXED), "{name}: missing fixed line");
+        let has_unserved = !spec.unserved.is_empty()
+            || spec
+                .long
+                .iter()
+                .any(|entry| matches!(entry.action, LongAction::Unserved));
+        assert_eq!(
+            rendered.contains("\nNot served: "),
+            has_unserved,
+            "{name}: Not served presence mismatch"
+        );
     }
-    assert!(held > 0, "no library manual was held");
 }
 
 /// The value each value name is run with.
@@ -502,8 +401,8 @@ fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
         if group.kind != Kind::Bash && entry.name != "find" {
             continue;
         }
-        let found = listed(entry.text);
-        for form in found.forms.keys() {
+        let (forms, not_served, fixed_line) = prose_forms(entry.text);
+        for form in &forms {
             let value = value_of(entry.text, form);
             let (_, stderr, _) = texts(&line(form, &value));
             *ran.entry(group.file).or_default() += 1;
@@ -511,14 +410,14 @@ fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
                 wrong.push(format!("{}: served {form} refused: {stderr}", entry.name));
             }
         }
-        for form in &found.not_served {
+        for form in &not_served {
             let (_, stderr, _) = texts(&line(form, ""));
             *ran.entry(group.file).or_default() += 1;
             if !refused(&stderr, form) {
                 wrong.push(format!("{}: unserved {form} ran: {stderr}", entry.name));
             }
         }
-        if found.fixed_line {
+        if fixed_line {
             let (_, stderr, _) = texts(&line("-Z", ""));
             *ran.entry(group.file).or_default() += 1;
             if !refused(&stderr, "-Z") {
@@ -596,7 +495,11 @@ fn every_manual_keeps_the_layout_and_the_budget() {
         let mut host = world();
         let printed = run_on(&mut host, &format!("help '{name}'"));
         let text = String::from_utf8(printed.stdout).unwrap();
-        assert_eq!(text, entry.text, "{name}: help prints the entry");
+        assert_eq!(
+            text,
+            manuals::printed(entry),
+            "{name}: help prints the entry"
+        );
         shaped(name, &text);
         let mut lines = text.lines();
         assert!(
@@ -1003,20 +906,24 @@ fn every_listed_form_of_xargs_and_timeout_runs() {
     let mut wrong = Vec::new();
     let mut ran = 0;
     for name in ["xargs", "timeout"] {
+        let spec = specs::spec_of(name).unwrap();
         let text = manual(name);
-        for form in listed(&text).forms.keys() {
-            if form == "--help" || form == "--version" {
-                continue;
-            }
-            let value = value_of(&text, form);
-            let line = match name {
-                "xargs" => format!("xargs {form} {value} echo </dev/null"),
-                _ => format!("timeout {form} {value} 1 true"),
-            };
-            let (_, stderr, _) = texts(&line);
-            ran += 1;
-            if refused(&stderr, form) || stderr.contains("unrecognized option") {
-                wrong.push(format!("{line}: {stderr}"));
+        for row in spec.docs {
+            for &(opt, _) in row.forms {
+                let form = match opt {
+                    OptForm::Short(letter) => format!("-{letter}"),
+                    OptForm::Long(long_name) => format!("--{long_name}"),
+                };
+                let value = value_of(&text, &form);
+                let line = match name {
+                    "xargs" => format!("xargs {form} {value} echo </dev/null"),
+                    _ => format!("timeout {form} {value} 1 true"),
+                };
+                let (_, stderr, _) = texts(&line);
+                ran += 1;
+                if refused(&stderr, &form) || stderr.contains("unrecognized option") {
+                    wrong.push(format!("{line}: {stderr}"));
+                }
             }
         }
     }
@@ -1065,7 +972,7 @@ fn the_manuals_of_find_date_cp_and_mv_match_what_the_programs_serve() {
         );
     }
 
-    let find_listed = listed(&manual("find"));
+    let (find_forms, _, _) = prose_forms(&manual("find"));
     for predicate in [
         "-name",
         "-iname",
@@ -1089,7 +996,7 @@ fn the_manuals_of_find_date_cp_and_mv_match_what_the_programs_serve() {
         "-mindepth",
     ] {
         assert!(
-            find_listed.forms.contains_key(predicate),
+            find_forms.contains(predicate),
             "find manual omits served predicate {predicate}"
         );
     }
@@ -1203,5 +1110,24 @@ fn programs_table_declares_every_program_without_sentinel_keys() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn command_manuals_generate_options_and_not_served_from_spec() {
+    for (_, entry) in written() {
+        let Some(_) = specs::spec_of(entry.name) else {
+            continue;
+        };
+        assert!(
+            !entry.text.contains("\nOptions:\n"),
+            "{}: manual still hardcodes Options: block instead of generating from CommandSpec",
+            entry.name
+        );
+        assert!(
+            !entry.text.contains("\nNot served: "),
+            "{}: manual still hardcodes Not served: instead of generating from CommandSpec",
+            entry.name
+        );
     }
 }

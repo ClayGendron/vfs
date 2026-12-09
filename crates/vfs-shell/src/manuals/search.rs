@@ -43,44 +43,15 @@ Exit status: 0 done; 1 a STARTING-POINT not found, or a misuse.
 Example:
   find . -name '*.md' -not -path './node_modules/*'
 ",
+        tail: "",
     },
     Manual {
         name: "grep",
         follows: "GNU grep",
         text: r"Usage: grep [OPTION]... PATTERNS [FILE]...
 Print each line of each FILE, or of standard input, that matches.
-
-Options:
-  -E, --extended-regexp, -G, --basic-regexp  extended, or basic, regexps
-  -F, --fixed-strings, --fixed-regexp        PATTERNS are strings, not regexps
-  -e, --regexp=PATTERNS, -f, --file=FILE     PATTERNS given, or read from FILE
-  -i, -y, --ignore-case, -v, --invert-match  ignore case; select non-matches
-  -w, --word-regexp, -x, --line-regexp       match whole words, or whole lines
-  -c, --count, -o, --only-matching           print counts, or only the matches
-  -l, --files-with-matches, -L, --files-without-match
-                                             print the names that match, or not
-  -q, --quiet, --silent, -s, --no-messages   print nothing, or no error message
-  -n, --line-number, -H, --with-filename     prefix the line number, or the name
-  -h, --no-filename, -Z, --null              no name, or a NUL after each name
-  -r, -R, --recursive, --dereference-recursive
-                                             search each directory's files too
-  -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: host index
-  -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
-                                             NUM lines after, before or around
-  -0, -1, -2, -3, -4, -5, -6, -7, -8, -9     -NUM is the same as -C NUM
-  -b, --byte-offset, -a, -I, -U, --text, --binary, --line-buffered
-                                             -b: offsets; the rest: no effect
-      --color[=WHEN], --colour[=WHEN]        accepted and has no effect
-      --help                                 print this manual and exit
-      --version                              print the shell's version and exit
-
-  Any option not listed here is refused.
-
-Not served: --perl-regexp, --binary-files, --devices, --directories, --exclude,
-  --exclude-from, --exclude-dir, --group-separator, --include, --no-ignore-case,
-  --initial-tab, --label, --no-group-separator, --null-data.
-
-Exit status: 0 a line matched; 1 no line matched; 2 an error.
+",
+        tail: r"Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",
     },
     Manual {
@@ -92,27 +63,8 @@ Run SCRIPT on each line of each FILE, or of standard input.
 
 SCRIPT is in GNU sed's language. The e command, the e flag of s and
 the M flag are refused. A FILE of - is standard input.
-
-Options:
-  -n, --quiet, --silent              print only what SCRIPT prints
-  -e, --expression=SCRIPT            add SCRIPT to the commands
-  -f, --file=FILE                    add the commands in FILE
-  -E, -r, --regexp-extended          read regexps as extended
-  -i[SUFFIX], --in-place[=SUFFIX]    write each FILE back; with SUFFIX,
-                                     keep the old one as FILE and SUFFIX
-  -l, --line-length=N                wrap the l command at N columns
-  -s, --separate                     read each FILE apart, not as one
-  -z, --null-data, --zero-terminated
-                                     lines end in a NUL byte, not a newline
-      --sandbox                      refuse the e, r and w commands
-  -b, -u, --binary, --unbuffered, --debug, --posix, --follow-symlinks
-                                     accepted and has no effect
-      --help                         print this manual and exit
-      --version                      print the shell's version and exit
-
-  Any option not listed here is refused.
-
-Exit status: 0 done; 1 a misuse or a bad SCRIPT; 2 a FILE not read;
+",
+        tail: r"Exit status: 0 done; 1 a misuse or a bad SCRIPT; 2 a FILE not read;
   4 a read error; or the status q or Q names.
 
 Examples:
@@ -130,23 +82,8 @@ COMMAND is echo when none is given. Items are split at blanks and
 newlines, with ', " and \ quoting, unless -0 or -d names the one
 delimiter. A batch holds at most 128 KiB of arguments. Each command
 reads empty standard input.
-
-Options:
-  -n, --max-args=N       run COMMAND with at most N items
-  -I R, --replace[=R]    run COMMAND once a line, R (or {}) replaced by it
-  -0, --null             items end in a NUL byte
-  -d, --delimiter=DELIM  items end in DELIM, one character
-  -r, --no-run-if-empty  do not run COMMAND with no item
-  -t, --verbose          print each command line before it runs
-  -P, --max-procs=N      accepted; one command runs at a time
-      --help             print this manual and exit
-      --version          print the shell's version and exit
-
-  Any option not listed here is refused.
-
-Not served: -L, -s, -E, -e, -a, -p, -x, -i, -l.
-
-Exit status: 0 done; 123 a command exited 1 to 254; 124 one exited 255;
+"#,
+        tail: r#"Exit status: 0 done; 123 a command exited 1 to 254; 124 one exited 255;
   127 COMMAND not found; 1 a misuse or an unmatched quote.
 
 Example:

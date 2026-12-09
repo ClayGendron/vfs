@@ -30,7 +30,7 @@
 use super::Prog;
 use super::clock::{file_time, split_micros};
 use super::modes::Mode;
-use super::{CommandSpec, OptKey, Parsed, long, long_only, unserved, usage};
+use super::{OptKey, Parsed, usage};
 use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
 use crate::machine::{EntryKind, Flow};
@@ -40,25 +40,6 @@ const USAGE: i32 = 1;
 // ---------------------------------------------------------------------------
 // stat
 // ---------------------------------------------------------------------------
-
-pub(super) const STAT: CommandSpec = CommandSpec {
-    flags: "L",
-    valued: "c",
-    long: &[
-        long("format", 'c', true),
-        long_only("printf", "printf", true),
-        long("dereference", 'L', false),
-        unserved("file-system"),
-        unserved("terse"),
-        unserved("cached"),
-    ],
-    unserved: "ft",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn stat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut format: Option<String> = None;
@@ -207,25 +188,6 @@ fn unescape(text: &str) -> String {
 // file
 // ---------------------------------------------------------------------------
 
-pub(super) const FILE: CommandSpec = CommandSpec {
-    flags: "b",
-    valued: "",
-    long: &[
-        long("brief", 'b', false),
-        long_only("mime-type", "mime-type", false),
-        unserved("mime"),
-        unserved("mime-encoding"),
-        unserved("files-from"),
-        unserved("separator"),
-    ],
-    unserved: "ifFzZLhkr0NnpsCcmeEdlPS",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
-
 pub async fn file(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let brief = parsed.has_short('b');
     let mime = parsed.has_long("mime-type");
@@ -300,23 +262,6 @@ fn describe_bytes(bytes: &[u8], mime: bool) -> String {
 // ---------------------------------------------------------------------------
 // tree
 // ---------------------------------------------------------------------------
-
-pub(super) const TREE: CommandSpec = CommandSpec {
-    flags: "ad",
-    valued: "LIP",
-    long: &[
-        long_only("noreport", "noreport", false),
-        unserved("dirsfirst"),
-        unserved("filelimit"),
-        unserved("du"),
-    ],
-    unserved: "lfxRiqNQpugshDFvtcUrSnCAXJHTo",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 /// One directory being drawn: its entries, the next to draw, and the prefix of its lines.
 struct Level {

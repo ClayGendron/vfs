@@ -20,7 +20,7 @@
 //! `inf`, summing its operands as GNU's does; it takes no option. Inside `timeout`, a wait ends
 //! where the timeout's interval does.
 
-use super::{CommandSpec, LongSpec, OptKey, Parsed, Prog, long, optional, unserved, usage};
+use super::{OptKey, Parsed, Prog, usage};
 use crate::machine::{Flow, Reply, Request};
 
 /// GNU's status for a misuse of either.
@@ -58,35 +58,6 @@ const MONTHS: [&str; 12] = [
 // ---------------------------------------------------------------------------
 // date
 // ---------------------------------------------------------------------------
-
-/// `date`'s options, GNU's long names in GNU's order; `-s` and `-f` are not served.
-pub(super) const DATE: CommandSpec = CommandSpec {
-    flags: "Ru",
-    valued: "dr",
-    long: DATE_LONG,
-    unserved: "fs",
-    numbers: false,
-    stops: false,
-    attached: "I",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
-const DATE_LONG: &[LongSpec] = &[
-    long("date", 'd', true),
-    unserved("debug"),
-    unserved("file"),
-    optional("iso-8601", 'I'),
-    long("reference", 'r', true),
-    unserved("resolution"),
-    long("rfc-email", 'R', false),
-    long("rfc-822", 'R', false),
-    long("rfc-2822", 'R', false),
-    unserved("rfc-3339"),
-    unserved("set"),
-    long("uct", 'u', false),
-    long("utc", 'u', false),
-    long("universal", 'u', false),
-];
 
 pub async fn date(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut format: Option<String> = None;
@@ -590,19 +561,6 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 // ---------------------------------------------------------------------------
 // sleep
 // ---------------------------------------------------------------------------
-
-/// `sleep` takes no option; GNU's reads one after an operand too, so `-1` is no interval.
-pub(super) const SLEEP: CommandSpec = CommandSpec {
-    flags: "",
-    valued: "",
-    long: &[],
-    unserved: "",
-    numbers: false,
-    stops: false,
-    attached: "",
-    unknown_as_unserved: false,
-    status: USAGE,
-};
 
 pub async fn sleep(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;

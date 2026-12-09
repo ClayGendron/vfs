@@ -27,6 +27,7 @@ Examples:
   help sort
   help -d cd test   # one line for each
 ",
+        tail: "",
     },
     Manual {
         name: "man",
@@ -35,14 +36,8 @@ Examples:
 Print the manual of each NAME, as 'help NAME' prints it.
 
 A SECTION of digits only is read and ignored when a NAME follows it.
-
-Options:
-      --help     print this manual and exit
-      --version  print the shell's version and exit
-
-  Any option not listed here is refused.
-
-Exit status: 0 every manual printed; 1 no NAME, or an option refused;
+",
+        tail: r"Exit status: 0 every manual printed; 1 no NAME, or an option refused;
 16 a NAME with no manual.
 
 Example:
