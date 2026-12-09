@@ -340,10 +340,7 @@ async def _driven(
             statuses.extend(tuple(pipeline) for pipeline in ended)
             for stream, chunk in output:
                 (stdout if stream == 1 else stderr).extend(chunk)
-            replies = [
-                (key, *await _within(deadline, partial(host.answer, op, {**args, "key": key})))
-                for key, op, args in requests
-            ]
+            replies = await _answered(host, requests, deadline)
             if state != "running":
                 break
     except asyncio.CancelledError:
@@ -368,6 +365,29 @@ async def _driven(
         statuses=tuple(statuses),
         fuel_used=machine.fuel_used,
     )
+
+
+async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:
+    """The replies to one step's requests, in request order. The step's waits run together, as the
+    stages of a pipeline sleep at once; every other request is answered one after another, in order.
+    However the step ends, no wait is left running."""
+    answers: dict[int, tuple[str, object]] = {}
+    waits = {
+        at: asyncio.ensure_future(_within(deadline, partial(host.answer, op, {**args, "key": key})))
+        for at, (key, op, args) in enumerate(requests)
+        if op == "wait"
+    }
+    try:
+        for at, (key, op, args) in enumerate(requests):
+            if at not in waits:
+                answers[at] = await _within(deadline, partial(host.answer, op, {**args, "key": key}))
+        for at, wait in waits.items():
+            answers[at] = await wait
+    finally:
+        for wait in waits.values():
+            wait.cancel()
+        await asyncio.gather(*waits.values(), return_exceptions=True)
+    return [(key, *answers[at]) for at, (key, _, _) in enumerate(requests)]
 
 
 # ---------------------------------------------------------------------------
