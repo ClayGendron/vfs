@@ -1317,6 +1317,10 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
             .await?;
         }
     }
+    // A command of assignments alone has no last argument, so bash leaves `$_` empty.
+    if !simple.assignments.is_empty() {
+        set_value(sh, "_", Value::Scalar(String::new()))?;
+    }
     let saved = match apply_redirects(ctx, sh, &simple.redirects).await? {
         Ok(saved) => saved,
         Err(status) => return Ok(status),
