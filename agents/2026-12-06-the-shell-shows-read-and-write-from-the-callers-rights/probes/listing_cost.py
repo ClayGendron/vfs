@@ -4,7 +4,8 @@ Run: uv run python agents/2026-12-06-the-shell-shows-read-and-write-from-the-cal
 
 Counts the statements issued and the rows the verb returns for one page, as the system actor, as a caller
 whose rights are partial (a view judges each row), and as a caller who reads the whole mount but may write
-only part of it (no view is built today). Each statement is printed with its first words and its bind count.
+only part of it (no view is built today). Each statement is printed with its first words and its bind
+count, marked where it fetches the rights columns.
 """
 
 from __future__ import annotations
@@ -27,16 +28,24 @@ ROWS = 1_000
 async def main() -> None:
     storage = InMemoryStorage()
     entries = [Entry(path=Path(f"/d/f{i:04d}.txt"), content=f"{i}") for i in range(ROWS)]
-    assert (await storage.write(entries=entries, authority=SYSTEM)).success
-    # ann: list on /d, read on half the names through a deeper grant. bob: read on /, contribute on /d/f0*.
-    for path, who, level in [("/d", "ann", "list"), ("/d/f0", "ann", "read"), ("/", "bob", "read")]:
+    assert (await storage.mkdir(path=Path("/d"), authority=SYSTEM)).success
+    written = await storage.write(entries=entries, authority=SYSTEM)
+    assert written.success, written.errors[:1]
+    # ann: list on /d and read on every tenth file. bob: read on /, contribute on every tenth file.
+    grants = [("/d", "ann", "list"), ("/", "bob", "read")]
+    grants += [
+        (f"/d/f{i:04d}.txt", who, level)
+        for i in range(0, ROWS, 10)
+        for who, level in [("ann", "read"), ("bob", "contribute")]
+    ]
+    for path, who, level in grants:
         assert (await storage.grant(path=Path(path), principal=who, level=level, authority=SYSTEM)).success
-    assert (await storage.grant(path=Path("/d/f00"), principal="bob", level="contribute", authority=SYSTEM)).success
     sent: list[tuple[str, int]] = []
 
     def record(_conn, _cursor, statement, parameters, _context, executemany) -> None:  # noqa: ANN001
         binds = len(parameters) if isinstance(parameters, (list, tuple, dict)) else 0
-        sent.append((" ".join(statement.split())[:90], binds))
+        rights = "owner_id" in statement and "everyone_level" in statement
+        sent.append((("[rights columns] " if rights else "") + " ".join(statement.split())[:80], binds))
 
     event.listen(storage.engine.sync_engine, "before_cursor_execute", record)
     for name, who in [("system", SYSTEM), ("partial (ann)", ANN), ("reads whole, writes part (bob)", BOB)]:
