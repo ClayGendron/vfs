@@ -43,7 +43,7 @@ Items 1, 2, 6 and 7 are new on the branch and are what a caller types. Items 3 a
 
 ## How the work was left
 
-The work stopped on 2026-12-09 with items 1 and 2 on the branch and items 3 to 9 not started. The Rust tests of `vfs-shell` and `vfs-shell-wasm`, clippy and rustfmt were run with item 1 applied, and their result is in the commit that carries it. Nothing from items 3 to 9 exists anywhere.
+The work stopped on 2026-12-09 with items 1 and 2 on the branch and items 3 to 9 not started. Item 1 was committed with its five tests passing; the whole Rust suite, clippy and rustfmt with item 1 applied are run by the pull request's CI on the head that carries it, and that result is the one to read. Nothing from items 3 to 9 exists anywhere.
 
 What a build of the rest needs to know:
 
