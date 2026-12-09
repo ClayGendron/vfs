@@ -270,7 +270,12 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         .unwrap_or(operands.len() > 1 || options.recursive);
     let mut any = false;
     for (path, shown) in targets {
-        let bytes = match prog.file(&path).await? {
+        let read = if path == "-" && (options.quiet || options.max.is_some()) {
+            Ok(read_to_answer(prog, &regex, &options).await?)
+        } else {
+            prog.file(&path).await?
+        };
+        let bytes = match read {
             Ok(bytes) => bytes,
             Err(error) => {
                 if !options.silent {
@@ -382,6 +387,70 @@ async fn walk(
         }
     }
     Ok(())
+}
+
+/// Standard input up to the line that settles `-q` or `-m`, judged a chunk at a time, so a
+/// writer with more to write ends as with SIGPIPE; `search` then reads only what is returned.
+async fn read_to_answer(
+    prog: &mut Prog<'_>,
+    regex: &Regex,
+    options: &Options,
+) -> Result<Vec<u8>, Flow> {
+    let goal = match (options.quiet, options.max) {
+        (true, Some(max)) => max.min(1),
+        (true, None) => 1,
+        (false, max) => max.unwrap_or(u64::MAX),
+    };
+    // Trailing context prints after the last selected line only where lines are printed.
+    let lines_out = !(options.quiet
+        || options.count
+        || options.files_with
+        || options.files_without
+        || options.only);
+    let tail = if lines_out { options.after } else { 0 };
+    let mut bytes = Vec::new();
+    if goal == 0 {
+        return Ok(bytes);
+    }
+    let mut judged = 0usize;
+    let mut selected = 0u64;
+    // The lines of trailing context still wanted once the goal is reached.
+    let mut trailing: Option<usize> = None;
+    while let Some(chunk) = prog.stdin_chunk().await? {
+        prog.sh
+            .hub
+            .borrow()
+            .fits(bytes.len().saturating_add(chunk.len()))?;
+        let mut from = bytes.len();
+        bytes.extend_from_slice(&chunk);
+        while let Some(at) = bytes
+            .get(from..)
+            .and_then(|r| r.iter().position(|b| *b == b'\n'))
+        {
+            let end = from.saturating_add(at);
+            let line = bytes.get(judged..end).unwrap_or_default();
+            (judged, from) = (end.saturating_add(1), end.saturating_add(1));
+            if let Some(left) = trailing.as_mut() {
+                *left = left.saturating_sub(1);
+            } else {
+                let text = String::from_utf8_lossy(line);
+                let chars: Vec<char> = text.chars().collect();
+                let Ok(matches) = line_matches(regex, options, &chars) else {
+                    return Ok(bytes);
+                };
+                if !matches.is_empty() != options.invert {
+                    selected = selected.saturating_add(1);
+                }
+                if selected >= goal {
+                    trailing = Some(tail);
+                }
+            }
+            if trailing == Some(0) {
+                return Ok(bytes);
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 struct Searched {

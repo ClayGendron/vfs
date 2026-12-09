@@ -25,7 +25,7 @@ READ: with `lastpipe`, `run_stages` runs the last stage in the line's own shell,
 
 ## The problem
 
-A line that sets `lastpipe` and pipes more than 64 KiB into a stage that stops early fails as an internal error, and every command after the pipeline is lost. `head`, `read` and any program that does not read its input are such stages; the shell's `grep -q` reads to the end of its input, a separate divergence, specified in [grep stops reading at its answer](../2026-12-09-grep-stops-reading-at-its-answer/spec.md). The failure is a classified `internal`, not a hang, so no caller waits; but it is the wrong answer, and it is reported as a fault of vfs.
+A line that sets `lastpipe` and pipes more than 64 KiB into a stage that stops early fails as an internal error, and every command after the pipeline is lost. `head`, `read`, `grep -q`, `grep -m N` and any program that does not read its input are such stages; `grep` stops reading a pipe at its answer since [grep stops reading at its answer](../2026-12-09-grep-stops-reading-at-its-answer/spec.md) was built. The failure is a classified `internal`, not a hang, so no caller waits; but it is the wrong answer, and it is reported as a fault of vfs.
 
 ## Decisions
 
