@@ -4,7 +4,7 @@ pub mod arith;
 pub mod ast;
 mod parser;
 
-pub use parser::{REFUSED, is_name, line_starts, parse};
+pub use parser::{EXPECTED, REFUSED, is_name, line_starts, parse};
 
 /// The budgets a parse runs under. A host may set any of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,11 +36,24 @@ impl Default for ParseLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
     /// Malformed text: where it went wrong and what was expected there.
-    Syntax(Position, String),
+    Syntax(SyntaxError),
     /// A construct this shell does not run, named with its reason.
     Refused(Position, &'static str, &'static str),
     /// A parse budget was spent: which one, and its limit.
     Budget(&'static str, u64),
+}
+
+/// Malformed text, as the parser that stopped on it saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// Where the text went wrong.
+    pub at: Position,
+    /// What bash prints for it, without the `bash: line N: ` prefix.
+    pub message: String,
+    /// What the failing rule wanted there, each spelled as one of [`EXPECTED`]; never empty.
+    pub expected: &'static [&'static str],
+    /// Whether the whole line ran out with a construct still open, where bash would read on.
+    pub incomplete: bool,
 }
 
 /// A point in the source.
@@ -55,7 +68,7 @@ impl ParseError {
     /// The message bash would print for it, without the `bash: ` prefix.
     pub fn message(&self) -> String {
         match self {
-            ParseError::Syntax(at, what) => format!("line {}: {}", at.line, what),
+            ParseError::Syntax(error) => format!("line {}: {}", error.at.line, error.message),
             ParseError::Refused(at, construct, reason) => {
                 format!("line {}: {}: refused: {}", at.line, construct, reason)
             }

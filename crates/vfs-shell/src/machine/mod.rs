@@ -257,6 +257,10 @@ pub enum HostError {
     PermissionDenied,
     Invalid,
     Unsupported,
+    /// The store or its backend failed, or a body failed its check: `EIO`.
+    Io,
+    /// A live mount point the verb may not change: `EBUSY`.
+    Busy,
 }
 
 impl HostError {
@@ -271,6 +275,8 @@ impl HostError {
             HostError::PermissionDenied => "Permission denied",
             HostError::Invalid => "Invalid argument",
             HostError::Unsupported => "Operation not supported",
+            HostError::Io => "Input/output error",
+            HostError::Busy => "Device or resource busy",
         }
     }
 }

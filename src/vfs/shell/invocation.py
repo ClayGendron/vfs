@@ -66,6 +66,9 @@ _UNIX_ERRORS: Final[dict[str, str]] = {
 INCOMPLETE: Final = "the answer is incomplete"
 """What a program prints before a verb's own words for an answer that a budget cut short."""
 
+WARNING: Final = "warning"
+"""What a program prints before a warning its verb returned that does not cut its answer short."""
+
 Cuts = Literal["trouble", "wall", "limit"]
 """What an answer cut short means to a program. ``trouble``: the program's answer is exact, so any
 cut is said and exits 2. ``wall``: the answer is a ranking, so a cut at one of its recall budgets
@@ -260,26 +263,30 @@ class Out:
 def report(
     caller: Caller, out: Out, name: str, result: Outcome, typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
-    """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
+    """Print each fact of ``result`` as ``name: path: reason`` and keep it; whether one is trouble.
 
     ``result`` is any verb's answer, read by the envelope alone: its rows are the program's to print.
     An error is trouble. A warning that the answer was cut short is printed too, since the rows
     are then not all there are and a program that dropped it would print a part as the whole.
-    ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. A line printed
-    once is not printed again.
+    ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. Any other
+    warning prints as ``name: warning: reason`` and is no trouble: the rows are the answer, and
+    the warning says what the verb could not look at. A line printed once is not printed again.
     """
     printed: set[str] = set()
     trouble = False
     for fact in result.errors:
         cut = cut_short(fact)
-        if fact.severity != "error" and (cuts == "limit" or not cut):
+        if cut and fact.severity != "error" and cuts == "limit":
             continue
         caller.keep(fact)
         where = typed.get(str(fact.path), str(fact.path)) if fact.path is not None else None
-        line = f"{name}: {where}: {reason(fact)}\n" if where is not None else f"{name}: {reason(fact)}\n"
+        said = reason(fact) if fact.severity == "error" or cut else f"{WARNING}: {reason(fact)}"
+        line = f"{name}: {where}: {said}\n" if where is not None else f"{name}: {said}\n"
         if line not in printed:
             out.err(line)
         printed.add(line)
+        if fact.severity != "error" and not cut:
+            continue
         trouble = trouble or not cut or cuts == "trouble" or at_the_wall(fact)
     return trouble
 

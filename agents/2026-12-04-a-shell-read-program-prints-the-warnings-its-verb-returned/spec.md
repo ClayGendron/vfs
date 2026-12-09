@@ -1,6 +1,6 @@
 # A shell read program prints the warnings its verb returned
 
-A draft, written on 2026-12-04 against the branch `search-says-how-many-bytes-rows-it-could-not-read` at `bcaaebc4`, which is `dev` at `bd9bc4d1` plus the pending-rendering count on `search`. It is not reviewed, and nothing is built. It was found by the code review of that branch, as its finding L2.
+Built on 2026-12-09: `report` in `src/vfs/shell/invocation.py` prints every warning a verb returned, once, as `NAME: warning: MESSAGE` on standard error, and keeps it on the line's result; the exit status is unchanged. The function moved from `_report` in `programs.py` to `report` in `invocation.py` since this spec was written. A draft, written on 2026-12-04 against the branch `search-says-how-many-bytes-rows-it-could-not-read` at `bcaaebc4`, which is `dev` at `bd9bc4d1` plus the pending-rendering count on `search`. It is not reviewed, and nothing is built. It was found by the code review of that branch, as its finding L2.
 
 ## The outcome wanted
 
@@ -17,24 +17,23 @@ An agent that runs `search` inside a shell line reads on standard error every wa
 
 ### 1. A read program prints each warning of its verb's result to standard error, once, after its rows
 
-The line is `NAME: warning: MESSAGE`, with the fact's own message. The exit status does not change: a warning is not a failure.
+The line is `NAME: warning: MESSAGE`, with the fact's own message, its contract phrase removed, or `NAME: PATH: warning: MESSAGE` for a fact with a path. A warning that the answer was cut short keeps its own line, `NAME: the answer is incomplete: ...`, as before. The exit status does not change: a warning is not a failure. It is printed where `report` prints today, before the rows, since the two streams are apart.
 
 ### 2. Which programs
 
-Every program that reports through `_report`. The build lists them and holds the list with a test, so a program added later is covered or named as left out.
+Every program that reports through `report`: `glob`, `search`, `traverse`, `grants`, `grant`, `revoke`, `edit`, `mkedge` and `rmedge`. The served `grep` and `find` print their own way and are named as left out. `test_every_program_that_reports_through_report_is_listed` holds the list against `PROGRAMS`.
 
 ### 3. A warning counts against the line's output budget
 
 It is bytes the line prints, so it is charged as standard error already is.
 
-## Choices to confirm
+### 4. Standard error, and identical lines once
 
-- Whether a warning goes to standard error (taken here: an agent reading standard output as data is not disturbed) or to standard output after the rows.
-- Whether identical warnings from many mounts are printed once each or folded into one line with a count.
+Decided 2026-12-09: a warning goes to standard error, so an agent reading standard output as data is not disturbed. Identical warnings print once, since `report` prints a line once; warnings from many mounts differ by their source and path and print once each, with no fold into a count. Reason: additive, and the fold is a rendering choice the line's result already makes with its rollup.
 
 ## Tests
 
-Written first and seen failing: `search` over a pending binary prints the warning on standard error and exits 0; a search cut at its budget prints the truncation warning; a program with no warning prints nothing more than today; the recorded corpus is unchanged for every case that carries no warning.
+Built in `tests/shell/test_refusal_words.py`: a `search` whose answer carries a `pending_rendering` warning twice prints `search: warning: ...` once, exits 0 and keeps one warning; `search` and `glob` with no warning print nothing more than today. The truncation warning's line is pinned by the existing tests of `tests/shell/test_programs.py`.
 
 ## Scope
 

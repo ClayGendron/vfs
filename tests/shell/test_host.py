@@ -609,7 +609,7 @@ async def test_a_line_whose_write_is_in_doubt_keeps_the_fact() -> None:
     with seams.installed("mutate:after-commit", lost):
         result = await fs.cli("echo x > /f.md; echo $?", authority=ADA)
     assert result.stdout == "1\n"
-    assert "/f.md: Invalid argument" in result.stderr
+    assert "/f.md: Input/output error" in result.stderr
     assert [(e.kind, e.severity, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, Severity.warning, False)]
     assert (await fs.cli("cat /f.md", authority=ADA)).stdout == "x\n"
 
@@ -622,7 +622,7 @@ async def test_a_line_whose_write_is_in_doubt_keeps_the_fact() -> None:
 @pytest.mark.parametrize(
     ("line", "kind"),
     [
-        ("if then", ErrorKind.invalid),
+        ("if then", ErrorKind.syntax),
         ("eval echo hi", ErrorKind.unsupported),
         ("echo " + "x " * 200_000, ErrorKind.budget_exhausted),
     ],
