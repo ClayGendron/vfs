@@ -95,9 +95,9 @@ echo )
      ^
 ```
 
-A control character in the shown text is written as its `\xNN` escape. A refused word fails as `vfs.unsupported` with the place, and `data["construct"]` and `data["reason"]` name the word and why. A budget spent before the line starts fails as `vfs.budget_exhausted` with no place, and prints `bash: source budget of 1048576 exceeded`.
+A control character in the shown text is written as its `\xNN` escape, and a format character, such as a bidirectional override, as its `\uNNNN` escape. A double-width character counts as one column, so the `^` may stand left of the place on a line that holds one. A refused word fails as `vfs.unsupported` with the place, and `data["construct"]` and `data["reason"]` name the word and why. A budget spent before the line starts fails as `vfs.budget_exhausted` with no place, and prints `bash: source budget of 1048576 exceeded`.
 
-A budget that ends a running line prints one line on standard error, `bash: the line stopped at its verb_calls budget of 100`, and its fact's `data` holds the budget's name and size, `{"budget": "verb_calls", "limit": 100}`, so a caller can raise it by the right amount. What the line wrote before it stopped stays written.
+A budget that ends a running line prints one line on standard error, `bash: the line stopped at its verb_calls budget of 100`, and its fact's `data` holds the budget's name and size, `{"budget": "verb_calls", "limit": 100}`, so a caller can raise it by the right amount. The name is always the key `limits` takes, such as `output_bytes`; a limit no key sets, the native stack or a fixed cap on brace or glob expansion, is named with no size and no `limit`. What the line wrote before it stopped stays written.
 
 `cli` is no mount's operation. It is not in `capabilities()`, and a mount's `deny_ops` refuses to name it. Each verb inside the line is judged and masked as its own operation, so a mount's mask holds inside a line as it holds outside one.
 
