@@ -8,7 +8,6 @@ arrays/octal-looking-subscripts
 brace-expansion/brace-expansion-in-declare-argument
 brace-expansion/dollar-before-brace-list
 brace-expansion/letter-sequence-across-case
-brace-expansion/parameter-expansion-braces-are-not-brace-expansion
 builtin-cd/cd-invalid-option
 builtin-cd/cdable-vars-option
 builtin-declare/declare-g-skips-a-local-shadow

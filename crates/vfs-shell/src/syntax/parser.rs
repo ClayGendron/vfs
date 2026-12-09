@@ -2294,11 +2294,12 @@ impl<'a> Parser<'a> {
                     }
                 },
                 _ => {
+                    // A bare `{` does not nest in `${...}`: its first `}` closes it, as bash's does.
                     match (inner, byte) {
-                        (Inner::Arith, b'(') | (Inner::Subscript, b'[') | (Inner::Param, b'{') => {
+                        (Inner::Arith, b'(') | (Inner::Subscript, b'[') => {
                             depth = depth.saturating_add(1);
                         }
-                        (Inner::Arith, b')') | (Inner::Subscript, b']') | (Inner::Param, b'}') => {
+                        (Inner::Arith, b')') | (Inner::Subscript, b']') => {
                             depth = depth.saturating_sub(1);
                         }
                         _ => {}
