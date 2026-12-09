@@ -7,8 +7,22 @@ mod support;
 
 use std::collections::BTreeSet;
 
+/// The stack the corpus runs on, so a debug build passes as a release build does.
+// `arithmetic/self-referencing-variable-is-an-error` recurses to arith's `RECURSION` of 1,024
+// evaluations, which a debug build's frames carry past the default 2 MiB stack.
+const STACK: usize = 16 * 1024 * 1024;
+
 #[test]
 fn the_corpus_matches_the_known_failures_list() {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(corpus_matches_the_known_failures_list)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn corpus_matches_the_known_failures_list() {
     let cases = support::load_cases();
     let score = support::score(&cases, support::run_case);
     let names: BTreeSet<String> = cases.iter().map(|case| case.name.clone()).collect();
