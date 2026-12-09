@@ -787,7 +787,10 @@ def test_a_forked_child_ends_a_line_at_its_deadline() -> None:
         try:
             signal.alarm(30)
             endless = _machine(
-                "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15, deadline=0.2
+                "while :; do :; done",
+                limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15},
+                fuel=10**15,
+                deadline=0.2,
             )
             code = 0 if endless.step([])[2][1] == 124 else 1
         finally:
@@ -851,7 +854,9 @@ def test_a_forked_child_never_steps_its_parents_line() -> None:
 
 
 def test_cancel_ends_a_running_slice_from_another_thread() -> None:
-    machine = _machine("while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15)
+    machine = _machine(
+        "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15}, fuel=10**15
+    )
     ended: list[tuple[str, int, str | None]] = []
     worker = threading.Thread(target=lambda: ended.append(machine.step([])[2]))
     worker.start()
@@ -874,7 +879,9 @@ def test_one_line_spends_the_same_fuel_twice() -> None:
 
 
 def test_a_step_already_running_refuses_a_second() -> None:
-    machine = _machine("while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15)
+    machine = _machine(
+        "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15}, fuel=10**15
+    )
     together = threading.Barrier(2)
     refused: list[str] = []
     ended: list[str] = []
@@ -998,7 +1005,8 @@ async def test_no_request_is_dispatched_after_the_deadline_and_a_committed_write
     clock = _Clock(monkeypatch)
 
     def passed(op: str) -> None:
-        clock.now = 200.0
+        if op == "write":
+            clock.now = 200.0
 
     seen = _answered(monkeypatch, passed)
     fs = AsyncVirtualFileSystem()
@@ -1006,9 +1014,10 @@ async def test_no_request_is_dispatched_after_the_deadline_and_a_committed_write
     line = "echo one > /one; echo two > /two & echo three > /three & wait; echo four > /four"
     result = await run_line(fs, line, ADA, deadline=Deadline(at=100.0))
     timed_out(result)
-    assert len(seen) == 1, "the first answer passes the deadline, and nothing after it is asked"
-    made = [(await fs.stat(f"/{name}", authority=SYSTEM)).success for name in ("two", "three", "four")]
-    assert made == [False, False, False]
+    assert seen[-1] == "write", "the write that passed the deadline is the last request answered"
+    assert seen.count("write") == 1
+    made = [(await fs.stat(f"/{name}", authority=SYSTEM)).success for name in ("one", "two", "three", "four")]
+    assert made == [True, False, False, False], "the write committed before the stop stays"
 
 
 async def test_a_verb_awaited_past_the_deadline_is_cancelled_and_ends_the_line(

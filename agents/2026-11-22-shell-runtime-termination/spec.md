@@ -2,7 +2,7 @@
 
 Draft implementation contract from the November 22, 2026 review of `cbda2721`, cut on 2026-12-09 to what landing 3 of the 0.1.0 shell builds.
 
-Status on 2026-12-09: built on the branch `wt/termination` from `0f5a92e2`. Built: the deadline bounds the queue, each slice, each verb and each request of a batch (decision 1); a fatal stop in a background job ends the whole line (decision 2); `fuel` and the count options are validated (decision 4); a deadline at startup is `timeout` 124 (part of decision 5); the `slice` limit takes effect beside the fuel probe (part of decision 5). Not built: the native control token for a cancel during construction, the drain for an uncooperative router, native buffer accounting (decision 3), fork safety (decision 6), and the wire decoder's exactness in the [wire spec](../2026-11-22-shell-wire-and-instance-lifecycle/spec.md). The section "Left for a later landing" lists each with what it needs.
+Status on 2026-12-09: built on the branch `wt/termination` from `0f5a92e2`. Built: the deadline bounds the queue, each slice, each verb and each request of a batch (decision 1); a fatal stop in a background job ends the whole line (decision 2); `fuel` and the count options are validated (decision 4); a deadline at startup is `timeout` 124 (part of decision 5); the `slice` limit takes effect beside the fuel probe (part of decision 5); a child forked while the runtime starts makes its own, and a child never steps its parent's machine (most of decision 6). Not built: the native control token for a cancel during construction, the drain for an uncooperative router, native buffer accounting (decision 3), PID-gated disposal of inherited machines (the rest of decision 6), and the wire decoder's exactness in the [wire spec](../2026-11-22-shell-wire-and-instance-lifecycle/spec.md). The section "Left for a later landing" lists each with what it needs.
 
 Verified against `dev` at `5a823ea` and amended on 2026-11-22 (`agents/2026-11-22-shell-review/reviews/verification.md`). Every problem reproduced. The design stands, with two notes. The `search -n` limit moved to `src/vfs/shell/programs.py` with the served verbs: 0, a word, -1 and a non-ASCII digit are already usage errors, and the open cases are a value past the verb's maximum, which is dispatched, and a 5000-digit value, which raises `ValueError` out of `run_line`. The drain for an uncooperative router serves a custom Python `Router` handed to the public `run_line`, not a third-party Wasm host, so it stays. Two findings beyond the draft: the `slice` limit has no effect in the product, because the wasm build replaces the operation counter with its probe, and a fork during cold initialization hangs the child on the `RUNTIME` cell, which the ticker's PID check does not cover.
 
@@ -47,7 +47,7 @@ flowchart TD
 1. The deadline bounds awaited verbs and queued work. Built.
 2. A fatal stop ends every job. Built.
 3. Argument validation: `fuel`, and the count options of `search`, `glob` and `traverse`. Built.
-4. Fork safety. Not built.
+4. Fork safety. Built, but for PID-gated disposal.
 5. The rest: startup stop reasons (the deadline built, a cancel at startup not), the effective `slice` (built), native buffer accounting (not built).
 
 ## Decisions
@@ -86,13 +86,17 @@ Decided 2026-12-09: fuel spent at startup keeps status 2 with `budget_exhausted`
 
 Not built: an external machine cancel at startup (no cancel handle exists before the machine does), and carrying runtime stops across a distinct internal exception with measured fuel.
 
-### 6. A supported Unix child must start a fresh pool, engine singleton, epoch record, ticker and process-local synchronization. Not built.
+### 6. A supported Unix child must start a fresh pool, engine singleton, epoch record, ticker and process-local synchronization. Built, but for PID-gated disposal.
+
+As built on 2026-12-09, in `crates/vfs-core/src/shell_binding.rs`. The runtime lives in a per-process cell, leaked and published by compare and exchange on one atomic pointer, tagged with its process id. A process that finds another process's cell makes and publishes its own without entering the other's `OnceLock` or any lock. If the parent's runtime was whole at the fork, the child's cell reuses its engine and module, which are reference-counted handles; if it was still being made, the child compiles its own on one thread, since the parallel pool the parent started has no threads in the child. Each cell starts its own epoch ticker as it is made, so the ticker's process record and its mutex are gone. A machine records the process that made it, and a step in another process ends `internal` before its mutex is touched; a cancel there only sets a flag no thread of that process reads.
+
+Not built: abandoning inherited machines without running their destructors. Dropping a parent's machine in the child runs wasmtime's store destructor; whether that destructor can wait on a lock a thread of the parent held at the fork is not checked.
 
 Use a PID-tagged native runtime holder with a newly allocated per-process initialization cell published by atomic compare/exchange before any inherited lock can be entered. Initializers that lose the race use the published cell. In the forked child abandon inherited cells without locking, destroying or joining inherited Wasmtime state. The parent retains its own cells and ticker. Inherited machine objects reject step/cancel under a different creator PID before touching their mutex; return the existing internal failure for a stale step and make stale cancel a no-op. Public fs.cli in a child creates a new instance; warm and concurrent parent initialization must not change that contract.
 
 ## Cost
 
-Each wait added rides on a multiplier the reference deployment names. The deadline check is one clock read before each slice hop and each request: per verb call, about one read per request, which is a rounding error beside the verb. `asyncio.timeout` arms one loop timer per await and holds no lock and no thread. A step hop the deadline abandons keeps its pool thread only until the runtime's epoch callback sees the same deadline, within one 10 ms tick; a construction hop the deadline abandons keeps its thread for at most one parse and one instantiation, bounded by the parse budgets, and a queued one is never run. A verb the deadline cancels holds its connection until its storage settles the cancel, as every cancelled verb does; that is the one wait that can run past the deadline, and it is the storage's own. The fatal latch is one field read per poll of the root, inside the guest.
+Each wait added rides on a multiplier the reference deployment names. The deadline check is one clock read before each slice hop and each request: per verb call, about one read per request, which is a rounding error beside the verb. `asyncio.timeout` arms one loop timer per await and holds no lock and no thread. A forked child pays one module compile on one thread when its parent's runtime was not yet whole at the fork, and none otherwise. A step hop the deadline abandons keeps its pool thread only until the runtime's epoch callback sees the same deadline, within one 10 ms tick; a construction hop the deadline abandons keeps its thread for at most one parse and one instantiation, bounded by the parse budgets, and a queued one is never run. A verb the deadline cancels holds its connection until its storage settles the cancel, as every cancelled verb does; that is the one wait that can run past the deadline, and it is the storage's own. The fatal latch is one field read per poll of the root, inside the guest.
 
 ## Interfaces and edge cases
 
@@ -116,7 +120,7 @@ Post-fork disposal is PID-gated, including Python deallocation, Rust Drop and in
 - The close-time drain for an uncooperative custom `Router`.
 - The executor rule: the shell still takes `call_offloaded`'s inline fallback on a shut executor.
 - Decision 3, native buffer accounting and encoding outside the GIL.
-- Decision 6, fork safety: a PID-tagged runtime cell, a ticker per process inside it, and inherited machines refusing to step.
+- The rest of decision 6: inherited machines abandoned without their destructors.
 - Startup cancel 130 and the distinct internal exception with measured fuel.
 - The engine-specific settlement tests on file SQLite and Postgres with the storage cancellation barriers; the built tests use the in-memory host and counted fakes.
 
@@ -135,7 +139,7 @@ Post-fork disposal is PID-gated, including Python deallocation, Rust Drop and in
 | Shell search limits return classified usage errors | Built: rows of `test_a_program_misused_says_why_as_gnu_tools_do` and `test_a_verb_with_no_unix_name_is_one_call_of_its_verb_as_the_caller` in `tests/shell/test_programs.py`. | [src/vfs/shell/host.py L449](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/src/vfs/shell/host.py#L449) |
 | Invalid shell fuel returns a classified result | Built: `test_a_fuel_that_is_no_count_is_refused_before_anything_starts` and `test_the_largest_fuel_is_a_count`. | [src/vfs/shell/host.py L237](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/src/vfs/shell/host.py#L237) |
 | The shell preserves startup stop reasons | Built for the deadline: `test_a_start_past_its_deadline_is_a_timeout_not_a_fault`. | [crates/vfs-core/src/shell_binding.rs L128](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/crates/vfs-core/src/shell_binding.rs#L128) |
-| Shell runtime initialization is safe across a supported fork | Not built. | [crates/vfs-core/src/shell_binding.rs L280](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/crates/vfs-core/src/shell_binding.rs#L280) |
+| Shell runtime initialization is safe across a supported fork | Built: `test_a_child_forked_while_the_runtime_starts_makes_its_own` (a fresh interpreter that forks while a thread makes the first machine; it hung the child until its alarm before the fix), `test_a_forked_child_never_steps_its_parents_line`, and the existing `test_a_forked_child_ends_a_line_at_its_deadline`. No initialization barrier exists, so the cold case relies on the compile taking far longer than the fork. | [crates/vfs-core/src/shell_binding.rs L280](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/crates/vfs-core/src/shell_binding.rs#L280) |
 | The Python shell exposes an effective slice setting | Built at the machine: `the_slice_is_kept_beside_a_host_probe_that_never_says_spent` and `a_slice_of_zero_still_makes_progress` in `crates/vfs-shell/tests/line_wide_stops.rs`. | [src/vfs/shell/host.py L57](https://github.com/ClayGendron/vfs/blob/cbda27211fe165099c4843dad1464df6c8da0fe1/src/vfs/shell/host.py#L57) |
 
 ## Verification
