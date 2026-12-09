@@ -738,7 +738,19 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
         }
     }
     let (sources, destination) = match target_dir {
-        Some(dir) => (operands.clone(), dir),
+        Some(dir) => {
+            let reason = match prog.stat(&dir).await? {
+                Some((EntryKind::Directory, _, _)) => None,
+                Some(_) => Some(HostError::NotADirectory),
+                None => Some(HostError::NotFound),
+            };
+            if let Some(reason) = reason {
+                prog.err(&format!("target directory '{dir}': {}", describe(reason)))
+                    .await?;
+                return Ok(1);
+            }
+            (operands.clone(), dir)
+        }
         None => {
             if operands.is_empty() {
                 prog.err("missing file operand").await?;

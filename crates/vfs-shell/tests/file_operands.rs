@@ -187,3 +187,12 @@ fn cp_r_keeps_a_directory_that_stands_where_the_tree_has_a_file() {
     assert_eq!(host.file("/w/into/a.txt"), None);
     assert_eq!(host.file("/w/into/broken/b.txt"), None);
 }
+
+#[test]
+fn mkdir_p_makes_nothing_beneath_a_file() {
+    let (ran, host) = run("mkdir -p x.txt/sub/deeper; echo st=$?", b"", |_| false);
+    assert_eq!(ran.stdout, "st=1\n", "{}", ran.stderr);
+    assert!(ran.stderr.contains("Not a directory"), "{}", ran.stderr);
+    assert_eq!(host.file("/w/x.txt"), Some(&b"x\n"[..]));
+    assert!(!host.exists("/w/x.txt/sub"));
+}

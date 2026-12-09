@@ -476,6 +476,13 @@ impl MemoryHost {
                     };
                 }
                 if *parents {
+                    let mut ancestor = path.as_str();
+                    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                        if matches!(self.nodes.get(parent), Some(Node::File { .. })) {
+                            return Err(HostError::NotADirectory);
+                        }
+                        ancestor = parent;
+                    }
                     self.add_dir(path);
                     return Ok(Reply::Done);
                 }
