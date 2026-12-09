@@ -50,7 +50,7 @@ The shipped module is the release WebAssembly build, which the Python suite unde
 ## Decisions taken
 
 1. Decided 2026-12-09: a named stack size in the tests, not lower bounds in the crate, since the bounds are part of what a shell line may do. Its cost: the tests no longer show that the default stack is enough for a debug build.
-2. Open for the CI owner: whether CI runs the debug form. The debug run took 234 seconds of test time on a loaded shared machine, over the two-minute bar; the workflow and `scripts/ci.sh` are left unchanged.
+2. Decided 2026-12-09: CI does not run the debug form. The debug run took 234 seconds of test time on a loaded shared machine, over the two-minute bar, so it stays a local check; the workflow and `scripts/ci.sh` are left unchanged.
 
 ## One line
 
