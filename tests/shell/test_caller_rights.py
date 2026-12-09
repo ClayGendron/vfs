@@ -50,17 +50,16 @@ async def test_ls_long_prints_each_rows_mode_as_the_caller_is_shown_it() -> None
         "dr-xr-xr-x directory shut\n"
         "-rw-rw-rw- file      writable\n"
     ), listed
-    assert (await fs.cli("ls -l /ro", authority=SYSTEM)).stdout == "-r--r--r-- file      f\n"
+    assert (await fs.cli("ls -l /ro", authority=ADA)).stdout == "-r--r--r-- file      f\n"
 
 
 async def test_r_and_w_agree_with_what_cat_and_a_redirection_then_do() -> None:
     fs = await _world()
     for path in ("/w/listed", "/w/readable", "/w/writable", "/w/mine", "/ro/f"):
-        who = SYSTEM if path.startswith("/ro") else ADA
-        asked = await fs.cli(f"test -r {path}; echo $?; [ -w {path} ]; echo $?", authority=who)
+        asked = await fs.cli(f"test -r {path}; echo $?; [ -w {path} ]; echo $?", authority=ADA)
         readable, writable = (line == "0" for line in asked.stdout.split())
-        assert (await fs.cli(f"cat {path} > /dev/null", authority=who)).exit_code == (0 if readable else 1), path
-        wrote = await fs.cli(f"echo y > {path}", authority=who)
+        assert (await fs.cli(f"cat {path} > /dev/null", authority=ADA)).exit_code == (0 if readable else 1), path
+        wrote = await fs.cli(f"echo y > {path}", authority=ADA)
         assert (wrote.exit_code == 0) is writable, (path, wrote)
     for directory, writable in (("/w/open", True), ("/w/shut", False)):
         asked = await fs.cli(f"[[ -w {directory} ]]", authority=ADA)
