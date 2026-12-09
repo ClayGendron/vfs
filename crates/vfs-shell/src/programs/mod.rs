@@ -136,6 +136,15 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
     }
 }
 
+/// What the host's stat says of a path.
+pub struct Stat {
+    pub kind: crate::machine::EntryKind,
+    pub size: u64,
+    pub executable: bool,
+    /// Microseconds since the epoch, UTC; `None` where the host keeps no time.
+    pub modified: Option<i64>,
+}
+
 /// What a program sees of the shell: its streams and its host.
 pub struct Prog<'s> {
     pub sh: &'s mut Shell,
@@ -188,6 +197,14 @@ impl Prog<'_> {
         &mut self,
         path: &str,
     ) -> Result<Option<(crate::machine::EntryKind, u64, bool)>, Flow> {
+        Ok(self
+            .stat_entry(path)
+            .await?
+            .map(|entry| (entry.kind, entry.size, entry.executable)))
+    }
+
+    /// Everything the host's stat says of `path`, its modified time included.
+    pub async fn stat_entry(&mut self, path: &str) -> Result<Option<Stat>, Flow> {
         let absolute = self.abs(path);
         sync_path(self.sh, &absolute).await?;
         Ok(
@@ -196,8 +213,13 @@ impl Prog<'_> {
                     kind,
                     size,
                     executable,
-                    ..
-                } => Some((kind, size, executable)),
+                    modified,
+                } => Some(Stat {
+                    kind,
+                    size,
+                    executable,
+                    modified,
+                }),
                 _ => None,
             },
         )

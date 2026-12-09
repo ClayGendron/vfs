@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "n=1\nzero=1\np=1\nmissing=127\nsingle=1\nsay\ndouble=1\nlong=1\nshort=1\nvalueless=1\n",
+  "stderr": "xargs: invalid number \"x\" for -n option\nTry 'xargs --help' for more information.\nxargs: value 0 for -n option should be >= 1\nTry 'xargs --help' for more information.\nxargs: invalid number \"y\" for -P option\nTry 'xargs --help' for more information.\nxargs: failed to run command ‘nosuch-command’: No such file or directory\nxargs: unmatched single quote; by default quotes are special to xargs unless you use the -0 option\nxargs: unmatched double quote; by default quotes are special to xargs unless you use the -0 option\nxargs: unrecognized option '--bogus'\nTry 'xargs --help' for more information.\nxargs: invalid option -- 'Q'\nTry 'xargs --help' for more information.\nxargs: option requires an argument -- 'n'\nTry 'xargs --help' for more information.\n"
+}
