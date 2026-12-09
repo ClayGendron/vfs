@@ -492,9 +492,11 @@ impl Machine {
             if self.hub.borrow().cancelled {
                 return Status::Ended(Fatal::Cancelled, CANCELLED_STATUS);
             }
-            match root.as_mut().poll(&mut cx) {
-                Poll::Ready(Ok(status)) => return Status::Done(status),
-                Poll::Ready(Err(fatal)) => {
+            let polled = root.as_mut().poll(&mut cx);
+            // A stop a job latched ends the line whatever the foreground did since: the first stop wins.
+            let latched = self.hub.borrow().fatal.clone();
+            match (latched, polled) {
+                (Some(fatal), _) | (None, Poll::Ready(Err(fatal))) => {
                     let status = match fatal {
                         Fatal::Budget(..) => BUDGET_STATUS,
                         Fatal::Cancelled => CANCELLED_STATUS,
@@ -502,7 +504,8 @@ impl Machine {
                     };
                     return Status::Ended(fatal, status);
                 }
-                Poll::Pending => {}
+                (None, Poll::Ready(Ok(status))) => return Status::Done(status),
+                (None, Poll::Pending) => {}
             }
             let hub = self.hub.borrow();
             if hub.yielded || !hub.requests.is_empty() {
@@ -540,6 +543,13 @@ mod tests {
 
     #[test]
     fn while_read_drains_a_full_pipe_across_listing_pages() {
+        // A slice of 1 yields at every checkpoint, so no count holds for one order of tasks alone.
+        for slice in [Some(1), Some(2), Some(5), None] {
+            drain_a_full_pipe_across_listing_pages(slice);
+        }
+    }
+
+    fn drain_a_full_pipe_across_listing_pages(slice: Option<u64>) {
         let page = PIPE_CAPACITY / RECORD + 1;
         let names: Vec<String> = (0..2 * page + 1)
             .map(|n| format!("{n:06} a\\{}", "x".repeat(RECORD - 10)))
@@ -553,6 +563,9 @@ mod tests {
         host.list_page = Some(page);
         let mut config = host.config();
         config.cwd = "/work".to_owned();
+        if let Some(slice) = slice {
+            config.limits.slice = slice;
+        }
         let line = "ls d | { test -f /release; while IFS= read -r line; do printf '%s\\n' \"$line\"; done; }";
         let mut machine = Machine::new(line, config).unwrap();
         let mut held: Option<RequestKey> = None;

@@ -2,9 +2,12 @@
 //! written against the machine's own requests, so any host that answers
 //! them serves these programs unchanged.
 
-use super::{Prog, describe, split_args};
+use super::modes::effect;
+use super::{
+    ARGUMENT_STATUS, Forms, Prog, argument, describe, getopt, long, misuse, optional, unserved,
+    usage,
+};
 use crate::machine::files::{list_all, list_page};
-use crate::machine::shell::Fd;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
 async fn list(prog: &mut Prog<'_>, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
@@ -38,42 +41,101 @@ async fn done_or(prog: &mut Prog<'_>, request: Request) -> Result<Result<(), Hos
 // ls
 // ---------------------------------------------------------------------------
 
+/// The words `--classify` and `--color` take.
+const WHEN: &[&[&str]] = &[
+    &["always", "yes", "force"],
+    &["never", "no", "none"],
+    &["auto", "tty", "if-tty"],
+];
+
+/// `-1`, `-C`, `-x`, `-h`, `-N`, `-U`, `-f` and `--color` change nothing a pipe shows, so
+/// they are taken and change nothing here.
+const LS: Forms = Forms {
+    flags: "aARdrFpl1CxhNUf",
+    valued: "",
+    long: &[
+        long("all", 'a', false),
+        unserved("escape"),
+        long("directory", 'd', false),
+        unserved("dired"),
+        unserved("full-time"),
+        unserved("group-directories-first"),
+        long("human-readable", 'h', false),
+        unserved("inode"),
+        unserved("kibibytes"),
+        unserved("numeric-uid-gid"),
+        unserved("no-group"),
+        unserved("hide-control-chars"),
+        long("reverse", 'r', false),
+        unserved("size"),
+        unserved("width"),
+        long("almost-all", 'A', false),
+        unserved("ignore-backups"),
+        optional("classify", 'F'),
+        unserved("file-type"),
+        unserved("si"),
+        unserved("dereference-command-line"),
+        unserved("dereference-command-line-symlink-to-dir"),
+        unserved("hide"),
+        unserved("ignore"),
+        unserved("indicator-style"),
+        unserved("dereference"),
+        long("literal", 'N', false),
+        unserved("quote-name"),
+        unserved("quoting-style"),
+        long("recursive", 'R', false),
+        unserved("format"),
+        unserved("show-control-chars"),
+        unserved("sort"),
+        unserved("tabsize"),
+        unserved("time"),
+        unserved("time-style"),
+        unserved("zero"),
+        optional("color", 'C'),
+        unserved("hyperlink"),
+        unserved("block-size"),
+        unserved("context"),
+        unserved("author"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 2,
+};
+
 pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, mut operands) = split_args(args);
+    let (options, mut operands) = match getopt(args, &LS) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &LS, error).await,
+    };
     let (mut all, mut almost, mut recursive, mut directory, mut reverse, mut classify, mut slash) =
         (false, false, false, false, false, false, false);
     let mut long = false;
-    for option in &options {
-        match option.as_str() {
-            "--all" => all = true,
-            "--almost-all" => almost = true,
-            "--recursive" => recursive = true,
-            "--directory" => directory = true,
-            "--reverse" => reverse = true,
-            "--classify" => classify = true,
-            _ if option.starts_with("--color") => {}
-            _ => {
-                for flag in option.trim_start_matches('-').chars() {
-                    match flag {
-                        'a' => all = true,
-                        'A' => almost = true,
-                        'R' => recursive = true,
-                        'd' => directory = true,
-                        'r' => reverse = true,
-                        'F' => classify = true,
-                        'p' => slash = true,
-                        'l' => long = true,
-                        '1' | 'C' | 'x' | 'h' | 'N' | 'U' | 'f' => {}
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            prog.sh
-                                .error_text("Try 'ls --help' for more information.\n")
-                                .await?;
-                            return Ok(2);
-                        }
-                    }
-                }
-            }
+    for (flag, value) in &options {
+        // A captured listing is no terminal, so `auto` marks nothing, as GNU's does.
+        let when = match (flag, value.as_str()) {
+            ('F' | 'C', "") => Ok("always"),
+            ('F', _) => argument("classify", value, WHEN),
+            ('C', _) => argument("color", value, WHEN),
+            _ => Ok("always"),
+        };
+        let when = match when {
+            Ok(word) => word,
+            Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
+        };
+        match flag {
+            'a' => all = true,
+            'A' => almost = true,
+            'R' => recursive = true,
+            'd' => directory = true,
+            'r' => reverse = true,
+            'F' => classify = when == "always",
+            'p' => slash = true,
+            'l' => long = true,
+            _ => {}
         }
     }
     if operands.is_empty() {
@@ -137,11 +199,11 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let mut after = None;
         let mut opened = false;
         loop {
-            // Each page is asked only once the reader has taken the last; a reader gone ends `ls`.
+            // Each page after the first is asked only when the reader asks for more.
             prog.out(out.as_bytes()).await?;
             out.clear();
-            if wrote && reader_gone(prog).await {
-                return Err(Flow::Exit(BROKEN_PIPE));
+            if wrote {
+                prog.stdout_wanted().await?;
             }
             let (entries, next) = match list_page(prog.sh, &absolute, after.take()).await? {
                 Ok(page) => page,
@@ -218,18 +280,6 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
-}
-
-/// The status of a writer whose reader has gone, as a process ended by `SIGPIPE` exits.
-const BROKEN_PIPE: i32 = 141;
-
-/// Wait until a pipe on standard output has taken every byte written to it: true when its
-/// reader has gone instead. Any other standard output takes its bytes as they are written.
-async fn reader_gone(prog: &mut Prog<'_>) -> bool {
-    match prog.sh.fds.get(&1) {
-        Some(Fd::PipeOut(end)) => end.taken().await,
-        _ => false,
-    }
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.
@@ -551,38 +601,105 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // cp and mv
 // ---------------------------------------------------------------------------
 
+/// The words `--update` takes; `all` and `older` copy as a plain `cp` does here.
+const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
+
+/// `-f`, `-i`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
+const CP: Forms = Forms {
+    flags: "rRanvfipPLdu",
+    valued: "t",
+    long: &[
+        long("archive", 'a', false),
+        unserved("attributes-only"),
+        unserved("backup"),
+        unserved("copy-contents"),
+        unserved("debug"),
+        long("dereference", 'L', false),
+        long("force", 'f', false),
+        long("interactive", 'i', false),
+        unserved("link"),
+        long("no-clobber", 'n', false),
+        long("no-dereference", 'P', false),
+        unserved("no-preserve"),
+        unserved("no-target-directory"),
+        unserved("one-file-system"),
+        unserved("parents"),
+        unserved("keep-directory-symlink"),
+        optional("preserve", 'p'),
+        long("recursive", 'r', false),
+        unserved("remove-destination"),
+        unserved("sparse"),
+        unserved("reflink"),
+        unserved("strip-trailing-slashes"),
+        unserved("suffix"),
+        unserved("symbolic-link"),
+        long("target-directory", 't', true),
+        optional("update", 'u'),
+        long("verbose", 'v', false),
+        unserved("context"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
+/// `-f`, `-i` and `-u` are taken and change nothing here.
+const MV: Forms = Forms {
+    flags: "fnuvi",
+    valued: "t",
+    long: &[
+        unserved("backup"),
+        unserved("context"),
+        unserved("debug"),
+        unserved("exchange"),
+        long("force", 'f', false),
+        long("interactive", 'i', false),
+        long("no-clobber", 'n', false),
+        unserved("no-copy"),
+        unserved("no-target-directory"),
+        unserved("strip-trailing-slashes"),
+        unserved("suffix"),
+        long("target-directory", 't', true),
+        optional("update", 'u'),
+        long("verbose", 'v', false),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
+    let forms = if moving { &MV } else { &CP };
+    let (options, operands) = match getopt(args, forms) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, forms, error).await,
+    };
     let mut recursive = false;
     let mut no_clobber = false;
+    let mut refuse_existing = false;
     let mut verbose = false;
     let mut target_dir: Option<String> = None;
-    for option in &options {
-        match option.as_str() {
-            "--recursive" => recursive = true,
-            "--no-clobber" => no_clobber = true,
-            "--verbose" => verbose = true,
-            _ if option.starts_with("--target-directory=") => {
-                target_dir = option.get(19..).map(str::to_owned)
-            }
-            _ => {
-                for flag in option.trim_start_matches('-').chars() {
-                    match flag {
-                        'r' | 'R' | 'a' => recursive = true,
-                        'n' => no_clobber = true,
-                        'v' => verbose = true,
-                        'f' | 'i' | 'p' | 'P' | 'L' | 'd' | 'u' => {}
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            let name = prog.name.clone();
-                            prog.sh
-                                .error_text(&format!("Try '{name} --help' for more information.\n"))
-                                .await?;
-                            return Ok(1);
-                        }
-                    }
-                }
-            }
+    for (flag, value) in options {
+        match flag {
+            'r' | 'R' | 'a' => recursive = true,
+            'n' => no_clobber = true,
+            'v' => verbose = true,
+            't' => target_dir = Some(value),
+            'u' if !value.is_empty() => match argument("update", &value, UPDATE) {
+                Ok("none") => no_clobber = true,
+                Ok("none-fail") => (no_clobber, refuse_existing) = (true, true),
+                Ok(_) => {}
+                Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
+            },
+            _ => {}
         }
     }
     let (sources, destination) = match target_dir {
@@ -645,6 +762,10 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             destination.clone()
         };
         if no_clobber && prog.stat(&target).await?.is_some() {
+            if refuse_existing {
+                prog.err(&format!("not replacing '{target}'")).await?;
+                status = 1;
+            }
             continue;
         }
         let (from, to) = (prog.abs(&source), prog.abs(&target));
@@ -725,49 +846,53 @@ enum Walked {
     Failed,
 }
 
+/// `--interactive[=WHEN]` stands for no short letter, so it reads as `W`.
+const RM: Forms = Forms {
+    flags: "dfirvIR",
+    valued: "",
+    long: &[
+        long("dir", 'd', false),
+        long("force", 'f', false),
+        optional("interactive", 'W'),
+        unserved("one-file-system"),
+        unserved("no-preserve-root"),
+        unserved("preserve-root"),
+        long("recursive", 'r', false),
+        long("verbose", 'v', false),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn rm(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
+    let (options, operands) = match getopt(args, &RM) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &RM, error).await,
+    };
     let (mut force, mut recursive, mut verbose, mut empty_dirs) = (false, false, false, false);
     let mut ask = Ask::Never;
-    for option in &options {
-        match option.as_str() {
-            "--force" => (force, ask) = (true, Ask::Never),
-            "--recursive" => recursive = true,
-            "--verbose" => verbose = true,
-            "--dir" => empty_dirs = true,
-            "--interactive" | "--interactive=always" | "--interactive=yes" => {
-                (force, ask) = (false, Ask::Always);
-            }
-            "--interactive=once" => (force, ask) = (false, Ask::Once),
-            "--interactive=never" | "--interactive=no" | "--interactive=none" => ask = Ask::Never,
-            long if long.starts_with("--interactive=") => {
-                let value = long.trim_start_matches("--interactive=");
-                prog.err(&format!("invalid argument '{value}' for '--interactive'"))
-                    .await?;
-                prog.sh
-                    .error_text("Try 'rm --help' for more information.\n")
-                    .await?;
-                return Ok(1);
-            }
-            _ => {
-                for flag in option.trim_start_matches('-').chars() {
-                    match flag {
-                        'f' => (force, ask) = (true, Ask::Never),
-                        'r' | 'R' => recursive = true,
-                        'v' => verbose = true,
-                        'd' => empty_dirs = true,
-                        'i' => (force, ask) = (false, Ask::Always),
-                        'I' => (force, ask) = (false, Ask::Once),
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            prog.sh
-                                .error_text("Try 'rm --help' for more information.\n")
-                                .await?;
-                            return Ok(1);
-                        }
-                    }
+    for (flag, value) in options {
+        match flag {
+            'f' => (force, ask) = (true, Ask::Never),
+            'r' | 'R' => recursive = true,
+            'v' => verbose = true,
+            'd' => empty_dirs = true,
+            'i' => (force, ask) = (false, Ask::Always),
+            'I' => (force, ask) = (false, Ask::Once),
+            _ => match value.as_str() {
+                "" | "always" | "yes" => (force, ask) = (false, Ask::Always),
+                "once" => (force, ask) = (false, Ask::Once),
+                "never" | "no" | "none" => ask = Ask::Never,
+                _ => {
+                    let message = format!("invalid argument '{value}' for '--interactive'");
+                    return usage(prog, &message, 1).await;
                 }
-            }
+            },
         }
     }
     if operands.is_empty() {
@@ -957,32 +1082,41 @@ fn walk<'a, 's: 'a>(
     })
 }
 
+/// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
+const MKDIR: Forms = Forms {
+    flags: "pv",
+    valued: "m",
+    long: &[
+        long("mode", 'm', true),
+        long("parents", 'p', false),
+        long("verbose", 'v', false),
+        unserved("context"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn mkdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
-    let mut parents = false;
-    let mut verbose = false;
-    for option in &options {
-        match option.as_str() {
-            "--parents" => parents = true,
-            "--verbose" => verbose = true,
-            _ => {
-                for flag in option.trim_start_matches('-').chars() {
-                    match flag {
-                        'p' => parents = true,
-                        'v' => verbose = true,
-                        'm' => {}
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            prog.sh
-                                .error_text("Try 'mkdir --help' for more information.\n")
-                                .await?;
-                            return Ok(1);
-                        }
-                    }
-                }
-            }
-        }
+    let (options, operands) = match getopt(args, &MKDIR) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &MKDIR, error).await,
+    };
+    // The mode is checked as `chmod` reads it and not applied: a directory here keeps none.
+    if let Some((_, mode)) = options
+        .iter()
+        .find(|(flag, mode)| *flag == 'm' && effect(mode).is_none())
+    {
+        prog.err(&format!("invalid mode \u{2018}{mode}\u{2019}"))
+            .await?;
+        return Ok(1);
     }
+    let parents = options.iter().any(|(flag, _)| *flag == 'p');
+    let verbose = options.iter().any(|(flag, _)| *flag == 'v');
     if operands.is_empty() {
         prog.err("missing operand").await?;
         prog.sh
@@ -1014,9 +1148,32 @@ pub async fn mkdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     Ok(status)
 }
 
+/// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
+const TOUCH: Forms = Forms {
+    flags: "acfhm",
+    valued: "",
+    long: &[
+        unserved("time"),
+        long("no-create", 'c', false),
+        unserved("date"),
+        unserved("reference"),
+        long("no-dereference", 'h', false),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn touch(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
-    let no_create = options.iter().any(|o| o == "-c" || o == "--no-create");
+    let (options, operands) = match getopt(args, &TOUCH) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &TOUCH, error).await,
+    };
+    let no_create = options.iter().any(|(flag, _)| *flag == 'c');
     if operands.is_empty() {
         prog.err("missing file operand").await?;
         prog.sh

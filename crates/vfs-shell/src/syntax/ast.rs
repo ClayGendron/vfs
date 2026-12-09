@@ -236,6 +236,8 @@ pub struct HereDoc {
     pub body: Word,
     pub quoted: bool,
     pub strip_tabs: bool,
+    /// Bash's warning, without its `bash: `, when the input ended before the delimiter.
+    pub missing_delimiter: Option<String>,
 }
 
 /// A word before expansion: a sequence of parts.
@@ -298,6 +300,8 @@ pub enum WordPart {
     Arith(Box<Word>, Span),
     /// `<(...)` or `>(...)`.
     ProcessSub(bool, Box<List>, Span),
+    /// `${ list; }`, run in this shell for its output, or `${| list; }`, whose value is `REPLY`.
+    FunctionSub(bool, Box<List>, Span),
 }
 
 impl WordPart {

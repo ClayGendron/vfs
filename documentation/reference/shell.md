@@ -103,7 +103,7 @@ A budget that ends a running line prints one line on standard error, `bash: the 
 
 ## The Language
 
-The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
+The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, the function substitutions `${ list; }` and `${| list; }`, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
 
 These words are refused, because they have no meaning inside one call:
 
@@ -126,7 +126,7 @@ Every command word this page lists is a builtin of the shell. A builtin is a com
 
 These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
+Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
 
 `ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
 
@@ -268,6 +268,8 @@ Each name with a hint also leaves one `vfs.unrecognized` warning on the result, 
 | 130 | The line was cancelled. |
 | 137 | A budget ended the line. |
 
+The deadline bounds the whole call, not only the interpreter's own work: the wait for a worker, each slice, and each verb the line calls. A line whose deadline has passed before it starts runs nothing. Once it passes, no further request is sent, and a verb still running is cancelled. The verb's storage settles that cancel before the call returns, so a database's cleanup can make the call return a little after the deadline. A write that committed before the stop stays committed, and the line still ends with status 124. A budget, a cancel or a fault that ends one job of the line ends the whole line, a job started with `&` included: nothing the line would do after it is asked of storage.
+
 ## Budgets
 
 A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
@@ -294,4 +296,4 @@ The instruction count is a function of the line and its replies, and the result 
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,369 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,249 of the 3,369 pass; the other 120 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,400 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,357 of the 3,400 pass; the other 43 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.

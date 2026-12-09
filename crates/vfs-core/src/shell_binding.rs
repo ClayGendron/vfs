@@ -10,7 +10,7 @@
 //! fresh instance, so a line's fuel is a function of the line and its
 //! replies. A slice runs with the interpreter lock released.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,8 @@ type StepTuple<'py> = (
 /// One line of bash, run over requests its Python host answers.
 #[pyclass(frozen, module = "vfs._native")]
 pub struct ShellMachine {
+    /// The process that made the machine: a forked child never steps its parent's instance.
+    pid: u32,
     instance: Mutex<Option<Instance>>,
     cancelled: Arc<AtomicBool>,
     memory_used: AtomicU64,
@@ -87,8 +89,8 @@ pub struct ShellMachine {
 impl ShellMachine {
     /// Parse `source` and make a machine ready to run it. A line that does not
     /// parse raises `ValueError(kind, message, fields)`, `fields` a dict of what its kind
-    /// carries (its place, what was expected, a refused construct), empty for a line that
-    /// never started for a budget or a fault; `fuel` is the
+    /// carries (its place, what was expected, a refused construct), empty for a line a
+    /// budget (`budget`), the deadline (`timeout`) or a fault (`internal`) stopped at its start; `fuel` is the
     /// line's instructions and `deadline` the seconds it may run in all; `host_programs` are
     /// the program names the host resolves at each start, as `programs` are the library's.
     #[new]
@@ -142,6 +144,14 @@ impl ShellMachine {
                 .ok()
                 .and_then(|left| Instant::now().checked_add(left))
         });
+        // A deadline already past refuses the line before any instance is made.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(PyValueError::new_err((
+                "timeout",
+                "Deadline",
+                PyDict::new(py).unbind(),
+            )));
+        }
         let watched = Arc::clone(&cancelled);
         let (instance, answer) = py
             .detach(move || {
@@ -153,10 +163,10 @@ impl ShellMachine {
                 .and_then(|started| started)
             })
             .map_err(|Ended(message, status)| {
-                let kind = if status == BUDGET_STATUS {
-                    "budget"
-                } else {
-                    "internal"
+                let kind = match status {
+                    BUDGET_STATUS => "budget",
+                    DEADLINE_STATUS => "timeout",
+                    _ => "internal",
                 };
                 PyValueError::new_err((kind, message, PyDict::new(py).unbind()))
             })?;
@@ -178,6 +188,7 @@ impl ShellMachine {
         }
         let used = instance.fuel_used();
         Ok(ShellMachine {
+            pid: std::process::id(),
             instance: Mutex::new(Some(instance)),
             cancelled,
             memory_used: AtomicU64::new(0),
@@ -273,6 +284,13 @@ impl ShellMachine {
 
 impl ShellMachine {
     fn run_step(&self, document: &[u8]) -> PyResult<Result<String, Ended>> {
+        // A lock a thread of the parent held at the fork is held in the child by no thread.
+        if self.pid != std::process::id() {
+            return Ok(Err(Ended(
+                "Internal(\"the line belongs to the process that started it\")".to_owned(),
+                1,
+            )));
+        }
         let mut guard = self
             .instance
             .try_lock()
@@ -305,48 +323,91 @@ impl ShellMachine {
 // The runtime
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Runtime {
     engine: Engine,
     module: Module,
 }
 
+/// One process's runtime: made once in each process, never shared with a child it forks.
+struct ProcessRuntime {
+    pid: u32,
+    /// Whether this process found another's cell: it is a forked child.
+    forked: bool,
+    /// The parent's runtime, when it was whole at the fork: its engine and module serve the child too.
+    inherited: Option<Runtime>,
+    runtime: OnceLock<Result<Runtime, String>>,
+}
+
+/// The runtime of the process that published it last. A child finds its parent's here and
+/// publishes its own, never entering a cell or a lock another process's thread may have held.
+static PROCESS_RUNTIME: AtomicPtr<ProcessRuntime> = AtomicPtr::new(std::ptr::null_mut());
+
 /// The engine and the compiled module, made once a process, and the thread that advances the epoch.
 fn runtime() -> Result<&'static Runtime, String> {
-    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-    RUNTIME
+    let held = process_runtime();
+    held.runtime
         .get_or_init(|| {
-            let mut config = wasmtime::Config::new();
-            config.consume_fuel(true);
-            // Unix signals, not Mach ports, catch a trap on macOS, so a forked child can run a line.
-            config.macos_use_mach_ports(false);
-            config.epoch_interruption(true);
-            config.async_stack_size(WASM_STACK_BYTES);
-            config.max_wasm_stack(WASM_STACK_BYTES);
-            let engine =
-                Engine::new(&config).map_err(|e| format!("the runtime did not start: {e}"))?;
-            let module = Module::new(&engine, MODULE)
-                .map_err(|e| format!("the shell module did not compile: {e}"))?;
-            Ok(Runtime { engine, module })
+            let runtime = match &held.inherited {
+                Some(runtime) => runtime.clone(),
+                None => compile(held.forked)?,
+            };
+            start_ticking(&runtime.engine)?;
+            Ok(runtime)
         })
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|runtime| {
-            ensure_ticking(&runtime.engine)?;
-            Ok(runtime)
-        })
 }
 
-/// Start the thread that advances the epoch, once in each process: a process forked after its
-/// first line inherits the runtime but not the thread, and gets a thread of its own here.
-fn ensure_ticking(engine: &Engine) -> Result<(), String> {
-    static TICKING_IN: Mutex<Option<u32>> = Mutex::new(None);
-    let mut ticking_in = TICKING_IN
-        .lock()
-        .map_err(|_| "the epoch thread's record is poisoned".to_owned())?;
-    let process = std::process::id();
-    if *ticking_in == Some(process) {
-        return Ok(());
+/// This process's runtime cell, published by compare and exchange the first time this process asks.
+fn process_runtime() -> &'static ProcessRuntime {
+    let pid = std::process::id();
+    loop {
+        let seen = PROCESS_RUNTIME.load(Ordering::Acquire);
+        // SAFETY: every pointer published here comes from `Box::leak` and is never freed.
+        let held = unsafe { seen.as_ref() };
+        if let Some(held) = held.filter(|held| held.pid == pid) {
+            return held;
+        }
+        // A parent's runtime still being made is never waited on: its maker is not in this process.
+        let inherited = held.and_then(|held| held.runtime.get()?.as_ref().ok().cloned());
+        let fresh: &'static mut ProcessRuntime = Box::leak(Box::new(ProcessRuntime {
+            pid,
+            forked: held.is_some(),
+            inherited,
+            runtime: OnceLock::new(),
+        }));
+        let fresh: *mut ProcessRuntime = fresh;
+        if PROCESS_RUNTIME
+            .compare_exchange(seen, fresh, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // SAFETY: `fresh` was leaked above and is never freed.
+            return unsafe { &*fresh };
+        }
+        // Another thread of this process published first; its cell is used, and this one is never freed.
     }
+}
+
+/// Compile the module. A forked child compiles on one thread: the parallel pool its parent
+/// started has no threads in the child.
+fn compile(forked: bool) -> Result<Runtime, String> {
+    let mut config = wasmtime::Config::new();
+    config.consume_fuel(true);
+    // Unix signals, not Mach ports, catch a trap on macOS, so a forked child can run a line.
+    config.macos_use_mach_ports(false);
+    config.epoch_interruption(true);
+    config.async_stack_size(WASM_STACK_BYTES);
+    config.max_wasm_stack(WASM_STACK_BYTES);
+    config.parallel_compilation(!forked);
+    let engine = Engine::new(&config).map_err(|e| format!("the runtime did not start: {e}"))?;
+    let module = Module::new(&engine, MODULE)
+        .map_err(|e| format!("the shell module did not compile: {e}"))?;
+    Ok(Runtime { engine, module })
+}
+
+/// Start the thread that advances the epoch: once in each process, with its runtime.
+fn start_ticking(engine: &Engine) -> Result<(), String> {
     let ticking = engine.clone();
     std::thread::Builder::new()
         .name("vfs-shell-epoch".to_owned())
@@ -357,7 +418,6 @@ fn ensure_ticking(engine: &Engine) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("the epoch thread did not start: {e}"))?;
-    *ticking_in = Some(process);
     Ok(())
 }
 
@@ -678,7 +738,11 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
                         .extract()
                         .map(|(kind, size, executable)| (kind, size, executable, None))
                 })
-                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false, None)))?;
+                .or_else(|_| {
+                    value
+                        .extract()
+                        .map(|(kind, size)| (kind, size, false, None))
+                })?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,
