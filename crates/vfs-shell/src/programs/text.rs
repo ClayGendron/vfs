@@ -1683,13 +1683,14 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         2
     };
     if sets.len() < wanted {
-        let message = if sets.is_empty() {
-            "missing operand".to_owned()
-        } else {
-            format!(
-                "missing operand after ‘{}’",
-                sets.last().cloned().unwrap_or_default()
-            )
+        let message = match sets.last() {
+            None => "missing operand".to_owned(),
+            Some(last) if delete => format!(
+                "missing operand after ‘{last}’\nTwo strings must be given when both deleting and squeezing repeats."
+            ),
+            Some(last) => format!(
+                "missing operand after ‘{last}’\nTwo strings must be given when translating."
+            ),
         };
         prog.err(&message).await?;
         prog.sh
@@ -1698,11 +1699,16 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         return Ok(1);
     }
     if sets.len() > wanted {
-        prog.err(&format!(
+        let mut message = format!(
             "extra operand ‘{}’",
             sets.get(wanted).cloned().unwrap_or_default()
-        ))
-        .await?;
+        );
+        if delete && !squeeze && wanted == 1 {
+            message.push_str(
+                "\nOnly one string may be given when deleting without squeezing repeats.",
+            );
+        }
+        prog.err(&message).await?;
         prog.sh
             .error_text("Try 'tr --help' for more information.\n")
             .await?;
