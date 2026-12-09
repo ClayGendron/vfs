@@ -140,7 +140,11 @@ class Router(Protocol):
         globs_not: tuple[str, ...],
         case_mode: CaseMode,
         fixed_strings: bool,
+        invert_match: bool,
+        before_context: int,
+        after_context: int,
         output_mode: GrepOutputMode,
+        max_count: int | None,
         allow_scan: bool,
         authority: Authority | None,
     ) -> Rows[GrepHit]: ...
