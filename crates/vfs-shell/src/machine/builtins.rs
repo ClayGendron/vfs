@@ -695,7 +695,6 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
     let mut delimiter = Some(b'\n');
     let mut count: Option<usize> = None;
     let mut exact = false;
-    let mut prompt: Option<String> = None;
     let mut fd = 0u32;
     let mut names = Vec::new();
     let mut index = 0;
@@ -737,8 +736,9 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
                         exact = flag == 'N';
                         break;
                     }
+                    // The prompt shows only on a terminal, and no input here is one.
                     'p' => {
-                        prompt = value();
+                        let _ = value();
                         break;
                     }
                     't' => {
@@ -784,9 +784,6 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
             err(sh, "read", &format!("`{name}': not a valid identifier")).await?;
             return Ok(1);
         }
-    }
-    if let Some(prompt) = prompt {
-        sh.error_text(&prompt).await?;
     }
     if exact {
         delimiter = None;

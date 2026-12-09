@@ -33,8 +33,6 @@ builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset
 builtin-read/n-counts-characters-not-bytes
 builtin-read/n-with-backslash-without-r
-builtin-read/prompt-not-on-stdout-with-pipe
-builtin-read/prompt-not-shown-without-terminal
 builtin-type/command-v-several-names
 builtin-type/type-function-shadowing-builtin
 case/empty-body-is-status-zero
