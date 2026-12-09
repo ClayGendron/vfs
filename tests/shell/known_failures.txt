@@ -47,5 +47,3 @@ redirections/same-file-for-input-and-output-truncates-first
 tilde-expansion/tilde-minus-is-previous-directory
 tilde-expansion/tilde-plus-and-minus-from-directory-stack
 tilde-expansion/tilde-plus-is-current-directory
-word-splitting/unquoted-star-with-empty-ifs-keeps-arguments
-word-splitting/vertical-tab-in-ifs

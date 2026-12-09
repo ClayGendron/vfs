@@ -727,7 +727,8 @@ fn split_fields(sh: &Shell, fields: Vec<Field>) -> Vec<Vec<PatChar>> {
             let quoted = piece.kind == Kind::Quoted;
             if piece.kind != Kind::Expanded || ifs.is_empty() {
                 current.extend(piece.text.chars().map(|c| (c, quoted)));
-                nonempty = true;
+                // An empty unquoted expansion makes no field, even where nothing splits.
+                nonempty = nonempty || quoted || !piece.text.is_empty();
                 after_space = false;
                 continue;
             }
@@ -760,8 +761,9 @@ fn split_fields(sh: &Shell, fields: Vec<Field>) -> Vec<Vec<PatChar>> {
     out
 }
 
+/// IFS whitespace: bash counts every character `isspace` does, vertical tab and form feed too.
 fn is_ifs_space(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\n')
+    matches!(ch, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
 /// Split `text` as `read` does: into at most `max` fields, the last taking the rest.
