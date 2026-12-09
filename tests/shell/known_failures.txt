@@ -15,12 +15,6 @@ builtin-type/command-v-several-names
 builtin-type/type-function-shadowing-builtin
 case/empty-body-is-status-zero
 case/extglob-pattern-is-an-error-when-off
-command-substitution/funsub-local-stays-inside
-command-substitution/funsub-return-sets-status
-command-substitution/funsub-runs-in-current-shell
-command-substitution/funsub-strips-trailing-newlines
-command-substitution/valsub-expands-to-reply
-command-substitution/valsub-output-goes-to-stdout
 conditionals/extended-patterns-work-inside-double-brackets
 filename-expansion/backslash-in-an-unquoted-variable-pattern
 filename-expansion/compgen-g-lists-matches

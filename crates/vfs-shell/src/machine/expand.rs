@@ -576,6 +576,10 @@ where
                     let path = super::exec::process_sub(ctx, sh, *input, list).await?;
                     out.push(path, if quoted { Kind::Quoted } else { Kind::Expanded });
                 }
+                WordPart::FunctionSub(value, list, _) => {
+                    let text = super::exec::function_sub(ctx, sh, *value, list).await?;
+                    out.push(text, if quoted { Kind::Quoted } else { Kind::Expanded });
+                }
             }
         }
         Ok(out.fields)

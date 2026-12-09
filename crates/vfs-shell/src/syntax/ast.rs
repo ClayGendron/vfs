@@ -300,6 +300,8 @@ pub enum WordPart {
     Arith(Box<Word>, Span),
     /// `<(...)` or `>(...)`.
     ProcessSub(bool, Box<List>, Span),
+    /// `${ list; }`, run in this shell for its output, or `${| list; }`, whose value is `REPLY`.
+    FunctionSub(bool, Box<List>, Span),
 }
 
 impl WordPart {

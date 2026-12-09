@@ -141,6 +141,8 @@ struct Parser<'a> {
     pending: Vec<PendingDoc>,
     heredocs: Vec<DocSlot>,
     line_starts: Vec<u32>,
+    /// How many `${ list; }` enclose the cursor: there a `}` ends a list whatever follows it.
+    function_subs: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -157,6 +159,7 @@ impl<'a> Parser<'a> {
             pending: Vec::new(),
             heredocs: Vec::new(),
             line_starts: line_starts(src),
+            function_subs: 0,
         }
     }
 
@@ -475,6 +478,7 @@ impl<'a> Parser<'a> {
     fn at_list_end(&self) -> bool {
         match self.peek() {
             None | Some(b')') => true,
+            Some(b'}') if self.function_subs > 0 => true,
             Some(b';') => self.starts_with(";;") || self.starts_with(";&"),
             _ => ["then", "else", "elif", "fi", "do", "done", "esac", "}"]
                 .iter()
@@ -1795,6 +1799,9 @@ impl<'a> Parser<'a> {
                 self.read_command_sub(start).map(Some)
             }
             Some(b'(') => self.read_command_sub(start).map(Some),
+            Some(b'{') if matches!(self.peek_at(2), Some(b' ' | b'\t' | b'\n' | b'|')) => {
+                self.read_function_sub(start).map(Some)
+            }
             Some(b'{') => {
                 self.bump(2);
                 self.read_braced_param(start, in_double).map(Some)
@@ -1842,6 +1849,28 @@ impl<'a> Parser<'a> {
         }
         self.leave();
         Ok(WordPart::CommandSub(Box::new(list), self.span_from(start)))
+    }
+
+    /// `${ list; }` or `${| list; }`: a list that ends at a reserved `}`.
+    fn read_function_sub(&mut self, start: u32) -> Parsed<WordPart> {
+        let value = self.peek_at(2) == Some(b'|');
+        self.bump(if value { 3 } else { 2 });
+        self.enter()?;
+        self.function_subs = self.function_subs.saturating_add(1);
+        let list = self.parse_compound_list();
+        self.function_subs = self.function_subs.saturating_sub(1);
+        let list = list?;
+        self.skip_blanks_and_newlines()?;
+        if !self.eat("}") {
+            return Err(if self.at_end() {
+                self.eof_looking_for('}')
+            } else {
+                self.unexpected()
+            });
+        }
+        self.token(1)?;
+        self.leave();
+        Ok(WordPart::FunctionSub(value, Box::new(list), self.span_from(start)))
     }
 
     fn read_ansi_c(&mut self) -> Parsed<String> {

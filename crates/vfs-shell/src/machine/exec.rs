@@ -1894,6 +1894,112 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     Ok(trim_newlines(text))
 }
 
+/// `${ list; }` and `${| list; }`: `list` runs in this shell, as a function body runs, so its
+/// assignments stay, `local` and `return` work, and its status becomes the status.
+pub async fn function_sub(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    value: bool,
+    list: &List,
+) -> Result<String, Flow> {
+    nest(ctx, sh)?;
+    let mut scope = vars::Scope::default();
+    if value {
+        scope.vars.insert("REPLY".to_owned(), None);
+    }
+    sh.vars.scopes.push(scope);
+    sh.function_depth = sh.function_depth.saturating_add(1);
+    let outcome = if value {
+        let status = exec_list(ctx, sh, list).await;
+        let reply = sh.get_var("REPLY").unwrap_or_default();
+        status.map(|status| (status, reply))
+    } else {
+        run_for_output(ctx, sh, list).await
+    };
+    sh.function_depth = sh.function_depth.saturating_sub(1);
+    sh.vars.scopes.pop();
+    sh.nesting = sh.nesting.saturating_sub(1);
+    let (status, text) = match outcome {
+        Ok(done) => done,
+        Err(Flow::Return(status)) => (status, String::new()),
+        Err(flow) => return Err(flow),
+    };
+    sh.last_status = status;
+    sh.hub.borrow_mut().last_sub_status = Some(status);
+    Ok(if value { text } else { trim_newlines(text) })
+}
+
+/// Run `list` in this shell with its standard output read into the text it returns.
+async fn run_for_output(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<(i32, String), Flow> {
+    let (reader, writer) = io::pipe(&sh.hub);
+    let saved = sh.fds.insert(1, Fd::PipeOut(writer));
+    let hub = sh.hub.clone();
+    let (status, bytes) = {
+        let run = Box::pin(async {
+            let status = match exec_list(ctx, sh, list).await {
+                Err(Flow::Return(status)) => Ok(status),
+                other => other,
+            };
+            let flushed = flush_all(sh).await;
+            match saved {
+                Some(fd) => sh.fds.insert(1, fd),
+                None => sh.fds.remove(&1),
+            };
+            flushed?;
+            status
+        });
+        let read = Box::pin(async {
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = reader.read(io::PIPE_CAPACITY).await;
+                if chunk.is_empty() {
+                    break;
+                }
+                hub.borrow_mut().charge(chunk.len())?;
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok::<Vec<u8>, Fatal>(bytes)
+        });
+        join_two(run, read).await
+    };
+    let status = status.unwrap_or(Ok(0));
+    let bytes = bytes.unwrap_or(Ok(Vec::new()))?;
+    hub.borrow_mut().release(bytes.len());
+    Ok((status?, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Poll two futures to their ends together; each output is `Some` once it has ended.
+async fn join_two<A: Future, B: Future>(
+    first: Pin<Box<A>>,
+    second: Pin<Box<B>>,
+) -> (Option<A::Output>, Option<B::Output>) {
+    let mut first = Some(first);
+    let mut second = Some(second);
+    let mut a = None;
+    let mut b = None;
+    std::future::poll_fn(|cx| {
+        if let Some(task) = first.as_mut()
+            && let Poll::Ready(result) = task.as_mut().poll(cx)
+        {
+            a = Some(result);
+            first = None;
+        }
+        if let Some(task) = second.as_mut()
+            && let Poll::Ready(result) = task.as_mut().poll(cx)
+        {
+            b = Some(result);
+            second = None;
+        }
+        if first.is_none() && second.is_none() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (a, b)
+}
+
 fn trim_newlines(mut text: String) -> String {
     while text.ends_with('\n') {
         text.pop();
