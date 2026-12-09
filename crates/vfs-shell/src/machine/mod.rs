@@ -257,6 +257,11 @@ pub struct Entry {
     pub kind: EntryKind,
     /// Whether the file carries the executable bit; false for a directory and for a row shown bare.
     pub executable: bool,
+    /// Whether a read of it by the caller would pass: for a directory, whether it may be listed.
+    pub readable: bool,
+    /// Whether an overwrite by the caller would pass: for a directory, whether a fresh name may
+    /// be created directly beneath it.
+    pub writable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +310,9 @@ pub enum Reply {
         size: u64,
         /// Whether the file carries the executable bit; false for a directory and for a bare row.
         executable: bool,
+        /// Whether the caller may read it, and may write it, as an `Entry` says.
+        readable: bool,
+        writable: bool,
         /// When it last changed, in microseconds since the epoch, UTC; `None` where the host keeps
         /// no time, and `-nt` and `-ot` then compare existence alone.
         modified: Option<i64>,

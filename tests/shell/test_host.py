@@ -1249,18 +1249,20 @@ async def test_stat_and_list_replies_carry_the_bit() -> None:
     ok(await fs.write(path="/d/p.txt", content="x", authority=SYSTEM))
     host = host_module._Host(fs, SYSTEM, 10)
     assert (await _stat_reply(host, "/d/s.sh"))[:3] == ("file", 8, True)
+    assert (await _stat_reply(host, "/d/s.sh"))[4:] == (True, True)
     assert (await _stat_reply(host, "/d/p.txt"))[:3] == ("file", 1, False)
     assert (await _stat_reply(host, "/d"))[:3] == ("directory", 0, False)
     assert await host.answer("list", {"path": "/d"}) == (
         "entries",
-        ([("p.txt", "file", False), ("s.sh", "file", True)], None),
+        ([("p.txt", "file", False, True, True), ("s.sh", "file", True, True, True)], None),
     )
     ok(await fs.set_posture("/", "list", authority=SYSTEM))
     bare = host_module._Host(fs, ADA, 10)
     assert (await _stat_reply(bare, "/d/s.sh"))[:3] == ("file", 0, False)
+    assert (await _stat_reply(bare, "/d/s.sh"))[4:] == (False, False), "a list-only caller may neither read nor write"
     assert await bare.answer("list", {"path": "/d"}) == (
         "entries",
-        ([("p.txt", "file", False), ("s.sh", "file", False)], None),
+        ([("p.txt", "file", False, False, False), ("s.sh", "file", False, False, False)], None),
     )
 
 

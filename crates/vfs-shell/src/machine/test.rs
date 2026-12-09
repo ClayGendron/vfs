@@ -21,6 +21,8 @@ struct FileFacts {
     kind: Option<EntryKind>,
     size: u64,
     executable: bool,
+    readable: bool,
+    writable: bool,
     modified: Option<i64>,
 }
 
@@ -29,6 +31,8 @@ const ABSENT: FileFacts = FileFacts {
     kind: None,
     size: 0,
     executable: false,
+    readable: false,
+    writable: false,
     modified: None,
 };
 
@@ -43,6 +47,8 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
     {
         return Ok(FileFacts {
             kind: Some(EntryKind::File),
+            readable: true,
+            writable: true,
             ..ABSENT
         });
     }
@@ -61,11 +67,15 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
             kind,
             size,
             executable,
+            readable,
+            writable,
             modified,
         } => FileFacts {
             kind: Some(kind),
             size,
             executable,
+            readable,
+            writable,
             modified,
         },
         _ => ABSENT,
@@ -102,7 +112,9 @@ async fn unary(sh: &mut Shell, op: &str, operand: &str) -> Result<bool, Flow> {
             let facts = stat(sh, operand).await?;
             facts.kind.is_some() && (facts.size > 0 || facts.kind == Some(EntryKind::Directory))
         }
-        "-r" | "-w" | "-O" | "-G" => stat(sh, operand).await?.kind.is_some(),
+        "-r" => stat(sh, operand).await?.readable,
+        "-w" => stat(sh, operand).await?.writable,
+        "-O" | "-G" => stat(sh, operand).await?.kind.is_some(),
         "-x" => {
             let facts = stat(sh, operand).await?;
             match facts.kind {

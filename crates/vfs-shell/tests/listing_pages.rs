@@ -217,6 +217,8 @@ fn run_with_a_stuck_key(source: &str) -> Outcome {
                         name: "n".to_owned(),
                         kind: EntryKind::File,
                         executable: false,
+                        readable: true,
+                        writable: true,
                     }],
                     next: Some(after.clone().unwrap_or_else(|| "/work/d/n".to_owned())),
                 },

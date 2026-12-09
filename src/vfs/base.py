@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, asse
 from pydantic import ValidationError
 
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
@@ -923,7 +924,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("stat", path=path, paths=paths, columns=columns, authority=authority)
         if wrong is not None:
             return refused("stat", wrong)
-        return await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        stated = await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        return shown_rights(stated, columns, self._listing)
 
     async def ls(
         self,
@@ -963,6 +965,7 @@ class AsyncVirtualFileSystem(Kernel):
         listed = await self._route_single(
             "ls", Rows[EntryRow], path, paths, cursor=cursor, columns=columns, authority=authority
         )
+        listed = shown_rights(listed, columns, self._listing)
         return listed if cursor is None else cursor.page(listed)
 
     async def tree(
@@ -3061,18 +3064,8 @@ class AsyncVirtualFileSystem(Kernel):
         return None
 
     def _permission_layers(self, full: Path) -> list[PermissionLayer]:
-        """Return the permission maps that govern ``full``, with the map of ``/`` first.
-
-        Every :term:`mount` at or above ``full`` that has a map contributes it, with the path as that
-        mount's storage sees it. Each map can only tighten what the maps above it allow.
-        """
-        return [
-            PermissionLayer(
-                permission_map=mount.permissions, rel=full.without_mount(mount.path), mount_prefix=mount.path
-            )
-            for mount in self._listing.governing(full)
-            if mount.permissions is not None
-        ]
+        """Return the permission maps that govern ``full`` in the table as it is now, the map of ``/`` first."""
+        return self._listing.permission_layers(full)
 
     async def _require_mount_rights(
         self, change: str, mount_path: Path, authority: Authority | None

@@ -82,6 +82,9 @@ pub struct MemoryHost {
     writes: BTreeMap<String, usize>,
     /// When each path last changed, where a test set it; a stat of any other path gives no time.
     modified: BTreeMap<String, i64>,
+    /// What the caller may do at each path, readable then writable, where a test set it; any
+    /// other path may be read and written.
+    access: BTreeMap<String, (bool, bool)>,
     /// The principal `user` answers with; `None` refuses the value.
     pub user: Option<String>,
     /// Milliseconds the host's clock has moved past [`FIXED_TIME`]: each `Wait` moves it, at once.
@@ -114,6 +117,7 @@ impl MemoryHost {
             keeps_no_bit: false,
             writes: BTreeMap::new(),
             modified: BTreeMap::new(),
+            access: BTreeMap::new(),
             user: Some(USER.to_owned()),
             waited: 0,
             waits: Vec::new(),
@@ -144,6 +148,16 @@ impl MemoryHost {
     /// Say when `path` last changed, in microseconds since the epoch, for `-nt` and `-ot`.
     pub fn set_modified(&mut self, path: &str, micros: i64) {
         self.modified.insert(path.to_owned(), micros);
+    }
+
+    /// Say whether the caller may read, and may write, what stands at `path`.
+    pub fn set_access(&mut self, path: &str, readable: bool, writable: bool) {
+        self.access.insert(path.to_owned(), (readable, writable));
+    }
+
+    /// Whether the caller may read, and may write, `path`: both unless a test said otherwise.
+    fn access_of(&self, path: &str) -> (bool, bool) {
+        self.access.get(path).copied().unwrap_or((true, true))
     }
 
     /// Add a directory and its parents.
@@ -310,17 +324,17 @@ impl MemoryHost {
             })
             .map(|(key, node)| {
                 let name = key.get(prefix.len()..).unwrap_or_default().to_owned();
-                match node {
-                    Node::File { executable, .. } => Entry {
-                        name,
-                        kind: EntryKind::File,
-                        executable: *executable,
-                    },
-                    Node::Directory => Entry {
-                        name,
-                        kind: EntryKind::Directory,
-                        executable: false,
-                    },
+                let (readable, writable) = self.access_of(key);
+                let (kind, executable) = match node {
+                    Node::File { executable, .. } => (EntryKind::File, *executable),
+                    Node::Directory => (EntryKind::Directory, false),
+                };
+                Entry {
+                    name,
+                    kind,
+                    executable,
+                    readable,
+                    writable,
                 }
             })
             .collect()
@@ -456,21 +470,24 @@ impl MemoryHost {
                     .or_insert(Node::file(Vec::new()));
                 Ok(Reply::Done)
             }
-            Request::Stat { path } => match self.nodes.get(path) {
-                Some(Node::File { data, executable }) => Ok(Reply::Stat {
-                    kind: EntryKind::File,
-                    size: data.len() as u64,
-                    executable: *executable,
+            Request::Stat { path } => {
+                let (kind, size, executable) = match self.nodes.get(path) {
+                    Some(Node::File { data, executable }) => {
+                        (EntryKind::File, data.len() as u64, *executable)
+                    }
+                    Some(Node::Directory) => (EntryKind::Directory, 4096, false),
+                    None => return Err(HostError::NotFound),
+                };
+                let (readable, writable) = self.access_of(path);
+                Ok(Reply::Stat {
+                    kind,
+                    size,
+                    executable,
+                    readable,
+                    writable,
                     modified: self.modified.get(path).copied(),
-                }),
-                Some(Node::Directory) => Ok(Reply::Stat {
-                    kind: EntryKind::Directory,
-                    size: 4096,
-                    executable: false,
-                    modified: self.modified.get(path).copied(),
-                }),
-                None => Err(HostError::NotFound),
-            },
+                })
+            }
             Request::Chmod { path, executable } => {
                 if self.keeps_no_bit {
                     return Err(HostError::Unsupported);

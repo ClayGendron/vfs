@@ -100,11 +100,23 @@ class Router(Protocol):
     ) -> Rows[EntryRow]: ...
 
     async def stat(
-        self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
+        self,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
+        *,
+        columns: frozenset[str] | None = ...,
+        authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
     async def ls(
-        self, path: str, /, *, after: str | None = ..., limit: int | None = ..., authority: Authority | None
+        self,
+        path: str,
+        /,
+        *,
+        after: str | None = ...,
+        limit: int | None = ...,
+        columns: frozenset[str] | None = ...,
+        authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
     async def glob(
