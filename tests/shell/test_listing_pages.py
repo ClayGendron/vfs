@@ -144,9 +144,16 @@ async def test_a_page_answers_with_the_key_of_the_next() -> None:
     host = host_module._Host(fs, ADA, 10)
     assert await host.answer("list", {"path": "/d", "after": "/d/f00000"}) == (
         "entries",
-        ([("f00001", "file", False), ("f00002", "file", False)], None),
+        ([("f00001", "file", False, True, True), ("f00002", "file", False, True, True)], None),
     )
     assert await host.answer("list", {"path": "/d"}) == (
         "entries",
-        ([("f00000", "file", False), ("f00001", "file", False), ("f00002", "file", False)], None),
+        (
+            [
+                ("f00000", "file", False, True, True),
+                ("f00001", "file", False, True, True),
+                ("f00002", "file", False, True, True),
+            ],
+            None,
+        ),
     )
