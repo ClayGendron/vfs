@@ -2210,9 +2210,19 @@ pub fn normalize(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// Write out every file this shell holds bytes for.
+/// Write out the files this shell owns or holds open: those it or its children opened, and
+/// those its descriptors write to. The line's own shell owns every writer.
 pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, None) {
+    let mut writers = files::owned_dirty_writers(&sh.hub, &sh.task);
+    for fd in sh.fds.values() {
+        if let Fd::FileOut(writer) = fd
+            && writer.try_borrow().is_ok_and(|this| this.is_dirty())
+            && !writers.iter().any(|held| Rc::ptr_eq(held, writer))
+        {
+            writers.push(Rc::clone(writer));
+        }
+    }
+    for writer in writers {
         let key = sh.key();
         FileWriter::flush(&writer, &sh.hub, key).await?;
     }
@@ -2327,11 +2337,13 @@ pub async fn open_write(
         if let Err(error) = openable(sh, &absolute).await? {
             return Ok(Err(error));
         }
-        return Ok(Ok(Fd::FileOut(FileWriter::open(&sh.hub, absolute, mode))));
+        return Ok(Ok(Fd::FileOut(FileWriter::open(
+            &sh.hub, absolute, mode, &sh.task,
+        ))));
     }
     // The command may act before it ends, so the file is created, truncated or judged now, as bash
     // opens it, and a refusal stops the command before it runs.
-    let writer = FileWriter::open(&sh.hub, absolute, mode);
+    let writer = FileWriter::open(&sh.hub, absolute, mode, &sh.task);
     let key = sh.key();
     FileWriter::flush(&writer, &sh.hub, key).await?;
     let refused = writer.borrow_mut().error.take();
