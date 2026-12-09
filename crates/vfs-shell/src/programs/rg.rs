@@ -16,7 +16,7 @@
 //! `-L/--follow`, `-a/--text`, `--color/--colour WHEN`, `--sort path`,
 //! `-j/--threads N`, `-M/--max-columns N`. Refused as not supported, status 2:
 //! `-P/--pcre2`, `-r/--replace`, `-f/--file`, `-U/--multiline`, `-z`,
-//! `-0/--null`, `-p/--pretty`, `--json`, `--type-list`.
+//! `-0/--null`, `-b/--byte-offset`, `-p/--pretty`, `--json`, `--type-list`.
 //!
 //! With no path, `rg` searches its standard input when that input is piped or
 //! redirected, and the working directory otherwise, naming files without a
@@ -101,8 +101,9 @@ const RG: Forms = Forms {
         unserved("json"),
         unserved("type-list"),
         unserved("search-zip"),
+        unserved("byte-offset"),
     ],
-    unserved: "PrfUz0p",
+    unserved: "PrfUz0pb",
     numbers: false,
     stops: false,
     attached: "",

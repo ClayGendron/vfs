@@ -283,3 +283,28 @@ fn tree_reports_a_missing_operand_with_status_two() {
     assert_eq!(status, 2);
     assert!(stdout.contains("nosuch  [error opening dir]\n"), "{stdout}");
 }
+
+// ---------------------------------------------------------------------------
+// rg
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rg_refuses_its_byte_offset_and_null_in_words() {
+    for (form, shown) in [
+        ("-b", "-b"),
+        ("--byte-offset", "--byte-offset"),
+        ("-0", "-0"),
+        ("--null", "--null"),
+    ] {
+        let (stdout, stderr, status) = out(&format!("rg {form} old"));
+        assert_eq!(
+            (stdout.as_str(), stderr.as_str(), status),
+            (
+                "",
+                format!("rg: flag {shown} is not supported\n").as_str(),
+                2
+            ),
+            "{form}"
+        );
+    }
+}
