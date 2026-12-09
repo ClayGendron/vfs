@@ -658,4 +658,6 @@ fn tree_prints_its_root_line_for_the_working_directory() {
     assert_eq!(stdout("cd src && tree"), format!(".\n{tree}"));
     assert_eq!(stdout("cd src && tree ."), format!(".\n{tree}"));
     assert_eq!(stdout("cd src && tree . | head -1"), ".\n");
+    assert_eq!(stdout("tree -L 1 | head -1"), ".\n");
+    assert_eq!(stdout("cd / && tree -L 1 | head -1"), ".\n");
 }

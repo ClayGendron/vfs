@@ -281,6 +281,8 @@ fn relative(lower: &str, now: i64) -> Option<i64> {
 /// `at` printed by a `strftime` format, in UTC; `at` is within `LARGEST`. A conversion takes
 /// GNU's flags `-`, `_`, `0` and `^` and a width; a flag or modifier it does not serve is the
 /// error, as the directive was written. A letter GNU does not know prints as it stands.
+// Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn strftime(format: &str, at: i64) -> Result<String, String> {
     let days = at.div_euclid(SECONDS_A_DAY);
     let second_of_day = at.rem_euclid(SECONDS_A_DAY);
@@ -288,7 +290,7 @@ pub fn strftime(format: &str, at: i64) -> Result<String, String> {
     let hour = second_of_day / 3600;
     let minute = second_of_day % 3600 / 60;
     let second = second_of_day % 60;
-    let weekday = i64::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
+    let weekday = (days + 4).rem_euclid(7);
     let yday = days - days_from_civil(year, 1, 1) + 1;
     let month_name = MONTHS
         .get(usize::try_from(month - 1).unwrap_or(0))

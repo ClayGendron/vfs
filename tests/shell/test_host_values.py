@@ -91,6 +91,7 @@ async def test_the_waits_of_one_pipeline_run_together(clock: list[float]) -> Non
 
 
 async def test_a_pipeline_of_waits_inside_the_deadline_ends_as_bash_ends(clock: list[float]) -> None:
-    line = "sleep 2 | sleep 2; echo piped"
-    result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.after(3))
+    # Waits of 20 under a deadline of 30: in series they would pass it, together they end inside it.
+    line = "sleep 20 | sleep 20; echo piped"
+    result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.after(30))
     assert (result.stdout, result.exit_code, result.errors) == ("piped\n", 0, [])

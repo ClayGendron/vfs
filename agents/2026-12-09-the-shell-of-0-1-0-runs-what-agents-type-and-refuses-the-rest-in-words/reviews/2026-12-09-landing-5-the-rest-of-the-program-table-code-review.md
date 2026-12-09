@@ -89,7 +89,7 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 - L4, kept as declared: `env -i` and `env -u` are refused in words; the spec's not-built list names them.
 - L5, settled by H1's move: the bookkeeping is one type, `Bounds`, with `open`, `close`, `allowed`, `spend` and `reached`; `wait`, `timeout` and `xargs` call its methods and read no field.
 - L6, noted: the spec's not-built list records that a refused word reached through `xargs`, `env` or `timeout` prints `refused:` and carries no classified error, and that through `xargs` its status 2 becomes 123.
-- Found after the review and fixed in `3c63f286`: `date` read its own options, so a cluster (`-ud @0`), `--` and a unique long prefix (`--rfc-e`) were refused; it now reads them through the library's one option reader, and `--rfc` is ambiguous as GNU's says. Recorded with M1's case. Recorded in the spec and not fixed: `timeout -v` prints nothing when the time runs out, `tree nosuch` exits 0, and `which` with no operand exits 0.
+- Found after the review and fixed in `3c63f286`: `date` read its own options, so a cluster (`-ud @0`), `--` and a unique long prefix (`--rfc-e`) were refused; it now reads them through the library's one option reader, and `--rfc` is ambiguous as GNU's says. Recorded with M1's case. A `tree` with no operand or with `.` printing no root line did not reproduce on this tree, on the reference host or the vfs host (`tree`, `tree .`, `tree . | head -1`, and `tree -L 1` at `/` each print `.` first); `tree_prints_its_root_line_for_the_working_directory` pins it. Recorded in the spec and not fixed: `timeout -v` prints nothing when the time runs out, `tree nosuch` exits 0, and `which` with no operand exits 0.
 
 ## Verdict
 
