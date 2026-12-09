@@ -96,6 +96,16 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name)
 }
 
+/// Every name of bash's builtins, in byte order.
+pub fn builtin_names() -> &'static [&'static str] {
+    BUILTINS
+}
+
+/// Whether `name` is a reserved word of bash.
+pub fn is_keyword(name: &str) -> bool {
+    KEYWORDS.contains(&name)
+}
+
 /// A builtin of the shell: one of bash's own, or a name the line's table runs.
 /// Either is a command word the shell runs itself, at no path.
 fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
