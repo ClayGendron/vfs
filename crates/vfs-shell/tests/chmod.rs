@@ -319,3 +319,24 @@ fn chmod_is_named_a_builtin_at_no_path() {
     assert_eq!(out("type chmod").0, "chmod is a shell builtin\n");
     assert_eq!(out("which chmod").0, "");
 }
+
+#[test]
+fn chmod_respects_the_shells_umask() {
+    let mut mem = host();
+    let outcome = run_on(&mut mem, "umask 0111; chmod +x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(false));
+
+    let outcome = run_on(&mut mem, "umask 0111; chmod -x run");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/run"), Some(true));
+
+    let outcome = run_on(&mut mem, "umask 0111; chmod u+x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(true));
+
+    let mut mem = host();
+    let outcome = run_on(&mut mem, "umask 0022; chmod +x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(true));
+}

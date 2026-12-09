@@ -185,7 +185,7 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         };
         return usage(prog, &message).await;
     }
-    let Some(effect) = effect(&mode) else {
+    let Some(effect) = effect_with_umask(&mode, prog.sh.umask) else {
         return usage(prog, &format!("invalid mode: ‘{mode}’")).await;
     };
     let mut status = 0;
@@ -218,11 +218,16 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // The mode language
 // ---------------------------------------------------------------------------
 
-/// What `mode` does to a file's one bit, or `None` where it is no mode GNU's `chmod` reads.
+/// What `mode` does to a file's one bit under the default umask, or `None` if invalid.
 pub fn effect(mode: &str) -> Option<Effect> {
+    effect_with_umask(mode, UMASK)
+}
+
+/// What `mode` does to a file's one bit under `umask`, or `None` where GNU's `chmod` refuses it.
+pub fn effect_with_umask(mode: &str, umask: u32) -> Option<Effect> {
     let changes = compile(mode)?;
-    let with = adjust(WITH_BIT, &changes) & USER_EXECUTE != 0;
-    let without = adjust(WITHOUT_BIT, &changes) & USER_EXECUTE != 0;
+    let with = adjust(WITH_BIT, &changes, umask) & USER_EXECUTE != 0;
+    let without = adjust(WITHOUT_BIT, &changes, umask) & USER_EXECUTE != 0;
     Some(if with == without {
         Effect::Set(with)
     } else {
@@ -383,7 +388,7 @@ fn octal_digits(bytes: &[u8]) -> Option<(u32, &[u8])> {
 }
 
 /// The mode `changes` make of a file's mode `old`, as GNU's `mode_adjust` makes it.
-fn adjust(old: u32, changes: &[Change]) -> u32 {
+fn adjust(old: u32, changes: &[Change], umask: u32) -> u32 {
     let mut mode = old & MODE_BITS;
     for change in changes {
         let mut value = change.value;
@@ -403,7 +408,7 @@ fn adjust(old: u32, changes: &[Change]) -> u32 {
         value &= if change.affected != 0 {
             change.affected
         } else {
-            !UMASK
+            !umask
         };
         mode = match change.op {
             b'=' => {
@@ -423,11 +428,11 @@ fn adjust(old: u32, changes: &[Change]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Effect, adjust, compile, effect};
+    use super::{Effect, UMASK, adjust, compile, effect};
 
-    /// The mode GNU's `chmod` gives a file whose mode is `old`, under the shell's umask.
+    /// The mode GNU's `chmod` gives a file whose mode is `old`, under the default umask.
     fn mode_after(mode: &str, old: u32) -> Option<u32> {
-        Some(adjust(old, &compile(mode)?))
+        Some(adjust(old, &compile(mode)?, UMASK))
     }
 
     #[test]
