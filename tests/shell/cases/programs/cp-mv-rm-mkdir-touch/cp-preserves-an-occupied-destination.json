@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "status=1\nstatus=1\nstatus=1\nstatus=1\ndir\nempty.txt\nfull/notes.txt\nfull/notes.txt/inner\nfull/src\n",
+  "stderr": "cp: cannot overwrite non-directory 'empty.txt' with directory 'dir'\ncp: cannot overwrite non-directory 'empty.txt' with directory 'dir'\ncp: cannot overwrite directory 'full/notes.txt' with non-directory 'docs/notes.txt'\ncp: cannot overwrite non-directory 'full/src' with directory 'src'\n"
+}

@@ -943,6 +943,7 @@ fn parse_key(spec: &str) -> Option<Key> {
                 options.general |= end_options.general;
                 options.human |= end_options.human;
                 options.version |= end_options.version;
+                options.month |= end_options.month;
             }
             (Some(field), char_index)
         }
@@ -1102,6 +1103,8 @@ fn compare_keys(a: &str, b: &str, options: &KeyOptions) -> Ordering {
             .unwrap_or(Ordering::Equal)
     } else if options.version {
         version_compare(a, b)
+    } else if options.month {
+        month_of(a).cmp(&month_of(b))
     } else {
         let prepare = |t: &str| -> String {
             let mut out: String = if options.dictionary {
@@ -1123,6 +1126,22 @@ fn compare_keys(a: &str, b: &str, options: &KeyOptions) -> Ordering {
     } else {
         ordering
     }
+}
+
+/// The month a key names by its first three letters after its blanks, in any case: 1 for
+/// JAN to 12 for DEC, and 0 for anything else, which sorts first.
+fn month_of(text: &str) -> usize {
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let name = text.trim_start_matches([' ', '\t']);
+    let Some(head) = name.get(..3) else {
+        return 0;
+    };
+    MONTHS
+        .iter()
+        .position(|month| month.eq_ignore_ascii_case(head))
+        .map_or(0, |at| at.saturating_add(1))
 }
 
 fn version_compare(a: &str, b: &str) -> Ordering {
@@ -1203,6 +1222,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut unique = false;
     let mut stable = false;
     let mut check = false;
+    let mut quiet = false;
     let mut output: Option<String> = None;
     let mut zero = false;
     let (options, operands) = match getopt(args, &SORT) {
@@ -1224,12 +1244,14 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             's' => stable = true,
             'c' if !value.is_empty() => {
                 let words: &[&[&str]] = &[&["quiet", "silent"], &["diagnose-first"]];
-                if let Err(error) = argument("check", &value, words) {
-                    return usage(prog, &error.text(), ARGUMENT_STATUS).await;
+                match argument("check", &value, words) {
+                    Ok(word) => quiet = word == "quiet",
+                    Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
                 }
                 check = true;
             }
-            'c' | 'C' => check = true,
+            'c' => check = true,
+            'C' => (check, quiet) = (true, true),
             'z' => zero = true,
             'k' => match parse_key(&value) {
                 Some(key) => keys.push(key),
@@ -1328,6 +1350,9 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             if let [a, b] = pair {
                 let ordering = compare(a, b);
                 if ordering == Ordering::Greater || (unique && ordering == Ordering::Equal) {
+                    if quiet {
+                        return Ok(1);
+                    }
                     let origin = origins
                         .get(i.saturating_add(1))
                         .cloned()
@@ -1401,6 +1426,14 @@ const UNIQ: Forms = Forms {
     status: 1,
 };
 
+/// A count of `uniq`'s: decimal digits, a count too large for a `usize` read as the largest.
+fn uniq_count(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(text.parse().unwrap_or(usize::MAX))
+}
+
 pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut counted = false;
     let mut repeated = false;
@@ -1430,9 +1463,19 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'D' => all_repeated = true,
             'u' => unique_only = true,
             'i' => ignore_case = true,
-            'f' => skip_fields = value.parse().unwrap_or(0),
-            's' => skip_chars = value.parse().unwrap_or(0),
-            _ => compare_chars = value.parse().ok(),
+            _ => {
+                let (slot, what) = match flag {
+                    'f' => (&mut skip_fields, "fields to skip"),
+                    's' => (&mut skip_chars, "bytes to skip"),
+                    _ => (compare_chars.insert(0), "bytes to compare"),
+                };
+                let Some(count) = uniq_count(&value) else {
+                    prog.err(&format!("{value}: invalid number of {what}"))
+                        .await?;
+                    return Ok(1);
+                };
+                *slot = count;
+            }
         }
     }
     let input = operands.first().cloned().unwrap_or_else(|| "-".to_owned());
@@ -1683,13 +1726,14 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         2
     };
     if sets.len() < wanted {
-        let message = if sets.is_empty() {
-            "missing operand".to_owned()
-        } else {
-            format!(
-                "missing operand after ‘{}’",
-                sets.last().cloned().unwrap_or_default()
-            )
+        let message = match sets.last() {
+            None => "missing operand".to_owned(),
+            Some(last) if delete => format!(
+                "missing operand after ‘{last}’\nTwo strings must be given when both deleting and squeezing repeats."
+            ),
+            Some(last) => format!(
+                "missing operand after ‘{last}’\nTwo strings must be given when translating."
+            ),
         };
         prog.err(&message).await?;
         prog.sh
@@ -1698,17 +1742,22 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         return Ok(1);
     }
     if sets.len() > wanted {
-        prog.err(&format!(
+        let mut message = format!(
             "extra operand ‘{}’",
             sets.get(wanted).cloned().unwrap_or_default()
-        ))
-        .await?;
+        );
+        if delete && !squeeze && wanted == 1 {
+            message.push_str(
+                "\nOnly one string may be given when deleting without squeezing repeats.",
+            );
+        }
+        prog.err(&message).await?;
         prog.sh
             .error_text("Try 'tr --help' for more information.\n")
             .await?;
         return Ok(1);
     }
-    let first = match tr_set(sets.first().map_or("", String::as_str)) {
+    let mut first = match tr_set(sets.first().map_or("", String::as_str)) {
         Ok(set) => set,
         Err(message) => {
             prog.err(&message).await?;
@@ -1722,6 +1771,10 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             return Ok(1);
         }
     };
+    let repeats = second.contains(&'\u{F8FF}');
+    if truncate && !delete && !complement && !repeats && !second.is_empty() {
+        first.truncate(second.len());
+    }
     let bytes = prog.stdin_all().await?;
     let text = String::from_utf8_lossy(&bytes);
     let in_first = |c: char| first.contains(&c) != complement;
@@ -1760,9 +1813,6 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             expanded.extend(std::iter::repeat_n(ch, need));
             expanded.extend(second.get(at.saturating_add(1)..).unwrap_or_default());
             second = expanded;
-        }
-        if truncate {
-            second.truncate(first.len());
         }
         let map = |c: char| -> char {
             if complement {

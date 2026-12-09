@@ -1,6 +1,6 @@
 # grep stops reading at its answer
 
-A draft, written on 2026-12-09 from the code review of the five decided shell fixes ([the review](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-landing-1-five-decided-fixes-code-review.md), L1). It is not reviewed, and nothing is built. Checked against branch `wt/fixes` at `1fec76cc`, cut from `dev` at `0f5a92e2`. It serves the scope spec [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md). It waits for the rewrite of `grep`'s option reading in `crates/vfs-shell/src/programs/grep.rs`, which is in flight on another branch.
+Built on 2026-12-09, on branch `wt/grep-stop` cut from `abbdd925`. Written on 2026-12-09 from the code review of the five decided shell fixes ([the review](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-landing-1-five-decided-fixes-code-review.md), L1). It serves the scope spec [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md). `grep -q` and `grep -m N` now read standard input a chunk at a time through `read_to_answer` in `crates/vfs-shell/src/programs/grep.rs`, and stop once a line settles the answer, so `seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}` prints `141 0` as bash does. File operands, `/dev/stdin` and `/dev/fd/N` are still read whole, and `-l` and `-L` without `-q` or `-m` still read to the end. The option reader this waited for is in the base: `grep` reads its options through the one `getopt`.
 
 ## The outcome wanted
 
@@ -14,7 +14,7 @@ prints `141 0`, as bash 5.3.15 does.
 
 ## Builds on
 
-- `grep` in `crates/vfs-shell/src/programs/grep.rs`: built on `dev`. Its option reading is being rewritten on another branch; this work is built after that lands.
+- `grep` in `crates/vfs-shell/src/programs/grep.rs`: built, its options read through the one `getopt` of `programs/mod.rs`.
 - `Prog::stdin_chunk` in `crates/vfs-shell/src/programs/mod.rs`, which returns standard input a chunk at a time: built.
 - The pipe's SIGPIPE path: a writer whose reader is gone ends with 141 (`write_or_die` in `crates/vfs-shell/src/machine/exec.rs`): built.
 
@@ -38,8 +38,15 @@ A pipeline with `grep -q` or `grep -m N` as its reader reads its writer to the e
 2. **Standard input is read a chunk at a time, through `stdin_chunk`, when `-q` or `-m` is given.** The lines of each chunk are matched as they arrive, a partial last line carried to the next chunk. Reason: reading whole cannot stop early.
 3. **A file operand read through the host is read whole, as today.** Reason: stopping early saves no writer; only a pipe has one.
 4. **Output and statuses are otherwise unchanged.** `-c`, `-l`, `-L` and context options keep their answers.
+5. **Decided 2026-12-09: the lines are judged twice.** `read_to_answer` matches each complete line as its chunk arrives, to know when to stop, and `search` matches the bytes read as today, so every form prints what it printed before. Reason: the scope asks that `grep` not be restructured, and the second pass costs only the lines up to the answer.
+6. **Decided 2026-12-09: with `-A N`, reading stops N lines past the last selected line**, where lines are printed (not with `-q`, `-c`, `-l`, `-L` or `-o`). Reason: GNU prints that trailing context; `seq 1 200000 | grep -m2 -A1 5` prints `5`, `6`, `--`, `15`, `16` and `141 0` in bash 5.3.15.
+7. **Decided 2026-12-09: `-m 0` reads nothing.** Reason: GNU's answer; `seq 1 200000 | grep -m0 5; echo ${PIPESTATUS[@]}` prints `141 1` in bash 5.3.15.
+8. **Decided 2026-12-09: a line the pattern cannot be matched against within its budget also ends the reading.** Reason: `search` stops at that line and reports it, so nothing after it changes the answer.
+9. **Decided 2026-12-09: only the operand `-` (and standard input when no operand is given) is read this way.** Reason: the spec's Decision 3; `/dev/stdin` and `/dev/fd/N` go through the shared `Prog::file` and stay as they are.
 
 ## Tests
+
+Built: the laws `grep_q_and_m_stop_reading_a_pipe_at_their_answer`, `grep_q_reads_a_bounded_number_of_chunks_whatever_its_writer_has_left` (`seq 1 1000000000000` into `-q`, `-m3` and `-m2 -A1 -c`, under 20 steps at a slice of 1) and `grep_m_matches_a_line_that_spans_two_chunks_whole` in `crates/vfs-shell/tests/laws.rs`; the recorded cases `quiet-stops-reading-a-pipe`, `max-count-stops-reading-a-pipe` and `max-count-with-count-and-context-stops-reading-a-pipe` under `tests/shell/cases/programs/grep/`. The first two laws and the three cases failed before the change.
 
 - `crates/vfs-shell/tests/laws.rs` or a file beside it: `seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}` prints `141 0`; `seq 1 200000 | grep -m1 5; echo ${PIPESTATUS[@]}` prints `5` and `141 0`; `seq 1 200000 | grep -m2 5; echo ${PIPESTATUS[@]}` prints `5`, `15` and `141 0`; `seq 1 10 | grep -q 5; echo ${PIPESTATUS[@]}` prints `0 0`.
 - `seq 1 1000000000000 | grep -q 5` ends with status 0 within a counted number of steps, not by a budget.
@@ -48,12 +55,11 @@ A pipeline with `grep -q` or `grep -m N` as its reader reads its writer to the e
 
 ## Scope
 
-In: `-q` and `-m` reading standard input in `crates/vfs-shell/src/programs/grep.rs`. Out: the option reader, which another branch rewrites; `sed q` and other programs that could stop early, which a sweep would list.
+In: `-q` and `-m` reading standard input in `crates/vfs-shell/src/programs/grep.rs`. Out: the option reader; `sed q` and other programs that could stop early, which a sweep would list.
 
 ## Not checked
 
 - Whether other programs of the library (`sed q`, `head` on a second operand) read past their answer.
-- How the rewritten option reader names `-q` and `-m`.
 
 ## One line
 

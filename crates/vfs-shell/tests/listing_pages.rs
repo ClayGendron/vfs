@@ -31,8 +31,19 @@ fn world(names: &[String], page: Option<usize>) -> MemoryHost {
 }
 
 fn run(host: &mut MemoryHost, source: &str) -> Outcome {
+    run_sliced(host, source, None)
+}
+
+/// Slices a step may run before it yields: 1 makes every checkpoint hand control back, so a
+/// count that held only for one order of the line's tasks fails under one of them.
+const SLICES: [Option<u64>; 5] = [Some(1), Some(2), Some(3), Some(7), None];
+
+fn run_sliced(host: &mut MemoryHost, source: &str, slice: Option<u64>) -> Outcome {
     let mut config = host.config();
     config.cwd = "/work".to_owned();
+    if let Some(slice) = slice {
+        config.limits.slice = slice;
+    }
     host.run(source, config)
 }
 
@@ -60,6 +71,11 @@ fn lines(names: &[String]) -> Vec<u8> {
 #[test]
 fn a_listing_of_ten_thousand_names_asks_ten_pages_each_after_the_last() {
     let all = names(10_000);
+    for slice in SLICES {
+        let mut host = world(&all, Some(PAGE));
+        let outcome = run_sliced(&mut host, "ls d | wc -l", slice);
+        assert_eq!(list_requests(&outcome).len(), 10, "slice {slice:?}");
+    }
     let mut host = world(&all, Some(PAGE));
     let outcome = run(&mut host, "ls d | wc -l");
     assert_eq!(outcome.stdout, b"10000\n");
@@ -79,24 +95,30 @@ fn a_listing_of_ten_thousand_names_asks_ten_pages_each_after_the_last() {
 #[test]
 fn a_reader_that_stops_ends_the_listing_after_one_page() {
     let all = names(10_000);
-    let mut host = world(&all, Some(PAGE));
-    let outcome = run(&mut host, "ls d | head -3; echo ${PIPESTATUS[@]}");
-    assert_eq!(outcome.stdout, b"f00000\nf00001\nf00002\n141 0\n");
-    assert_eq!(list_requests(&outcome).len(), 1);
+    for slice in SLICES {
+        let mut host = world(&all, Some(PAGE));
+        let line = "ls d | head -3; echo ${PIPESTATUS[@]}";
+        let outcome = run_sliced(&mut host, line, slice);
+        assert_eq!(
+            outcome.stdout, b"f00000\nf00001\nf00002\n141 0\n",
+            "slice {slice:?}"
+        );
+        assert_eq!(list_requests(&outcome).len(), 1, "slice {slice:?}");
+    }
 }
 
 #[test]
 fn a_while_read_loop_gets_every_name_once_in_order() {
     let all = names(10_000);
-    let mut host = world(&all, Some(PAGE));
-    let outcome = run(
-        &mut host,
-        "ls d | while IFS= read -r line; do printf '%s\\n' \"$line\"; done",
-    );
-    assert_eq!(outcome.stdout, lines(&all));
-    assert!(outcome.stderr.is_empty());
-    assert_eq!(outcome.statuses, vec![vec![0, 0]]);
-    assert_eq!(list_requests(&outcome).len(), 10);
+    for slice in SLICES {
+        let mut host = world(&all, Some(PAGE));
+        let line = "ls d | while IFS= read -r line; do printf '%s\\n' \"$line\"; done";
+        let outcome = run_sliced(&mut host, line, slice);
+        assert_eq!(outcome.stdout, lines(&all), "slice {slice:?}");
+        assert!(outcome.stderr.is_empty());
+        assert_eq!(outcome.statuses, vec![vec![0, 0]]);
+        assert_eq!(list_requests(&outcome).len(), 10, "slice {slice:?}");
+    }
 }
 
 #[test]
@@ -140,8 +162,8 @@ fn tree(page: Option<usize>) -> MemoryHost {
 fn output_is_the_same_whatever_the_listing_pages() {
     let whole = run(&mut tree(None), TREE_LINE);
     assert!(whole.stdout.starts_with(b" sp\n#h\n-x\n"), "{whole:?}");
-    for page in [1, 2, 3] {
-        let paged = run(&mut tree(Some(page)), TREE_LINE);
+    for (page, slice) in [1, 2, 3].into_iter().flat_map(|p| SLICES.map(|s| (p, s))) {
+        let paged = run_sliced(&mut tree(Some(page)), TREE_LINE, slice);
         assert_eq!(
             String::from_utf8_lossy(&paged.stdout),
             String::from_utf8_lossy(&whole.stdout),

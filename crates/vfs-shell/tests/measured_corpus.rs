@@ -68,7 +68,8 @@ fn every_measured_command_parses() {
 }
 
 /// The run rate of the weighted sample, measured when this floor was set; it may only rise.
-const WEIGHTED_RUN_FLOOR: usize = 72;
+/// `date` and `uname` raised it from 72; the line of `sleep` and `date` still names `docker`.
+const WEIGHTED_RUN_FLOOR: usize = 75;
 
 #[test]
 fn the_weighted_sample_runs_at_its_floor() {

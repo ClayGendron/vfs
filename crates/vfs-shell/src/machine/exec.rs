@@ -1317,6 +1317,10 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
             .await?;
         }
     }
+    // A command of assignments alone has no last argument, so bash leaves `$_` empty.
+    if !simple.assignments.is_empty() {
+        set_value(sh, "_", Value::Scalar(String::new()))?;
+    }
     let saved = match apply_redirects(ctx, sh, &simple.redirects).await? {
         Ok(saved) => saved,
         Err(status) => return Ok(status),
@@ -2709,11 +2713,14 @@ pub async fn restore(sh: &mut Shell, saved: Saved) -> Result<bool, Flow> {
     Ok(written)
 }
 
+/// The status of a writer whose reader has gone, as a process ended by `SIGPIPE` exits.
+pub const BROKEN_PIPE: i32 = 141;
+
 /// Write to a descriptor; a broken pipe ends this shell as SIGPIPE would.
 pub async fn write_or_die(sh: &mut Shell, fd: u32, bytes: &[u8]) -> Result<bool, Flow> {
     match sh.write_fd(fd, bytes).await? {
         WriteOutcome::Done => Ok(true),
-        WriteOutcome::Broken => Err(Flow::Exit(141)),
+        WriteOutcome::Broken => Err(Flow::Exit(BROKEN_PIPE)),
         WriteOutcome::BadFd => Ok(false),
     }
 }
