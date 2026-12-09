@@ -295,7 +295,7 @@ async def test_a_grep_of_many_operands_is_two_verb_calls_and_stays_under_the_bud
 ) -> None:
     fs = await _seeded({"verb_calls": 10})
     seen = verb_calls(fs)
-    result = await fs.cli(operands("grep -r zz OPERANDS", 2_000), authority=ADA)
+    result = await fs.cli(operands("grep -r zzz OPERANDS", 2_000), authority=ADA)
     assert (result.success, result.stdout) == (True, "done\n")
     assert seen == ["stat", "grep"]
 

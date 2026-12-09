@@ -140,6 +140,7 @@ class Router(Protocol):
         globs_not: tuple[str, ...],
         case_mode: CaseMode,
         fixed_strings: bool,
+        word_regexp: bool,
         invert_match: bool,
         before_context: int,
         after_context: int,

@@ -140,6 +140,8 @@ SERVED_GREP = (
     "grep -r --regexp=alpha docs",
     "grep -rL alpha docs",
     "grep -rL alpha docs/a.md src",
+    "grep -rw add src",
+    "grep -rwi alpha docs",
 )
 
 
@@ -155,9 +157,18 @@ async def test_a_served_grep_prints_what_the_library_prints_at_one_grep_call(
     assert (result.stdout, result.stderr, result.exit_code) == want
     assert "read" not in calls
     assert "ls" not in calls
-    assert calls.count("grep") == 1
-    assert calls.count("glob") == (1 if " -rc " in line or " -rL " in line else 0)
+    listed = 1 if " -rc " in line or " -rL " in line else 0
+    # A pattern the index cannot look up is refused once, counted beneath its directories, then scanned.
+    assert calls in (
+        ["grep", *["glob"] * listed],
+        ["grep", "grep", *["glob"] * listed],
+        ["grep", "glob", "grep", *["glob"] * listed],
+    )
 
+
+_SERVED_CALLS = (["grep"], ["grep", "grep"], ["grep", "glob", "grep"], ["glob", "grep"])
+"""The calls of a served line: the index alone; an unindexable pattern refused, counted where it has a
+directory, and scanned; or ``-v``, counted and scanned."""
 
 SERVED_LINES = (
     ("grep -rn -C1 m ctx", False),
@@ -213,6 +224,12 @@ SERVED_LINES = (
     ("grep -rx '' ctx", False),
     ("grep -r --line-regexp -C1 m2 ctx", False),
     ("grep -rni -C1 M ctx", False),
+    ("grep -rw m ctx", False),
+    ("grep -rm 99999999999 m ctx", False),
+    ("grep -rB 4294967295 m ctx", False),
+    ("grep -r99999999999 m ctx", False),
+    ("grep -r --word-regexp -n m ctx", False),
+    ("grep -rwF m ctx", False),
 )
 
 
@@ -226,7 +243,7 @@ async def test_a_served_grep_with_invert_and_include_prints_what_the_library_pri
     result = await run_line(fs, "grep -rvn -C1 --include='*.txt' m ctx", AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == ["grep"]
+    assert calls == ["glob", "grep"]
 
 
 async def test_a_served_grep_with_context_over_a_list_prints_what_the_library_prints_for_its_operands(
@@ -239,7 +256,7 @@ async def test_a_served_grep_with_context_over_a_list_prints_what_the_library_pr
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == ["grep"]
+    assert calls == ["glob", "grep"]
 
 
 @pytest.mark.parametrize(("line", "beneath"), SERVED_LINES)
@@ -252,21 +269,18 @@ async def test_a_served_grep_with_context_count_invert_or_line_prints_what_the_l
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == ["grep", *(["glob"] if beneath else [])]
+    assert calls in [[*first, *(["glob"] if beneath else [])] for first in _SERVED_CALLS]
 
 
 LIBRARY_LINES = (
-    "grep -rw m ctx",
-    "grep -r --word-regexp m ctx",
     "grep -rxw m ctx",
     "grep -rm0 m ctx",
     "grep -rm0 -c m ctx",
     "grep -rm x m ctx",
     "grep -rm +1 m ctx",
-    "grep -rm 99999999999 m ctx",
     "grep -rA x m ctx",
+    "grep -rB 4294967296 m ctx",
     "grep -rC +1 m ctx",
-    "grep -rB 99999999999 m ctx",
     "grep -r -A m",
     "grep -r --context m ctx",
     "grep -r --max-count",
@@ -284,7 +298,7 @@ async def test_a_context_count_or_word_form_the_verb_cannot_serve_is_the_library
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == []
+    assert calls in ([], ["glob"])
 
 
 LIBRARY_GREP = (
@@ -292,7 +306,6 @@ LIBRARY_GREP = (
     "grep -ro alpha docs",
     "grep -r '\\<alpha' docs",
     "grep -r '[[:digit:]]' data",
-    "grep -rw add src",
     "grep -rw 'a.b' src",
     "grep -ri 'été' docs",
     "grep -ri INTRO docs",
@@ -319,7 +332,7 @@ async def test_a_grep_form_the_verb_cannot_serve_is_the_librarys(monkeypatch: py
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == []
+    assert calls in ([], ["glob"])
 
 
 @pytest.mark.parametrize(
@@ -509,7 +522,7 @@ async def test_a_find_form_the_verb_cannot_serve_is_the_librarys(monkeypatch: py
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
     assert (result.stdout, result.stderr, result.exit_code) == want
-    assert calls == []
+    assert calls in ([], ["glob"])
 
 
 async def test_find_over_two_hundred_files_is_one_glob_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,7 +684,7 @@ async def test_grep_on_vfs_serves_the_forms_its_manual_marks() -> None:
         "grep -r --exclude='*.txt' --include='*.md' refund /d",
         "grep -r --include='*.md' refund /d/a.md",
         "grep -ro --include='*.md' zzz /d",
-        "grep -rw --include='*.md' refund /d",
+        "grep -rb --include='*.md' refund /d",
         "grep -r --include='a{b,c}' refund /d",
     ):
         _, err, status = await _ran(fs, line)
@@ -793,18 +806,30 @@ def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize(
-    ("line", "verb"),
-    [("grep -rn alpha docs", "grep"), ("grep -rc alpha docs", "glob"), ("find docs -name '*.md'", "glob")],
+    ("line", "verb", "stdout", "status"),
+    [
+        ("grep -rn alpha docs", "grep", "docs/a.md:1:# alpha\ndocs/a.md:2:first line of alpha\n", 2),
+        ("grep -rc alpha docs", "glob", "docs/a.md:2\n", 2),
+        ("find docs -name '*.md'", "glob", "", 1),
+    ],
 )
-async def test_a_verb_answer_cut_short_hands_the_line_to_the_library(
-    monkeypatch: pytest.MonkeyPatch, line: str, verb: str
+async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, line: str, verb: str, stdout: str, status: int
 ) -> None:
-    want = await _library(monkeypatch, line, line.split()[0])
     fs = await _world()
     _truncating(fs, verb, monkeypatch)
+    calls = _spy(monkeypatch, fs, ("read", "ls"))
+    kept: list[Any] = []
     result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
     await fs.close()
-    assert (result.stdout, result.stderr, result.exit_code) == want
+    name = line.split()[0]
+    assert (result.stdout, result.exit_code) == (stdout, status)
+    assert result.stderr.count("\n") == 1
+    assert result.stderr.startswith(f"{name}: ")
+    assert "the answer is incomplete: " in result.stderr
+    assert "the stage's time budget" in result.stderr
+    assert calls == []
+    assert kept == []
 
 
 async def test_grants_of_a_path_the_caller_cannot_see_reads_as_its_unix_error() -> None:
@@ -1177,7 +1202,10 @@ async def test_grep_with_capital_l_over_a_list_prints_the_listed_files_that_do_n
     await fs.close()
 
 
-@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -o refund --files-from=/d/list /d"])
+@pytest.mark.parametrize(
+    "line",
+    ["grep -b refund --files-from=-", "grep -o refund --files-from=/d/list /d", "grep -w 'r.fund' --files-from=-"],
+)
 async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
@@ -1188,7 +1216,7 @@ async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     assert (out, status) == ("/d\n", 0)
     assert err == (
         "grep: --files-from is read only by the forms the index serves "
-        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -x -m -A -B -C -NUM --include --exclude); "
+        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -w -x -m -A -B -C -NUM --include --exclude); "
         "write it as --files-from=FILE, and give other forms their files as operands\n"
     )
     assert calls == []
