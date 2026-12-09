@@ -1075,6 +1075,16 @@ async def test_a_program_the_host_runs_calls_no_verb_after_the_deadline(monkeypa
     assert called == ["stat"], "find stats its start, and the deadline passed before its glob"
 
 
+async def test_the_slice_limit_sets_how_often_a_line_hands_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    hops = _hops(monkeypatch)
+    line = "for i in {1..200}; do :; done; echo done"
+    fine = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"slice": 10})
+    small, hops[:] = len(hops), []
+    coarse = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"slice": 10**9})
+    assert (fine.stdout, coarse.stdout) == ("done\n", "done\n")
+    assert small > len(hops), "a smaller slice hands control back more often"
+
+
 @pytest.mark.parametrize("fuel", [-1, 1 << 64, 10**30, True, 1.5, "10"])
 async def test_a_fuel_that_is_no_count_is_refused_before_anything_starts(
     monkeypatch: pytest.MonkeyPatch, fuel: Any
