@@ -375,20 +375,40 @@ def budget_sentence(reason: str) -> str:
 
 
 class _Spent(NamedTuple):
-    """The budget a line's terminal reason names, ``Budget("verb_calls", 1)``, and its size."""
+    """The budget a line's terminal reason names, ``Budget("output", 100)``, by the key a caller passes in
+    ``limits``, and its size, ``None`` for a budget no key sets."""
 
     budget: str
-    limit: int
+    limit: int | None
 
     @classmethod
     def of(cls, reason: str) -> _Spent | None:
         matched = _BUDGET_REASON.fullmatch(reason)
-        return None if matched is None else cls(matched[1], int(matched[2]))
+        if matched is None:
+            return None
+        name = _BUDGET_KEYS.get(matched[1], matched[1])
+        return cls(name, int(matched[2]) if name in BUDGETS else None)
 
     @property
     def sentence(self) -> str:
-        return f"the line stopped at its {self.budget} budget of {self.limit}"
+        size = "" if self.limit is None else f" of {self.limit}"
+        return f"the line stopped at its {self.budget} budget{size}"
 
+    @property
+    def data(self) -> dict[str, object]:
+        return {"budget": self.budget} if self.limit is None else self._asdict()
+
+
+_BUDGET_KEYS: Final[dict[str, str]] = {
+    "output": "output_bytes",
+    "memory": "memory_bytes",
+    "module_memory": "module_memory_bytes",
+    "source": "source_bytes",
+}
+"""The ``limits`` key of each budget the machine names otherwise."""
+
+UNKEYED_BUDGETS: Final = frozenset({"stack", "brace_words", "glob_visits"})
+"""Budgets that can end a line and that no ``limits`` key sets: a line they end names them with no size."""
 
 _BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
 
@@ -397,7 +417,7 @@ def _ended(reason: str) -> ResultError:
     """The fact for a line a budget, a cancel or a fault ended."""
     spent = _Spent.of(reason)
     if spent is not None:
-        return classified(ErrorKind.budget_exhausted, detail=spent.sentence, data=spent._asdict())
+        return classified(ErrorKind.budget_exhausted, detail=spent.sentence, data=spent.data)
     if reason.startswith("Budget"):
         return classified(ErrorKind.budget_exhausted, detail=reason)
     if reason.startswith("Cancelled"):
