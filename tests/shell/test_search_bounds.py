@@ -398,6 +398,25 @@ async def test_a_long_option_with_its_value_as_the_next_word_or_a_prefix_is_serv
     assert result.stdout
 
 
+async def test_a_count_of_more_digits_than_an_integer_converts_is_read_without_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python refuses to convert a digit string past 4,300 digits; a count that long is the ceiling, or no context."""
+    huge = "9" * 5000
+    capped, calls = await _ran(monkeypatch, f"grep -r -m {huge} token /t", scan=1, walk=0)
+    plain, _ = await _ran(monkeypatch, "grep -r token /t", scan=1, walk=0)
+    assert calls == ["grep"]
+    assert (capped.stdout, capped.stderr, capped.exit_code) == (plain.stdout, "", 0)
+    padded, calls = await _ran(monkeypatch, f"grep -r -m {'0' * 5000}1 token /t", scan=1, walk=0)
+    one, _ = await _ran(monkeypatch, "grep -r -m 1 token /t", scan=1, walk=0)
+    assert calls == ["grep"]
+    assert padded.stdout == one.stdout
+    context, calls = await _ran(monkeypatch, f"grep -r -A {huge} token /t", walk=5)
+    assert calls == ["glob"]
+    assert context.exit_code == 2
+    assert context.stderr.startswith("grep: a count not written in decimal digits is not served from the index")
+
+
 @pytest.mark.parametrize(
     ("line", "what"),
     [("grep -ro --col token /t", "-o"), ("grep -r --fixed -o token /t", "-o"), ("grep -r --fixe -b token /t", "-b")],

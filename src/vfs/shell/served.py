@@ -123,6 +123,9 @@ _GREP_VALUED: Final = frozenset("mABC")
 _LIBRARY_COUNT: Final = 2**32 - 1
 """The largest context the library reads; it reads a larger ``-A``, ``-B`` or ``-C`` as none."""
 
+_LIBRARY_DIGITS: Final = len(str(_LIBRARY_COUNT))
+"""Digits of the library's largest count; a count typed with more is past it and the verb's ceiling."""
+
 _GREP_LONG: Final[dict[str, str]] = {
     "extended-regexp": "E",
     "fixed-strings": "F",
@@ -846,9 +849,12 @@ def _held(names: list[str], *, which: bool = False) -> str:
 def _count(value: str, *, context: bool = False) -> int:
     """A count typed to ``grep`` in decimal digits, held at the verb's ceiling, which no body reaches; ``-1`` where
     it is not in digits, or is a context the library reads as none, past its 32-bit count."""
-    if not (value.isascii() and value.isdigit()) or (context and int(value) > _LIBRARY_COUNT):
+    if not (value.isascii() and value.isdigit()):
         return -1
-    return min(int(value), INT_CEILING)
+    digits = value.lstrip("0")
+    # A count of more digits than the library's largest has is past both bounds, and is never converted.
+    count = _LIBRARY_COUNT + 1 if len(digits) > _LIBRARY_DIGITS else int(digits or "0")
+    return -1 if context and count > _LIBRARY_COUNT else min(count, INT_CEILING)
 
 
 def _lowered(text: str) -> str:
