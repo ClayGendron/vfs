@@ -5,6 +5,7 @@
 //! two runs of one line over one world ask the same keys in the same order.
 
 mod arith;
+pub(crate) mod bounds;
 mod builtins;
 pub(crate) use builtins::{builtin_names, is_builtin, is_keyword, read_answer};
 pub(crate) mod children;

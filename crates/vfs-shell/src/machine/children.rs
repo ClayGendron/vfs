@@ -9,9 +9,10 @@
 //! caller's. Only the line's fatal ends cross back; an `exit` in the child is
 //! its status.
 
-use super::exec::{Ctx, Expanded, Flow, flush_all, nest, run_program};
+use super::exec::{Ctx, Expanded, Flow, absolute, flush_all, nest, run_program};
+use super::io;
 use super::shell::{Fd, Shell};
-use super::{builtins, vars};
+use super::{Reply, Request, builtins, vars};
 
 /// How a child ended.
 pub enum Child {
@@ -19,6 +20,8 @@ pub enum Child {
     Ran(i32),
     /// No builtin and no program has its name; nothing ran.
     NotFound,
+    /// Its name is a path to a file or a directory, which is no command here; nothing ran.
+    NotACommand,
 }
 
 /// Run `words` as a utility in a fork of `sh`, with `stdin` as its input when given and the
@@ -33,8 +36,16 @@ pub async fn run(
     let Some(name) = words.first().cloned() else {
         return Ok(Child::Ran(0));
     };
-    let known = builtins::is_builtin(&name) || sh.programs.contains_key(&name);
-    if !known || name.contains('/') {
+    if name.contains('/') {
+        let key = sh.key();
+        let path = absolute(sh, &name);
+        let reply = io::host_call(&sh.hub, key, Request::Stat { path }).await?;
+        return Ok(match reply {
+            Reply::Stat { .. } => Child::NotACommand,
+            _ => Child::NotFound,
+        });
+    }
+    if !(builtins::is_builtin(&name) || sh.programs.contains_key(&name)) {
         return Ok(Child::NotFound);
     }
     let mut child = sh.fork();

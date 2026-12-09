@@ -133,6 +133,8 @@ A shell line's deadline is a cancellation of the verb the line is waiting on. `r
 
 So the deadline is when the line stops starting work, not when the call returns. A database's cleanup can run a little past it. A write that reached its commit has landed, and the line still reports 124. No verb is retried, and no verb is left running in the background. A slice of the machine that is running when the deadline passes is not waited for: the call returns at once, and the slice ends on its worker within one tick of the runtime's clock, holding no verb and no lock.
 
+A line past its router's `lines` budget first waits for its turn inside the same `asyncio.timeout`. A line whose deadline passes while it waits ends 124 having made no machine and sent no request, and a waiter that times out or is cancelled leaves the queue without taking a turn. A line gives its turn back in a `finally`, so a line that ends any way at all hands it on.
+
 The line checks its deadline before each slice and before each request, a verb a program of the host calls included. A request of a batch that has not begun when the deadline passes is never sent.
 
 A cancellation of the caller is not the deadline. It reaches the verb the same way, and the caller is raised the cancellation it was cancelled with.

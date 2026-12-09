@@ -564,6 +564,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "chmod" => &modes::CHMOD,
         "cp" => &files::CP,
         "cut" => &text::CUT,
+        "date" => &clock::DATE,
         "dirname" => &pure::DIRNAME,
         "env" => &pure::ENV,
         "file" => &inspect::FILE,
@@ -580,6 +581,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "sed" => &sed::SED,
         "seq" => &pure::SEQ,
         "sort" => &text::SORT,
+        "sleep" => &clock::SLEEP,
         "stat" => &inspect::STAT,
         "tail" => &text::TAIL,
         "tee" => &text::TEE,
@@ -597,7 +599,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
 
 /// The programs that read their own words, not through a table: each answers `--help` and
 /// `--version` given whole as its first word, as GNU's do.
-const READS_OWN: &[&str] = &["date", "sleep", "timeout", "xargs"];
+const READS_OWN: &[&str] = &["timeout", "xargs"];
 
 /// Answer `--help` or `--version` where the program's reader meets it, before the program
 /// reads an operand: its manual or the shell's version on standard output, and status 0.

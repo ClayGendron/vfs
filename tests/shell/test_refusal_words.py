@@ -134,6 +134,47 @@ async def test_a_line_a_machine_budget_ended_says_so_on_standard_error() -> None
     assert result.errors[-1].data == {"budget": "loop_iterations", "limit": 50}
 
 
+MACHINE_BUDGETS = [
+    "verb_calls",
+    "loop_iterations",
+    "output",
+    "memory",
+    "module_memory",
+    "fuel",
+    "nesting",
+    "function_depth",
+    "source",
+    "tokens",
+    "depth",
+    "stack",
+    "brace_words",
+    "glob_visits",
+]
+"""Every budget name the machine and its runtime report when a budget ends a line."""
+
+
+@pytest.mark.parametrize("name", MACHINE_BUDGETS)
+def test_a_budget_is_named_by_the_key_a_caller_passes_or_names_no_size(name: str) -> None:
+    fact = host_module._ended(f'Budget("{name}", 7)')
+    data = fact.data or {}
+    sentence = host_module.budget_sentence(f'Budget("{name}", 7)')
+    if data["budget"] in host_module.BUDGETS:
+        assert data["limit"] == 7
+        assert sentence == f"bash: the line stopped at its {data['budget']} budget of 7\n"
+    else:
+        assert data["budget"] in host_module.UNKEYED_BUDGETS
+        assert "limit" not in data
+        assert sentence == f"bash: the line stopped at its {data['budget']} budget\n"
+
+
+async def test_an_output_budget_names_the_key_that_raises_it() -> None:
+    fs = await _granted()
+    line = "while :; do echo xxxxxxxxxx; done"
+    result = await fs.cli(line, authority=ADA, limits={"output_bytes": 100})
+    assert result.stderr.endswith("bash: the line stopped at its output_bytes budget of 100\n")
+    assert result.errors[-1].data == {"budget": "output_bytes", "limit": 100}
+
+
 @pytest.mark.parametrize("reason", ["Deadline", "Cancelled", 'Internal("x")', "Budget(nothing)"])
 def test_only_a_budget_has_a_sentence(reason: str) -> None:
     assert host_module.budget_sentence(reason) == ""
@@ -178,12 +219,52 @@ async def test_a_read_program_with_no_warning_prints_nothing_more() -> None:
     assert result.errors == []
 
 
-def test_every_program_that_reports_through_report_is_listed() -> None:
-    """Every program whose verb answer passes through ``report`` prints its warnings; one added later is
-    named here, covered or left out on purpose."""
-    reporting = {"glob", "search", "traverse", "grants", "grant", "revoke", "edit", "mkedge", "rmedge"}
-    served = {"grep", "find"}
-    assert reporting | served == set(host_module.PROGRAMS)
+REPORTING = [
+    ("glob", "glob", "glob '*.md' /g"),
+    ("search", "search", "search alpha /g"),
+    ("traverse", "traverse", "traverse outbound /g/a.md"),
+    ("grants", "grants", "grants /g/a.md"),
+    ("grant", "grant", "grant /g bob read"),
+    ("revoke", "revoke", "revoke /g ada"),
+    ("edit", "edit", "edit /g/a.md alpha ALPHA"),
+    ("mkedge", "mkedge", "mkedge -t links /g/b.md /g/a.md"),
+    ("rmedge", "rmedge", "rmedge -t links /g/a.md /g/b.md"),
+]
+"""Each program whose verb answer passes through ``report``, its verb, and a line that runs it."""
+
+NOTICE = "the store noticed something"
+
+
+async def _graph() -> AsyncVirtualFileSystem:
+    fs = await _granted()
+    for path in ("/g/a.md", "/g/b.md"):
+        assert (await fs.write(path=path, content="alpha beta\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.mkedge(source="/g/a.md", target="/g/b.md", edge_type="links", authority=SYSTEM)).success
+    return fs
+
+
+@pytest.mark.parametrize(("program", "verb", "line"), REPORTING, ids=[row[0] for row in REPORTING])
+async def test_each_reporting_program_prints_its_verbs_warning_and_exits_as_before(
+    monkeypatch: pytest.MonkeyPatch, program: str, verb: str, line: str
+) -> None:
+    plain = await (await _graph()).cli(line + "; echo status=$?", authority=ADA)
+    fs = await _graph()
+    real = getattr(fs, verb)
+
+    async def warned(*args: Any, **kwargs: Any) -> Any:
+        answer = await real(*args, **kwargs)
+        warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=NOTICE)
+        return answer.model_copy(update={"errors": [*answer.errors, warning]})
+
+    monkeypatch.setattr(fs, verb, warned)
+    result = await fs.cli(line + "; echo status=$?", authority=ADA)
+    assert result.stdout == plain.stdout
+    assert result.stderr == plain.stderr + f"{program}: warning: {NOTICE}\n"
+    assert ErrorKind.unavailable in [e.kind for e in result.errors]
+
+
+def test_the_reporting_programs_are_every_program_but_the_served_two() -> None:
+    assert {program for program, _, _ in REPORTING} | {"grep", "find"} == set(host_module.PROGRAMS)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +316,12 @@ async def test_the_caret_sits_under_the_character_at_the_offset() -> None:
 async def test_a_control_character_in_the_text_is_escaped_in_the_display() -> None:
     result = await AsyncVirtualFileSystem().cli("echo \x1b )", authority=ADA)
     assert str(result).endswith("\necho \\x1b )\n          ^")
+
+
+@pytest.mark.parametrize(("char", "escape"), [("\u202e", "\\u202e"), ("\U000e0001", "\\U000e0001")])
+async def test_a_format_character_in_the_text_is_escaped_in_the_display(char: str, escape: str) -> None:
+    result = await AsyncVirtualFileSystem().cli(f"echo {char} )", authority=ADA)
+    assert str(result).splitlines()[-2:] == [f"echo {escape} )", " " * (6 + len(escape)) + "^"]
 
 
 async def test_the_text_of_a_long_line_is_cut_to_the_window() -> None:

@@ -317,6 +317,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A word bash reads only from the line it is on: the end of the text is its `newline`
+    /// token, so the line is wrong as written and never incomplete.
+    fn unexpected_on_this_line(&self, expected: &'static [&'static str]) -> ParseError {
+        if !self.at_end() {
+            return self.unexpected(expected);
+        }
+        ParseError::Syntax(SyntaxError {
+            at: self.position(),
+            message: "syntax error near unexpected token `newline'".to_owned(),
+            expected,
+            incomplete: false,
+        })
+    }
+
     fn eof_looking_for(&self, what: char) -> ParseError {
         let expected: &'static [&'static str] = match what {
             '\'' => &["'"],
@@ -922,7 +936,7 @@ impl<'a> Parser<'a> {
     fn parse_for_head(&mut self) -> Parsed<(String, Option<Vec<Word>>)> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected(&["<name>"]));
+            return Err(self.unexpected_on_this_line(&["<name>"]));
         };
         // Bash judges the name when the loop runs, so a bad one is kept here.
         let name = word.static_text().unwrap_or_default();
@@ -959,7 +973,7 @@ impl<'a> Parser<'a> {
     fn parse_case(&mut self) -> Parsed<CompoundCommand> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected(&["<word>"]));
+            return Err(self.unexpected_on_this_line(&["<word>"]));
         };
         self.skip_blanks_and_newlines()?;
         if !self.eat_reserved("in")? {
@@ -1114,7 +1128,7 @@ impl<'a> Parser<'a> {
     fn parse_function_keyword(&mut self, start: u32, start_pos: usize) -> Parsed<Command> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected(&["<name>"]));
+            return Err(self.unexpected_on_this_line(&["<name>"]));
         };
         let name = word.static_text().unwrap_or_default();
         self.skip_blanks();
@@ -1369,7 +1383,7 @@ impl<'a> Parser<'a> {
         self.token(2)?;
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected(&["<word>"]));
+            return Err(self.unexpected_on_this_line(&["<word>"]));
         };
         Ok(Redirect {
             fd,
@@ -1383,7 +1397,7 @@ impl<'a> Parser<'a> {
         self.token(2)?;
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected(&["<word>"]));
+            return Err(self.unexpected_on_this_line(&["<word>"]));
         };
         let quoted = word.has_quotes();
         let delimiter = delimiter_text(&word);

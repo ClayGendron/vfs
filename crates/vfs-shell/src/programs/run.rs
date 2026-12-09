@@ -3,7 +3,7 @@
 //! it as a utility (`machine::children`): a builtin, a library program or a
 //! host program by its first word, never a function, with its other words
 //! intact. A name nothing answers to is reported by the program that asked,
-//! with status 127.
+//! with status 127; a path to a file or a directory, with 126.
 //!
 //! `xargs [OPTION]... [COMMAND [ARG]...]` serves `-n N`/`--max-args=N`,
 //! `-I R`/`--replace[=R]` (`{}` when no `R`), `-0`/`--null`,
@@ -11,8 +11,11 @@
 //! `-r`/`--no-run-if-empty`, `-t`/`--verbose`, and `-P N`/`--max-procs=N`,
 //! accepted and run one command at a time. The command is `echo` when none is
 //! given. Items are split at blanks and newlines, with `'`, `"` and `\`
-//! quoting, unless `-0` or `-d` names the one delimiter. A batch holds at most
-//! `-n` items and at most 128 KiB of arguments. Each command's input is empty.
+//! quoting, unless `-0` or `-d` names the one delimiter; under `-I` each line
+//! is one item, read with the same quoting, its inner blanks kept. A batch
+//! holds at most `-n` items and at most 128 KiB of arguments, and is built as
+//! it runs. `-n` and `-I` together keep the later, with GNU's warning; `-n1`
+//! after `-I` keeps the replacement. Each command's input is empty.
 //! Status: 0, or 123 when a command exited 1 to 254, 124 when one exited 255
 //! (which stops it), 127 when the command is not found, 1 on a misuse or an
 //! unfinished quote. `-L`, `-s`, `-E`, `-a`, `-p`, `-x`, `-i` are not
@@ -20,9 +23,10 @@
 //!
 //! `timeout [OPTION] DURATION COMMAND [ARG]...` serves `-s SIGNAL`/`--signal`,
 //! `-k DURATION`/`--kill-after`, `--preserve-status`, `--foreground` and
-//! `-v`/`--verbose`, all accepted. A duration is a `sleep` interval; 0 runs the
-//! command unbounded. The interval bounds what the command waits on the host's
-//! clock (each `sleep` in it): a command that would wait past it is stopped
+//! `-v`/`--verbose`, all accepted; `-v` prints nothing. A duration is a `sleep`
+//! interval; 0 runs the command unbounded. The interval bounds what the command
+//! and everything it starts wait on the host's clock, never a sibling pipeline
+//! stage: a command that would wait past it is stopped
 //! there, and `timeout` exits 124 (143 with `--preserve-status`). Its verb
 //! calls are bounded by the line's own deadline, not by the interval. Status
 //! 125 on its own misuse, 127 when the command is not found.
@@ -45,7 +49,12 @@ pub const ARGV_BYTE_BUDGET: usize = 128 << 10;
 const CHILD_FAILED: i32 = 123;
 const CHILD_ABORTED: i32 = 124;
 const NOT_FOUND: i32 = 127;
+/// A path to a file or a directory, which is no command: 126, as for every program here.
+const NOT_RUNNABLE: i32 = 126;
 const XARGS_USAGE: i32 = 1;
+/// GNU's warnings when `-I` and `-n` are both given: the later one wins.
+const REPLACE_OVER_MAX_ARGS: &str = "warning: options --max-args and --replace/-I/-i are mutually exclusive, ignoring previous --max-args value";
+const MAX_ARGS_OVER_REPLACE: &str = "warning: options --replace and --max-args/-n are mutually exclusive, ignoring previous --replace value";
 /// `timeout` statuses, as GNU's: the interval passed, its own failure, the command killed.
 const TIMED_OUT: i32 = 124;
 const TIMEOUT_FAILED: i32 = 125;
@@ -92,8 +101,10 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
                 "delimiter" => 'd',
                 "max-args" => 'n',
                 "replace" => {
+                    if max_args.take().is_some() {
+                        prog.err(REPLACE_OVER_MAX_ARGS).await?;
+                    }
                     replace = Some(value.unwrap_or_else(|| "{}".to_owned()));
-                    max_args = None;
                     continue;
                 }
                 "no-run-if-empty" => 'r',
@@ -133,11 +144,19 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
                     };
                     match letter {
                         'n' => match text.parse::<usize>() {
-                            Ok(count) if count > 0 => {
-                                max_args = Some(count);
-                                replace = None;
+                            Ok(0) => {
+                                let message = "value 0 for -n option should be >= 1";
+                                return xargs_misuse(prog, message).await;
                             }
-                            _ => {
+                            // `-n1` is what `-I` implies, so it keeps the replacement.
+                            Ok(1) if replace.is_some() => {}
+                            Ok(count) => {
+                                if replace.take().is_some() {
+                                    prog.err(MAX_ARGS_OVER_REPLACE).await?;
+                                }
+                                max_args = Some(count);
+                            }
+                            Err(_) => {
                                 let message = format!("invalid number ‘{text}’ for -n option");
                                 return xargs_misuse(prog, &message).await;
                             }
@@ -149,14 +168,16 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
                             }
                         }
                         'I' => {
+                            if max_args.take().is_some() {
+                                prog.err(REPLACE_OVER_MAX_ARGS).await?;
+                            }
                             replace = Some(text);
-                            max_args = None;
                         }
                         _ => match delimiter(&text) {
                             Some(byte) => split = Split::Delimiter(byte),
                             None => {
                                 prog.err(&format!(
-                                    "invalid input delimiter specification {text}: the delimiter must be either a single character or an escape sequence starting with \\."
+                                    "Invalid input delimiter specification {text}: the delimiter must be either a single character or an escape sequence starting with \\."
                                 ))
                                 .await?;
                                 return Ok(XARGS_USAGE);
@@ -190,50 +211,45 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
             return Ok(XARGS_USAGE);
         }
     };
-    let batches: Vec<Vec<String>> = match &replace {
-        Some(token) => items
-            .iter()
-            .map(|item| {
-                command
-                    .iter()
-                    .enumerate()
-                    .map(|(at, word)| {
-                        if at == 0 {
-                            word.clone()
-                        } else {
-                            word.replace(token.as_str(), item)
-                        }
-                    })
-                    .collect()
-            })
-            .collect(),
-        None => {
-            let fixed: usize = command.iter().map(|w| w.len().saturating_add(1)).sum();
-            let mut batches = Vec::new();
-            let mut batch: Vec<String> = Vec::new();
-            let mut bytes = fixed;
-            for item in items {
-                let size = item.len().saturating_add(1);
-                let full = max_args.is_some_and(|max| batch.len() >= max)
-                    || (!batch.is_empty() && bytes.saturating_add(size) > ARGV_BYTE_BUDGET);
-                if full {
-                    batches.push(std::mem::take(&mut batch));
-                    bytes = fixed;
-                }
-                bytes = bytes.saturating_add(size);
-                batch.push(item);
-            }
-            if !batch.is_empty() || (batches.is_empty() && !skip_empty) {
-                batches.push(batch);
-            }
-            batches
-                .into_iter()
-                .map(|batch| command.iter().cloned().chain(batch).collect())
-                .collect()
-        }
-    };
+    let fixed: usize = command.iter().map(|w| w.len().saturating_add(1)).sum();
     let mut status = 0;
-    for words in batches {
+    let mut next = 0usize;
+    let mut ran_any = false;
+    // Each command is built as it runs, so memory holds one command beside the input.
+    loop {
+        let words: Vec<String> = match &replace {
+            Some(token) => {
+                let Some(item) = items.get(next) else {
+                    break;
+                };
+                next = next.saturating_add(1);
+                let replaced = command
+                    .iter()
+                    .skip(1)
+                    .map(|w| w.replace(token.as_str(), item));
+                command.iter().take(1).cloned().chain(replaced).collect()
+            }
+            None => {
+                let mut batch: Vec<String> = Vec::new();
+                let mut bytes = fixed;
+                while let Some(item) = items.get(next) {
+                    let size = item.len().saturating_add(1);
+                    let full = max_args.is_some_and(|max| batch.len() >= max)
+                        || (!batch.is_empty() && bytes.saturating_add(size) > ARGV_BYTE_BUDGET);
+                    if full {
+                        break;
+                    }
+                    bytes = bytes.saturating_add(size);
+                    batch.push(item.clone());
+                    next = next.saturating_add(1);
+                }
+                if batch.is_empty() && (ran_any || skip_empty) {
+                    break;
+                }
+                command.iter().cloned().chain(batch).collect()
+            }
+        };
+        ran_any = true;
         if verbose {
             prog.sh
                 .error_text(&format!("{}\n", words.join(" ")))
@@ -248,6 +264,13 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
                 .await?;
                 return Ok(NOT_FOUND);
             }
+            Child::NotACommand => {
+                prog.err(&format!(
+                    "failed to run command ‘{name}’: Permission denied"
+                ))
+                .await?;
+                return Ok(NOT_RUNNABLE);
+            }
             Child::Ran(0) => {}
             Child::Ran(255) => {
                 prog.err(&format!("{name}: exited with status 255; aborting"))
@@ -256,14 +279,7 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
             }
             Child::Ran(_) => status = CHILD_FAILED,
         }
-        if prog
-            .sh
-            .hub
-            .borrow()
-            .bounds
-            .iter()
-            .any(|(_, reached)| *reached)
-        {
+        if prog.sh.bounds.reached() {
             break;
         }
     }
@@ -287,7 +303,8 @@ fn delimiter(text: &str) -> Option<u8> {
 }
 
 /// The items of `xargs`'s input. In a line mode (`-I`) each line is one item, its leading
-/// blanks dropped. An unfinished quote is the quote that is open.
+/// blanks dropped and its other blanks kept; quotes and backslashes are read in both modes. An
+/// unfinished quote is the quote that is open.
 fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'static str> {
     let text = String::from_utf8_lossy(input);
     if let Split::Delimiter(byte) = split {
@@ -297,19 +314,13 @@ fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'stati
         }
         return Ok(items);
     }
-    if lines {
-        return Ok(text
-            .lines()
-            .map(|line| line.trim_start_matches([' ', '\t']).to_owned())
-            .filter(|line| !line.is_empty())
-            .collect());
-    }
     let mut items = Vec::new();
     let mut current = String::new();
     let mut started = false;
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
         match ch {
+            ' ' | '\t' if lines && started => current.push(ch),
             ' ' | '\t' | '\n' => {
                 if started {
                     items.push(std::mem::take(&mut current));
@@ -395,23 +406,12 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
         prog.sh.error_text(&hint).await?;
         return Ok(TIMEOUT_FAILED);
     }
-    let bounded = millis > 0;
-    if bounded {
-        let mut hub = prog.sh.hub.borrow_mut();
-        let at = hub.waited.saturating_add(millis);
-        hub.bounds.push((at, false));
-    }
+    let bound = (millis > 0).then(|| prog.sh.bounds.open(millis));
     let ran = children::run(ctx, prog.sh, command.to_vec(), None, &[]).await;
-    let reached = if bounded {
-        prog.sh
-            .hub
-            .borrow_mut()
-            .bounds
-            .pop()
-            .is_some_and(|(_, reached)| reached)
-    } else {
-        false
-    };
+    if bound.is_some() {
+        prog.sh.bounds.close();
+    }
+    let reached = bound.is_some_and(|bound| bound.reached());
     match ran? {
         Child::NotFound => {
             let name = command.first().cloned().unwrap_or_default();
@@ -420,6 +420,14 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
             ))
             .await?;
             Ok(NOT_FOUND)
+        }
+        Child::NotACommand => {
+            let name = command.first().cloned().unwrap_or_default();
+            prog.err(&format!(
+                "failed to run command ‘{name}’: Permission denied"
+            ))
+            .await?;
+            Ok(NOT_RUNNABLE)
         }
         Child::Ran(_) if reached => Ok(if preserve { KILLED_BY_TERM } else { TIMED_OUT }),
         Child::Ran(status) => Ok(status),
@@ -476,6 +484,10 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<
             prog.err(&format!("‘{name}’: No such file or directory"))
                 .await?;
             Ok(ENV_NOT_FOUND)
+        }
+        Child::NotACommand => {
+            prog.err(&format!("‘{name}’: Permission denied")).await?;
+            Ok(NOT_RUNNABLE)
         }
         Child::Ran(status) => Ok(status),
     }
