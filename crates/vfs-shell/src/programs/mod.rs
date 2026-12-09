@@ -446,8 +446,9 @@ pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
     Ok((options, operands))
 }
 
-/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it:
-/// prefixes of several names that all stand for one served option are no ambiguity.
+/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it: a
+/// prefix of names that stand for one served option is no ambiguity, and GNU's list of
+/// possibilities leaves out a name that stands for the same option as the first.
 pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
     if let Some(exact) = table.iter().find(|option| option.name == name) {
         return Ok(exact);
@@ -456,17 +457,21 @@ pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long,
         .iter()
         .filter(|option| option.name.starts_with(name))
         .collect();
-    match candidates.as_slice() {
-        [] => Err(Misuse::Usage(format!("unrecognized option '{arg}'"))),
-        [first, others @ ..] if others.iter().all(|other| same(first, other)) => Ok(first),
-        many => {
-            let names: Vec<String> = many.iter().map(|o| format!("'--{}'", o.name)).collect();
-            Err(Misuse::Usage(format!(
-                "option '{arg}' is ambiguous; possibilities: {}",
-                names.join(" ")
-            )))
-        }
+    let Some((first, others)) = candidates.split_first() else {
+        return Err(Misuse::Usage(format!("unrecognized option '{arg}'")));
+    };
+    let differing: Vec<&&Long> = others.iter().filter(|o| !same(first, o)).collect();
+    if differing.is_empty() {
+        return Ok(first);
     }
+    let names: Vec<String> = std::iter::once(first)
+        .chain(differing)
+        .map(|o| format!("'--{}'", o.name))
+        .collect();
+    Err(Misuse::Usage(format!(
+        "option '{arg}' is ambiguous; possibilities: {}",
+        names.join(" ")
+    )))
 }
 
 /// Print a misuse as GNU's program prints it, and its status.
