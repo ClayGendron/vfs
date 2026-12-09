@@ -1,29 +1,33 @@
 """``grep`` and ``find``, served from the indexed verbs where the verbs' answer is GNU's.
 
-The two programs keep GNU's names and GNU's output. The host serves a form from the indexed verbs
-when the verbs' answer is the one GNU's program prints: ``grep -r`` is one ``stat`` of its paths
-and one call of ``grep``, where the shell's library reads every file beneath its roots, and
-``find`` is one call of ``glob`` for each directory it starts from, where the library lists every
-directory and stats every file. Any other form, or a form whose answer came back cut short, is
-handed back to the library, so a served form prints what the library prints for it and only the
-cost differs. The library prints GNU's output for every option it knows; it knows no ``--include``
-or ``--exclude``, so a form of those it is handed back ends in GNU's ``unrecognized option``.
+The two programs keep GNU's names and GNU's output. A search of a tree runs in one of three ways.
+From the index, ``grep -r`` is one ``stat`` of its paths and one call of ``grep``, and ``find`` one
+call of ``glob`` for each directory it starts from; the cost follows what matched. A scan, for a
+pattern with no run of 3 characters the index can look up and for ``-v``, is one call of ``grep``
+that reads every body beneath the roots, at most :data:`SCAN_BOUND` files. A walk hands the line to
+the shell's library, which lists every directory and reads every file, at most :data:`WALK_BOUND`
+entries. Each bound is counted first by one ``glob`` as the caller, so a caller who sees part of a
+root is counted on that part; over it the line is refused in one line that says what to type. A
+misuse, and a line that names no directory, is never counted. An answer the verb cut short prints
+what it holds and says so; it is never handed to the walk. A walked form prints what the library
+prints, and the library knows no ``--include`` or ``--exclude``.
 
-A served ``grep -r`` reads ``-v``, ``-x``, ``-m N`` and the context of ``-A``, ``-B``, ``-C`` and
-``-NUM`` as well as the plain forms: the verb finds the lines and their context, and the host prints
-them in GNU's grammar, ``-`` after the name and number of a context line and ``--`` between groups
-that do not touch. ``-m 0`` and ``-o`` are handed back, and so is ``-w``: the verb's word is
-Unicode's ``\\w`` and the library's a letter, a number or ``_``, which part at a combining mark or a
-superscript digit beside a match, so no pattern is a whole word to both.
+A served ``grep -r`` reads ``-v``, ``-w``, ``-x``, ``-m N`` and the context of ``-A``, ``-B``, ``-C``
+and ``-NUM``: the verb finds the lines and their context, and the host prints them in GNU's grammar,
+``-`` after the name and number of a context line and ``--`` between groups that do not touch.
+``-o``, ``-b``, ``-Z``, ``-f`` and ``-m 0`` walk, and so does ``-w`` of a pattern that is not one plain
+word.
 
 A served program holds its whole answer before the line reads a byte of it, so its memory follows
 what it matched, not the size of the tree, and ``| head`` does not bound it as it bounds the library.
 
-Two things a served ``grep -r`` cannot print as GNU's would, since no verb tells them apart
+Three things a served ``grep -r`` cannot print as GNU's would; no verb tells the first two apart
 without reading every file. A file the caller may list but not read is left out of its matches
 without a word, and counted 0 by ``-c``, where GNU prints ``Permission denied`` and exits 2. A
 body stored as bytes is never matched, where GNU matches its raw bytes and prints ``Binary file
-... matches``.
+... matches``. And ``-w`` reads a word as Unicode's ``\\w`` does: a combining mark
+beside a match is part of the word and a digit such as ``²`` is not, where GNU, and the library,
+read one of the two the other way.
 
 A served ``grep`` reads a list of paths with ``--files-from=FILE``, which implies ``-r``. The
 library reads no list, so a line that names one is never handed back once it is served.
@@ -768,10 +772,11 @@ def _held(names: list[str], *, which: bool = False) -> str:
 
 
 def _count(value: str) -> int:
-    """A count typed to ``grep`` as GNU reads it, in decimal digits alone, or ``-1`` where it is not served."""
-    if not (value.isascii() and value.isdigit()) or int(value) > INT_CEILING:
+    """A count typed to ``grep`` in decimal digits, held at the verb's ceiling, which no body reaches; ``-1`` where
+    it is not written in digits."""
+    if not (value.isascii() and value.isdigit()):
         return -1
-    return int(value)
+    return min(int(value), INT_CEILING)
 
 
 def _lowered(text: str) -> str:

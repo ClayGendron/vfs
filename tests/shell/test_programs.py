@@ -225,6 +225,8 @@ SERVED_LINES = (
     ("grep -r --line-regexp -C1 m2 ctx", False),
     ("grep -rni -C1 M ctx", False),
     ("grep -rw m ctx", False),
+    ("grep -rm 99999999999 m ctx", False),
+    ("grep -rB 99999999999 m ctx", False),
     ("grep -r --word-regexp -n m ctx", False),
     ("grep -rwF m ctx", False),
 )
@@ -275,10 +277,8 @@ LIBRARY_LINES = (
     "grep -rm0 -c m ctx",
     "grep -rm x m ctx",
     "grep -rm +1 m ctx",
-    "grep -rm 99999999999 m ctx",
     "grep -rA x m ctx",
     "grep -rC +1 m ctx",
-    "grep -rB 99999999999 m ctx",
     "grep -r -A m",
     "grep -r --context m ctx",
     "grep -r --max-count",
@@ -1200,7 +1200,10 @@ async def test_grep_with_capital_l_over_a_list_prints_the_listed_files_that_do_n
     await fs.close()
 
 
-@pytest.mark.parametrize("line", ["grep -b refund --files-from=-", "grep -o refund --files-from=/d/list /d"])
+@pytest.mark.parametrize(
+    "line",
+    ["grep -b refund --files-from=-", "grep -o refund --files-from=/d/list /d", "grep -w 'r.fund' --files-from=-"],
+)
 async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
@@ -1211,7 +1214,7 @@ async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     assert (out, status) == ("/d\n", 0)
     assert err == (
         "grep: --files-from is read only by the forms the index serves "
-        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -x -m -A -B -C -NUM --include --exclude); "
+        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -w -x -m -A -B -C -NUM --include --exclude); "
         "write it as --files-from=FILE, and give other forms their files as operands\n"
     )
     assert calls == []
