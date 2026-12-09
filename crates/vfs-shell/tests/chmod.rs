@@ -267,7 +267,7 @@ fn ls_classify_marks_an_executable_and_ls_p_does_not() {
     assert_eq!(out("ls -F").0, "d/\nplain\nrun*\n");
     assert_eq!(out("ls --classify run plain").0, "plain\nrun*\n");
     assert_eq!(out("ls -p").0, "d/\nplain\nrun\n");
-    assert_eq!(out("ls -lF run").0, "file      run*\n");
+    assert_eq!(out("ls -lF run").0, "-rwxrwxrwx file      run*\n");
     assert_eq!(out("ls").0, "d\nplain\nrun\n");
 }
 

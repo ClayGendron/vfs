@@ -2,7 +2,7 @@
 //! written against the machine's own requests, so any host that answers
 //! them serves these programs unchanged.
 
-use super::modes::effect;
+use super::modes::{Mode, effect};
 use super::{
     ARGUMENT_STATUS, Forms, Misuse, Prog, answer, argument, describe, getopt, long, misuse,
     optional, unserved, usage,
@@ -162,7 +162,7 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for operand in &operands {
-        match prog.stat(operand).await? {
+        match prog.stat_mode(operand).await? {
             None => {
                 prog.err(&format!(
                     "cannot access '{}': {}",
@@ -172,18 +172,21 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 .await?;
                 status = 2;
             }
-            Some((EntryKind::Directory, _, _)) if !directory => dirs.push(operand.clone()),
-            Some((kind, _, executable)) => files.push((operand.clone(), kind, executable)),
+            Some((mode, _)) if mode.kind == EntryKind::Directory && !directory => {
+                dirs.push((operand.clone(), mode));
+            }
+            Some((mode, _)) => files.push((operand.clone(), mode)),
         }
     }
-    let decorate = |name: &str, kind: EntryKind, executable: bool| -> String {
-        let shown = match kind {
+    let decorate = |name: &str, mode: Mode| -> String {
+        let shown = match mode.kind {
             EntryKind::Directory if classify || slash => format!("{name}/"),
-            EntryKind::File if classify && executable => format!("{name}*"),
+            EntryKind::File if classify && mode.executable => format!("{name}*"),
             _ => name.to_owned(),
         };
         if long {
-            format!("{:<width$} {shown}", kind_word(kind), width = KIND_WIDTH)
+            let (letters, kind) = (mode.letters(), kind_word(mode.kind));
+            format!("{letters} {kind:<width$} {shown}", width = KIND_WIDTH)
         } else {
             shown
         }
@@ -193,24 +196,31 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     if reverse {
         files.reverse();
     }
-    for (name, kind, executable) in &files {
-        out.push_str(&decorate(name, *kind, *executable));
+    for (name, mode) in &files {
+        out.push_str(&decorate(name, *mode));
         out.push('\n');
     }
-    dirs.sort();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
     if reverse {
         dirs.reverse();
     }
     let headers = recursive || operands.len() > 1;
     let mut first = files.is_empty();
     let mut wrote = !out.is_empty();
-    let mut queue: Vec<String> = dirs;
+    let mut queue: Vec<(String, Mode)> = dirs;
     while !queue.is_empty() {
-        let dir = queue.remove(0);
+        let (dir, here) = queue.remove(0);
         let absolute = prog.abs(&dir);
         crate::machine::exec::sync_path(prog.sh, &absolute).await?;
         // `.` and `..` are printed at their byte place among the names, which may come before them.
-        let mut dots: Vec<&str> = if all { vec![".", ".."] } else { Vec::new() };
+        let mut dots: Vec<(&str, Mode)> = if all {
+            vec![
+                (".", here),
+                ("..", parent_mode(prog, &absolute, here, long).await?),
+            ]
+        } else {
+            Vec::new()
+        };
         let mut held = Vec::new();
         let mut subdirs = Vec::new();
         let mut after = None;
@@ -250,19 +260,22 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 if !(all || almost || !entry.name.starts_with('.')) {
                     continue;
                 }
+                let mode = Mode::of_entry(&entry);
                 if recursive && entry.kind == EntryKind::Directory {
-                    subdirs.push(join(&dir, &entry.name));
+                    subdirs.push((join(&dir, &entry.name), mode));
                 }
                 if reverse {
-                    held.push((entry.name, entry.kind, entry.executable));
+                    held.push((entry.name, mode));
                     continue;
                 }
-                while let Some(dot) = dots.first().filter(|dot| **dot < entry.name.as_str()) {
-                    out.push_str(&decorate(dot, EntryKind::Directory, false));
+                while let Some((dot, dot_mode)) =
+                    dots.first().filter(|(dot, _)| *dot < entry.name.as_str())
+                {
+                    out.push_str(&decorate(dot, *dot_mode));
                     out.push('\n');
                     dots.remove(0);
                 }
-                out.push_str(&decorate(&entry.name, entry.kind, entry.executable));
+                out.push_str(&decorate(&entry.name, mode));
                 out.push('\n');
             }
             wrote = wrote || !out.is_empty();
@@ -275,16 +288,13 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         // A reversed listing begins with its last name, so it holds the whole directory first.
-        held.extend(
-            dots.drain(..)
-                .map(|dot| (dot.to_owned(), EntryKind::Directory, false)),
-        );
+        held.extend(dots.drain(..).map(|(dot, mode)| (dot.to_owned(), mode)));
         held.sort_by(|a, b| a.0.cmp(&b.0));
         if reverse {
             held.reverse();
         }
-        for (name, kind, executable) in &held {
-            out.push_str(&decorate(name, *kind, *executable));
+        for (name, mode) in &held {
+            out.push_str(&decorate(name, *mode));
             out.push('\n');
         }
         wrote = wrote || !out.is_empty();
@@ -297,6 +307,35 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
+}
+
+/// The mode `ls` shows for `..` of the directory at `absolute`, whose own mode is `here`. Only a
+/// long listing shows it, so only a long listing asks for the parent; the root is its own parent.
+async fn parent_mode(
+    prog: &mut Prog<'_>,
+    absolute: &str,
+    here: Mode,
+    long: bool,
+) -> Result<Mode, Flow> {
+    let unshown = Mode {
+        kind: EntryKind::Directory,
+        executable: false,
+        readable: false,
+        writable: false,
+    };
+    if !long {
+        return Ok(unshown);
+    }
+    let parent = match absolute.rsplit_once('/') {
+        None => return Ok(here),
+        Some(("", "")) => return Ok(here),
+        Some(("", _)) => "/",
+        Some((parent, _)) => parent,
+    };
+    Ok(prog
+        .stat_mode(parent)
+        .await?
+        .map_or(unshown, |(mode, _)| mode))
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.
@@ -732,10 +771,16 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
     }
     let (sources, destination) = match target_dir {
         Some(dir) => {
-            let reason = match prog.stat(&dir).await? {
-                Some((EntryKind::Directory, _, _)) => None,
-                Some(_) => Some(HostError::NotADirectory),
-                None => Some(HostError::NotFound),
+            // An empty name is no directory; resolved, it would name the working directory.
+            let reason = if dir.is_empty() {
+                Some(HostError::NotFound)
+            } else {
+                match lookup(prog, &dir).await? {
+                    Ok(Some((EntryKind::Directory, _))) => None,
+                    Ok(Some(_)) => Some(HostError::NotADirectory),
+                    Ok(None) => Some(HostError::NotFound),
+                    Err(error) => Some(error),
+                }
             };
             if let Some(reason) = reason {
                 prog.err(&format!("target directory '{dir}': {}", describe(reason)))
@@ -772,9 +817,23 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
     let destination_kind = if destination.is_empty() {
         None
     } else {
-        prog.stat(&destination).await?.map(|(kind, _, _)| kind)
+        match lookup(prog, &destination).await? {
+            Ok(found) => found.map(|(kind, _)| kind),
+            Err(error) => {
+                prog.err(&format!("cannot stat '{destination}': {}", describe(error)))
+                    .await?;
+                return Ok(1);
+            }
+        }
     };
     let into_dir = destination_kind == Some(EntryKind::Directory);
+    // A name ending in `/` names a directory, so a file there is not looked through.
+    if destination.ends_with('/') && destination_kind == Some(EntryKind::File) {
+        let reason = describe(HostError::NotADirectory);
+        prog.err(&format!("cannot stat '{destination}': {reason}"))
+            .await?;
+        return Ok(1);
+    }
     if sources.len() > 1 && !into_dir {
         let message = match destination_kind {
             None => format!("target '{destination}': No such file or directory"),
@@ -826,13 +885,41 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
         let occupant = if target.is_empty() {
             None
         } else {
-            prog.stat(&target).await?.map(|(kind, _, _)| kind)
-        };
-        let refused = match occupant {
-            Some(occupant) if !(moving && no_clobber) => {
-                clash(prog, &source, kind, &target, occupant, moving).await?
+            match lookup(prog, &target).await? {
+                Ok(found) => found.map(|(kind, _)| kind),
+                Err(error) => {
+                    prog.err(&format!("cannot stat '{target}': {}", describe(error)))
+                        .await?;
+                    status = 1;
+                    continue;
+                }
             }
-            _ => None,
+        };
+        // `-n` passes over an occupant quietly, save a directory over a file under `cp`.
+        let dir_over_file =
+            !moving && kind == EntryKind::Directory && occupant == Some(EntryKind::File);
+        let quiet = no_clobber && !dir_over_file;
+        if quiet && (occupant.is_some() || (moving && target.is_empty())) {
+            if refuse_existing {
+                prog.err(&format!("not replacing '{target}'")).await?;
+                status = 1;
+            }
+            continue;
+        }
+        if target.ends_with('/') && occupant.is_none() && kind == EntryKind::File {
+            let reason = describe(HostError::NotADirectory);
+            let message = if moving {
+                format!("cannot move '{source}' to '{target}': {reason}")
+            } else {
+                format!("cannot create regular file '{target}': {reason}")
+            };
+            prog.err(&message).await?;
+            status = 1;
+            continue;
+        }
+        let refused = match occupant {
+            Some(occupant) => clash(prog, &source, kind, &target, occupant, moving).await?,
+            None => None,
         };
         let refused = match refused {
             Some(message) => Some(message),
@@ -843,18 +930,17 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             status = 1;
             continue;
         }
-        if no_clobber && occupant.is_some() {
-            if refuse_existing {
-                prog.err(&format!("not replacing '{target}'")).await?;
-                status = 1;
-            }
-            continue;
-        }
         let (from, to) = (prog.abs(&source), prog.abs(&target));
         if from == to {
             prog.err(&format!("'{source}' and '{target}' are the same file"))
                 .await?;
             status = 1;
+            continue;
+        }
+        if interactive && !moving && occupant == Some(EntryKind::Directory) {
+            if !merge(prog, source, target).await? {
+                status = 1;
+            }
             continue;
         }
         if interactive && occupant.is_some() {
@@ -952,14 +1038,80 @@ async fn clash(
         (EntryKind::File, EntryKind::Directory) => Some(format!(
             "cannot overwrite directory '{target}' with non-directory '{source}'"
         )),
-        (EntryKind::Directory, EntryKind::Directory) if moving => match list(prog, target).await? {
-            Ok(entries) if !entries.is_empty() => Some(format!(
-                "cannot overwrite '{target}': {}",
-                describe(HostError::NotEmpty)
-            )),
-            _ => None,
-        },
+        (EntryKind::Directory, EntryKind::Directory) if moving => {
+            let absolute = prog.abs(target);
+            sync_path(prog.sh, &absolute).await?;
+            match list_page(prog.sh, &absolute, None).await? {
+                Ok((entries, _)) if entries.is_empty() => None,
+                Ok(_) => Some(HostError::NotEmpty),
+                Err(error) => Some(error),
+            }
+            .map(|reason| format!("cannot overwrite '{target}': {}", describe(reason)))
+        }
         _ => None,
+    })
+}
+
+/// `cp -ri` onto a directory that exists: copy each entry into it, asking before a file that
+/// exists there is replaced, as GNU cp merges. False when any entry was kept or failed.
+fn merge<'a, 's: 'a>(
+    prog: &'a mut Prog<'s>,
+    source: String,
+    target: String,
+) -> crate::machine::io::Task<'a, Result<bool, Flow>> {
+    Box::pin(async move {
+        let entries = match list(prog, &source).await? {
+            Ok(entries) => entries,
+            Err(error) => {
+                prog.err(&format!("cannot access '{source}': {}", describe(error)))
+                    .await?;
+                return Ok(false);
+            }
+        };
+        let mut whole = true;
+        for entry in entries {
+            let (from, to) = (join(&source, &entry.name), join(&target, &entry.name));
+            let occupant = match lookup(prog, &to).await? {
+                Ok(found) => found.map(|(kind, _)| kind),
+                Err(error) => {
+                    prog.err(&format!("cannot stat '{to}': {}", describe(error)))
+                        .await?;
+                    whole = false;
+                    continue;
+                }
+            };
+            let refused = match occupant {
+                Some(occupant) => clash(prog, &from, entry.kind, &to, occupant, false).await?,
+                None => None,
+            };
+            if let Some(message) = refused {
+                prog.err(&message).await?;
+                whole = false;
+                continue;
+            }
+            match (entry.kind, occupant) {
+                (EntryKind::Directory, Some(_)) => whole &= merge(prog, from, to).await?,
+                (_, Some(_)) if !confirm(prog, &format!("cp: overwrite '{to}'? ")).await? => {
+                    whole = false;
+                }
+                _ => {
+                    let request = Request::Copy {
+                        from: prog.abs(&from),
+                        to: prog.abs(&to),
+                        recursive: entry.kind == EntryKind::Directory,
+                    };
+                    if let Err(error) = done_or(prog, request).await? {
+                        prog.err(&format!(
+                            "cannot create regular file '{to}': {}",
+                            describe(error)
+                        ))
+                        .await?;
+                        whole = false;
+                    }
+                }
+            }
+        }
+        Ok(whole)
     })
 }
 
@@ -1313,9 +1465,16 @@ pub async fn mkdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 }
             }
             Err(error) => {
+                // GNU names the ancestor that is a file, where `-p` meets one.
+                let shown = match error {
+                    HostError::NotADirectory if parents => file_ancestor(prog, &operand)
+                        .await?
+                        .unwrap_or_else(|| operand.clone()),
+                    _ => operand.clone(),
+                };
                 prog.err(&format!(
                     "cannot create directory ‘{}’: {}",
-                    operand,
+                    shown,
                     describe(error)
                 ))
                 .await?;
@@ -1324,6 +1483,20 @@ pub async fn mkdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
     }
     Ok(status)
+}
+
+/// The first ancestor of `operand`, as written, that is a file.
+async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<String>, Flow> {
+    for (index, _) in operand.match_indices('/') {
+        let prefix = operand.get(..index).unwrap_or_default();
+        if prefix.is_empty() {
+            continue;
+        }
+        if let Ok(Some((EntryKind::File, _))) = lookup(prog, prefix).await? {
+            return Ok(Some(prefix.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.

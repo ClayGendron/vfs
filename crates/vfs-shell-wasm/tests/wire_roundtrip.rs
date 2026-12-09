@@ -119,6 +119,8 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::Directory,
                 size: 7,
                 executable: false,
+                readable: true,
+                writable: false,
                 modified: None,
             },
         ),
@@ -130,11 +132,15 @@ fn every_reply_reads_back_as_itself() {
                         name: "a".to_owned(),
                         kind: EntryKind::File,
                         executable: false,
+                        readable: true,
+                        writable: true,
                     },
                     Entry {
                         name: "s.sh".to_owned(),
                         kind: EntryKind::File,
                         executable: true,
+                        readable: false,
+                        writable: true,
                     },
                 ],
                 next: Some("/d/s.sh".to_owned()),
@@ -153,6 +159,8 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::File,
                 size: 3,
                 executable: true,
+                readable: false,
+                writable: false,
                 modified: Some(1_765_000_000_123_456),
             },
         ),
@@ -190,7 +198,7 @@ fn every_reply_reads_back_as_itself() {
 }
 
 #[test]
-fn a_reply_without_the_bit_or_a_key_reads_as_a_file_without_it_and_a_last_page() {
+fn a_reply_without_the_bit_the_rights_or_a_key_reads_as_a_file_without_them_and_a_last_page() {
     let text = concat!(
         r#"[{"key":"0.2#0","reply":"stat","kind":"file","size":3},"#,
         r#"{"key":"0.2#1","reply":"entries","entries":[{"name":"a","kind":"file"}]}]"#
@@ -204,6 +212,8 @@ fn a_reply_without_the_bit_or_a_key_reads_as_a_file_without_it_and_a_last_page()
                     kind: EntryKind::File,
                     size: 3,
                     executable: false,
+                    readable: false,
+                    writable: false,
                     modified: None,
                 },
             ),
@@ -214,6 +224,8 @@ fn a_reply_without_the_bit_or_a_key_reads_as_a_file_without_it_and_a_last_page()
                         name: "a".to_owned(),
                         kind: EntryKind::File,
                         executable: false,
+                        readable: false,
+                        writable: false,
                     }],
                     next: None,
                 },

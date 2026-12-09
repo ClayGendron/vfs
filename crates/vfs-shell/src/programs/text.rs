@@ -1118,6 +1118,35 @@ fn compare_keys(a: &str, b: &str, options: &KeyOptions) -> Ordering {
     }
 }
 
+/// GNU's refusal of a key that orders by two kinds at once, among -g, -h, -M, -n, and -d
+/// or -V; the message names every letter of the key but -b and -r.
+fn incompatible(options: &KeyOptions) -> Option<String> {
+    let kinds = [
+        options.general,
+        options.human,
+        options.month,
+        options.numeric,
+        options.version || options.dictionary,
+    ];
+    if kinds.iter().filter(|kind| **kind).count() < 2 {
+        return None;
+    }
+    let letters: String = [
+        ('d', options.dictionary),
+        ('f', options.fold),
+        ('g', options.general),
+        ('h', options.human),
+        ('M', options.month),
+        ('n', options.numeric),
+        ('V', options.version),
+    ]
+    .iter()
+    .filter(|(_, set)| *set)
+    .map(|(letter, _)| *letter)
+    .collect();
+    Some(format!("options '-{letters}' are incompatible"))
+}
+
 /// The month a key names by its first three letters after its blanks, in any case: 1 for
 /// JAN to 12 for DEC, and 0 for anything else, which sorts first.
 fn month_of(text: &str) -> usize {
@@ -1209,8 +1238,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut separator: Option<char> = None;
     let mut unique = false;
     let mut stable = false;
-    let mut check = false;
-    let mut quiet = false;
+    let mut checks: Vec<char> = Vec::new();
     let mut output: Option<String> = None;
     let mut zero = false;
     let (options, operands) = match getopt(args, &SORT) {
@@ -1233,13 +1261,12 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'c' if !value.is_empty() => {
                 let words: &[&[&str]] = &[&["quiet", "silent"], &["diagnose-first"]];
                 match argument("check", &value, words) {
-                    Ok(word) => quiet = word == "quiet",
+                    Ok("quiet") => checks.push('C'),
+                    Ok(_) => checks.push('c'),
                     Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
                 }
-                check = true;
             }
-            'c' => check = true,
-            'C' => (check, quiet) = (true, true),
+            'c' | 'C' => checks.push(flag),
             'z' => zero = true,
             'k' => match parse_key(&value) {
                 Some(key) => keys.push(key),
@@ -1255,6 +1282,23 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'o' => output = Some(value),
             _ => {}
         }
+    }
+    let check = !checks.is_empty();
+    let quiet = checks.contains(&'C');
+    let refusal = if checks.contains(&'c') && quiet {
+        Some("options '-cC' are incompatible".to_owned())
+    } else if let (Some(extra), Some(letter)) = (operands.get(1), checks.last()) {
+        Some(format!(
+            "extra operand '{extra}' not allowed with -{letter}"
+        ))
+    } else {
+        std::iter::once(&global)
+            .chain(keys.iter().map(|key| &key.options))
+            .find_map(incompatible)
+    };
+    if let Some(message) = refusal {
+        prog.err(&message).await?;
+        return Ok(2);
     }
     let mut all_lines: Vec<String> = Vec::new();
     let mut origins: Vec<String> = Vec::new();
@@ -1412,8 +1456,11 @@ pub(super) const UNIQ: Forms = Forms {
     status: 1,
 };
 
-/// A count of `uniq`'s: decimal digits, a count too large for a `usize` read as the largest.
+/// A count of `uniq`'s: blanks, an optional `+` and decimal digits, as GNU reads one; a
+/// count too large for a `usize` is read as the largest.
 fn uniq_count(text: &str) -> Option<usize> {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let text = text.strip_prefix('+').unwrap_or(text);
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1480,6 +1527,9 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let key = |line: &str| -> String {
         let mut rest = line;
         for _ in 0..skip_fields {
+            if rest.is_empty() {
+                break;
+            }
             rest = rest.trim_start_matches([' ', '\t']);
             rest = rest.trim_start_matches(|c: char| c != ' ' && c != '\t');
         }
@@ -1756,8 +1806,18 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
     };
     let repeats = second.contains(&'\u{F8FF}');
-    if truncate && !delete && !complement && !repeats && !second.is_empty() {
-        first.truncate(second.len());
+    if truncate && !delete && !repeats && !second.is_empty() {
+        if complement {
+            // The complement in byte order, cut as any SET1 is, then read plainly.
+            first = (0u8..=255)
+                .map(char::from)
+                .filter(|c| !first.contains(c))
+                .take(second.len())
+                .collect();
+            complement = false;
+        } else {
+            first.truncate(second.len());
+        }
     }
     let bytes = prog.stdin_all().await?;
     let text = String::from_utf8_lossy(&bytes);

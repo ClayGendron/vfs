@@ -245,25 +245,35 @@ fn which_names_no_file_for_a_builtin() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn ls_long_prints_the_kind_the_rows_carry() {
-    assert_eq!(stdout("ls -l"), "file      a.txt\ndirectory docs\n");
+fn ls_long_prints_the_mode_and_the_kind_the_rows_carry() {
+    assert_eq!(
+        stdout("ls -l"),
+        "-rw-rw-rw- file      a.txt\ndrwxrwxrwx directory docs\n"
+    );
     assert_eq!(
         stdout("ls -la"),
-        "directory .\ndirectory ..\nfile      .hidden\nfile      a.txt\ndirectory docs\n"
+        concat!(
+            "drwxrwxrwx directory .\n",
+            "drwxrwxrwx directory ..\n",
+            "-rw-rw-rw- file      .hidden\n",
+            "-rw-rw-rw- file      a.txt\n",
+            "drwxrwxrwx directory docs\n",
+        )
     );
-    assert_eq!(stdout("ls -l a.txt"), "file      a.txt\n");
-    assert_eq!(stdout("ls -ld docs"), "directory docs\n");
+    assert_eq!(stdout("ls -l a.txt"), "-rw-rw-rw- file      a.txt\n");
+    assert_eq!(stdout("ls -ld docs"), "drwxrwxrwx directory docs\n");
     assert_eq!(stdout("ls -al docs"), stdout("ls -l -a docs"));
 }
 
 #[test]
-fn ls_long_asks_what_plain_ls_asks_and_nothing_per_row() {
+fn ls_long_asks_what_plain_ls_asks_and_one_stat_of_the_parent_under_all() {
     let plain = run("ls -a").requests;
     let long = run("ls -la").requests;
-    assert_eq!(long, plain);
-    assert_eq!(long.len(), 2, "{long:?}");
+    assert_eq!(long.len(), plain.len() + 1, "{long:?}");
     assert!(long[0].contains("Stat"));
-    assert!(long[1].contains("List"));
+    assert!(long[1].contains("Stat"), "the parent, for the mode of ..");
+    assert!(long[2].contains("List"));
+    assert_eq!(run("ls -l").requests.len(), run("ls").requests.len());
 }
 
 #[test]

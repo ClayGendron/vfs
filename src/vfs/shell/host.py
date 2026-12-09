@@ -143,6 +143,12 @@ LISTING_PAGE: Final = 1_000
 ``ls`` after the key ``next_after`` gave the last, so the host holds one page at a time, a plain
 ``ls`` holds one in the machine, and ``ls | head`` stops after the page its reader needed."""
 
+STAT_COLUMNS: Final = frozenset({"path", "kind", "size_bytes", "executable", "updated_at", "can_read", "can_write"})
+"""What a ``Stat`` request reads of a row: its kind, size, bit and time, and what the caller may do with it."""
+
+LIST_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read", "can_write"})
+"""What a ``List`` request reads of each child: its name, kind and bit, and what the caller may do with it."""
+
 MICROSECOND: Final = timedelta(microseconds=1)
 """The unit of the time a ``stat`` reply carries, counted from the epoch in UTC, for ``-nt`` and ``-ot``."""
 
@@ -151,6 +157,9 @@ _EPOCH: Final = datetime.fromtimestamp(0, UTC)
 _BODY: Final = frozenset({"content", "data", "content_hash"})
 """The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash
 tells two files at one version apart."""
+
+_REPLACING: Final = frozenset({"content", "data", "executable"})
+"""The columns a replacing ``cp`` or ``mv`` reads its source with: its body and its bit."""
 
 _HOST_ERROR: Final[dict[str, str]] = {
     ErrorKind.not_found: "not_found",
@@ -750,23 +759,32 @@ class _Host:
             self._held -= len(self._bodies.pop(next(iter(self._bodies))))
 
     async def _stat(self, path: str) -> tuple[str, object]:
-        result = await self._fs.stat(path, authority=self._authority)
+        result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)
         refusal = self._refusal(result, keep=False)
         if refusal is not None:
             return refusal
         row = result.rows[0]
         kind = _KIND_OF.get(row.kind or "", "file")
-        return "stat", (kind, row.size_bytes or 0, row.executable is True, _micros(row.updated_at))
+        facts = (kind, row.size_bytes or 0, row.executable is True, _micros(row.updated_at))
+        return "stat", (*facts, row.can_read is True, row.can_write is True)
 
     async def _list(self, path: str, after: str | None) -> tuple[str, object]:
         """One page of ``path``'s children after the key ``after``, judged as the caller, and the key
         of the next page while more may follow."""
-        result = await self._fs.ls(path, after=after, limit=LISTING_PAGE, authority=self._authority)
+        result = await self._fs.ls(
+            path, after=after, limit=LISTING_PAGE, columns=LIST_COLUMNS, authority=self._authority
+        )
         refusal = self._refusal(result)
         if refusal is not None:
             return refusal
         entries = [
-            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
+            (
+                str(row.path).rsplit("/", 1)[-1],
+                _KIND_OF.get(row.kind or "", "file"),
+                row.executable is True,
+                row.can_read is True,
+                row.can_write is True,
+            )
             for row in result.rows
         ]
         return "entries", (entries, None if result.next_after is None else str(result.next_after))
@@ -836,10 +854,11 @@ class _Host:
             result = await fs.mkdir(args["path"], parents=args["parents"], exist_ok=args["parents"], authority=who)
         elif op == "remove":
             result = await fs.delete(args["path"], cascade=args["recursive"], authority=who)
-        elif op == "copy":
-            result = await fs.copy(args["source"], args["target"], authority=who)
-        elif op == "move":
-            result = await fs.move(args["source"], args["target"], authority=who)
+        elif op in ("copy", "move"):
+            transfer = fs.copy if op == "copy" else fs.move
+            result = await transfer(args["source"], args["target"], authority=who)
+            if not result.success and result.failures[0].kind == ErrorKind.exists:
+                return await self._replace(args["source"], args["target"], result, moving=op == "move")
         elif op == "chmod":
             result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
             # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.
@@ -853,6 +872,27 @@ class _Host:
         else:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
+
+    async def _replace(self, source: str, target: str, refused: Outcome, *, moving: bool) -> tuple[str, object]:
+        """A file copied or moved onto a file: its body read and written over the target as the
+        caller, since the transfer verbs never replace, and for a move the source deleted after.
+        The target keeps its bit under ``cp`` and takes the source's under ``mv``, as GNU does; a
+        source that is no file keeps the transfer's own refusal."""
+        fs, who = self.fs, self._authority
+        read = await fs.read(source, columns=_REPLACING, authority=who)
+        if not read.success and read.failures[0].kind == ErrorKind.wrong_kind:
+            return self._refusal(refused) or ("error", "exists")
+        refusal = self._refusal(read)
+        if refusal is not None:
+            return refusal
+        row = read.rows[0]
+        body = row.data if row.data is not None else (row.content or "").encode()
+        executable = row.executable is True if moving else None
+        written = await fs.write(path=target, **_body(body), executable=executable, authority=who)
+        refusal = self._refusal(written)
+        if refusal is not None or not moving:
+            return refusal or ("done", None)
+        return self._refusal(await fs.delete(source, cascade=False, authority=who)) or ("done", None)
 
     def _refusal(self, result: Outcome, *, keep: bool = True) -> tuple[str, object] | None:
         """The host error for a refused verb, kept as evidence; ``None`` when the verb succeeded."""

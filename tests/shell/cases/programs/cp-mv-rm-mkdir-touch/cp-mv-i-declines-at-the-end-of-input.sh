@@ -16,3 +16,9 @@ echo new > empty.txt
 echo n | mv -i fresh.txt empty.txt; echo "status=$?"
 mv -if data/words.txt empty.txt; echo "status=$?"
 ls; cat empty.txt
+mkdir -p into/docs; echo old > into/docs/a.md
+cp -ri docs into; echo "status=$?"
+cat into/docs/a.md; ls into/docs
+mkdir -p d1 d2/d1
+mv -i d1 d2; echo "status=$?"
+ls -d d1 d2/d1
