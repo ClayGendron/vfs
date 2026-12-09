@@ -4,7 +4,10 @@
 
 use std::cmp::Ordering;
 
-use super::{Forms, Misuse, Prog, describe, getopt, long, misuse, optional, unserved, usage};
+use super::{
+    ARGUMENT_STATUS, Forms, Misuse, Prog, argument, describe, getopt, long, misuse, optional,
+    unserved, usage,
+};
 use crate::machine::{EntryKind, Flow, HostError};
 
 /// The operands, or standard input when there are none.
@@ -316,6 +319,12 @@ async fn head_tail_options(
             }
             'q' => headers = Some(false),
             'v' => headers = Some(true),
+            'f' if !value.is_empty() => {
+                let modes: &[&[&str]] = &[&["descriptor"], &["name"]];
+                if let Err(error) = argument("follow", &value, modes) {
+                    return Ok(Err(usage(prog, &error.text(), ARGUMENT_STATUS).await?));
+                }
+            }
             _ => {}
         }
     }
@@ -1213,6 +1222,13 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'M' => global.month = true,
             'u' => unique = true,
             's' => stable = true,
+            'c' if !value.is_empty() => {
+                let words: &[&[&str]] = &[&["quiet", "silent"], &["diagnose-first"]];
+                if let Err(error) = argument("check", &value, words) {
+                    return usage(prog, &error.text(), ARGUMENT_STATUS).await;
+                }
+                check = true;
+            }
             'c' | 'C' => check = true,
             'z' => zero = true,
             'k' => match parse_key(&value) {
@@ -1360,7 +1376,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // uniq
 // ---------------------------------------------------------------------------
 
-/// `--all-repeated` takes `-D`'s place; its METHOD is not served and is not read.
+/// `--all-repeated[=METHOD]` is `-D`, with GNU's `none`, `prepend` and `separate`.
 const UNIQ: Forms = Forms {
     flags: "cdDui",
     valued: "fsw",
@@ -1394,6 +1410,8 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut skip_chars = 0usize;
     let mut compare_chars: Option<usize> = None;
     let mut all_repeated = false;
+    // How `--all-repeated` sets groups apart: `none`, `prepend` or `separate`.
+    let mut delimit = "none";
     let (options, operands) = match getopt(args, &UNIQ) {
         Ok(parsed) => parsed,
         Err(error) => return misuse(prog, &UNIQ, error).await,
@@ -1402,6 +1420,13 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         match flag {
             'c' => counted = true,
             'd' => repeated = true,
+            'D' if !value.is_empty() => {
+                let methods: &[&[&str]] = &[&["none"], &["prepend"], &["separate"]];
+                match argument("all-repeated", &value, methods) {
+                    Ok(method) => (all_repeated, delimit) = (true, method),
+                    Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
+                }
+            }
             'D' => all_repeated = true,
             'u' => unique_only = true,
             'i' => ignore_case = true,
@@ -1456,6 +1481,9 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         if all_repeated {
+            if delimit == "prepend" || delimit == "separate" && !out.is_empty() {
+                out.push('\n');
+            }
             for member in members {
                 out.push_str(member);
                 out.push('\n');
@@ -1797,6 +1825,15 @@ pub async fn tee(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         Ok(parsed) => parsed,
         Err(error) => return misuse(prog, &TEE, error).await,
     };
+    let modes: &[&[&str]] = &[&["warn"], &["warn-nopipe"], &["exit"], &["exit-nopipe"]];
+    for (_, value) in options
+        .iter()
+        .filter(|(flag, value)| *flag == 'p' && !value.is_empty())
+    {
+        if let Err(error) = argument("output-error", value, modes) {
+            return usage(prog, &error.text(), ARGUMENT_STATUS).await;
+        }
+    }
     let append = options.iter().any(|(flag, _)| *flag == 'a');
     let mut bytes = Vec::new();
     while let Some(chunk) = prog.stdin_chunk().await? {
