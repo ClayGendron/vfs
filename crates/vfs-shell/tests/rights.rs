@@ -176,3 +176,31 @@ fn ls_long_asks_what_plain_ls_asks_and_one_stat_of_the_parent_under_all() {
         "{long:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// stat -c %A and %a
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stat_prints_the_mode_ls_long_prints_and_its_octal_digits() {
+    assert_eq!(
+        stdout("stat -c '%A %a %n' both read named write run open shut"),
+        concat!(
+            "-rw-rw-rw- 666 both\n",
+            "-r--r--r-- 444 read\n",
+            "---------- 0 named\n",
+            "--w--w--w- 222 write\n",
+            "-r-xr-xr-x 555 run\n",
+            "drwxrwxrwx 777 open\n",
+            "dr-xr-xr-x 555 shut\n",
+        )
+    );
+}
+
+#[test]
+fn stat_still_refuses_an_owner_or_a_time() {
+    let outcome = run_on(&mut host(), "stat -c %U both");
+    assert_eq!(outcome.status, 1);
+    let stderr = String::from_utf8(outcome.stderr).unwrap();
+    assert!(stderr.contains("%U is not supported"), "{stderr}");
+}
