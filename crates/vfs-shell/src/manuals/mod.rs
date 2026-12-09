@@ -183,15 +183,6 @@ pub fn printed(manual: &Manual) -> String {
     text
 }
 
-/// The first line of `name`'s manual and a newline when it is a synopsis, or nothing.
-pub fn usage_line(name: &str) -> String {
-    entry(name)
-        .and_then(|manual| manual.text.lines().next())
-        .filter(|line| line.starts_with("Usage: "))
-        .map(|line| format!("{line}\n"))
-        .unwrap_or_default()
-}
-
 /// What `NAME --version` prints: the shell's own name and version, and for a name that
 /// serves a subset of another program's options, a line saying so.
 pub fn version(name: &str) -> String {

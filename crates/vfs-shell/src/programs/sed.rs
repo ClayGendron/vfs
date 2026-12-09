@@ -1751,12 +1751,12 @@ fn usage_error(message: &str) -> SedOutput {
     }
 }
 
-/// The first line of `sed`'s manual and the pointer to the rest of it.
+/// The synopsis of `sed`, the first line of its manual.
+pub const USAGE: &str = "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n";
+
+/// The synopsis of `sed` and the pointer to its manual.
 fn usage() -> String {
-    format!(
-        "{}Try 'sed --help' for more information.\n",
-        manuals::usage_line("sed")
-    )
+    format!("{USAGE}Try 'sed --help' for more information.\n")
 }
 
 /// What `--help` and `--version` print: the manual, or the shell's version.
