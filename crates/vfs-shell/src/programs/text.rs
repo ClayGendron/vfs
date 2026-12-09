@@ -105,8 +105,16 @@ pub async fn cat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut at_line_start = true;
     for name in operands_or_stdin(operands) {
         if plain && name == "-" {
-            while let Some(chunk) = prog.stdin_chunk().await? {
-                prog.out(&chunk).await?;
+            loop {
+                match prog.stdin_chunk().await? {
+                    Ok(Some(chunk)) => prog.out(&chunk).await?,
+                    Ok(None) => break,
+                    Err(error) => {
+                        prog.err(&format!("-: {}", describe(error))).await?;
+                        status = 1;
+                        break;
+                    }
+                }
             }
             continue;
         }
@@ -384,14 +392,28 @@ pub async fn head(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         // Standard input is read only as far as it is needed.
         let bytes = if name == "-" && !count.other_end {
             let mut bytes = Vec::new();
+            let mut failed = None;
             loop {
                 if enough(&bytes, &count) {
                     break;
                 }
                 match prog.stdin_chunk().await? {
-                    Some(chunk) => bytes.extend_from_slice(&chunk),
-                    None => break,
+                    Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
                 }
+            }
+            if let Some(error) = failed {
+                prog.err(&format!(
+                    "error reading 'standard input': {}",
+                    describe(error)
+                ))
+                .await?;
+                status = 1;
+                continue;
             }
             bytes
         } else {
@@ -1826,7 +1848,14 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             first.truncate(second.len());
         }
     }
-    let bytes = prog.stdin_all().await?;
+    let bytes = match prog.stdin_all().await? {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            prog.err(&format!("read error: {}", describe(error)))
+                .await?;
+            return Ok(1);
+        }
+    };
     let text = String::from_utf8_lossy(&bytes);
     let in_first = |c: char| first.contains(&c) != complement;
     let mut out = String::new();
@@ -1935,11 +1964,22 @@ pub async fn tee(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     let append = options.iter().any(|(flag, _)| *flag == 'a');
     let mut bytes = Vec::new();
-    while let Some(chunk) = prog.stdin_chunk().await? {
-        prog.out(&chunk).await?;
-        bytes.extend_from_slice(&chunk);
-    }
     let mut status = 0;
+    loop {
+        match prog.stdin_chunk().await? {
+            Ok(Some(chunk)) => {
+                prog.out(&chunk).await?;
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(error) => {
+                prog.err(&format!("'standard input': {}", describe(error)))
+                    .await?;
+                status = 1;
+                break;
+            }
+        }
+    }
     for file in files {
         let absolute = prog.abs(&file);
         crate::machine::exec::sync_path(prog.sh, &absolute).await?;

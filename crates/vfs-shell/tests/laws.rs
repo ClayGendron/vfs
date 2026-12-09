@@ -84,11 +84,68 @@ fn output_is_the_same_whatever_the_chunk_boundaries() {
             host.read_chunk = Some(chunk)
         });
         assert_eq!(whole.stdout, chunked.stdout, "chunk {chunk}");
+        if chunk == 1 {
+            assert!(
+                chunked.requests.len() > whole.requests.len(),
+                "read_chunk=1 did not split reads ({} vs {})",
+                chunked.requests.len(),
+                whole.requests.len()
+            );
+        }
     }
     assert_eq!(
         String::from_utf8_lossy(&whole.stdout).lines().next(),
         Some("47")
     );
+}
+
+#[test]
+fn a_host_error_on_a_later_read_chunk_is_reported_and_exits_non_zero() {
+    let host = world();
+    for line in [
+        "cat < a.txt",
+        "tr a-z A-Z < a.txt",
+        "head -n 10 < a.txt",
+        "grep a < a.txt",
+        "{ read -r a; read -r b; } < a.txt",
+        "mapfile -t arr < a.txt",
+    ] {
+        let mut machine = Machine::new(line, config(&host, Limits::default())).unwrap();
+        let mut replies = Vec::new();
+        let mut stderr = Vec::new();
+        let status = loop {
+            let step = machine.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                if stream == shell::machine::Stream::Stderr {
+                    stderr.extend_from_slice(&bytes);
+                }
+            }
+            match step.status {
+                Status::Running => {
+                    for (key, request) in step.requests {
+                        let reply = match request {
+                            Request::Read { offset: 0, .. } => Reply::Data {
+                                bytes: b"alpha\n".to_vec(),
+                                eof: false,
+                            },
+                            Request::Read { .. } => {
+                                Reply::Error(shell::machine::HostError::Invalid)
+                            }
+                            _ => Reply::Done,
+                        };
+                        replies.push((key, reply));
+                    }
+                }
+                Status::Done(code) => break code,
+                Status::Ended(fatal, _) => panic!("{line} ended fatally: {fatal:?}"),
+            }
+        };
+        assert_ne!(status, 0, "{line} exited 0 despite mid-read host error");
+        assert!(
+            !stderr.is_empty(),
+            "{line} printed nothing to stderr on mid-read host error"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

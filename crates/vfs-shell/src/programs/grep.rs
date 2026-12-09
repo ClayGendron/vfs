@@ -4,7 +4,7 @@
 use super::{Forms, Misuse, Prog, describe, getopt, long, optional, unserved};
 use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
-use crate::machine::{EntryKind, Flow};
+use crate::machine::{EntryKind, Flow, HostError};
 
 #[derive(Default)]
 struct Options {
@@ -274,7 +274,7 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         // GNU's `-l` and `-L` read a pipe to its end under `-m`.
         let settles = options.max.is_some() && !options.files_with && !options.files_without;
         let read = if path == "-" && (options.quiet || settles) {
-            Ok(read_to_answer(prog, &regex, &options).await?)
+            read_to_answer(prog, &regex, &options).await?
         } else {
             prog.file(&path).await?
         };
@@ -405,7 +405,7 @@ async fn read_to_answer(
     prog: &mut Prog<'_>,
     regex: &Regex,
     options: &Options,
-) -> Result<Vec<u8>, Flow> {
+) -> Result<Result<Vec<u8>, HostError>, Flow> {
     let goal = match (options.quiet, options.max) {
         (true, Some(max)) => max.min(1),
         (true, None) => 1,
@@ -420,13 +420,18 @@ async fn read_to_answer(
     let tail = if lines_out { options.after } else { 0 };
     let mut bytes = Vec::new();
     if goal == 0 {
-        return Ok(bytes);
+        return Ok(Ok(bytes));
     }
     let mut judged = 0usize;
     let mut selected = 0u64;
     // The lines of trailing context still wanted once the goal is reached.
     let mut trailing: Option<usize> = None;
-    while let Some(chunk) = prog.stdin_chunk().await? {
+    loop {
+        let chunk = match prog.stdin_chunk().await? {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(error) => return Ok(Err(error)),
+        };
         prog.sh
             .hub
             .borrow()
@@ -446,7 +451,7 @@ async fn read_to_answer(
                 let text = String::from_utf8_lossy(line);
                 let chars: Vec<char> = text.chars().collect();
                 let Ok(matches) = line_matches(regex, options, &chars) else {
-                    return Ok(bytes);
+                    return Ok(Ok(bytes));
                 };
                 if !matches.is_empty() != options.invert {
                     selected = selected.saturating_add(1);
@@ -456,11 +461,11 @@ async fn read_to_answer(
                 }
             }
             if trailing == Some(0) {
-                return Ok(bytes);
+                return Ok(Ok(bytes));
             }
         }
     }
-    Ok(bytes)
+    Ok(Ok(bytes))
 }
 
 struct Searched {

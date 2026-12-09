@@ -201,7 +201,13 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
     if command.is_empty() {
         command.push("echo".to_owned());
     }
-    let input = prog.stdin_all().await?;
+    let input = match prog.stdin_all().await? {
+        Ok(input) => input,
+        Err(error) => {
+            prog.err(&format!("-: {}", super::describe(error))).await?;
+            return Ok(XARGS_USAGE);
+        }
+    };
     // As GNU's, the items before an unmatched quote still run, and the status is then 1.
     let (items, unmatched) = match items(&input, split, replace.is_some()) {
         Ok(items) => (items, false),

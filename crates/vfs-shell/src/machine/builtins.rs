@@ -14,7 +14,7 @@ use super::printf;
 use super::quote;
 use super::shell::{Fd, Options, SHOPT_DEFAULTS, Shell};
 use super::vars::{self, AssocMap, Value, Var};
-use super::{EntryKind, Reply, Request};
+use super::{EntryKind, HostError, Reply, Request};
 use crate::manuals::{self, Reads};
 use crate::syntax::ast::{AssignValue, List};
 use crate::syntax::is_name;
@@ -697,7 +697,7 @@ fn parse_target(text: &str) -> Option<(String, Option<String>)> {
 /// when the stream is at its end or `fd` is not open.
 pub(crate) async fn read_answer(sh: &mut Shell, fd: u32) -> Result<Option<Vec<u8>>, Flow> {
     Ok(match read_record(sh, fd, Some(b'\n'), None).await? {
-        Some(record) if record.delimited || !record.bytes.is_empty() => Some(record.bytes),
+        Ok(Some(record)) if record.delimited || !record.bytes.is_empty() => Some(record.bytes),
         _ => None,
     })
 }
@@ -716,9 +716,9 @@ async fn read_record(
     fd: u32,
     delimiter: Option<u8>,
     count: Option<usize>,
-) -> Result<Option<Record>, Flow> {
+) -> Result<Result<Option<Record>, HostError>, Flow> {
     let Some(source) = sh.fds.get(&fd).cloned() else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     let mut bytes = Vec::new();
     let mut chars = 0usize;
@@ -731,37 +731,37 @@ async fn read_record(
             let mut buffer = buffer.borrow_mut();
             loop {
                 if reached(&bytes, chars) && !continues_utf8(buffer.rest()) {
-                    return Ok(Some(Record {
+                    return Ok(Ok(Some(Record {
                         bytes,
                         delimited: false,
                         eof: false,
-                    }));
+                    })));
                 }
                 let Some(&byte) = buffer.rest().first() else {
-                    return Ok(Some(Record {
+                    return Ok(Ok(Some(Record {
                         bytes,
                         delimited: false,
                         eof: true,
-                    }));
+                    })));
                 };
                 buffer.advance(1);
                 if Some(byte) == delimiter {
-                    return Ok(Some(Record {
+                    return Ok(Ok(Some(Record {
                         bytes,
                         delimited: true,
                         eof: false,
-                    }));
+                    })));
                 }
                 if byte & 0xc0 != 0x80 {
                     chars = chars.saturating_add(1);
                 }
                 bytes.push(byte);
                 if count.is_some_and(|n| chars >= n) && !continues_utf8(buffer.rest()) {
-                    return Ok(Some(Record {
+                    return Ok(Ok(Some(Record {
                         bytes,
                         delimited: false,
                         eof: false,
-                    }));
+                    })));
                 }
             }
         }
@@ -771,65 +771,68 @@ async fn read_record(
                 Some(byte) => byte,
                 None => {
                     let key = sh.key();
-                    if !FileReader::refill(&reader, &sh.hub, key).await? {
-                        return Ok(Some(Record {
-                            bytes,
-                            delimited: false,
-                            eof: true,
-                        }));
+                    match FileReader::refill(&reader, &sh.hub, key).await? {
+                        Ok(true) => continue,
+                        Ok(false) => {
+                            return Ok(Ok(Some(Record {
+                                bytes,
+                                delimited: false,
+                                eof: true,
+                            })));
+                        }
+                        Err(error) => return Ok(Err(error)),
                     }
-                    continue;
                 }
             };
             reader.borrow_mut().advance(1);
             if Some(byte) == delimiter {
-                return Ok(Some(Record {
+                return Ok(Ok(Some(Record {
                     bytes,
                     delimited: true,
                     eof: false,
-                }));
+                })));
             }
             if byte & 0xc0 != 0x80 {
                 chars = chars.saturating_add(1);
             }
             bytes.push(byte);
             if count.is_some_and(|n| chars >= n) && !continues_utf8(reader.borrow().rest()) {
-                return Ok(Some(Record {
+                return Ok(Ok(Some(Record {
                     bytes,
                     delimited: false,
                     eof: false,
-                }));
+                })));
             }
         },
         Fd::PipeIn(end) => loop {
             if count == Some(0) {
-                return Ok(Some(Record {
+                return Ok(Ok(Some(Record {
                     bytes,
                     delimited: false,
                     eof: false,
-                }));
+                })));
             }
             let chunk = match delimiter {
                 Some(d) if count.is_none() => end.read_until(d, usize::MAX).await,
                 _ => end.read(1).await,
             };
             if chunk.is_empty() {
-                return Ok(Some(Record {
+                return Ok(Ok(Some(Record {
                     bytes,
                     delimited: false,
                     eof: true,
-                }));
+                })));
             }
             sh.hub
                 .borrow()
                 .fits(bytes.len().saturating_add(chunk.len()))?;
             for byte in chunk {
                 if Some(byte) == delimiter {
-                    return Ok(Some(Record {
+                    return Ok(Ok(Some(Record {
                         bytes,
                         delimited: true,
                         eof: false,
-                    }));
+                    })));
                 }
                 if byte & 0xc0 != 0x80 {
                     chars = chars.saturating_add(1);
@@ -838,19 +841,19 @@ async fn read_record(
                 bytes.push(byte);
             }
             if count.is_some_and(|n| chars >= n) && pending == 0 {
-                return Ok(Some(Record {
+                return Ok(Ok(Some(Record {
                     bytes,
                     delimited: false,
                     eof: false,
-                }));
+                })));
             }
         },
-        Fd::Terminal(_) | Fd::Null => Ok(Some(Record {
+        Fd::Terminal(_) | Fd::Null => Ok(Ok(Some(Record {
             bytes,
             delimited: false,
             eof: true,
-        })),
-        Fd::PipeOut(_) | Fd::FileOut(_) => Ok(None),
+        }))),
+        Fd::PipeOut(_) | Fd::FileOut(_) => Ok(Ok(None)),
     }
 }
 
@@ -978,21 +981,33 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
     let mut escaped_positions: Vec<usize> = Vec::new();
     let mut escape_next = false;
     loop {
-        let Some(record) = read_record(
+        let record = match read_record(
             sh,
             fd,
             delimiter,
             count.map(|n| n.saturating_sub(char_count(&text))),
         )
         .await?
-        else {
-            err(
-                sh,
-                "read",
-                &format!("{fd}: invalid file descriptor: Bad file descriptor"),
-            )
-            .await?;
-            return Ok(1);
+        {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                err(
+                    sh,
+                    "read",
+                    &format!("{fd}: invalid file descriptor: Bad file descriptor"),
+                )
+                .await?;
+                return Ok(1);
+            }
+            Err(error) => {
+                err(
+                    sh,
+                    "read",
+                    &format!("read error: {fd}: {}", error.message()),
+                )
+                .await?;
+                return Ok(1);
+            }
         };
         eof = record.eof && !record.delimited;
         if raw || exact {
@@ -1568,14 +1583,21 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
         if count.is_some_and(|n| read_lines >= n) {
             break;
         }
-        let Some(record) = read_record(sh, fd, Some(delimiter), None).await? else {
-            err(
-                sh,
-                name,
-                &format!("{fd}: invalid file descriptor: Bad file descriptor"),
-            )
-            .await?;
-            return Ok(1);
+        let record = match read_record(sh, fd, Some(delimiter), None).await? {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                err(
+                    sh,
+                    name,
+                    &format!("{fd}: invalid file descriptor: Bad file descriptor"),
+                )
+                .await?;
+                return Ok(1);
+            }
+            Err(error) => {
+                err(sh, name, &format!("read error: {fd}: {}", error.message())).await?;
+                return Ok(1);
+            }
         };
         if record.bytes.is_empty() && !record.delimited {
             break;
@@ -2986,8 +3008,13 @@ pub async fn run_select(
         sh.error_text(&menu).await?;
         let prompt = sh.get_var("PS3").unwrap_or_else(|| "#? ".to_owned());
         sh.error_text(&prompt).await?;
-        let Some(record) = read_record(sh, 0, Some(b'\n'), None).await? else {
-            return Ok(1);
+        let record = match read_record(sh, 0, Some(b'\n'), None).await? {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(1),
+            Err(error) => {
+                err(sh, "select", &format!("read error: 0: {}", error.message())).await?;
+                return Ok(1);
+            }
         };
         if record.eof && record.bytes.is_empty() {
             sh.error_text("\n").await?;

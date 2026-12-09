@@ -98,20 +98,23 @@ impl FileReader {
         self.pos = self.pos.saturating_add(count).min(self.chunk.len());
     }
 
-    /// Read the next chunk once this one is consumed. Returns false at the end.
+    /// Read the next chunk once this one is consumed. Returns false at the end, or the host error.
     pub async fn refill(
         reader: &Rc<RefCell<FileReader>>,
         hub: &HubRef,
         key: RequestKey,
-    ) -> Result<bool, Fatal> {
+    ) -> Result<Result<bool, HostError>, Fatal> {
         let (path, open, offset) = {
-            let this = reader.borrow();
+            let mut this = reader.borrow_mut();
             if this.pos < this.chunk.len() {
-                return Ok(true);
+                return Ok(Ok(true));
             }
             if this.eof {
-                return Ok(false);
+                return Ok(Ok(false));
             }
+            let old = std::mem::take(&mut this.chunk).len();
+            this.pos = 0;
+            this.hub.borrow_mut().release(old);
             (this.path.clone(), this.open.clone(), this.offset)
         };
         let reply = super::io::host_call(
@@ -126,19 +129,24 @@ impl FileReader {
         )
         .await?;
         let mut this = reader.borrow_mut();
-        let (bytes, eof) = match reply {
-            Reply::Data { bytes, eof } => (bytes, eof),
-            _ => (Vec::new(), true),
-        };
-        let mut hub = this.hub.borrow_mut();
-        hub.release(this.chunk.len());
-        hub.charge(bytes.len())?;
-        drop(hub);
-        this.offset = this.offset.saturating_add(bytes.len() as u64);
-        this.eof = eof || bytes.is_empty();
-        this.chunk = bytes;
-        this.pos = 0;
-        Ok(!this.chunk.is_empty())
+        match reply {
+            Reply::Data { bytes, eof } => {
+                this.hub.borrow_mut().charge(bytes.len())?;
+                this.offset = this.offset.saturating_add(bytes.len() as u64);
+                this.eof = eof || bytes.is_empty();
+                this.chunk = bytes;
+                this.pos = 0;
+                Ok(Ok(!this.chunk.is_empty()))
+            }
+            Reply::Error(error) => {
+                this.eof = true;
+                Ok(Err(error))
+            }
+            _ => {
+                this.eof = true;
+                Ok(Err(HostError::Invalid))
+            }
+        }
     }
 }
 
@@ -377,5 +385,55 @@ pub async fn list_all(sh: &mut Shell, path: &str) -> Result<Result<Vec<Entry>, H
             Some(next) => after = Some(next),
             None => return Ok(Ok(all)),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::machine::io::Hub;
+
+    #[test]
+    fn refill_over_memory_budget_does_not_double_release_on_drop() {
+        let hub = Rc::new(RefCell::new(Hub::new(115, 1000, 1000)));
+        hub.borrow_mut().charge(100).unwrap();
+        let open = RequestKey {
+            task: vec![0],
+            ordinal: 1,
+        };
+        let reader = FileReader::new(&hub, "/a".to_owned(), open, vec![b'x'; 10], false).unwrap();
+        reader.borrow_mut().advance(10);
+        assert_eq!(hub.borrow().memory_used, 110);
+
+        let key = RequestKey {
+            task: vec![0],
+            ordinal: 2,
+        };
+        let mut fut = Box::pin(FileReader::refill(&reader, &hub, key.clone()));
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(Pin::as_mut(&mut fut).poll(&mut cx), Poll::Pending));
+        hub.borrow_mut().replies.insert(
+            key,
+            Reply::Data {
+                bytes: vec![b'y'; 20],
+                eof: true,
+            },
+        );
+        let result = match Pin::as_mut(&mut fut).poll(&mut cx) {
+            Poll::Ready(res) => res,
+            Poll::Pending => panic!("expected refill to finish"),
+        };
+        assert!(matches!(result, Err(Fatal::Budget("memory", 115))));
+        drop(fut);
+        drop(reader);
+        assert_eq!(hub.borrow().memory_used, 100);
     }
 }

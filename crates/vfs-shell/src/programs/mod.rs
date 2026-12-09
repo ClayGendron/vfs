@@ -108,11 +108,18 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
     loop {
         let data = if eof {
             Vec::new()
-        } else if let Some(chunk) = prog.stdin_chunk().await? {
-            chunk
         } else {
-            eof = true;
-            Vec::new()
+            match prog.stdin_chunk().await? {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => {
+                    eof = true;
+                    Vec::new()
+                }
+                Err(error) => {
+                    prog.err(&format!("-: {}", describe(error))).await?;
+                    return Ok(1);
+                }
+            }
         };
         let feed = Request::Feed {
             program: program.clone(),
@@ -249,17 +256,17 @@ impl Prog<'_> {
     }
 
     /// The next chunk of standard input, or `None` at its end; each chunk ticks the slice.
-    pub async fn stdin_chunk(&mut self) -> Result<Option<Vec<u8>>, Flow> {
+    pub async fn stdin_chunk(&mut self) -> Result<Result<Option<Vec<u8>>, HostError>, Flow> {
         let chunk = self.next_stdin_chunk().await?;
-        if chunk.is_some() {
+        if matches!(chunk, Ok(Some(_))) {
             io::checkpoint(&self.sh.hub).await?;
         }
         Ok(chunk)
     }
 
-    async fn next_stdin_chunk(&mut self) -> Result<Option<Vec<u8>>, Flow> {
+    async fn next_stdin_chunk(&mut self) -> Result<Result<Option<Vec<u8>>, HostError>, Flow> {
         let Some(source) = self.sh.fds.get(&0).cloned() else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         match source {
             Fd::Buffer(buffer) => {
@@ -267,60 +274,67 @@ impl Prog<'_> {
                 let mut buffer = buffer.borrow_mut();
                 let rest = buffer.rest();
                 if rest.is_empty() {
-                    return Ok(None);
+                    return Ok(Ok(None));
                 }
                 let chunk = rest
                     .get(..rest.len().min(io::PIPE_CAPACITY))
                     .unwrap_or(rest)
                     .to_vec();
                 buffer.advance(chunk.len());
-                Ok(Some(chunk))
+                Ok(Ok(Some(chunk)))
             }
             Fd::FileIn(reader) => {
                 let rest = reader.borrow().rest().to_vec();
                 if !rest.is_empty() {
                     let count = rest.len();
                     reader.borrow_mut().advance(count);
-                    return Ok(Some(rest));
+                    return Ok(Ok(Some(rest)));
                 }
                 let key = self.sh.key();
-                if !FileReader::refill(&reader, &self.sh.hub, key).await? {
-                    return Ok(None);
+                match FileReader::refill(&reader, &self.sh.hub, key).await? {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(Ok(None)),
+                    Err(error) => return Ok(Err(error)),
                 }
                 let rest = reader.borrow().rest().to_vec();
                 let count = rest.len();
                 reader.borrow_mut().advance(count);
-                Ok(Some(rest))
+                Ok(Ok(Some(rest)))
             }
             Fd::PipeIn(end) => {
                 let chunk = end.read(crate::machine::io::PIPE_CAPACITY).await;
                 if chunk.is_empty() {
-                    Ok(None)
+                    Ok(Ok(None))
                 } else {
-                    Ok(Some(chunk))
+                    Ok(Ok(Some(chunk)))
                 }
             }
-            _ => Ok(None),
+            _ => Ok(Ok(None)),
         }
     }
 
     /// All of standard input.
-    pub async fn stdin_all(&mut self) -> Result<Vec<u8>, Flow> {
+    pub async fn stdin_all(&mut self) -> Result<Result<Vec<u8>, HostError>, Flow> {
         let mut bytes = Vec::new();
-        while let Some(chunk) = self.stdin_chunk().await? {
-            self.sh
-                .hub
-                .borrow()
-                .fits(bytes.len().saturating_add(chunk.len()))?;
-            bytes.extend_from_slice(&chunk);
+        loop {
+            match self.stdin_chunk().await? {
+                Ok(Some(chunk)) => {
+                    self.sh
+                        .hub
+                        .borrow()
+                        .fits(bytes.len().saturating_add(chunk.len()))?;
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => return Ok(Ok(bytes)),
+                Err(error) => return Ok(Err(error)),
+            }
         }
-        Ok(bytes)
     }
 
     /// A file's bytes, `-` being standard input.
     pub async fn file(&mut self, path: &str) -> Result<Result<Vec<u8>, HostError>, Flow> {
         if path == "-" || path == "/dev/stdin" {
-            return Ok(Ok(self.stdin_all().await?));
+            return self.stdin_all().await;
         }
         if let Some(number) = path
             .strip_prefix("/dev/fd/")
@@ -336,7 +350,7 @@ impl Prog<'_> {
                 Some(fd) => self.sh.fds.insert(0, fd),
                 None => self.sh.fds.remove(&0),
             };
-            return Ok(Ok(bytes?));
+            return bytes;
         }
         if path == "/dev/null" {
             return Ok(Ok(Vec::new()));
@@ -743,7 +757,14 @@ async fn run_sed(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut files = BTreeMap::new();
     for name in scripts {
         if name == "-" {
-            stdin = prog.stdin_all().await?;
+            stdin = match prog.stdin_all().await? {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    prog.err(&format!("couldn't read -: {}", describe(error)))
+                        .await?;
+                    return Ok(4);
+                }
+            };
             continue;
         }
         let content = sed_input(prog, &name).await?;
@@ -756,7 +777,14 @@ async fn run_sed(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     for name in needed {
         if name == "-" {
             if stdin.is_empty() {
-                stdin = prog.stdin_all().await?;
+                stdin = match prog.stdin_all().await? {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        prog.err(&format!("couldn't read -: {}", describe(error)))
+                            .await?;
+                        return Ok(4);
+                    }
+                };
             }
             continue;
         }

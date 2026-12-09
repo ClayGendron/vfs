@@ -428,8 +428,11 @@ impl MemoryHost {
                     let start = usize::try_from(*offset)
                         .unwrap_or(usize::MAX)
                         .min(bytes.len());
+                    let cap = self
+                        .read_chunk
+                        .map_or(*length, |chunk| (*length).min(chunk));
                     let end = start
-                        .saturating_add(usize::try_from(*length).unwrap_or(usize::MAX))
+                        .saturating_add(usize::try_from(cap).unwrap_or(usize::MAX))
                         .min(bytes.len());
                     Ok(Reply::Data {
                         bytes: bytes.get(start..end).unwrap_or_default().to_vec(),
