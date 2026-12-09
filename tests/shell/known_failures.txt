@@ -71,7 +71,6 @@ programs/tr/repeat-construct-in-set2
 programs/tr/truncate-set1-with-t
 programs/wc/directory-operand-is-an-error
 quoting/ansi-c-nul-truncates-the-string
-quoting/tilde-is-not-expanded-in-quotes
 redirections/ambiguous-redirect-message
 redirections/brace-word-that-is-not-a-name-is-an-argument
 redirections/dollar-paren-less-on-a-missing-file
@@ -81,10 +80,8 @@ redirections/named-fd-closed-by-varredir-close
 redirections/read-write-open-does-not-truncate
 redirections/redirect-stdout-and-stderr-to-the-same-file-separately-clobbers
 redirections/same-file-for-input-and-output-truncates-first
-tilde-expansion/tilde-after-second-equals-in-assignment
 tilde-expansion/tilde-minus-is-previous-directory
 tilde-expansion/tilde-plus-and-minus-from-directory-stack
 tilde-expansion/tilde-plus-is-current-directory
-tilde-expansion/tilde-with-backslash-escaped-slash
 word-splitting/unquoted-star-with-empty-ifs-keeps-arguments
 word-splitting/vertical-tab-in-ifs

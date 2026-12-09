@@ -121,7 +121,9 @@ pub async fn expand_single(
     mode: Mode,
 ) -> Result<String, Flow> {
     let saved = std::mem::replace(&mut sh.single_word, true);
-    let fields = expand_parts(ctx, sh, &word.parts, false, mode != Mode::Fields).await;
+    // An assignment's tildes are found after expansion, at its start and after each colon.
+    let tilde = mode != Mode::Fields && mode != Mode::Assignment;
+    let fields = expand_parts(ctx, sh, &word.parts, false, tilde).await;
     sh.single_word = saved;
     let mut fields = fields?;
     if mode == Mode::Assignment {
@@ -632,12 +634,9 @@ fn tilde_prefix(sh: &Shell, text: &str, next: Option<&WordPart>) -> (Option<Stri
             body.get(at..).unwrap_or_default(),
         ),
         None => {
-            // `~` followed by a quoted or expanded part is not a tilde prefix.
-            if next.is_some() && !body.is_empty() {
+            // A quoted or expanded part before the first slash leaves the tilde as it is.
+            if next.is_some() {
                 return (None, text.to_owned());
-            }
-            if next.is_some_and(|part| !matches!(part, WordPart::Literal(_))) && body.is_empty() {
-                // `~"x"`: the prefix ends at the quote, so it is the bare tilde.
             }
             (body, "")
         }
@@ -657,6 +656,7 @@ fn tilde_prefix(sh: &Shell, text: &str, next: Option<&WordPart>) -> (Option<Stri
 fn assignment_tildes(sh: &Shell, fields: &mut [Field]) {
     for field in fields {
         let mut out = Vec::new();
+        let count = field.pieces.len();
         for (index, piece) in field.pieces.iter().enumerate() {
             if piece.kind != Kind::Literal {
                 out.push(piece.clone());
@@ -664,12 +664,15 @@ fn assignment_tildes(sh: &Shell, fields: &mut [Field]) {
             }
             let mut text = String::new();
             let segments: Vec<&str> = piece.text.split(':').collect();
+            let last = segments.len().saturating_sub(1);
             for (n, segment) in segments.iter().enumerate() {
                 if n > 0 {
                     text.push(':');
                 }
                 let first_of_value = index == 0 && n == 0;
-                if (n > 0 || first_of_value) && segment.starts_with('~') {
+                // A prefix running on into a quoted or expanded piece is no tilde prefix.
+                let runs_on = n == last && index.saturating_add(1) < count && !segment.contains('/');
+                if (n > 0 || first_of_value) && segment.starts_with('~') && !runs_on {
                     let (expanded, rest) = tilde_prefix(sh, segment, None);
                     match expanded {
                         Some(home) => {
