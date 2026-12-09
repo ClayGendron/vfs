@@ -172,6 +172,14 @@ impl Prog<'_> {
         &mut self,
         path: &str,
     ) -> Result<Option<(crate::machine::EntryKind, u64, bool)>, Flow> {
+        Ok(self
+            .stat_mode(path)
+            .await?
+            .map(|(mode, size)| (mode.kind, size, mode.executable)))
+    }
+
+    /// The mode and the size of what stands at `path`, as [`Prog::stat`] reads it.
+    pub async fn stat_mode(&mut self, path: &str) -> Result<Option<(modes::Mode, u64)>, Flow> {
         let absolute = self.abs(path);
         sync_path(self.sh, &absolute).await?;
         Ok(
@@ -180,8 +188,18 @@ impl Prog<'_> {
                     kind,
                     size,
                     executable,
+                    readable,
+                    writable,
                     ..
-                } => Some((kind, size, executable)),
+                } => Some((
+                    modes::Mode {
+                        kind,
+                        executable,
+                        readable,
+                        writable,
+                    },
+                    size,
+                )),
                 _ => None,
             },
         )

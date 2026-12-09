@@ -2003,11 +2003,15 @@ async fn glob(
                         name: ".".to_owned(),
                         kind: EntryKind::Directory,
                         executable: false,
+                        readable: false,
+                        writable: false,
                     });
                     names.push(Entry {
                         name: "..".to_owned(),
                         kind: EntryKind::Directory,
                         executable: false,
+                        readable: false,
+                        writable: false,
                     });
                 }
             }

@@ -124,6 +124,10 @@ BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"})
 # vid is minted from the entry id, selected as its stored bytes, and the version.
 DERIVED_FIELDS: Final[frozenset[str]] = frozenset({"vid"})
 
+# What the caller may do with a row, worked out from its rights columns for
+# ``stat`` and ``ls`` alone, and only when a projection names them.
+CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
+
 # Identity fields every entry row carries regardless of projection.
 ALWAYS_ON_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "version", "vid"})
 
@@ -274,10 +278,37 @@ async def screen(
 
 
 def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:
-    """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``."""
+    """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``.
+
+    A view that stamps adds what the caller may do with the row, :data:`CALLER_FIELDS`.
+    """
     if view is None or view.reads(mapping):
-        return observe(mapping, fetched, mint)
-    return bare_observation(reported_path(mapping), mapping["kind"])
+        row = observe(mapping, fetched, mint)
+    else:
+        row = bare_observation(reported_path(mapping), mapping["kind"])
+    if view is None or not view.stamps:
+        return row
+    return with_caller_rights(row, view.caller_rights(mapping, mapping["kind"]))
+
+
+def names_caller_fields(columns: frozenset[str] | None) -> bool:
+    """Whether a projection asks what the caller may do with each row."""
+    return columns is not None and bool(columns & CALLER_FIELDS)
+
+
+def with_caller_rights(row: EntryRow, rights: tuple[bool, bool]) -> EntryRow:
+    """*row* with ``can_read`` and ``can_write`` set from *rights* and named in its mask."""
+    can_read, can_write = rights
+    update = {"can_read": can_read, "can_write": can_write, "populated": row.populated | CALLER_FIELDS}
+    return row.model_copy(update=update)
+
+
+def stamp_directories(rows: Sequence[EntryRow]) -> list[EntryRow]:
+    """*rows*, each directory not yet stamped shown as listed and not writable: it carries no rights columns."""
+    return [
+        with_caller_rights(row, (True, False)) if row.kind == "directory" and "can_read" not in row.populated else row
+        for row in rows
+    ]
 
 
 def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:

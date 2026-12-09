@@ -533,6 +533,7 @@ class Visibility:
     hidden directories that lead to a row the caller may name; it runs
     at the ``list`` compile and is never derived for anonymous. *owner*
     is the named caller whose own deleted rows a refused lookup reaches.
+    *stamps* says the call asked for :meth:`caller_rights` on each row.
     """
 
     def __init__(
@@ -546,9 +547,11 @@ class Visibility:
         *,
         road: bool = True,
         owner: str | None = None,
+        stamps: bool = False,
     ) -> None:
         self.resolution = resolution
         self.owner = owner
+        self.stamps = stamps
         self.need: Rung = need
         self.rights = resolution.at(need)
         self._listing = resolution.at("list")
@@ -588,8 +591,29 @@ class Visibility:
         entry, profile, budget = self._tables.entry, self._profile, self._membership_budget
         return await hinted(session, entry, errors, profile, budget, admits=self.shows, owner=self.owner)
 
+    def caller_rights(self, mapping: Mapping[Any, Any] | None, kind: str) -> tuple[bool, bool]:
+        """Whether the caller may read, and may write, the row; a directory with no rights columns is listed only.
+
+        A file is read at ``read`` and overwritten at ``contribute``, the
+        owner floor riding. A directory may be listed, and a fresh name
+        beneath it is judged as a creation is: the ``add`` compile's spans,
+        or a label it may trust there, never the owner floor.
+        """
+        if kind == "directory":
+            if mapping is None:
+                return True, False
+            creating = self.resolution.at("add")
+            return True, creating.admits(mapping["path"], None, mapping["everyone_level"])
+        assert mapping is not None
+        return self.holds(mapping, "read"), self.holds(mapping, "contribute")
+
     async def prepare(self, session: AsyncSession) -> None:
-        """Issue the dialect's range-join settings in *session*'s transaction, before the first read."""
+        """Issue the dialect's range-join settings in *session*'s transaction, before the first read.
+
+        A view whose rights are whole builds no range branch, so it issues none.
+        """
+        if self.rights.whole:
+            return
         for statement in self._profile.range_settings:
             await session.execute(text(statement))
 

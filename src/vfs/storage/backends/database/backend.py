@@ -65,7 +65,13 @@ from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
-from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
+from vfs.storage.backends.database.reads import (
+    admit_scope,
+    effective_columns,
+    glob_rows,
+    names_caller_fields,
+    stamp_directories,
+)
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
@@ -354,6 +360,7 @@ class DatabaseStorage:
                 session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
             ),
             Rows[EntryRow],
+            stamps=names_caller_fields(columns),
         )
 
     async def ls(
@@ -387,6 +394,7 @@ class DatabaseStorage:
                 mint=host.mint,
             ),
             Rows[EntryRow],
+            stamps=names_caller_fields(columns),
         )
 
     async def tree(
@@ -1368,8 +1376,14 @@ class DatabaseStorage:
         answer: type[A],
         *,
         scoped: ScopedGate | None = None,
+        stamps: bool = False,
     ) -> A:
         """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
+
+        With *stamps* the call asked what the caller may do with each row,
+        so a view is built even over the whole mount, every row it judges
+        carries ``can_read`` and ``can_write``, and a directory with no
+        rights columns is shown as listed and not writable.
 
         *addressed* is every path the call names — its targets, or each
         pattern's literal prefix — where an anonymous caller is judged
@@ -1400,7 +1414,7 @@ class DatabaseStorage:
                 )
             if refusals:
                 return refused(op, *refusals, answer=answer)
-            if resolution.at("read").whole:
+            if resolution.at("read").whole and not stamps:
                 return await build(session, None)
             view = Visibility(
                 resolution,
@@ -1411,9 +1425,13 @@ class DatabaseStorage:
                 host.parameter_budget,
                 road=not who.is_anonymous,
                 owner=None if who.is_system else who.owner_subject,
+                stamps=stamps,
             )
             await view.prepare(session)
-            return await build(session, view)
+            built = await build(session, view)
+            if stamps and isinstance(built, Rows):
+                return built.model_copy(update={"rows": stamp_directories(built.rows)})
+            return built
 
         return await self._execute_as(op, run, answer)
 

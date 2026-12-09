@@ -729,24 +729,35 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            // A two-field reply, from a host that keeps no bit, reads as a file without it, and a
-            // reply without a fourth field as one whose time the host does not keep.
-            let (kind, size, executable, modified): (String, u64, bool, Option<i64>) = value
+            // A two-field reply, from a host that keeps no bit, reads as a file without it, a
+            // reply without a fourth field as one whose time the host does not keep, and one
+            // without the fifth and sixth as one the caller may neither read nor write.
+            type Facts = (String, u64, bool, Option<i64>, bool, bool);
+            let (kind, size, executable, modified, readable, writable): Facts = value
                 .extract()
                 .or_else(|_| {
                     value
                         .extract()
-                        .map(|(kind, size, executable)| (kind, size, executable, None))
+                        .map(|(kind, size, executable, modified)| {
+                            (kind, size, executable, modified, false, false)
+                        })
                 })
                 .or_else(|_| {
                     value
                         .extract()
-                        .map(|(kind, size)| (kind, size, false, None))
+                        .map(|(kind, size, executable)| (kind, size, executable, None, false, false))
+                })
+                .or_else(|_| {
+                    value
+                        .extract()
+                        .map(|(kind, size)| (kind, size, false, None, false, false))
                 })?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,
                 executable,
+                readable,
+                writable,
                 modified,
             }
         }
@@ -759,13 +770,22 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             let mut entries = Vec::new();
             for item in value.try_iter()? {
                 let item = item?;
-                let (name, kind, executable): (String, String, bool) = item
-                    .extract()
-                    .or_else(|_| item.extract().map(|(name, kind)| (name, kind, false)))?;
+                let (name, kind, executable, readable, writable): (String, String, bool, bool, bool) =
+                    item.extract()
+                        .or_else(|_| {
+                            item.extract()
+                                .map(|(name, kind, executable)| (name, kind, executable, false, false))
+                        })
+                        .or_else(|_| {
+                            item.extract()
+                                .map(|(name, kind)| (name, kind, false, false, false))
+                        })?;
                 entries.push(Entry {
                     name,
                     kind: kind_of(&kind),
                     executable,
+                    readable,
+                    writable,
                 });
             }
             Reply::Entries { entries, next }
