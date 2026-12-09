@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 192;
+pub(super) const FORMS_RUN: usize = 193;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -73,14 +73,15 @@ Example:
         text: r#"Usage: caller [N]
 Print where the running function was called from.
 
-With no N, print the line number of the call and NULL. With N, print
-the line number, the name of the calling function and bash, for the
-call N levels up.
+With no N, print the line number of the call and bash, or NULL for a
+call from the top level. With N, print the line number, the name of
+the calling function and bash, for the call N levels up.
 
 Options:
       --help             print this manual and exit 2
 
-Exit status: 0; 1 outside a function or when N is past the outermost call.
+Exit status: 0; 1 outside a function, or when the call N levels up was
+made from the top level or is past the outermost call.
 
 Example:
   die() { caller 0 >&2; exit 1; }
@@ -123,7 +124,7 @@ Options:
   Any option not listed here is refused.
 
 Exit status: the status of NAME; 127 when it is not found; with -v or -V,
-0 when every NAME is found and 1 when one is not; 2 an invalid option.
+0 when any NAME is found and 1 when none is; 2 an invalid option.
 
 Example:
   command -v rg >/dev/null && rg needle
@@ -503,13 +504,11 @@ Options:
   -N N                   read exactly N characters, with no splitting
   -p PROMPT              write PROMPT to standard error first
   -u N                   read file descriptor N, not standard input
-  -s, -e                 accepted and has no effect
+  -s, -e, -E             accepted and has no effect
   -i STRING, -t TIME     accepted and has no effect
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
-
-Not served: -E.
 
 Exit status: 0; 1 at the end of input, or a bad NAME, N or descriptor;
 2 an invalid option.
@@ -725,7 +724,7 @@ Options:
   -a, -all               print every way NAME is run, not only the first
   -p, -path              print nothing, and succeed for a NAME found
   -P                     look for NAME only as a file, which fails
-  -f                     accepted and has no effect
+  -f                     pass over functions
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
@@ -775,17 +774,21 @@ Example:
     Manual {
         name: "umask",
         follows: "",
-        text: r#"Usage: umask [-p] [-S] [MODE]
-Print the file creation mask, which is always 0022 here.
+        text: r#"Usage: umask [-pS] [MODE]
+Set the file creation mask from MODE, or print it; 0022 at start.
 
-The file system gives each file its mode, so a MODE is accepted and
-changes nothing.
+MODE is octal, as 077, or symbolic, as u=rwx,g=rx,o=. The shell keeps
+the mask and prints it back; the file system gives each file its mode,
+so the mask changes no file.
 
 Options:
-  -p, -S                 accepted; nothing is printed
+  -p                     print the mask as a umask command
+  -S                     print the mask as u=...,g=...,o=...
       --help             print this manual and exit 2
 
-Exit status: 0.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 a MODE that cannot be read; 2 an invalid option.
 
 Example:
   umask
@@ -808,8 +811,8 @@ Options:
 
   Any option not listed here is refused.
 
-Exit status: 0; 1 a read-only variable or an invalid NAME; 2 an invalid
-option.
+Exit status: 0; 1 a read-only variable, or an invalid NAME with -v;
+2 an invalid option.
 
 Example:
   unset 'size[a]' tmp

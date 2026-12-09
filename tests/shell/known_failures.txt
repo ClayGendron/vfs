@@ -20,7 +20,6 @@ options/xtrace-arithmetic-and-conditional
 options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails
 parameter-expansion/assign-default-to-whole-array-fails
-parameters/readonly-assignment-in-subshell-status
 process-substitution/command-substitution-reading-process-substitution
 process-substitution/output-process-substitution-as-function-argument
 process-substitution/output-process-substitution-with-wait

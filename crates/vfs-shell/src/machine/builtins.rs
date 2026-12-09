@@ -295,12 +295,7 @@ pub async fn run(
                 2
             },
         ),
-        "umask" => {
-            if rest.is_empty() {
-                out(sh, "0022\n").await?;
-            }
-            Ok(0)
-        }
+        "umask" => umask(sh, &rest).await,
         "times" => {
             if options(sh, name, &TIMES_OPTIONS, &rest).await?.is_none() {
                 return Ok(2);
@@ -314,23 +309,25 @@ pub async fn run(
             match depth {
                 None => match frames.last() {
                     Some((_, line)) => {
-                        out(sh, &format!("{line} NULL\n")).await?;
+                        // A call from the top level has no file name, as bash's has none.
+                        let file = if frames.len() > 1 { "bash" } else { "NULL" };
+                        out(sh, &format!("{line} {file}\n")).await?;
                         Ok(0)
                     }
                     None => Ok(1),
                 },
                 Some(n) => {
                     let index = frames.len().checked_sub(n.saturating_add(1));
-                    match index.and_then(|i| frames.get(i)) {
-                        Some((_, line)) => {
-                            let caller = index
-                                .and_then(|i| i.checked_sub(1))
-                                .and_then(|i| frames.get(i))
-                                .map_or("main".to_owned(), |(name, _)| name.clone());
+                    let caller = index
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| frames.get(i));
+                    // A frame called from the top level is not answered, as bash's `-c` has none.
+                    match (index.and_then(|i| frames.get(i)), caller) {
+                        (Some((_, line)), Some((caller, _))) => {
                             out(sh, &format!("{line} {caller} bash\n")).await?;
                             Ok(0)
                         }
-                        None => Ok(1),
+                        _ => Ok(1),
                     }
                 }
             }
@@ -405,6 +402,110 @@ pub async fn run(
             Err(Flow::Exit(2))
         }
     }
+}
+
+/// `umask [-p] [-S] [MODE]`: set the shell's mask from an octal or symbolic MODE, or print it.
+/// The mask is the shell's own: the file system gives each file its mode.
+async fn umask(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((flags, operands)) = options(sh, "umask", &UMASK_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    let Some(mode) = operands.first() else {
+        let mask = sh.umask;
+        let symbolic = flags.iter().any(|f| f == "-S");
+        let shown = if symbolic {
+            let perm = !mask & 0o777;
+            let class = |shift: u32| {
+                let bits = (perm >> shift) & 0o7;
+                [(4, 'r'), (2, 'w'), (1, 'x')]
+                    .iter()
+                    .filter(|(bit, _)| bits & bit != 0)
+                    .map(|(_, c)| *c)
+                    .collect::<String>()
+            };
+            format!("u={},g={},o={}", class(6), class(3), class(0))
+        } else {
+            format!("{mask:04o}")
+        };
+        let text = match (flags.iter().any(|f| f == "-p"), symbolic) {
+            (true, true) => format!("umask -S {shown}\n"),
+            (true, false) => format!("umask {shown}\n"),
+            _ => format!("{shown}\n"),
+        };
+        out(sh, &text).await?;
+        return Ok(0);
+    };
+    let parsed = if mode.starts_with(|c: char| c.is_ascii_digit()) {
+        u32::from_str_radix(mode, 8)
+            .ok()
+            .filter(|m| *m <= 0o7777)
+            .map(|m| m & 0o777)
+            .ok_or_else(|| format!("{mode}: octal number out of range"))
+    } else {
+        symbolic_mask(sh.umask, mode)
+    };
+    match parsed {
+        Ok(mask) => {
+            sh.umask = mask;
+            Ok(0)
+        }
+        Err(message) => {
+            err(sh, "umask", &message).await?;
+            Ok(1)
+        }
+    }
+}
+
+/// Apply a symbolic MODE such as `u=rwx,g-w` to the permissions a mask leaves, and give the
+/// mask back; an unknown character is named in bash's words.
+fn symbolic_mask(mask: u32, mode: &str) -> Result<u32, String> {
+    let mut perm = !mask & 0o777;
+    for clause in mode.split(',') {
+        let mut chars = clause.chars().peekable();
+        let mut who = 0u32;
+        while let Some(c) = chars.peek().copied() {
+            let bits = match c {
+                'u' => 0o700,
+                'g' => 0o070,
+                'o' => 0o007,
+                'a' => 0o777,
+                _ => break,
+            };
+            who |= bits;
+            chars.next();
+        }
+        if who == 0 {
+            who = 0o777;
+        }
+        let mut applied = false;
+        while let Some(op) = chars.next() {
+            if !matches!(op, '+' | '-' | '=') {
+                return Err(format!("`{op}': invalid symbolic mode operator"));
+            }
+            let mut bits = 0u32;
+            while let Some(c) = chars.peek().copied() {
+                bits |= match c {
+                    'r' => 0o444,
+                    'w' => 0o222,
+                    'x' => 0o111,
+                    '+' | '-' | '=' => break,
+                    other => return Err(format!("`{other}': invalid symbolic mode character")),
+                };
+                chars.next();
+            }
+            let bits = bits & who;
+            perm = match op {
+                '+' => perm | bits,
+                '-' => perm & !bits,
+                _ => (perm & !who) | bits,
+            };
+            applied = true;
+        }
+        if !applied {
+            return Err("`': invalid symbolic mode operator".to_owned());
+        }
+    }
+    Ok(!perm & 0o777)
 }
 
 /// `help [-dms] [NAME]...`: the manual of each NAME, or with no NAME the names that have one.
@@ -844,7 +945,7 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
                 };
                 match flag {
                     'r' => raw = true,
-                    's' | 'e' => {}
+                    's' | 'e' | 'E' => {}
                     'a' => {
                         array = value();
                         break;
@@ -1129,6 +1230,11 @@ const MAPFILE_OPTIONS: OptionTable = OptionTable {
     letters: "t",
     valued: "dnOsuCc",
     usage: "[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]",
+};
+const UMASK_OPTIONS: OptionTable = OptionTable {
+    letters: "pS",
+    valued: "",
+    usage: "[-p] [-S] [mode]",
 };
 const SHOPT_OPTIONS: OptionTable = OptionTable {
     letters: "pqsuo",
@@ -2047,7 +2153,8 @@ async fn unset(sh: &mut Shell, args: &[String]) -> Status {
                 }
             }
             None => {
-                if !arg.contains('-') {
+                // Without -v bash tries such a NAME as a function, which is no error.
+                if variables {
                     err(sh, "unset", &format!("`{arg}': not a valid identifier")).await?;
                     status = 1;
                 }
@@ -2710,6 +2817,7 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
         sh.jobs.clear();
         return Ok(0);
     }
+    sh.jobs.retain(|job| !pids.contains(&job.pid));
     Ok(status)
 }
 
