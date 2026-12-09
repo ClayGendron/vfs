@@ -1719,7 +1719,11 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     if let Some(path) = read_file_shortcut(list) {
         let path = expand_single(ctx, sh, path, Mode::Single).await?;
         let absolute = absolute(sh, &path);
-        return match read_whole(sh, &absolute).await? {
+        let read = read_whole(sh, &absolute).await?;
+        let status = i32::from(read.is_err());
+        sh.last_status = status;
+        sh.hub.borrow_mut().last_sub_status = Some(status);
+        return match read {
             Ok(bytes) => Ok(trim_newlines(String::from_utf8_lossy(&bytes).into_owned())),
             Err(error) => {
                 sh.error_text(&format!(

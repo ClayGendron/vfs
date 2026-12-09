@@ -29,7 +29,6 @@ builtin-type/command-v-several-names
 builtin-type/type-function-shadowing-builtin
 case/empty-body-is-status-zero
 case/extglob-pattern-is-an-error-when-off
-command-substitution/dollar-less-than-on-missing-file
 command-substitution/funsub-local-stays-inside
 command-substitution/funsub-return-sets-status
 command-substitution/funsub-runs-in-current-shell
@@ -73,7 +72,6 @@ programs/wc/directory-operand-is-an-error
 quoting/ansi-c-nul-truncates-the-string
 redirections/ambiguous-redirect-message
 redirections/brace-word-that-is-not-a-name-is-an-argument
-redirections/dollar-paren-less-on-a-missing-file
 redirections/failed-redirect-on-a-special-builtin-in-posix-mode-exits
 redirections/named-fd-close-on-a-command-is-undone-afterwards
 redirections/named-fd-closed-by-varredir-close
