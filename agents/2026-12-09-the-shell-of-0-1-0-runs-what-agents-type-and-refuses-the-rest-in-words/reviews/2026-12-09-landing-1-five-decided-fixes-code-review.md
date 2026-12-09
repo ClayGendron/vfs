@@ -86,7 +86,11 @@ Tooling: `ruff check`, `ruff format --check` and `ty check` clean on `tests/shel
 
 ## Disposition
 
-Awaits the author: one line per finding, M1, M2 and L1.
+M1: fixed in `1fec76cc`: the `Fd::Buffer` arm of `next_stdin_chunk` hands a here-string or here-document out at most `io::PIPE_CAPACITY` bytes at a time, so `stdin_chunk`'s checkpoint ticks per chunk; the law `a_program_reading_a_here_string_hands_control_back_within_its_slice` feeds `cat`, `tr`, `sort`, `grep`, `sed`, `head` and `tail` an 8,000,000-byte here-string, and `cat` a here-document, with a slice of 10 and asserts more than two steps beyond the assignment alone; before the fix all eight took the assignment's one step (EXECUTED); the corpus and `standing_programs` pass unchanged (EXECUTED).
+
+M2: not fixed by a test, because no library program writes more than a bounded number of times per chunk it reads or per host request it makes (READ, every `prog.out` call site in `programs/`); `seq` and `nl` write through the `Sink`, which checkpoints at its own flush; the `out` checkpoint stays as defence in depth, recorded as Decision 4 of the slice spec in `49092683`; the mutant removing it still passes `laws.rs` at `49092683` (EXECUTED, restored from a scratch backup).
+
+L1: the spec's sentence is replaced with the review's text in `49092683`, linked to a new draft spec, [grep stops reading at its answer](../../2026-12-09-grep-stops-reading-at-its-answer/spec.md), which decides that `-q` and `-m N` stop reading once their answer is known; it is built after the rewrite of `grep`'s option reading lands.
 
 ## Verdict
 
