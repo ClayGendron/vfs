@@ -1,20 +1,38 @@
 //! The manuals of the words this shell refuses, each saying why and what to type instead.
 
-use super::{Manual, STUB};
+use super::Manual;
 
-pub(super) const STUBS: usize = 6;
+pub(super) const STUBS: usize = 0;
 pub(super) const FORMS_RUN: usize = 0;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
         name: ".",
         follows: "",
-        text: STUB,
+        text: r#"Usage: . [-p path] filename [arguments]
+Refused by this shell: dynamic evaluation: a line is parsed whole before it
+runs.
+
+A line holding '.' is refused before any of it runs.
+Run the lines in the line itself, or define the functions there.
+
+Exit status: 2, and no part of the line runs.
+"#,
     },
     Manual {
         name: "alias",
         follows: "",
-        text: STUB,
+        text: r#"Usage: alias [-p] [name[=value] ... ]
+Refused by this shell: aliases are not expanded in a non-interactive shell.
+
+A line holding 'alias' is refused before any of it runs.
+Define a function instead, which takes its arguments as "$@".
+
+Exit status: 2, and no part of the line runs.
+
+Example:
+  ll() { ls -l "$@"; }; ll /w
+"#,
     },
     Manual {
         name: "bg",
@@ -158,12 +176,36 @@ Example:
     Manual {
         name: "eval",
         follows: "",
-        text: STUB,
+        text: r#"Usage: eval [arg ...]
+Refused by this shell: dynamic evaluation: a line is parsed whole before it
+runs.
+
+A line holding 'eval' is refused before any of it runs.
+Build the line whole: run a command held in an array with "${cmd[@]}",
+read a variable named by another with ${!name} or declare -n, or
+choose what to run with a function or case.
+
+Exit status: 2, and no part of the line runs.
+
+Example:
+  cmd=(ls -l /w); "${cmd[@]}"
+"#,
     },
     Manual {
         name: "exec",
         follows: "",
-        text: STUB,
+        text: r#"Usage: exec [-cl] [-a name] [command [argument ...]] [redirection ...]
+Refused by this shell: process replacement has no meaning inside one call.
+
+A line holding 'exec' is refused before any of it runs.
+Run the command itself. To redirect several commands, redirect a
+'{ ...; }' group.
+
+Exit status: 2, and no part of the line runs.
+
+Example:
+  { echo header; cat body.txt; } > out.txt
+"#,
     },
     Manual {
         name: "fc",
@@ -258,7 +300,15 @@ Example:
     Manual {
         name: "source",
         follows: "",
-        text: STUB,
+        text: r#"Usage: source [-p path] filename [arguments]
+Refused by this shell: dynamic evaluation: a line is parsed whole before it
+runs.
+
+A line holding 'source' is refused before any of it runs.
+Run the lines in the line itself, or define the functions there.
+
+Exit status: 2, and no part of the line runs.
+"#,
     },
     Manual {
         name: "suspend",
@@ -308,6 +358,16 @@ Exit status: 1, and the rest of the line runs.
     Manual {
         name: "unalias",
         follows: "",
-        text: STUB,
+        text: r#"Usage: unalias [-a] name [name ...]
+Refused by this shell: aliases are not expanded in a non-interactive shell.
+
+A line holding 'unalias' is refused before any of it runs.
+Define a function instead, which takes its arguments as "$@".
+
+Exit status: 2, and no part of the line runs.
+
+Example:
+  ll() { ls -l "$@"; }; ll /w
+"#,
     },
 ];
