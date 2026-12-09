@@ -232,6 +232,27 @@ Example:
 ",
     },
     Manual {
+        name: "rmdir",
+        follows: "GNU coreutils rmdir",
+        text: r"Usage: rmdir [OPTION]... DIRECTORY...
+Remove each DIRECTORY, if it is empty.
+
+Options:
+      --ignore-fail-on-non-empty  say nothing of a DIRECTORY that is not empty
+  -p, --parents                   remove each parent DIRECTORY names, in turn
+  -v, --verbose                   print a line for each directory removed
+      --help                      print this manual and exit
+      --version                   print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Exit status: 0 done; 1 a DIRECTORY could not be removed, or a misuse.
+
+Example:
+  rmdir -p out/2026/12
+",
+    },
+    Manual {
         name: "stat",
         follows: "",
         text: r"Usage: stat [OPTION]... FILE...

@@ -33,9 +33,9 @@ use crate::manuals;
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
     "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
-    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "sed", "seq",
-    "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq",
-    "wc", "which", "whoami", "xargs",
+    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "rmdir", "sed",
+    "seq", "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname",
+    "uniq", "wc", "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -71,6 +71,7 @@ pub async fn run(
         "mv" => files::mv(&mut prog, &args).await?,
         "rm" => files::rm(&mut prog, &args).await?,
         "mkdir" => files::mkdir(&mut prog, &args).await?,
+        "rmdir" => files::rmdir(&mut prog, &args).await?,
         "touch" => files::touch(&mut prog, &args).await?,
         "chmod" => modes::chmod(&mut prog, &args).await?,
         "basename" => pure::basename(&mut prog, &args).await?,
@@ -613,6 +614,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "printenv" => &pure::PRINTENV,
         "rg" => &rg::RG,
         "rm" => &files::RM,
+        "rmdir" => &files::RMDIR,
         "sed" => &sed::SED,
         "seq" => &pure::SEQ,
         "sort" => &text::SORT,

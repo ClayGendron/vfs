@@ -1,4 +1,4 @@
-//! The file programs: `ls`, `find`, `cp`, `mv`, `rm`, `mkdir` and `touch`,
+//! The file programs: `ls`, `find`, `cp`, `mv`, `rm`, `mkdir`, `rmdir` and `touch`,
 //! written against the machine's own requests, so any host that answers
 //! them serves these programs unchanged.
 
@@ -1772,6 +1772,113 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
         }
     }
     Ok(None)
+}
+
+/// `rmdir`'s `--ignore-fail-on-non-empty`, which has no short form.
+const IGNORE_NON_EMPTY: char = '\u{1}';
+
+pub(super) const RMDIR: Forms = Forms {
+    flags: "pv",
+    valued: "",
+    long: &[
+        long("ignore-fail-on-non-empty", IGNORE_NON_EMPTY, false),
+        long("parents", 'p', false),
+        long("verbose", 'v', false),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
+/// GNU `rmdir`: remove each empty directory, and under `-p` each ancestor named in turn.
+pub async fn rmdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+    let (options, operands) = match getopt(args, &RMDIR) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &RMDIR, error).await,
+    };
+    let has = |letter: char| options.iter().any(|(flag, _)| *flag == letter);
+    let (parents, verbose, ignore) = (has('p'), has('v'), has(IGNORE_NON_EMPTY));
+    if operands.is_empty() {
+        return usage(prog, "missing operand", 1).await;
+    }
+    let mut status = 0;
+    for operand in operands {
+        let mut shown = operand.trim_end_matches('/').to_owned();
+        if shown.is_empty() {
+            shown = operand.clone();
+        }
+        let mut first = true;
+        loop {
+            let named = if first {
+                operand.as_str()
+            } else {
+                shown.as_str()
+            };
+            if verbose {
+                prog.out(format!("rmdir: removing directory, '{named}'\n").as_bytes())
+                    .await?;
+            }
+            match remove_empty(prog, &shown).await? {
+                Ok(()) => {}
+                Err(HostError::NotEmpty) if ignore => break,
+                Err(error) => {
+                    let what = if first { "" } else { "directory " };
+                    prog.err(&format!(
+                        "failed to remove {what}'{named}': {}",
+                        describe(error)
+                    ))
+                    .await?;
+                    status = 1;
+                    break;
+                }
+            }
+            first = false;
+            // `-p` removes `a/b/c`, then `a/b`, then `a`, as GNU cuts the last name each time.
+            match shown.rfind('/') {
+                Some(at) if parents && at > 0 => {
+                    shown.truncate(at);
+                    let kept = shown.trim_end_matches('/').len();
+                    shown.truncate(kept);
+                }
+                _ => break,
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// Remove `path` when it is an empty directory, learned from one page of its listing.
+async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), HostError>, Flow> {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    if base == "." || base == ".." {
+        return Ok(Err(HostError::Invalid));
+    }
+    let absolute = prog.abs(path);
+    if absolute == "/" {
+        return Ok(Err(HostError::Busy));
+    }
+    match lookup(prog, path).await? {
+        Err(error) => return Ok(Err(error)),
+        Ok(None) => return Ok(Err(HostError::NotFound)),
+        Ok(Some((EntryKind::File, _))) => return Ok(Err(HostError::NotADirectory)),
+        Ok(Some((EntryKind::Directory, _))) => {}
+    }
+    sync_path(prog.sh, &absolute).await?;
+    match list_page(prog.sh, &absolute, None).await? {
+        Ok((entries, _)) if entries.is_empty() => {}
+        Ok(_) => return Ok(Err(HostError::NotEmpty)),
+        Err(error) => return Ok(Err(error)),
+    }
+    done_or(
+        prog,
+        Request::Remove {
+            path: absolute,
+            recursive: false,
+        },
+    )
+    .await
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
