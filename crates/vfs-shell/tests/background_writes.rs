@@ -120,3 +120,12 @@ fn a_reader_of_two_files_whose_writes_are_in_flight_reads_each_once_written() {
     written_once(&host, &outcome, &[("/w/f", "x\n"), ("/w/g", "y\n")]);
     assert!(outcome.stdout.ends_with(b"x\ny\n"), "{outcome:?}");
 }
+
+#[test]
+fn a_job_that_ends_sends_no_bytes_another_job_holds() {
+    let (host, outcome) = run("{ echo a; test -e z; echo b; } > f & test -e y & wait");
+    assert_eq!(host.file("/w/f"), Some(b"a\nb\n".as_slice()), "{outcome:?}");
+    let asked = writes(&outcome, "/w/f");
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    assert!(asked[0].contains("data: []"), "{asked:#?}");
+}
