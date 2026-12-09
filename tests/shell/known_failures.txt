@@ -9,7 +9,6 @@ brace-expansion/letter-sequence-across-case
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset
-case/empty-body-is-status-zero
 case/extglob-pattern-is-an-error-when-off
 conditionals/extended-patterns-work-inside-double-brackets
 filename-expansion/backslash-in-an-unquoted-variable-pattern

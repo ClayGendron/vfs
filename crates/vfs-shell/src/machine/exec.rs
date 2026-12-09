@@ -853,7 +853,12 @@ fn exec_compound_inner<'b>(
                         }
                     }
                     if matched {
-                        status = exec_list(ctx, sh, &arm.body).await?;
+                        // An empty arm runs nothing, and its status is 0.
+                        status = if arm.body.items.is_empty() {
+                            0
+                        } else {
+                            exec_list(ctx, sh, &arm.body).await?
+                        };
                         match arm.end {
                             CaseEnd::Break => break,
                             CaseEnd::FallThrough => {
