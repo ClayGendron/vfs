@@ -106,3 +106,17 @@ fn a_refused_write_is_said_once_by_the_job_that_owns_it() {
     assert_eq!(host.file("/w/f1"), Some(b"x\n".as_slice()), "{outcome:?}");
     assert_eq!(writes(&outcome, "/w/f2").len(), 1, "{outcome:?}");
 }
+
+#[test]
+fn a_reader_of_a_file_whose_first_write_is_in_flight_waits_and_sends_no_second_write() {
+    let (host, outcome) = run("echo x > f & test -e g; cat f; wait; cat f");
+    written_once(&host, &outcome, &[("/w/f", "x\n")]);
+    assert!(outcome.stdout.ends_with(b"x\n"), "{outcome:?}");
+}
+
+#[test]
+fn a_reader_of_two_files_whose_writes_are_in_flight_reads_each_once_written() {
+    let (host, outcome) = run("echo x > f & echo y > g & test -e h; cat f g; wait; cat f g");
+    written_once(&host, &outcome, &[("/w/f", "x\n"), ("/w/g", "y\n")]);
+    assert!(outcome.stdout.ends_with(b"x\ny\n"), "{outcome:?}");
+}
