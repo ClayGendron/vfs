@@ -259,9 +259,10 @@ Example:
 Print the name, size and kind of each FILE.
 
 FORMAT takes %n, the name; %N, the name quoted; %s, the size in bytes;
-%F, the kind; and %%. The host keeps no times, owners or modes, so any
-other sequence, such as %y or %a, is refused. A directory's size is the
-one the host gives.
+%F, the kind; %A and %a, the mode; %y and %Y, the time it last changed,
+- and 0 where the host keeps none; and %%. The host keeps no owners and
+no other time, so any other sequence, such as %x or %U, is refused. A
+directory's size is the one the host gives.
 
 Options:
   -c, --format=FORMAT  print FORMAT and a newline for each FILE
@@ -331,8 +332,8 @@ Not served: -A, -c, -C, -D, -f, -F, -g, -h, -H, -i, -J, -l, -n, -N, -o, -p,
   -q, -Q, -r, -R, -s, -S, -t, -T, -u, -U, -v, -x, -X, --dirsfirst, --du,
   --filelimit.
 
-Exit status: 0 done, even for a DIRECTORY that cannot be opened; 1 a
-misuse.
+Exit status: 0 done, even for a FILE named as a DIRECTORY; 1 a misuse;
+2 a DIRECTORY not found.
 
 Example:
   tree -L 2 docs

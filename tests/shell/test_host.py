@@ -1217,6 +1217,16 @@ async def test_a_chmod_of_a_directory_is_done() -> None:
     assert host.evidence == []
 
 
+async def test_rmdir_removes_an_empty_directory_and_keeps_a_full_one_as_a_named_caller() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/w/empty", parents=True, authority=ADA))
+    ok(await fs.write(path="/w/full/kept.txt", content="x", parents=True, authority=ADA))
+    line = await fs.cli("rmdir /w/empty /w/full; echo st=$?; ls /w /w/full", authority=ADA)
+    assert line.stdout == "st=1\n/w:\nfull\n\n/w/full:\nkept.txt\n"
+    assert line.stderr == "rmdir: failed to remove '/w/full': Directory not empty\n"
+    assert (await fs.read("/w/full/kept.txt", authority=ADA)).one().content == "x"
+
+
 async def test_a_refused_chmod_reads_as_its_unix_error() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.write(path="/theirs.sh", content="x", authority=SYSTEM))
