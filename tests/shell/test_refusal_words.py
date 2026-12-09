@@ -170,7 +170,7 @@ def test_a_budget_is_named_by_the_key_a_caller_passes_or_names_no_size(name: str
 async def test_an_output_budget_names_the_key_that_raises_it() -> None:
     fs = await _granted()
     line = "while :; do echo xxxxxxxxxx; done"
-    result = await fs.cli(line, authority=ADA, limits={"output_bytes": 100, "loop_iterations": 10**9})
+    result = await fs.cli(line, authority=ADA, limits={"output_bytes": 100})
     assert result.stderr.endswith("bash: the line stopped at its output_bytes budget of 100\n")
     assert result.errors[-1].data == {"budget": "output_bytes", "limit": 100}
 
