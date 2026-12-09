@@ -36,6 +36,7 @@ import asyncio
 import random
 import re
 import time
+from asyncio import sleep
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -112,6 +113,9 @@ RAISED: Final = "a line may lower a budget, never raise it: "
 DEADLINE_SECONDS: Final = 30.0
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
 
+HOST_NAME: Final = "vfs"
+"""What ``hostname`` and ``uname`` print for the host and the system: vfs, never the server's own name."""
+
 PID: Final = 1000
 """``$$`` of every line: the machine is no process, and a fixed value keeps a line a function of its input."""
 
@@ -124,8 +128,8 @@ may stop early, and its open reads it again only at the version it first saw."""
 
 LISTING_PAGE: Final = 1_000
 """Rows one listing request answers with. A directory of more children is listed in pages, each one
-``ls`` after the key ``next_after`` gave the last, so the host and the machine hold one page at a
-time and ``ls | head`` stops after the page its reader needed."""
+``ls`` after the key ``next_after`` gave the last, so the host holds one page at a time, a plain
+``ls`` holds one in the machine, and ``ls | head`` stops after the page its reader needed."""
 
 MICROSECOND: Final = timedelta(microseconds=1)
 """The unit of the time a ``stat`` reply carries, counted from the epoch in UTC, for ``-nt`` and ``-ot``."""
@@ -457,7 +461,7 @@ def _ended(reason: str) -> ResultError:
     return classified(ErrorKind.internal, detail=reason)
 
 
-_UNCOUNTED: Final = frozenset({"value", "feed"})
+_UNCOUNTED: Final = frozenset({"value", "feed", "wait"})
 """The requests the machine does not count as verb calls, so neither does the host."""
 
 
@@ -571,12 +575,25 @@ class _Host:
         if op == "list":
             return await self._list(args["path"], args.get("after"))
         if op == "value":
-            return _value(args["name"])
+            return _value(args["name"], self._authority.actor.sub)
+        if op == "wait":
+            return await self._wait(args["millis"])
         if op == "start":
             return await self._start(args)
         if op == "feed":
             return await self._feed(args)
         return await self._mutate(op, args)
+
+    async def _wait(self, millis: int) -> tuple[str, object]:
+        """Wait ``millis`` on the event loop, holding no worker and no machine; a wait that reaches the
+        line's deadline stops there and ends the line, so no ``sleep`` outlives its call."""
+        seconds = millis / 1000
+        left = self._deadline.remaining()
+        if left is not None and left <= seconds:
+            await sleep(left)
+            raise _DeadlinePassedError
+        await sleep(seconds)
+        return "done", None
 
     async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
         """A slice of the body the open named ``opened`` saw. Its first read is a ``read`` of the
@@ -797,8 +814,14 @@ def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
     return replies
 
 
-def _value(name: str) -> tuple[str, object]:
-    """A value that is not a function of the line."""
+def _value(name: str, user: str = "") -> tuple[str, object]:
+    """A value that is not a function of the line: the clock, a random number, or ``user``, the
+    principal the line runs as, or ``hostname`` and ``system``, which name vfs. Nothing of the server
+    itself (its user, its name, its kernel) is a value."""
+    if name == "user":
+        return "text", user
+    if name in ("hostname", "system"):
+        return "text", HOST_NAME
     if name == "time":
         return "text", str(int(time.time()))
     if name == "random":

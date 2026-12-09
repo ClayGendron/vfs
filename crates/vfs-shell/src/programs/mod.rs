@@ -8,18 +8,23 @@
 //! `NAME`, and `which NAME` prints nothing and exits 1. The names keep the word
 //! "program" in the code; a program, in the documentation, is what `exec` runs.
 
+mod clock;
 mod files;
 mod grep;
+mod identity;
+mod inspect;
 mod man;
 mod modes;
 mod pure;
+mod rg;
+mod run;
 pub mod sed;
 mod text;
 
 use std::collections::BTreeMap;
 
 use crate::machine::exec::Status;
-use crate::machine::exec::{absolute, read_whole, sync_path, write_or_die};
+use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
 use crate::machine::files::FileReader;
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
@@ -27,9 +32,10 @@ use crate::manuals;
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls", "man",
-    "mkdir", "mv", "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr",
-    "uniq", "wc", "which",
+    "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
+    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "sed", "seq",
+    "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq",
+    "wc", "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -39,7 +45,6 @@ pub async fn run(
     name: &str,
     words: Vec<String>,
 ) -> Result<Option<i32>, Flow> {
-    let _ = ctx;
     let args: Vec<String> = words.into_iter().skip(1).collect();
     let mut prog = Prog {
         sh,
@@ -73,9 +78,20 @@ pub async fn run(
         "seq" => pure::seq(&mut prog, &args).await?,
         "nl" => pure::nl(&mut prog, &args).await?,
         "printenv" => pure::printenv(&mut prog, &args).await?,
-        "env" => pure::env(&mut prog, &args).await?,
+        "env" => run::env(ctx, &mut prog, &args).await?,
         "which" => pure::which(&mut prog, &args).await?,
         "man" => man::man(&mut prog, &args).await?,
+        "rg" => rg::rg(&mut prog, &args).await?,
+        "date" => clock::date(&mut prog, &args).await?,
+        "sleep" => clock::sleep(&mut prog, &args).await?,
+        "whoami" => identity::whoami(&mut prog, &args).await?,
+        "hostname" => identity::hostname(&mut prog, &args).await?,
+        "uname" => identity::uname(&mut prog, &args).await?,
+        "xargs" => run::xargs(ctx, &mut prog, &args).await?,
+        "timeout" => run::timeout(ctx, &mut prog, &args).await?,
+        "stat" => inspect::stat(&mut prog, &args).await?,
+        "file" => inspect::file(&mut prog, &args).await?,
+        "tree" => inspect::tree(&mut prog, &args).await?,
         _ => return Ok(None),
     };
     Ok(Some(status))
@@ -140,6 +156,19 @@ impl Prog<'_> {
         }
         write_or_die(self.sh, 1, bytes).await?;
         io::checkpoint(&self.sh.hub).await?;
+        Ok(())
+    }
+
+    /// Wait until standard output asks for more: a pipe's reader parked in a read the pipe cannot
+    /// answer. A reader that has gone ends the program as SIGPIPE does; any other output asks always.
+    pub async fn stdout_wanted(&mut self) -> Result<(), Flow> {
+        let gone = match self.sh.fds.get(&1) {
+            Some(Fd::PipeOut(end)) => end.wanted().await,
+            _ => false,
+        };
+        if gone {
+            return Err(Flow::Exit(BROKEN_PIPE));
+        }
         Ok(())
     }
 
