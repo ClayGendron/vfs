@@ -320,15 +320,19 @@ fn whoami_prints_the_principal_its_host_names() {
 }
 
 #[test]
-fn hostname_and_uname_name_vfs_and_never_the_machine() {
-    assert_eq!(stdout("hostname"), "vfs\n");
-    assert_eq!(stdout("uname"), "vfs\n");
-    assert_eq!(stdout("uname -s"), "vfs\n");
-    assert_eq!(stdout("uname -n"), "vfs\n");
+fn hostname_and_uname_print_the_names_the_host_gives() {
+    assert_eq!(stdout("hostname"), "reference\n");
+    assert_eq!(stdout("uname"), "reference\n");
+    assert_eq!(stdout("uname -s"), "reference\n");
+    assert_eq!(stdout("uname -n"), "reference\n");
     assert_eq!(stdout("uname -m"), "wasm32\n");
-    assert_eq!(stdout("uname -a"), "vfs vfs 0.1.0 vfs-shell wasm32 vfs\n");
-    assert_eq!(stdout("uname -sm"), "vfs wasm32\n");
-    assert!(!stdout("uname -a").contains("Linux"));
+    assert_eq!(
+        stdout("uname -a"),
+        "reference reference 0.1.0 shell wasm32 reference\n"
+    );
+    assert_eq!(stdout("uname -sm"), "reference wasm32\n");
+    let outcome = run_on(&mut host(), "uname -m");
+    assert!(!outcome.requests.iter().any(|r| r.contains("Value")));
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +445,11 @@ fn tree_draws_the_directory() {
 #[test]
 fn an_xargs_child_starts_with_its_own_empty_input() {
     fn shout(args: &[String], input: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
-        (format!("{} {}\n", args.join(","), input.len()).into_bytes(), Vec::new(), 0)
+        (
+            format!("{} {}\n", args.join(","), input.len()).into_bytes(),
+            Vec::new(),
+            0,
+        )
     }
     let mut host = host();
     host.add_program("shout", shout);

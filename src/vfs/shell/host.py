@@ -106,6 +106,9 @@ RAISED: Final = "a line may lower a budget, never raise it: "
 DEADLINE_SECONDS: Final = 30.0
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
 
+HOST_NAME: Final = "vfs"
+"""What ``hostname`` and ``uname`` print for the host and the system: vfs, never the server's own name."""
+
 PID: Final = 1000
 """``$$`` of every line: the machine is no process, and a fixed value keeps a line a function of its input."""
 
@@ -681,9 +684,12 @@ def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
 
 def _value(name: str, user: str = "") -> tuple[str, object]:
     """A value that is not a function of the line: the clock, a random number, or ``user``, the
-    principal the line runs as. Nothing of the server itself (its user, its name) is a value."""
+    principal the line runs as, or ``hostname`` and ``system``, which name vfs. Nothing of the server
+    itself (its user, its name, its kernel) is a value."""
     if name == "user":
         return "text", user
+    if name in ("hostname", "system"):
+        return "text", HOST_NAME
     if name == "time":
         return "text", str(int(time.time()))
     if name == "random":

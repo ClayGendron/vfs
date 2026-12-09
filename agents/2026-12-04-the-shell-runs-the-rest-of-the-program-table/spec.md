@@ -22,14 +22,14 @@ The programs of the table in `context/specifications/archive/167-the-shell-pipel
 
 ### 1. Host values come only through the `value` request, from the vfs host, never from the real machine.
 
-A line stays a function of its replies, and nothing may leak the server's host name, user, environment or clock beyond what the vfs host chooses to give. Decided 2026-12-09: the hosts gain one value name, `user`: the vfs host answers the admitted actor's `sub`, so the anonymous principal prints `anon`; the reference host answers `agent`. `hostname` and `uname` ask nothing: their strings are constants of the machine (decision 2), since a constant needs no host and cannot leak one. `time` stays.
+A line stays a function of its replies, and nothing may leak the server's host name, user, environment or clock beyond what the vfs host chooses to give. Decided 2026-12-09: the hosts gain three value names. `user`: the vfs host answers the admitted actor's `sub`, so the anonymous principal prints `anon`; the reference host answers `agent`. `hostname` and `system`: the vfs host answers `vfs` for both, the reference host `reference`. The names come from the host, not from constants of the machine, because the machine's source names no host (`crates/vfs-shell/tests/source_rules.rs`). `time` stays.
 
 ### 2. What each program prints.
 
 - `date`: from `time`, in UTC, GNU's default form `Tue Nov 14 22:13:20 UTC 2023`; `+FORMAT` with `%a %A %b %B %c %C %d %D %e %F %h %H %I %j %k %l %m %M %n %N %p %R %s %S %t %T %u %w %x %X %y %Y %z %:z %Z %%`; `-u`; `-d` with `@N`, `now`, `today`, `yesterday`, `tomorrow`, `YYYY-MM-DD [HH:MM[:SS]]` and `N UNIT [ago]`; `-I[FMT]`; `-R`. When the host refuses `time`: `date: the clock is not available`, status 1. Decided 2026-12-09: `-r FILE` is refused as not supported, since the `Stat` reply carries no `updated_at`; carrying it is the same four-layer wire change as decision 7 and lands with it. `TZ` other than UTC is not read: every time is UTC.
 - `whoami`: `user`. When refused: `whoami: cannot find name for user ID 1000`, GNU's text, status 1.
-- `hostname`: `vfs`. An operand is refused with GNU's `you must be root to change the host name`, status 1.
-- Decided 2026-12-09: `uname -s` and `-o` print `vfs`, `-n` prints `vfs`, `-r` the shell crate's version (`0.1.0`), `-v` `vfs-shell`, `-m` `wasm32`, and `-p` and `-i` `unknown`, left out of `-a` as GNU leaves them. `uname -s` does not claim to be Linux: a script that branches on `Linux` would then run Linux-only commands that do not exist here.
+- `hostname`: the `hostname` value, `vfs` on the vfs host; `localhost` when refused. An operand is refused with GNU's `you must be root to change the host name`, status 1.
+- Decided 2026-12-09: `uname -s` and `-o` print the `system` value, `-n` the `hostname` value (each `vfs` on the vfs host, `unknown` when refused), `-r` the shell crate's version (`0.1.0`), `-v` `shell`, `-m` `wasm32`, and `-p` and `-i` `unknown`, left out of `-a` as GNU leaves them. `uname -s` does not claim to be Linux: a script that branches on `Linux` would then run Linux-only commands that do not exist here.
 
 ### 3. `sleep` asks its host to wait, and the line's deadline bounds the wait.
 

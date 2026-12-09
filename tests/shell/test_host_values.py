@@ -40,7 +40,8 @@ async def test_whoami_prints_the_principal_the_line_runs_as() -> None:
 async def test_no_value_names_the_server() -> None:
     result = await run_line(AsyncVirtualFileSystem(), "hostname; uname -a", ADA)
     assert result.exit_code == 0
-    assert result.stdout.splitlines()[0] == "vfs"
+    assert result.stdout.splitlines()[0] == host_module.HOST_NAME
+    assert result.stdout.split()[1] == "vfs"
     for leaked in (platform.node(), platform.system(), platform.release(), getpass.getuser()):
         assert leaked not in result.stdout.split()
 

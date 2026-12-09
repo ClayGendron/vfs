@@ -12,6 +12,9 @@ use crate::programs;
 pub const FIXED_TIME: i64 = 1_700_000_000;
 /// The principal `user` answers with.
 pub const USER: &str = "agent";
+/// The names `hostname` and `system` answer with: this host's, never the machine's it runs on.
+pub const HOST_NAME: &str = "reference";
+pub const SYSTEM: &str = "reference";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
@@ -554,6 +557,8 @@ impl MemoryHost {
                     .clone()
                     .map(Reply::Text)
                     .ok_or(HostError::Unsupported),
+                "hostname" => Ok(Reply::Text(HOST_NAME.to_owned())),
+                "system" => Ok(Reply::Text(SYSTEM.to_owned())),
                 "random" => {
                     self.random = self
                         .random

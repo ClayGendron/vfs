@@ -100,7 +100,7 @@ A form GNU's program knows and the shell does not serve prints `option '-X' is n
 
 `sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. `timeout N COMMAND` bounds what the command waits: a `sleep` inside it stops at `N` seconds, and `timeout` exits 124. A command's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse and 127 when the command is not found.
 
-`whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name and the operating system, `wasm32` for the machine, and the shell's version for the release. None names the server.
+`whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name, the node name and the operating system, `wasm32` for the machine, `shell` for the kernel version, and the shell's version for the release. None names the server.
 
 ### `xargs`, `stat`, `file` and `tree`
 

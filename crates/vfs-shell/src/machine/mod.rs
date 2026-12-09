@@ -218,7 +218,7 @@ pub enum Request {
         executable: bool,
     },
     /// A value that is not a function of the line: `time` (seconds since the epoch), `random`,
-    /// or `user` (the principal the line runs as).
+    /// `user` (the principal the line runs as), or the host's own `hostname` and `system` name.
     Value {
         name: String,
     },

@@ -11,7 +11,7 @@
 //! `-B/--before-context N`, `-C/--context N`, `-g/--glob GLOB` (`!GLOB`
 //! excludes; `{a,b}` alternates), `-t/--type TYPE`, `-T/--type-not TYPE`,
 //! `-d/--max-depth N`, `--files`, `-./--hidden`, `--no-messages`.
-//! Accepted and without effect, since they change nothing over a vfs mount:
+//! Accepted and without effect, since they change nothing over the host's files:
 //! `--no-ignore`, `-u/--unrestricted` (`-uu` also searches hidden files),
 //! `-L/--follow`, `-a/--text`, `--color/--colour WHEN`, `--sort path`,
 //! `-j/--threads N`, `-M/--max-columns N`. Refused as not supported, status 2:
