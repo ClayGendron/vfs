@@ -75,6 +75,16 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 Awaits the author: one line per finding, H1, M1, L1, L2 and L3.
 
+Answered on 2026-12-09, on the branch `wt/listings-fix` from the merged tree.
+
+- **H1**: fixed on the merged branch in `7ae22325`, the developer-verb test imports `pytest` for typing only; `ruff check src/ tests/` passes.
+- **M1**: fixed in `d20277d3`. `tests/shell/test_engines.py::test_a_listing_pages_in_the_order_ls_prints` runs over `ENGINES` at a page of 7 rows across 27 names with capitals, digits, `-`, `_`, a space, three dotfiles and bytes above ASCII: `ls -a /d` prints `.`, `..` and the names in byte order from `ceil(27 / 7)` spied calls, and `ls /d | head -3` makes one. It passes on the SQLite leg here; the Postgres leg is deselected without a server URL and runs on the pull request's Postgres job.
+- **L1**: fixed in `d20277d3` with the review's text, in `crates/vfs-shell/src/machine/files.rs` and `src/vfs/shell/host.py`.
+- **L2**: fixed in `d20277d3` by reflowing that one hunk by hand; `rustfmt --edition 2024 --check crates/vfs-core/src/shell_binding.rs` is clean, and no other file of `vfs-core` was formatted.
+- **L3**: fixed in `d20277d3`. `BROKEN_PIPE` is a constant of `crates/vfs-shell/src/machine/exec.rs` used by `write_or_die` and by `Prog::stdout_wanted`, the one helper `ls` calls; the wait itself is `WriteEnd::wanted` in `machine/io.rs`.
+- **Found after the review, on the merged tree**: `ls /d | head -3` made two `ls` calls once programs checkpoint after taking a chunk, because `ls` waited for an empty pipe, which a reader that took the page and yielded before exiting also leaves. Fixed in `d20277d3`: `ls` waits for demand, a reader parked in a read the pipe cannot answer, or for every read end to close; the listing laws and the in-crate `while read` test run under slices of 1, 2, 3 and 7 steps (1, 2 and 5 for the in-crate test).
+- **The `pipefail` answer the Contract lens noted**: written into decision 7 of the pipeline spec as chosen, with its reason.
+
 ## Verdict
 
 Does not land yet: H1, `ruff check` is red at `tests/shell/test_developer_verbs.py:8`; and M1, closed by building `tests/shell/test_engines.py::test_a_listing_pages_in_the_order_ls_prints` and seeing it pass on the pull request's Postgres job, or answered in the Disposition with a reason that is confirmed.
