@@ -31,7 +31,6 @@ builtin-declare/uppercase-on-array-elements
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset
-builtin-read/ifs-comma-rest-keeps-delimiters
 builtin-read/n-counts-characters-not-bytes
 builtin-read/n-with-backslash-without-r
 builtin-read/prompt-not-on-stdout-with-pipe

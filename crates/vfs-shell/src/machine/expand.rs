@@ -759,7 +759,8 @@ pub fn split_read(text: &str, ifs: &str, max: usize) -> Vec<String> {
     while index < len {
         if max > 0 && fields.len().saturating_add(1) == max {
             let mut rest: String = chars.get(index..).unwrap_or_default().iter().collect();
-            // Trailing IFS whitespace goes; one trailing non-space delimiter goes too.
+            // Trailing IFS whitespace goes; a trailing non-space delimiter goes too
+            // when it ends the only field left.
             let trimmed: String = rest.trim_end_matches(|c: char| is_space(c)).to_owned();
             rest = trimmed;
             let mut tail: Vec<char> = rest.chars().collect();
@@ -767,12 +768,13 @@ pub fn split_read(text: &str, ifs: &str, max: usize) -> Vec<String> {
                 && is_ifs(last)
                 && !is_space(last)
             {
-                let before = tail.len().checked_sub(2).and_then(|i| tail.get(i)).copied();
-                if before.is_none_or(|b| !is_ifs(b) || is_space(b)) {
-                    tail.pop();
-                    while tail.last().is_some_and(|c| is_space(*c)) {
-                        tail.pop();
-                    }
+                let mut body = tail.clone();
+                body.pop();
+                while body.last().is_some_and(|c| is_space(*c)) {
+                    body.pop();
+                }
+                if !body.iter().any(|c| is_ifs(*c)) {
+                    tail = body;
                 }
             }
             fields.push(tail.into_iter().collect());
