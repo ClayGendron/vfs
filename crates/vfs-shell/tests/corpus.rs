@@ -37,7 +37,7 @@ fn corpus_matches_the_known_failures_list() {
     if score.unlisted_failures.len() > 20 {
         problems.push(format!(
             "... and {} more unlisted failures",
-            score.unlisted_failures.len() - 20
+            score.unlisted_failures.len().saturating_sub(20)
         ));
     }
     for name in &score.listed_passes {
