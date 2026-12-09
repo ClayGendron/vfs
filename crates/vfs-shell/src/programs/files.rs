@@ -197,7 +197,10 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         crate::machine::exec::sync_path(prog.sh, &absolute).await?;
         // `.` and `..` are printed at their byte place among the names, which may come before them.
         let mut dots: Vec<(&str, Mode)> = if all {
-            vec![(".", here), ("..", parent_mode(prog, &absolute, here, long).await?)]
+            vec![
+                (".", here),
+                ("..", parent_mode(prog, &absolute, here, long).await?),
+            ]
         } else {
             Vec::new()
         };
@@ -312,7 +315,10 @@ async fn parent_mode(
         Some(("", _)) => "/",
         Some((parent, _)) => parent,
     };
-    Ok(prog.stat_mode(parent).await?.map_or(unshown, |(mode, _)| mode))
+    Ok(prog
+        .stat_mode(parent)
+        .await?
+        .map_or(unshown, |(mode, _)| mode))
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.

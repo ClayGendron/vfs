@@ -736,16 +736,14 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             let (kind, size, executable, modified, readable, writable): Facts = value
                 .extract()
                 .or_else(|_| {
-                    value
-                        .extract()
-                        .map(|(kind, size, executable, modified)| {
-                            (kind, size, executable, modified, false, false)
-                        })
+                    value.extract().map(|(kind, size, executable, modified)| {
+                        (kind, size, executable, modified, false, false)
+                    })
                 })
                 .or_else(|_| {
-                    value
-                        .extract()
-                        .map(|(kind, size, executable)| (kind, size, executable, None, false, false))
+                    value.extract().map(|(kind, size, executable)| {
+                        (kind, size, executable, None, false, false)
+                    })
                 })
                 .or_else(|_| {
                     value
@@ -770,16 +768,17 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             let mut entries = Vec::new();
             for item in value.try_iter()? {
                 let item = item?;
-                let (name, kind, executable, readable, writable): (String, String, bool, bool, bool) =
-                    item.extract()
-                        .or_else(|_| {
-                            item.extract()
-                                .map(|(name, kind, executable)| (name, kind, executable, false, false))
-                        })
-                        .or_else(|_| {
-                            item.extract()
-                                .map(|(name, kind)| (name, kind, false, false, false))
-                        })?;
+                type Listed = (String, String, bool, bool, bool);
+                let (name, kind, executable, readable, writable): Listed = item
+                    .extract()
+                    .or_else(|_| {
+                        item.extract()
+                            .map(|(name, kind, executable)| (name, kind, executable, false, false))
+                    })
+                    .or_else(|_| {
+                        item.extract()
+                            .map(|(name, kind)| (name, kind, false, false, false))
+                    })?;
                 entries.push(Entry {
                     name,
                     kind: kind_of(&kind),

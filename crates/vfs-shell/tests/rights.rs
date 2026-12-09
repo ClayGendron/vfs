@@ -77,7 +77,10 @@ fn test_r_and_w_answer_what_the_host_says_the_caller_may_do() {
 
 #[test]
 fn test_o_and_g_still_answer_whether_the_name_exists() {
-    assert_eq!(stdout("test -O named; echo $?; [ -G named ]; echo $?"), "0\n0\n");
+    assert_eq!(
+        stdout("test -O named; echo $?; [ -G named ]; echo $?"),
+        "0\n0\n"
+    );
     assert_eq!(stdout("test -O absent; echo $?"), "1\n");
 }
 
@@ -132,8 +135,7 @@ fn ls_long_all_shows_dot_as_the_listed_directory_and_dotdot_as_its_parent() {
     first.set_access("/work", true, false);
     let out = String::from_utf8(run_on(&mut first, "ls -la shut").stdout).unwrap();
     assert_eq!(
-        out,
-        "dr-xr-xr-x directory .\ndr-xr-xr-x directory ..\n",
+        out, "dr-xr-xr-x directory .\ndr-xr-xr-x directory ..\n",
         "`.` is shut's mode and `..` is /work's"
     );
     let mut second = host();
