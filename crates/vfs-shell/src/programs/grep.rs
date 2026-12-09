@@ -270,7 +270,9 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         .unwrap_or(operands.len() > 1 || options.recursive);
     let mut any = false;
     for (path, shown) in targets {
-        let read = if path == "-" && (options.quiet || options.max.is_some()) {
+        // GNU's `-l` and `-L` read a pipe to its end under `-m`.
+        let settles = options.max.is_some() && !options.files_with && !options.files_without;
+        let read = if path == "-" && (options.quiet || settles) {
             Ok(read_to_answer(prog, &regex, &options).await?)
         } else {
             prog.file(&path).await?
@@ -547,14 +549,18 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
             if context {
                 let start = index.saturating_sub(options.before);
                 let from = match last_printed {
-                    Some(last) if last.saturating_add(1) > start => last.saturating_add(1),
+                    Some(last) if last.saturating_add(1) >= start => last.saturating_add(1),
                     Some(_) => {
                         out.extend_from_slice(b"--\n");
                         start
                     }
                     None => start,
                 };
+                // Under `-o` context lines are passed over, and only the separator shows.
                 for (n, before_line) in lines.iter().enumerate().take(index).skip(from) {
+                    if options.only {
+                        continue;
+                    }
                     out.extend_from_slice(
                         format!("{}{}\n", prefix(n.saturating_add(1), '-'), before_line).as_bytes(),
                     );
@@ -581,9 +587,11 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
             last_printed = Some(index);
             after_left = options.after;
         } else if after_left > 0 && context {
-            out.extend_from_slice(
-                format!("{}{}\n", prefix(index.saturating_add(1), '-'), line).as_bytes(),
-            );
+            if !options.only {
+                out.extend_from_slice(
+                    format!("{}{}\n", prefix(index.saturating_add(1), '-'), line).as_bytes(),
+                );
+            }
             last_printed = Some(index);
             after_left = after_left.saturating_sub(1);
         } else if options.max.is_some_and(|max| selected >= max) {

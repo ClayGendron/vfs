@@ -784,6 +784,14 @@ fn grep_q_and_m_stop_reading_a_pipe_at_their_answer() {
         ),
         ("seq 1 10 | grep -q 5; echo ${PIPESTATUS[@]}", "0 0\n"),
         (
+            "seq 1 200000 | grep -l -m1 5; echo ${PIPESTATUS[@]}",
+            "(standard input)\n0 0\n",
+        ),
+        (
+            "seq 1 200000 | grep -L -m1 5; echo ${PIPESTATUS[@]}",
+            "0 0\n",
+        ),
+        (
             "shopt -s lastpipe; seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}",
             "141 0\n",
         ),

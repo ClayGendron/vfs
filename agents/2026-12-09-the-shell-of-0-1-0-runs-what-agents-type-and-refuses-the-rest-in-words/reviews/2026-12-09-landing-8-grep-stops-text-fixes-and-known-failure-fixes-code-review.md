@@ -36,6 +36,12 @@ EXECUTED with file operands, which take the unchanged whole-read path, so they a
 
 Contract: G1 breaks Decision 4; Decisions 1, 2, 5 to 9 hold on every probe above. Scale: the per-chunk `fits` check and the single forward scan (`from` advances past every judged line) keep the read linear and bounded. Tests: the three laws and the three cases pin `-q`, `-m`, `-m0`, `-m -A`, `-m -B`, `-c -m` and a line spanning two chunks; none covers `-l -m` or `-L -m`, which is how G1 went unseen. Ownership: the early read lives in `grep.rs` beside `search`, its one user; the twice-judged lines are the spec's Decision 5. Adversarial: the probes above. Security: no trust boundary crossed; the only resource is memory, bounded by the budget (EXECUTED above).
 
+### Disposition
+
+G1: fixed on `wt/grep-stop`. The early read is taken for `-q`, or for `-m` given without `-l` and without `-L` (`crates/vfs-shell/src/programs/grep.rs`). The neighbours were checked in the pinned image first and the condition matches them: `-q -l`, `-q -L`, `-q -c`, `-m1 -c`, `-m1 -o` and `-m1 -v` end the writer 141; `-l -m1`, `-l -m5`, `-L -m1`, `-m1 -l -c` and `-m1 -L -c` end it 0; `-c` alone ends it 0; `-l` and `-L` alone end it 141, which the shell still does not, recorded under the spec's "Not built". Pinned by the law lines `grep -l -m1` and `grep -L -m1` in `grep_q_and_m_stop_reading_a_pipe_at_their_answer`, and by the recorded case `programs/grep/list-with-max-count-reads-a-pipe-to-the-end`, which failed before the fix (EXECUTED).
+
+Older differences: two fixed, each one condition in `search`, each with a recorded case that failed before the fix (EXECUTED). `grep -m 2 -A 3` no longer prints `--` between adjacent lines (`programs/grep/after-context-of-adjacent-matches-has-no-separator`); `-o` with context passes the context lines over and keeps the `--` between groups (`programs/grep/only-matching-with-context-prints-separators-only`). The rest (`-q` with a missing later file, `-f /dev/null`, `-b`, the binary-file message's stream, `{ grep -m1 5; cat; } < f`) are recorded under the spec's "Not built".
+
 ## text-fixes
 
 ### T1 (High). `uniq -f` with a count past `usize` runs without end. EXECUTED.
