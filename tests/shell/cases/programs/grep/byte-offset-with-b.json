@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "6:beta é\n14:Alpha beta\n6:beta\n20:beta\na-1-0-alpha\na:2:6:beta é\na:3:14:Alpha beta\na-4-25-gamma\n--\nb:1:0:beta\n0:a\n4:a\n9:a\n14:A\n18:a\n23:a\n26:a\n29:a\n3:beta\n2\na\nb\nstatus=0\n",
+  "stderr": ""
+}

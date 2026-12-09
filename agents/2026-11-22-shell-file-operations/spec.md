@@ -124,3 +124,15 @@ A declined descent keeps that directory and every directory above it, and none o
 Use the pinned recorder and its environment in [the shell corpus](../../tests/shell/README.md) for observable Bash/GNU behavior. Run the affected crate laws and the release corpus with `cargo test --release -p vfs-shell -p vfs-shell-wasm`. Exercise public-host behavior with `uv run pytest tests/shell` and the PostgreSQL-marked engine cases when a storage contract changes. Record intentional VFS deviations alongside the corpus fixtures. A case moves out of the known-failure list only when its recorded assertions pass.
 
 The operand and prompt rules are built in `crates/vfs-shell/tests/safety.rs` and `test_an_empty_or_dot_operand_removes_nothing_through_the_router` and `test_rm_ri_keeps_a_directory_a_child_arrived_in` in `tests/shell/test_host.py`. The regression `interactive_delete_preserves_replaced_entry` for a same-name replacement waits on the session's stamps and belongs in [tests/shell/test_engines.py](../../tests/shell/test_engines.py). Update [documentation/reference/shell.md](../../documentation/reference/shell.md) in the implementation change with the observable contract and intentional VFS differences. For a Python test use the standard test_ prefix.
+
+## The program fix pass of 2026-12-09
+
+`rmdir` is served as a library program beside `mkdir`, in `crates/vfs-shell/src/programs/files.rs`, with its `Forms` table and its manual.
+
+It removes each operand that is an empty directory. `-p` and `--parents` then remove each ancestor the operand names, last name first. `--ignore-fail-on-non-empty` says nothing of a directory that is not empty. `-v` and `--verbose` print GNU's `rmdir: removing directory, 'X'` on standard output before each removal.
+
+Decided 2026-12-09: emptiness is learned from one page of the directory's listing, as `mv` learns it of a directory it would replace, and the directory is then removed with `recursive` false. A child that arrives between the listing and the removal is therefore never removed with it: the host refuses the removal as not empty.
+
+Decided 2026-12-09: the words and statuses are GNU's, recorded in `tests/shell/cases/programs/cp-mv-rm-mkdir-touch/rmdir-*`: `Directory not empty`, `Not a directory`, `No such file or directory`, `Invalid argument` for `.` and `..`, `Device or resource busy` for `/`, `failed to remove directory 'X'` for an ancestor under `-p`, and `missing operand` with the `Try` line, each with status 1.
+
+Decided 2026-12-09: through the vfs host, the removal is the `delete` verb with `cascade` false, as the caller. `test_rmdir_removes_an_empty_directory_and_keeps_a_full_one_as_a_named_caller` in `tests/shell/test_host.py` holds it.

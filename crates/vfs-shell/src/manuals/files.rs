@@ -232,15 +232,37 @@ Example:
 ",
     },
     Manual {
+        name: "rmdir",
+        follows: "GNU coreutils rmdir",
+        text: r"Usage: rmdir [OPTION]... DIRECTORY...
+Remove each DIRECTORY, if it is empty.
+
+Options:
+      --ignore-fail-on-non-empty  say nothing of a DIRECTORY that is not empty
+  -p, --parents                   remove each parent DIRECTORY names, in turn
+  -v, --verbose                   print a line for each directory removed
+      --help                      print this manual and exit
+      --version                   print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Exit status: 0 done; 1 a DIRECTORY could not be removed, or a misuse.
+
+Example:
+  rmdir -p out/2026/12
+",
+    },
+    Manual {
         name: "stat",
         follows: "",
         text: r"Usage: stat [OPTION]... FILE...
 Print the name, size and kind of each FILE.
 
 FORMAT takes %n, the name; %N, the name quoted; %s, the size in bytes;
-%F, the kind; %A, the mode ls -l prints; %a, its octal digits; and %%.
-The host keeps no times or owners, so any other sequence, such as %y,
-is refused. A directory's size is the one the host gives.
+%F, the kind; %A, the mode ls -l prints; %a, its octal digits; %y and
+%Y, the time it last changed, - and 0 where the host keeps none; and %%.
+The host keeps no owners and no other time, so any other sequence, such
+as %x or %U, is refused. A directory's size is the one the host gives.
 
 Options:
   -c, --format=FORMAT  print FORMAT and a newline for each FILE
@@ -310,8 +332,8 @@ Not served: -A, -c, -C, -D, -f, -F, -g, -h, -H, -i, -J, -l, -n, -N, -o, -p,
   -q, -Q, -r, -R, -s, -S, -t, -T, -u, -U, -v, -x, -X, --dirsfirst, --du,
   --filelimit.
 
-Exit status: 0 done, even for a DIRECTORY that cannot be opened; 1 a
-misuse.
+Exit status: 0 done, even for a FILE named as a DIRECTORY; 1 a misuse;
+2 a DIRECTORY not found.
 
 Example:
   tree -L 2 docs

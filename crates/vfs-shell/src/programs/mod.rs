@@ -33,9 +33,9 @@ use crate::manuals;
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
     "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
-    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "sed", "seq",
-    "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq",
-    "wc", "which", "whoami", "xargs",
+    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "rmdir", "sed",
+    "seq", "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname",
+    "uniq", "wc", "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -71,6 +71,7 @@ pub async fn run(
         "mv" => files::mv(&mut prog, &args).await?,
         "rm" => files::rm(&mut prog, &args).await?,
         "mkdir" => files::mkdir(&mut prog, &args).await?,
+        "rmdir" => files::rmdir(&mut prog, &args).await?,
         "touch" => files::touch(&mut prog, &args).await?,
         "chmod" => modes::chmod(&mut prog, &args).await?,
         "basename" => pure::basename(&mut prog, &args).await?,
@@ -142,6 +143,14 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
     }
 }
 
+/// What the host's stat says of a path.
+pub struct Stat {
+    pub mode: modes::Mode,
+    pub size: u64,
+    /// Microseconds since the epoch, UTC; `None` where the host keeps no time.
+    pub modified: Option<i64>,
+}
+
 /// What a program sees of the shell: its streams and its host.
 pub struct Prog<'s> {
     pub sh: &'s mut Shell,
@@ -202,6 +211,14 @@ impl Prog<'_> {
 
     /// The mode and the size of what stands at `path`, as [`Prog::stat`] reads it.
     pub async fn stat_mode(&mut self, path: &str) -> Result<Option<(modes::Mode, u64)>, Flow> {
+        Ok(self
+            .stat_entry(path)
+            .await?
+            .map(|entry| (entry.mode, entry.size)))
+    }
+
+    /// Everything the host's stat says of `path`, its modified time included.
+    pub async fn stat_entry(&mut self, path: &str) -> Result<Option<Stat>, Flow> {
         let absolute = self.abs(path);
         sync_path(self.sh, &absolute).await?;
         Ok(
@@ -212,16 +229,17 @@ impl Prog<'_> {
                     executable,
                     readable,
                     writable,
-                    ..
-                } => Some((
-                    modes::Mode {
+                    modified,
+                } => Some(Stat {
+                    mode: modes::Mode {
                         kind,
                         executable,
                         readable,
                         writable,
                     },
                     size,
-                )),
+                    modified,
+                }),
                 _ => None,
             },
         )
@@ -596,6 +614,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "printenv" => &pure::PRINTENV,
         "rg" => &rg::RG,
         "rm" => &files::RM,
+        "rmdir" => &files::RMDIR,
         "sed" => &sed::SED,
         "seq" => &pure::SEQ,
         "sort" => &text::SORT,

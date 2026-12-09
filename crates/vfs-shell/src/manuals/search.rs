@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 19;
+pub(super) const FORMS_RUN: usize = 31;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -25,10 +25,12 @@ Options:
   -ipath PATTERN                     the same, with no regard to case
   -type TYPE                         TYPE f is a file, d a directory
   -empty                             an empty file, or a directory with none
+  -size SIZE                         [+-]N, in units of c, w, b, k, M or G
+  -newer FILE                        modified later than FILE was
   -true, -false                      always true, or always false
-  -print                             print the path and a newline; true
-  -print0                            print the path and a NUL byte; true
+  -print, -print0                    print the path, then a newline or a NUL
   -prune                             do not descend into it; true
+  -quit, -depth, -d                  stop at once; each directory last
   -maxdepth DEPTH                    descend at most DEPTH levels
   -mindepth DEPTH                    test nothing above DEPTH levels
   -help, -version                    the same as --help and --version
@@ -36,6 +38,8 @@ Options:
       --version                      print the shell's version and exit
 
   Any option not listed here is refused.
+
+Not served: -exec, -execdir, -ok, -delete, -printf, -regex, -mtime.
 
 Exit status: 0 done; 1 a STARTING-POINT not found, or a misuse.
 
@@ -68,15 +72,15 @@ Options:
                                              print the names that match, or not
   -q, --quiet, --silent, -s, --no-messages   print nothing, or no error message
   -n, --line-number, -H, --with-filename     prefix the line number, or the name
-  -h, --no-filename                          never prefix the name
+  -h, --no-filename, -Z, --null              no name, or a NUL after each name
   -r, -R, --recursive, --dereference-recursive
                                              search each directory's files too
   -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: see On vfs
   -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
                                              NUM lines after, before or around
   -0, -1, -2, -3, -4, -5, -6, -7, -8, -9     -NUM is the same as -C NUM
-  -a, -b, -I, -U, --text, --binary, --byte-offset, --line-buffered
-                                             accepted and has no effect
+  -b, --byte-offset, -a, -I, -U, --text, --binary, --line-buffered
+                                             -b: offsets; the rest: no effect
       --color[=WHEN], --colour[=WHEN]        accepted and has no effect
       --help                                 print this manual and exit
       --version                              print the shell's version and exit
@@ -85,7 +89,7 @@ Options:
 
 Not served: --perl-regexp, --binary-files, --devices, --directories, --exclude,
   --exclude-from, --exclude-dir, --group-separator, --include, --no-ignore-case,
-  --initial-tab, --label, --no-group-separator, --null, --null-data.
+  --initial-tab, --label, --no-group-separator, --null-data.
 
 Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",
@@ -125,8 +129,9 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: -P, -r, -f, -U, -z, -0, -p, --pcre2, --replace, --file, --multiline,
-  --null, --pretty, --json, --type-list, --search-zip.
+Not served: -P, -r, -f, -U, -z, -0, -p, -b, --pcre2, --replace, --file,
+  --multiline, --null, --pretty, --json, --type-list, --search-zip,
+  --byte-offset.
 
 Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",

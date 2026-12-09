@@ -27,6 +27,7 @@ struct Options {
     after: usize,
     before: usize,
     byte_offset: bool,
+    null: bool,
 }
 
 /// Characters an extended expression treats specially.
@@ -54,7 +55,7 @@ const SYNOPSIS: &str = "Usage: grep [OPTION]... PATTERNS [FILE]...\n";
 /// `-I`, `-a`, `-U`, `--color` and `--line-buffered` are taken and change nothing here.
 /// `--files-from`, which GNU's grep has not, reads as `P` and is answered in words.
 pub(super) const GREP: Forms = Forms {
-    flags: "0123456789EFGiyvclLnorRwxqshHbIaU",
+    flags: "0123456789EFGiyvclLnorRwxqshHbIaUZ",
     valued: "efmABC",
     long: &[
         long("basic-regexp", 'G', false),
@@ -92,7 +93,7 @@ pub(super) const GREP: Forms = Forms {
         long("no-filename", 'h', false),
         unserved("no-group-separator"),
         long("no-messages", 's', false),
-        unserved("null"),
+        long("null", 'Z', false),
         unserved("null-data"),
         long("only-matching", 'o', false),
         long("quiet", 'q', false),
@@ -152,6 +153,7 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'h' => options.with_name = Some(false),
             'H' => options.with_name = Some(true),
             'b' => options.byte_offset = true,
+            'Z' => options.null = true,
             'e' => {
                 patterns.extend(value.split('\n').map(str::to_owned));
                 pattern_given = true;
@@ -267,6 +269,7 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         .with_name
         .unwrap_or(operands.len() > 1 || options.recursive);
     let mut any = false;
+    let mut context_printed = false;
     for (path, shown) in targets {
         // GNU's `-l` and `-L` read a pipe to its end under `-m`.
         let settles = options.max.is_some() && !options.files_with && !options.files_without;
@@ -323,27 +326,34 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
             continue;
         }
+        let after_name = if options.null { '\0' } else { ':' };
+        let listed = if options.null { '\0' } else { '\n' };
         if options.files_with {
             if result.selected > 0 {
-                prog.out(format!("{shown}\n").as_bytes()).await?;
+                prog.out(format!("{shown}{listed}").as_bytes()).await?;
             }
             continue;
         }
         if options.files_without {
             if result.selected == 0 {
-                prog.out(format!("{shown}\n").as_bytes()).await?;
+                prog.out(format!("{shown}{listed}").as_bytes()).await?;
             }
             continue;
         }
         if options.count {
             let line = if show_name {
-                format!("{}:{}\n", shown, result.selected)
+                format!("{}{}{}\n", shown, after_name, result.selected)
             } else {
                 format!("{}\n", result.selected)
             };
             prog.out(line.as_bytes()).await?;
             continue;
         }
+        // Under context, a separator also stands between the groups of two files.
+        if context_printed && !result.output.is_empty() {
+            prog.out(b"--\n").await?;
+        }
+        context_printed |= (options.after > 0 || options.before > 0) && !result.output.is_empty();
         prog.out(&result.output).await?;
     }
     if options.files_without {
@@ -513,14 +523,29 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
     let mut last_printed: Option<usize> = None;
     let mut after_left = 0usize;
     let context = options.after > 0 || options.before > 0;
-    let prefix = |number: usize, separator: char| -> String {
+    // Where each line starts in the bytes, for `-b`.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(at, _)| at.saturating_add(1)),
+        )
+        .collect();
+    let prefix = |number: usize, separator: char, within: usize| -> String {
         let mut p = String::new();
         if show_name {
             p.push_str(name);
-            p.push(separator);
+            p.push(if options.null { '\0' } else { separator });
         }
         if options.number {
             p.push_str(&number.to_string());
+            p.push(separator);
+        }
+        if options.byte_offset {
+            let start = starts.get(number.saturating_sub(1)).copied().unwrap_or(0);
+            p.push_str(&start.saturating_add(within).to_string());
             p.push(separator);
         }
         p
@@ -560,7 +585,8 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
                         continue;
                     }
                     out.extend_from_slice(
-                        format!("{}{}\n", prefix(n.saturating_add(1), '-'), before_line).as_bytes(),
+                        format!("{}{}\n", prefix(n.saturating_add(1), '-', 0), before_line)
+                            .as_bytes(),
                     );
                 }
             }
@@ -570,16 +596,26 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
                         if end > start {
                             let piece: String =
                                 chars.get(start..end).unwrap_or_default().iter().collect();
+                            let within: usize = chars
+                                .get(..start)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|ch| ch.len_utf8())
+                                .sum();
                             out.extend_from_slice(
-                                format!("{}{}\n", prefix(index.saturating_add(1), ':'), piece)
-                                    .as_bytes(),
+                                format!(
+                                    "{}{}\n",
+                                    prefix(index.saturating_add(1), ':', within),
+                                    piece
+                                )
+                                .as_bytes(),
                             );
                         }
                     }
                 }
             } else {
                 out.extend_from_slice(
-                    format!("{}{}\n", prefix(index.saturating_add(1), ':'), line).as_bytes(),
+                    format!("{}{}\n", prefix(index.saturating_add(1), ':', 0), line).as_bytes(),
                 );
             }
             last_printed = Some(index);
@@ -587,7 +623,7 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
         } else if after_left > 0 && context {
             if !options.only {
                 out.extend_from_slice(
-                    format!("{}{}\n", prefix(index.saturating_add(1), '-'), line).as_bytes(),
+                    format!("{}{}\n", prefix(index.saturating_add(1), '-', 0), line).as_bytes(),
                 );
             }
             last_printed = Some(index);

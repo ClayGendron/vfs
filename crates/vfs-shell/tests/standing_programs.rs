@@ -237,7 +237,8 @@ fn printenv_prints_exported_variables_only() {
 fn which_names_no_file_for_a_builtin() {
     assert_eq!(out("which ls sed"), (String::new(), String::new(), 1));
     assert_eq!(out("which nosuch ls"), (String::new(), String::new(), 1));
-    assert_eq!(out("which"), (String::new(), String::new(), 0));
+    // GNU's which with no name exits 1 too: `programs/which/no-operand-is-status-one`.
+    assert_eq!(out("which"), (String::new(), String::new(), 1));
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,8 @@
-//! The file programs: `ls`, `find`, `cp`, `mv`, `rm`, `mkdir` and `touch`,
+//! The file programs: `ls`, `find`, `cp`, `mv`, `rm`, `mkdir`, `rmdir` and `touch`,
 //! written against the machine's own requests, so any host that answers
 //! them serves these programs unchanged.
+
+use std::collections::BTreeMap;
 
 use super::modes::{Mode, effect};
 use super::{
@@ -353,6 +355,71 @@ fn kind_word(kind: EntryKind) -> &'static str {
 // find
 // ---------------------------------------------------------------------------
 
+/// GNU find's tests, options and actions this one does not serve: refused in words, by name.
+const FIND_UNSERVED: &[&str] = &[
+    "-amin",
+    "-anewer",
+    "-atime",
+    "-cmin",
+    "-cnewer",
+    "-context",
+    "-ctime",
+    "-executable",
+    "-fls",
+    "-fprint",
+    "-fprint0",
+    "-fprintf",
+    "-fstype",
+    "-gid",
+    "-group",
+    "-ilname",
+    "-inum",
+    "-iregex",
+    "-links",
+    "-lname",
+    "-ls",
+    "-mmin",
+    "-mtime",
+    "-nogroup",
+    "-nouser",
+    "-perm",
+    "-printf",
+    "-readable",
+    "-regex",
+    "-samefile",
+    "-uid",
+    "-used",
+    "-user",
+    "-writable",
+    "-xtype",
+    "-daystart",
+    "-follow",
+    "-mount",
+    "-xdev",
+    "-noleaf",
+    "-regextype",
+    "-files0-from",
+    "-ignore_readdir_race",
+    "-noignore_readdir_race",
+    "-warn",
+    "-nowarn",
+    ",",
+];
+
+/// What to type in place of the actions that run a command on each name.
+const FIND_RUN_INSTEAD: &str = "run a command on each name with: find ... -print0 | xargs -0 \
+    COMMAND, or find ... | while IFS= read -r f; do COMMAND \"$f\"; done";
+
+/// The predicates whose argument is a glob, after which GNU suspects an unquoted pattern.
+const FIND_PATTERNS: &[&str] = &[
+    "-name",
+    "-iname",
+    "-path",
+    "-ipath",
+    "-wholename",
+    "-iwholename",
+];
+
 #[derive(Clone, Debug)]
 enum Expr {
     True,
@@ -365,12 +432,21 @@ enum Expr {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Prune,
+    Quit,
+    /// `-size`: how the size compares, its count, and the unit it is rounded up to.
+    Size(std::cmp::Ordering, u64, u64),
+    /// `-newer`: the reference's name and, once looked up, its modified time.
+    Newer(String, Option<i64>),
 }
 
 struct FindParser<'a> {
     tokens: &'a [String],
     pos: usize,
     has_action: bool,
+    depth_first: bool,
+    /// Whether a test reads what only a stat gives: a directory's size or any modified time.
+    needs_stat: bool,
+    references: Vec<String>,
     /// `-help` or `-version` met as a primary: answered before any file is read.
     asked: Option<Misuse>,
 }
@@ -443,8 +519,8 @@ impl FindParser<'_> {
             }
             "-name" => Expr::Name(value("-name")?, false),
             "-iname" => Expr::Name(value("-iname")?, true),
-            "-path" | "-wholename" => Expr::Path(value("-path")?, false),
-            "-ipath" => Expr::Path(value("-ipath")?, true),
+            "-path" | "-wholename" => Expr::Path(value(&token)?, false),
+            "-ipath" | "-iwholename" => Expr::Path(value(&token)?, true),
             "-type" => {
                 let kind = value("-type")?;
                 match kind.as_str() {
@@ -464,25 +540,143 @@ impl FindParser<'_> {
                 Expr::Print(true)
             }
             "-prune" => Expr::Prune,
+            "-quit" => {
+                self.has_action = true;
+                Expr::Quit
+            }
             "-true" => Expr::True,
             "-false" => Expr::Not(Box::new(Expr::True)),
+            "-depth" | "-d" => {
+                self.depth_first = true;
+                Expr::True
+            }
             "-maxdepth" | "-mindepth" => {
                 let _ = value(&token)?;
                 Expr::True
+            }
+            "-size" => {
+                let size = size_test(&value("-size")?)?;
+                self.needs_stat = true;
+                size
+            }
+            "-newer" => {
+                let reference = value("-newer")?;
+                self.needs_stat = true;
+                self.references.push(reference.clone());
+                Expr::Newer(reference, None)
+            }
+            "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                return Err(format!(
+                    "predicate '{token}' is not supported; {FIND_RUN_INSTEAD}"
+                ));
+            }
+            "-delete" => {
+                return Err(
+                    "predicate '-delete' is not supported; remove what find names with: \
+                     find ... -type f -print0 | xargs -0 rm --"
+                        .to_owned(),
+                );
+            }
+            other if FIND_UNSERVED.contains(&other) || is_newer_xy(other) => {
+                return Err(format!("predicate '{other}' is not supported"));
+            }
+            other if !other.starts_with('-') => {
+                let before = self
+                    .pos
+                    .checked_sub(3)
+                    .and_then(|at| self.tokens.get(at))
+                    .filter(|word| FIND_PATTERNS.contains(&word.as_str()));
+                let mut message = format!("paths must precede expression: `{other}'");
+                if let Some(predicate) = before {
+                    message.push_str(&format!(
+                        "\nfind: possible unquoted pattern after predicate `{predicate}'?"
+                    ));
+                }
+                return Err(message);
             }
             other => return Err(format!("unknown predicate `{other}'")),
         })
     }
 }
 
+/// `-newerXY`, GNU's comparison of two kinds of time.
+fn is_newer_xy(word: &str) -> bool {
+    word.strip_prefix("-newer")
+        .is_some_and(|kinds| kinds.len() == 2 && kinds.chars().all(|kind| "aBcmt".contains(kind)))
+}
+
+/// Read `-size`'s argument as GNU's find reads it: `[+-]N[cwbkMG]`, a bare `N` in 512-byte blocks.
+fn size_test(text: &str) -> Result<Expr, String> {
+    let Some(last) = text.chars().last() else {
+        return Err("invalid null argument to -size".to_owned());
+    };
+    let unit = match last {
+        'c' => Some(1),
+        'w' => Some(2),
+        'b' => Some(512),
+        'k' => Some(1 << 10),
+        'M' => Some(1 << 20),
+        'G' => Some(1 << 30),
+        digit if digit.is_ascii_digit() => None,
+        other => return Err(format!("invalid -size type `{other}'")),
+    };
+    let digits = if unit.is_some() {
+        text.get(..text.len().saturating_sub(1)).unwrap_or_default()
+    } else {
+        text
+    };
+    let (order, digits) = match digits.as_bytes().first() {
+        Some(b'+') => (
+            std::cmp::Ordering::Greater,
+            digits.get(1..).unwrap_or_default(),
+        ),
+        Some(b'-') => (
+            std::cmp::Ordering::Less,
+            digits.get(1..).unwrap_or_default(),
+        ),
+        _ => (std::cmp::Ordering::Equal, digits),
+    };
+    // What C's strtoumax takes: blanks, then one `+`, then digits.
+    let number = digits.trim_start();
+    let number = number.strip_prefix('+').unwrap_or(number);
+    match number.parse::<u64>() {
+        Ok(count) if number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Ok(Expr::Size(order, count, unit.unwrap_or(512)))
+        }
+        _ => Err(format!("Invalid argument `{text}' to -size")),
+    }
+}
+
+/// Give each `-newer` the modified time its reference was found to have.
+fn set_times(expr: &mut Expr, times: &BTreeMap<String, Option<i64>>) {
+    match expr {
+        Expr::Newer(reference, time) => *time = times.get(reference).copied().flatten(),
+        Expr::Not(inner) => set_times(inner, times),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            set_times(a, times);
+            set_times(b, times);
+        }
+        _ => {}
+    }
+}
+
 struct Visit {
     shown: String,
     kind: EntryKind,
+    size: u64,
+    modified: Option<i64>,
     empty: bool,
 }
 
+/// What evaluating an expression asked of the walk beyond its truth.
+#[derive(Default)]
+struct Asked {
+    prune: bool,
+    quit: bool,
+}
+
 /// Evaluate the expression on one file: whether it is true, and what it printed.
-fn evaluate(expr: &Expr, visit: &Visit, out: &mut Vec<u8>, prune: &mut bool) -> bool {
+fn evaluate(expr: &Expr, visit: &Visit, out: &mut Vec<u8>, asked: &mut Asked) -> bool {
     match expr {
         Expr::True => true,
         Expr::Name(pattern, nocase) => {
@@ -518,12 +712,21 @@ fn evaluate(expr: &Expr, visit: &Visit, out: &mut Vec<u8>, prune: &mut bool) -> 
             true
         }
         Expr::Prune => {
-            *prune = true;
+            asked.prune = true;
             true
         }
-        Expr::Not(inner) => !evaluate(inner, visit, out, prune),
-        Expr::And(a, b) => evaluate(a, visit, out, prune) && evaluate(b, visit, out, prune),
-        Expr::Or(a, b) => evaluate(a, visit, out, prune) || evaluate(b, visit, out, prune),
+        Expr::Quit => {
+            asked.quit = true;
+            true
+        }
+        Expr::Size(order, count, unit) => visit.size.div_ceil(*unit).cmp(count) == *order,
+        // A time the host does not keep is neither newer nor older, as `test -nt` reads it.
+        Expr::Newer(_, reference) => {
+            matches!((visit.modified, reference), (Some(mine), Some(theirs)) if mine > *theirs)
+        }
+        Expr::Not(inner) => !evaluate(inner, visit, out, asked),
+        Expr::And(a, b) => evaluate(a, visit, out, asked) && evaluate(b, visit, out, asked),
+        Expr::Or(a, b) => evaluate(a, visit, out, asked) || evaluate(b, visit, out, asked),
     }
 }
 
@@ -574,9 +777,12 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         tokens: &tokens,
         pos: 0,
         has_action: false,
+        depth_first: false,
+        needs_stat: false,
+        references: Vec::new(),
         asked: None,
     };
-    let expr = if tokens.is_empty() {
+    let mut expr = if tokens.is_empty() {
         Expr::True
     } else {
         match parser.or() {
@@ -599,70 +805,139 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
         }
     };
+    let mut times = BTreeMap::new();
+    for reference in &parser.references {
+        let Some(entry) = prog.stat_entry(reference).await? else {
+            prog.err(&format!("‘{reference}’: No such file or directory"))
+                .await?;
+            return Ok(1);
+        };
+        times.insert(reference.clone(), entry.modified);
+    }
+    set_times(&mut expr, &times);
     let expr = if parser.has_action {
         expr
     } else {
         Expr::And(Box::new(expr), Box::new(Expr::Print(false)))
     };
+    let walk = Walk {
+        max_depth,
+        min_depth,
+        depth_first: parser.depth_first,
+        needs_stat: parser.needs_stat,
+    };
     let mut status = 0;
     for start in starts {
-        let Some((kind, size, _)) = prog.stat(&start).await? else {
+        let Some(entry) = prog.stat_entry(&start).await? else {
             prog.err(&format!("‘{start}’: No such file or directory"))
                 .await?;
             status = 1;
             continue;
         };
-        // Depth-first, pre-order, entries in the order the host lists them.
-        let mut stack: Vec<(String, EntryKind, u64, usize)> = vec![(start.clone(), kind, size, 0)];
-        while let Some((shown, kind, size, depth)) = stack.pop() {
-            let children =
-                if kind == EntryKind::Directory && max_depth.is_none_or(|max| depth < max) {
-                    list(prog, &shown).await?.ok()
-                } else {
-                    None
-                };
-            let empty = match kind {
-                EntryKind::File => size == 0,
-                EntryKind::Directory => match &children {
-                    Some(entries) => entries.is_empty(),
-                    None => match list(prog, &shown).await? {
-                        Ok(entries) => entries.is_empty(),
-                        Err(_) => false,
-                    },
-                },
-            };
-            let mut out = Vec::new();
-            let mut prune = false;
-            if depth >= min_depth {
-                evaluate(
-                    &expr,
-                    &Visit {
-                        shown: shown.clone(),
-                        kind,
-                        empty,
-                    },
-                    &mut out,
-                    &mut prune,
-                );
-            }
-            prog.out(&out).await?;
-            if prune {
-                continue;
-            }
-            if let Some(entries) = children {
-                for entry in entries.into_iter().rev() {
-                    let child = join(&shown, &entry.name);
-                    let size = if entry.kind == EntryKind::File {
-                        prog.stat(&child).await?.map_or(0, |(_, s, _)| s)
-                    } else {
-                        0
-                    };
-                    stack.push((child, entry.kind, size, depth.saturating_add(1)));
-                }
-            }
+        let visit = Visit {
+            shown: start.clone(),
+            kind: entry.mode.kind,
+            size: entry.size,
+            modified: entry.modified,
+            empty: false,
+        };
+        if walk.run(prog, &expr, visit).await? {
+            break;
         }
     }
     Ok(status)
+}
+
+/// How `find` walks each start point.
+struct Walk {
+    max_depth: Option<usize>,
+    min_depth: usize,
+    /// `-depth`: each directory is judged after what it holds.
+    depth_first: bool,
+    needs_stat: bool,
+}
+
+impl Walk {
+    /// Walk one start point depth-first, entries in the order the host lists them; whether
+    /// `-quit` ended the walk.
+    async fn run(&self, prog: &mut Prog<'_>, expr: &Expr, start: Visit) -> Result<bool, Flow> {
+        // Each visit, its depth, and whether what it holds is already on the stack.
+        let mut stack: Vec<(Visit, usize, bool)> = vec![(start, 0, false)];
+        while let Some((mut visit, depth, expanded)) = stack.pop() {
+            let mut children = None;
+            if !expanded {
+                if visit.kind == EntryKind::Directory
+                    && self.max_depth.is_none_or(|max| depth < max)
+                {
+                    children = list(prog, &visit.shown).await?.ok();
+                }
+                visit.empty = match visit.kind {
+                    EntryKind::File => visit.size == 0,
+                    EntryKind::Directory => match &children {
+                        Some(entries) => entries.is_empty(),
+                        None => match list(prog, &visit.shown).await? {
+                            Ok(entries) => entries.is_empty(),
+                            Err(_) => false,
+                        },
+                    },
+                };
+                if self.depth_first {
+                    let shown = visit.shown.clone();
+                    stack.push((visit, depth, true));
+                    let entries = children.unwrap_or_default();
+                    self.push(prog, &mut stack, &shown, entries, depth).await?;
+                    continue;
+                }
+            }
+            let mut out = Vec::new();
+            let mut asked = Asked::default();
+            if depth >= self.min_depth {
+                evaluate(expr, &visit, &mut out, &mut asked);
+            }
+            prog.out(&out).await?;
+            if asked.quit {
+                return Ok(true);
+            }
+            if asked.prune {
+                continue;
+            }
+            if let Some(entries) = children {
+                self.push(prog, &mut stack, &visit.shown, entries, depth)
+                    .await?;
+            }
+        }
+        Ok(false)
+    }
+
+    /// Put a directory's entries on the stack, the first to be popped first.
+    async fn push(
+        &self,
+        prog: &mut Prog<'_>,
+        stack: &mut Vec<(Visit, usize, bool)>,
+        parent: &str,
+        entries: Vec<Entry>,
+        depth: usize,
+    ) -> Result<(), Flow> {
+        for entry in entries.into_iter().rev() {
+            let shown = join(parent, &entry.name);
+            let (size, modified) = if entry.kind == EntryKind::File || self.needs_stat {
+                prog.stat_entry(&shown)
+                    .await?
+                    .map_or((0, None), |found| (found.size, found.modified))
+            } else {
+                (0, None)
+            };
+            let visit = Visit {
+                shown,
+                kind: entry.kind,
+                size,
+                modified,
+                empty: false,
+            };
+            stack.push((visit, depth.saturating_add(1), false));
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1501,6 +1776,113 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
         }
     }
     Ok(None)
+}
+
+/// `rmdir`'s `--ignore-fail-on-non-empty`, which has no short form.
+const IGNORE_NON_EMPTY: char = '\u{1}';
+
+pub(super) const RMDIR: Forms = Forms {
+    flags: "pv",
+    valued: "",
+    long: &[
+        long("ignore-fail-on-non-empty", IGNORE_NON_EMPTY, false),
+        long("parents", 'p', false),
+        long("verbose", 'v', false),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
+/// GNU `rmdir`: remove each empty directory, and under `-p` each ancestor named in turn.
+pub async fn rmdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+    let (options, operands) = match getopt(args, &RMDIR) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &RMDIR, error).await,
+    };
+    let has = |letter: char| options.iter().any(|(flag, _)| *flag == letter);
+    let (parents, verbose, ignore) = (has('p'), has('v'), has(IGNORE_NON_EMPTY));
+    if operands.is_empty() {
+        return usage(prog, "missing operand", 1).await;
+    }
+    let mut status = 0;
+    for operand in operands {
+        let mut shown = operand.trim_end_matches('/').to_owned();
+        if shown.is_empty() {
+            shown = operand.clone();
+        }
+        let mut first = true;
+        loop {
+            let named = if first {
+                operand.as_str()
+            } else {
+                shown.as_str()
+            };
+            if verbose {
+                prog.out(format!("rmdir: removing directory, '{named}'\n").as_bytes())
+                    .await?;
+            }
+            match remove_empty(prog, &shown).await? {
+                Ok(()) => {}
+                Err(HostError::NotEmpty) if ignore => break,
+                Err(error) => {
+                    let what = if first { "" } else { "directory " };
+                    prog.err(&format!(
+                        "failed to remove {what}'{named}': {}",
+                        describe(error)
+                    ))
+                    .await?;
+                    status = 1;
+                    break;
+                }
+            }
+            first = false;
+            // `-p` removes `a/b/c`, then `a/b`, then `a`, as GNU cuts the last name each time.
+            match shown.rfind('/') {
+                Some(at) if parents && at > 0 => {
+                    shown.truncate(at);
+                    let kept = shown.trim_end_matches('/').len();
+                    shown.truncate(kept);
+                }
+                _ => break,
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// Remove `path` when it is an empty directory, learned from one page of its listing.
+async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), HostError>, Flow> {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    if base == "." || base == ".." {
+        return Ok(Err(HostError::Invalid));
+    }
+    let absolute = prog.abs(path);
+    if absolute == "/" {
+        return Ok(Err(HostError::Busy));
+    }
+    match lookup(prog, path).await? {
+        Err(error) => return Ok(Err(error)),
+        Ok(None) => return Ok(Err(HostError::NotFound)),
+        Ok(Some((EntryKind::File, _))) => return Ok(Err(HostError::NotADirectory)),
+        Ok(Some((EntryKind::Directory, _))) => {}
+    }
+    sync_path(prog.sh, &absolute).await?;
+    match list_page(prog.sh, &absolute, None).await? {
+        Ok((entries, _)) if entries.is_empty() => {}
+        Ok(_) => return Ok(Err(HostError::NotEmpty)),
+        Err(error) => return Ok(Err(error)),
+    }
+    done_or(
+        prog,
+        Request::Remove {
+            path: absolute,
+            recursive: false,
+        },
+    )
+    .await
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.

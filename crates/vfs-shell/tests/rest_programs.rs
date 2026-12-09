@@ -221,9 +221,9 @@ fn date_refuses_what_it_cannot_read() {
     let (_, stderr, status) = out("date -d 'next blue moon'");
     assert_eq!(status, 1);
     assert_eq!(stderr, "date: invalid date ‘next blue moon’\n");
-    let (_, stderr, status) = out("date -r a.txt");
+    let (_, stderr, status) = out("date -s now");
     assert_eq!(status, 1);
-    assert_eq!(stderr, "date: option '-r' is not supported\n");
+    assert_eq!(stderr, "date: option '-s' is not supported\n");
     let (_, stderr, status) = out("date +%s extra");
     assert_eq!(status, 1);
     assert_eq!(

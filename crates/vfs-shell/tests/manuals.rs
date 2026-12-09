@@ -88,7 +88,7 @@ const LIBRARY: &[(&str, &[&str])] = &[
     (
         "files",
         &[
-            "chmod", "cp", "file", "ls", "mkdir", "mv", "rm", "stat", "touch", "tree",
+            "chmod", "cp", "file", "ls", "mkdir", "mv", "rm", "rmdir", "stat", "touch", "tree",
         ],
     ),
     ("search", &["find", "grep", "rg", "sed", "xargs"]),
