@@ -1897,7 +1897,8 @@ async fn glob(
             if is_last {
                 let mut kept = Vec::new();
                 for (shown, abs) in candidates {
-                    if is_dir(sh, &abs).await? {
+                    // `**/` matches the directories below, not the one it starts in.
+                    if !shown.is_empty() && is_dir(sh, &abs).await? {
                         kept.push((format!("{shown}/"), abs));
                     }
                 }
@@ -1933,6 +1934,9 @@ async fn glob(
                 let mut stack = vec![(shown.clone(), abs.clone())];
                 if !is_last {
                     next.push((shown.clone(), abs.clone()));
+                } else if !shown.is_empty() && shown != "/" {
+                    // A last `**` under a directory names that directory too, as `dir/`.
+                    next.push((format!("{shown}/"), abs.clone()));
                 }
                 while let Some((dir_shown, dir_abs)) = stack.pop() {
                     let entries = list_dir(sh, &dir_abs).await?;

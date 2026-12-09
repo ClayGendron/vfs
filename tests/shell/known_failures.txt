@@ -14,8 +14,6 @@ filename-expansion/backslash-in-an-unquoted-variable-pattern
 filename-expansion/compgen-g-lists-matches
 filename-expansion/extglob-not-enabled-is-a-syntax-error
 filename-expansion/glob-after-a-dot-slash-prefix
-filename-expansion/globstar-alone-lists-everything
-filename-expansion/globstar-with-a-trailing-slash-lists-directories
 found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
 found/here-document-delimiter-from-an-expansion-is-literal
