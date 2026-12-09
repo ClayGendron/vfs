@@ -266,10 +266,12 @@ class AsyncVirtualFileSystem(Kernel):
     the system actor, such a call passes every rights check, so the kernel logs one warning on ``vfs.authority``.
     ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here
     (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
+    It also sets ``lines``, how many lines run here at once, four a core by default: a line past it waits for
+    its turn, in arrival order, under its own deadline, and no ``cli`` call may name it.
 
     A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
-    ``ValueError``.
+    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, or
+    ``lines`` of 0, raises ``ValueError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -318,6 +320,7 @@ class AsyncVirtualFileSystem(Kernel):
         shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
         self._shell_budgets = host_budgets(shell_budgets)
+        self._line_turns = asyncio.Semaphore(self._shell_budgets["lines"])
         if storage is None:
             storage = InMemoryStorage()
         require_storage(storage)
@@ -1928,7 +1931,9 @@ class AsyncVirtualFileSystem(Kernel):
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin)
+        return await run_cli(
+            self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin, turns=self._line_turns
+        )
 
     async def exec(
         self,
