@@ -4,7 +4,6 @@ arithmetic/obsolete-bracket-form
 arithmetic/out-of-range-negative-subscript
 arrays/associative-empty-key
 arrays/associative-integer-attribute
-arrays/mapfile-with-a-callback
 arrays/nameref-to-an-element
 arrays/negative-index-out-of-range-read
 arrays/octal-looking-subscripts
@@ -32,11 +31,6 @@ builtin-declare/uppercase-on-array-elements
 builtin-getopts/getopts-invalid-option-message
 builtin-getopts/getopts-missing-argument-message
 builtin-getopts/getopts-opterr-zero-suppresses-messages
-builtin-mapfile/associative-array-is-refused
-builtin-mapfile/callback-with-quantum
-builtin-mapfile/invalid-array-name
-builtin-mapfile/invalid-count
-builtin-mapfile/readonly-array
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset

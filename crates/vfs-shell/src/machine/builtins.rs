@@ -952,7 +952,16 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
         };
         match arg.as_str() {
             "-t" => trim = true,
-            "-n" => count = value().parse().ok().filter(|n| *n > 0),
+            "-n" => {
+                let text = value();
+                match text.parse::<usize>() {
+                    Ok(n) => count = Some(n).filter(|n| *n > 0),
+                    Err(_) => {
+                        err(sh, name, &format!("{text}: invalid line count")).await?;
+                        return Ok(1);
+                    }
+                }
+            }
             "-s" => skip = value().parse().unwrap_or(0),
             "-O" => origin = value().parse().ok(),
             "-d" => delimiter = value().bytes().next().unwrap_or(0),
@@ -960,6 +969,22 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
             "-C" => callback = Some(value()),
             "-c" => quantum = value().parse().unwrap_or(5000).max(1),
             other => target = other.to_owned(),
+        }
+    }
+    if !is_name(&target) {
+        err(sh, name, &format!("`{target}': not a valid identifier")).await?;
+        return Ok(1);
+    }
+    if let Some(var) = sh.vars.get(&target) {
+        if var.has(vars::READONLY) {
+            let line = sh.lineno;
+            sh.error_text(&format!("bash: line {line}: {target}: readonly variable\n"))
+                .await?;
+            return Ok(1);
+        }
+        if var.is_assoc() {
+            err(sh, name, &format!("{target}: not an indexed array")).await?;
+            return Ok(1);
         }
     }
     let mut map = match origin {
@@ -997,7 +1022,7 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
             line.push(char::from(delimiter));
         }
         if let Some(callback) = &callback
-            && (read_lines.is_multiple_of(quantum) && read_lines > 0 || quantum == 1)
+            && read_lines.saturating_add(1).is_multiple_of(quantum)
         {
             let words = vec![callback.clone(), next.to_string(), line.clone()];
             let call: Vec<String> = callback
