@@ -44,18 +44,12 @@ if TYPE_CHECKING:
     from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Invocation
 
+_VERB_PROGRAMS: Final = ("glob", "search", "traverse", "grant", "revoke", "grants", "edit", "mkedge", "rmedge")
+
 USAGE: Final[dict[str, str]] = {
-    "glob": "Usage: glob [-t f|d] [-n MAX] [--files-from=FILE] PATTERN [PATH]...\n",
-    "search": "Usage: search [-n LIMIT] [--files-from=FILE] QUERY [PATH]...\n",
-    "traverse": "Usage: traverse [OPTION]... [--files-from=FILE] METHOD [START]...\n",
-    "grant": "Usage: grant PATH PRINCIPAL LEVEL\n",
-    "revoke": "Usage: revoke PATH PRINCIPAL\n",
-    "grants": "Usage: grants PATH\n",
-    "edit": "Usage: edit [-a] PATH OLD NEW\n",
-    "mkedge": "Usage: mkedge -t TYPE SOURCE TARGET\n",
-    "rmedge": "Usage: rmedge -t TYPE SOURCE TARGET\n",
+    name: (extension().shell_manual(name) or "").splitlines(keepends=True)[0] for name in _VERB_PROGRAMS
 }
-"""Each verb program's usage line, the first line of its manual and of a misuse."""
+"""Each verb program's usage line, derived from its manual."""
 
 UNREAD_INPUT: Final = "standard input was not read; add --files-from=- to read paths from it"
 """What a finding program prints for a pipe it was handed and not told to read; it exits 2."""
@@ -85,14 +79,14 @@ async def glob(caller: Caller, asked: Invocation) -> Ran | Reads:
             return _misuse("glob", f"invalid type: {quoted(_last(options, 't') or '')}")
         kind = "directory" if _last(options, "t") == "d" else "file"
     count = _count(_last(options, "n"))
-    if count is False:
+    if not count.valid:
         return _misuse("glob", f"invalid count: {quoted(_last(options, 'n') or '')}")
     out = Out("glob")
     roots = await _roots(caller, out, asked, options, operands[1:])
     if not isinstance(roots, _Roots):
         return roots
     result = await caller.fs.glob(
-        operands[0], paths=tuple(roots.named) or None, kind=kind, max_count=count, authority=caller.authority
+        operands[0], paths=tuple(roots.named) or None, kind=kind, max_count=count.value, authority=caller.authority
     )
     trouble = report(caller, out, "glob", result, roots.named)
     rows = sorted(str(row.path) for row in result.rows)
@@ -110,7 +104,7 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not operands:
         return _misuse("search", "missing query")
     limit = _count(_last(options, "n"))
-    if limit is False:
+    if not limit.valid:
         return _misuse("search", f"invalid limit: {quoted(_last(options, 'n') or '')}")
     out = Out("search")
     roots = await _roots(caller, out, asked, options, operands[1:])
@@ -118,7 +112,7 @@ async def search(caller: Caller, asked: Invocation) -> Ran | Reads:
         return roots
     result = await caller.fs.search(
         operands[0],
-        limit=10 if limit is None else limit,
+        limit=10 if limit.value is None else limit.value,
         paths=tuple(roots.named) or None,
         authority=caller.authority,
     )
@@ -157,15 +151,16 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         return _misuse("traverse", "missing start")
     depth: int | None = TRAVERSE_DEPTH_DEFAULT
     if "d" in options:
-        hops = _count(_last(options, "d"), zero=True)
-        if _last(options, "d") == "all":
+        raw_depth = _last(options, "d")
+        hops = _count(raw_depth, zero=True)
+        if raw_depth == "all":
             depth = None
-        elif isinstance(hops, bool) or hops is None:
-            return _misuse("traverse", f"invalid depth: {quoted(_last(options, 'd') or '')}")
+        elif not hops.valid or hops.value is None:
+            return _misuse("traverse", f"invalid depth: {quoted(raw_depth or '')}")
         else:
-            depth = hops
+            depth = hops.value
     limit = _count(_last(options, "n"))
-    if limit is False:
+    if not limit.valid:
         return _misuse("traverse", f"invalid limit: {quoted(_last(options, 'n') or '')}")
     out = Out("traverse")
     roots = await _roots(caller, out, asked, options, starts)
@@ -180,7 +175,7 @@ async def traverse(caller: Caller, asked: Invocation) -> Ran | Reads:
         edge_types=tuple(options.get("t", ())),
         edge_types_not=tuple(options.get("T", ())),
         minimal="m" in options,
-        limit=TRAVERSE_LIMIT_DEFAULT if limit is None else limit,
+        limit=TRAVERSE_LIMIT_DEFAULT if limit.value is None else limit.value,
         authority=caller.authority,
     )
     # The walk's one cut is at the limit its line set, so the nodes are the answer asked for.
@@ -310,55 +305,22 @@ def _getopt(
     of ``named`` has no letter and requires a value; it is kept under its own name.
     """
     longs = longs or {}
+    long_specs = [
+        *((long_name, key, key in values) for long_name, key in longs.items()),
+        *((long_name, long_name, True) for long_name in named),
+    ]
+    tag, payload = extension().shell_parse_options(words, flags, values, long_specs)
+    if tag == "help":
+        return Ran(((1, (extension().shell_manual(name) or "").encode()),), 0)
+    if tag == "version":
+        return Ran(((1, extension().shell_version(name).encode()),), 0)
+    if tag == "misuse":
+        return _misuse(name, str(payload))
+    pairs, operands = payload
     options: dict[str, list[str]] = {}
-    operands: list[str] = []
-    index = 0
-    while index < len(words):
-        word = words[index]
-        index += 1
-        if word == "--":
-            operands.extend(words[index:])
-            break
-        if word == "--help":
-            return Ran(((1, (extension().shell_manual(name) or "").encode()),), 0)
-        if word == "--version":
-            return Ran(((1, extension().shell_version(name).encode()),), 0)
-        if not word.startswith("-") or word == "-":
-            operands.append(word)
-            continue
-        pairs: list[tuple[str, str | None]] = []
-        if word.startswith("--"):
-            long, equals, value = word[2:].partition("=")
-            letter = long if long in named else longs.get(long)
-            if letter is None:
-                return _misuse(name, f"unrecognized option '{word}'")
-            takes = long in named or letter in values
-            if takes and not equals:
-                if index >= len(words):
-                    return _misuse(name, f"option '--{long}' requires an argument")
-                value, index = words[index], index + 1
-            elif not takes and equals:
-                return _misuse(name, f"option '--{long}' doesn't allow an argument")
-            pairs.append((letter, value if takes else None))
-        else:
-            at = 1
-            while at < len(word):
-                letter = word[at]
-                at += 1
-                if letter in values:
-                    value = word[at:]
-                    if not value:
-                        if index >= len(words):
-                            return _misuse(name, f"option requires an argument -- '{letter}'")
-                        value, index = words[index], index + 1
-                    pairs.append((letter, value))
-                    break
-                if letter not in flags:
-                    return _misuse(name, f"invalid option -- '{letter}'")
-                pairs.append((letter, None))
-        for letter, value in pairs:
-            options.setdefault(letter, []).append(value or "")
-    return options, operands
+    for key, value in pairs:
+        options.setdefault(key, []).append(value)
+    return options, list(operands)
 
 
 def _operands(name: str, words: list[str], wanted: tuple[str, ...]) -> list[str] | Ran:
@@ -390,18 +352,26 @@ def _last(options: dict[str, list[str]], letter: str) -> str | None:
     return values[-1] if values else None
 
 
-def _count(value: str | None, *, zero: bool = False) -> int | None | bool:
-    """A count option's value: ``None`` when not given, ``False`` when it is no count or past the verbs'
-    ceiling. The digits are measured before any is converted, so a word of any length is read in its
-    length's time."""
+class _Count(NamedTuple):
+    """Result of parsing an optional positive integer CLI option value."""
+
+    valid: bool
+    value: int | None
+
+
+def _count(value: str | None, *, zero: bool = False) -> _Count:
+    """A count option's value: ``_Count(True, None)`` when not given, ``_Count(False, None)`` when invalid.
+
+    The digits are measured before any is converted, so a word of any length is read in its length's time.
+    """
     if value is None:
-        return None
+        return _Count(True, None)
     if not (value.isascii() and value.isdigit()):
-        return False
+        return _Count(False, None)
     digits = value.lstrip("0")
     if len(digits) > _CEILING_DIGITS or int(digits or "0") > INT_CEILING or (not digits and not zero):
-        return False
-    return int(digits or "0")
+        return _Count(False, None)
+    return _Count(True, int(digits or "0"))
 
 
 def _rung(level: str) -> Rung:

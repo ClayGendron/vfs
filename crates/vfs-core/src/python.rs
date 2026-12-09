@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
@@ -32,7 +32,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 20;
+const PROTOCOL_VERSION: u32 = 21;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -320,6 +320,97 @@ fn shell_manual(name: &str) -> Option<String> {
 #[pyfunction]
 fn shell_version(name: &str) -> String {
     shell::manuals::version(name)
+}
+
+/// Parse GNU `getopt_long` options using the shell crate's own prefix resolver.
+#[pyfunction]
+fn shell_parse_options<'py>(
+    py: Python<'py>,
+    args: Vec<String>,
+    flags: &str,
+    valued: &str,
+    longs: Vec<(String, String, bool)>,
+) -> PyResult<(&'static str, Py<PyAny>)> {
+    let borrowed: Vec<(&str, &str, bool)> = longs
+        .iter()
+        .map(|(n, k, t)| (n.as_str(), k.as_str(), *t))
+        .collect();
+    match shell::programs::parse_options(&args, flags, valued, &borrowed) {
+        shell::programs::ParsedOptions::Ok { options, operands } => {
+            Ok(("ok", (options, operands).into_pyobject(py)?.into_any().unbind()))
+        }
+        shell::programs::ParsedOptions::Help => Ok(("help", py.None())),
+        shell::programs::ParsedOptions::Version => Ok(("version", py.None())),
+        shell::programs::ParsedOptions::Misuse(msg) => {
+            Ok(("misuse", msg.into_pyobject(py)?.into_any().unbind()))
+        }
+    }
+}
+
+/// Parse `grep` words using the shell crate's `GREP` table and resolver.
+#[pyfunction]
+fn shell_parse_grep<'py>(py: Python<'py>, args: Vec<String>) -> PyResult<(&'static str, Py<PyAny>)> {
+    match shell::programs::parse_grep_host(&args) {
+        shell::programs::GrepHostParse::HandBack => Ok(("hand_back", py.None())),
+        shell::programs::GrepHostParse::FilesFromTwice => Ok(("files_from_twice", py.None())),
+        shell::programs::GrepHostParse::Walk { what, operands } => {
+            Ok(("walk", (what, operands).into_pyobject(py)?.into_any().unbind()))
+        }
+        shell::programs::GrepHostParse::Parsed {
+            patterns,
+            dialect,
+            options,
+            with_name,
+            includes,
+            excludes,
+            operands,
+            files_from,
+            counts,
+        } => {
+            let dict = PyDict::new(py);
+            dict.set_item("patterns", patterns)?;
+            dict.set_item("dialect", dialect)?;
+            dict.set_item("options", options)?;
+            dict.set_item("with_name", with_name)?;
+            dict.set_item("includes", includes)?;
+            dict.set_item("excludes", excludes)?;
+            dict.set_item("operands", operands)?;
+            dict.set_item("files_from", files_from)?;
+            let counts_str: Vec<(String, String)> =
+                counts.into_iter().map(|(c, v)| (c.to_string(), v)).collect();
+            dict.set_item("counts", counts_str)?;
+            Ok(("parsed", dict.into_any().unbind()))
+        }
+    }
+}
+
+/// Parse `find` words using the shell crate's `FindParser`.
+#[pyfunction]
+fn shell_parse_find<'py>(py: Python<'py>, args: Vec<String>) -> PyResult<(&'static str, Py<PyAny>)> {
+    match shell::programs::parse_find_host(&args) {
+        shell::programs::FindHostParse::HandBack => Ok(("hand_back", py.None())),
+        shell::programs::FindHostParse::Walk { starts, token } => {
+            Ok(("walk", (starts, token).into_pyobject(py)?.into_any().unbind()))
+        }
+        shell::programs::FindHostParse::Parsed {
+            starts,
+            mindepth,
+            maxdepth,
+            tests,
+        } => {
+            let py_tests: Vec<(&'static str, &'static str, String, bool)> = tests
+                .into_iter()
+                .map(|t| (t.token, t.reads, t.value, t.nocase))
+                .collect();
+            Ok((
+                "parsed",
+                (starts, mindepth, maxdepth, py_tests)
+                    .into_pyobject(py)?
+                    .into_any()
+                    .unbind(),
+            ))
+        }
+    }
 }
 
 /// Grammar names the chunk registry serves; the host's extension map
@@ -728,6 +819,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SHELL_DEADLINE_STATUS", crate::shell_binding::DEADLINE_STATUS)?;
     m.add("SHELL_CANCELLED_STATUS", crate::shell_binding::CANCELLED_STATUS)?;
     m.add("SHELL_UNCOUNTED_OPS", crate::shell_binding::UNCOUNTED_OPS.to_vec())?;
+    m.add("SHELL_GREP_LONG_NAMES", shell::programs::grep_long_names())?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
@@ -735,6 +827,9 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
     m.add_function(wrap_pyfunction!(shell_manual, m)?)?;
     m.add_function(wrap_pyfunction!(shell_version, m)?)?;
+    m.add_function(wrap_pyfunction!(shell_parse_options, m)?)?;
+    m.add_function(wrap_pyfunction!(shell_parse_grep, m)?)?;
+    m.add_function(wrap_pyfunction!(shell_parse_find, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
     m.add_function(wrap_pyfunction!(python_imports, m)?)?;

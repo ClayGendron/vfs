@@ -1,7 +1,7 @@
 //! GNU `grep`: basic, extended or fixed patterns over files, standard input
 //! or, with `-r`, directory trees walked through the machine's requests.
 
-use super::{Forms, Misuse, Prog, describe, getopt, long, optional, unserved};
+use super::{ANSWERED, Forms, Misuse, Prog, describe, getopt, long, optional, resolve, unserved};
 use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow, HostError};
@@ -656,4 +656,280 @@ async fn grep_misuse(prog: &mut Prog<'_>, error: Misuse) -> Result<i32, Flow> {
         prog.sh.error_text(&hint).await?;
     }
     Ok(GREP.status)
+}
+
+/// Every long option name declared by `GREP`.
+pub fn grep_long_names() -> Vec<&'static str> {
+    GREP.long.iter().map(|entry| entry.name).collect()
+}
+
+/// Result of parsing `grep` words for an indexed host, sharing `GREP`'s option table.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GrepHostParse {
+    /// Hand back to the shell library (non-recursive, misuse, `--help`/`--version`, or unserved option).
+    HandBack,
+    /// `--files-from` given more than once.
+    FilesFromTwice,
+    /// Recursive invocation with a library-only option or `-` beside directories.
+    Walk { what: String, operands: Vec<String> },
+    /// Parsed recursive or `--files-from` invocation ready for index-vs-scan planning.
+    Parsed {
+        patterns: Vec<String>,
+        dialect: &'static str,
+        options: Vec<&'static str>,
+        with_name: Option<bool>,
+        includes: Vec<String>,
+        excludes: Vec<String>,
+        operands: Vec<String>,
+        files_from: Option<String>,
+        counts: Vec<(char, String)>,
+    },
+}
+
+fn grep_flag_setting(letter: char) -> Option<&'static str> {
+    Some(match letter {
+        'E' => "extended",
+        'F' => "fixed",
+        'G' => "basic",
+        'i' | 'y' => "ignore_case",
+        'n' => "number",
+        'l' => "files_with",
+        'L' => "files_without",
+        'c' => "count",
+        'r' | 'R' => "recursive",
+        'h' => "no_name",
+        'H' => "with_name",
+        's' => "silent",
+        'q' => "quiet",
+        'w' => "word",
+        'v' => "invert",
+        'x' => "line",
+        _ => return None,
+    })
+}
+
+fn apply_grep_flag(
+    letter: char,
+    dialect: &mut &'static str,
+    with_name: &mut Option<bool>,
+    options: &mut Vec<&'static str>,
+    walked: &mut Option<char>,
+) -> bool {
+    if matches!(letter, 'o' | 'b' | 'Z' | 'a' | 'I' | 'U') {
+        *walked = walked.or(Some(letter));
+        return true;
+    }
+    let Some(setting) = grep_flag_setting(letter) else {
+        return false;
+    };
+    match setting {
+        "extended" => *dialect = "extended",
+        "fixed" => *dialect = "fixed",
+        "basic" => *dialect = "basic",
+        "no_name" => *with_name = Some(false),
+        "with_name" => *with_name = Some(true),
+        other => {
+            if !options.contains(&other) {
+                options.push(other);
+            }
+        }
+    }
+    true
+}
+
+/// Parse `args` as `grep` using `GREP`'s own long-option table and prefix resolver,
+/// additionally handling host-only `--include=GLOB`, `--exclude=GLOB`, and `--files-from=FILE`.
+pub fn parse_grep_host(args: &[String]) -> GrepHostParse {
+    let mut options: Vec<&'static str> = Vec::new();
+    let mut dialect: &'static str = "basic";
+    let mut with_name: Option<bool> = None;
+    let mut patterns: Vec<String> = Vec::new();
+    let mut includes: Vec<String> = Vec::new();
+    let mut excludes: Vec<String> = Vec::new();
+    let mut operands: Vec<String> = Vec::new();
+    let mut files_from: Option<String> = None;
+    let mut counts: Vec<(char, String)> = Vec::new();
+    let mut digits: Option<String> = None;
+    let mut walked: Option<char> = None;
+    let mut done = false;
+    let mut rest = args.iter();
+
+    while let Some(word) = rest.next() {
+        if done || !word.starts_with('-') || word == "-" {
+            operands.push(word.clone());
+            continue;
+        }
+        if word == "--" {
+            done = true;
+            continue;
+        }
+        if let Some(text) = word.strip_prefix("--") {
+            let (name, inline) = match text.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_owned())),
+                None => (text, None),
+            };
+            let Ok(option) = resolve(word, name, GREP.long) else {
+                return GrepHostParse::HandBack;
+            };
+            digits = None;
+            if std::ptr::eq(option, &ANSWERED[0]) || std::ptr::eq(option, &ANSWERED[1]) {
+                return GrepHostParse::HandBack;
+            }
+            if option.name == "files-from" {
+                let Some(value) = inline else {
+                    return GrepHostParse::HandBack;
+                };
+                if files_from.is_some() {
+                    return GrepHostParse::FilesFromTwice;
+                }
+                files_from = Some(value);
+                continue;
+            }
+            if option.name == "include" {
+                let Some(value) = inline else {
+                    return GrepHostParse::HandBack;
+                };
+                if !excludes.is_empty() {
+                    return GrepHostParse::HandBack;
+                }
+                includes.push(value);
+                continue;
+            }
+            if option.name == "exclude" {
+                let Some(value) = inline else {
+                    return GrepHostParse::HandBack;
+                };
+                excludes.push(value);
+                continue;
+            }
+            let Some(letter) = option.letter else {
+                return GrepHostParse::HandBack;
+            };
+            if letter == 'K' {
+                // --color / --colour (optional value)
+                continue;
+            }
+            if letter == 'J' {
+                // --line-buffered (no value)
+                if inline.is_some() {
+                    return GrepHostParse::HandBack;
+                }
+                continue;
+            }
+            if option.takes {
+                let value = match inline {
+                    Some(v) => v,
+                    None => match rest.next() {
+                        Some(v) => v.clone(),
+                        None => return GrepHostParse::HandBack,
+                    },
+                };
+                match letter {
+                    'e' => patterns.extend(value.split('\n').map(str::to_owned)),
+                    'f' => {
+                        walked = walked.or(Some('f'));
+                        patterns.push(value);
+                    }
+                    'm' | 'A' | 'B' | 'C' => counts.push((letter, value)),
+                    _ => return GrepHostParse::HandBack,
+                }
+            } else {
+                if inline.is_some() {
+                    return GrepHostParse::HandBack;
+                }
+                if !apply_grep_flag(
+                    letter,
+                    &mut dialect,
+                    &mut with_name,
+                    &mut options,
+                    &mut walked,
+                ) {
+                    return GrepHostParse::HandBack;
+                }
+            }
+            continue;
+        }
+        let Some(cluster) = word.strip_prefix('-') else {
+            operands.push(word.clone());
+            continue;
+        };
+        for (at, letter) in cluster.char_indices() {
+            if letter.is_ascii_digit() {
+                let mut acc = digits.take().unwrap_or_default();
+                acc.push(letter);
+                counts.push(('N', acc.clone()));
+                digits = Some(acc);
+                continue;
+            }
+            digits = None;
+            if matches!(letter, 'e' | 'f' | 'm' | 'A' | 'B' | 'C') {
+                let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
+                let value = match attached.filter(|t| !t.is_empty()) {
+                    Some(t) => t.to_owned(),
+                    None => match rest.next() {
+                        Some(v) => v.clone(),
+                        None => return GrepHostParse::HandBack,
+                    },
+                };
+                match letter {
+                    'e' => patterns.extend(value.split('\n').map(str::to_owned)),
+                    'f' => {
+                        walked = walked.or(Some('f'));
+                        patterns.push(value);
+                    }
+                    _ => counts.push((letter, value)),
+                }
+                break;
+            }
+            if !apply_grep_flag(
+                letter,
+                &mut dialect,
+                &mut with_name,
+                &mut options,
+                &mut walked,
+            ) {
+                return GrepHostParse::HandBack;
+            }
+        }
+    }
+
+    if !options.contains(&"recursive") && files_from.is_none() {
+        return GrepHostParse::HandBack;
+    }
+    if patterns.is_empty() {
+        if operands.is_empty() {
+            return GrepHostParse::HandBack;
+        }
+        let first = operands.remove(0);
+        patterns.extend(first.split('\n').map(str::to_owned));
+    }
+    if operands.iter().any(|op| op == "-") {
+        if files_from.is_some() || operands.len() == 1 {
+            return GrepHostParse::HandBack;
+        }
+        return GrepHostParse::Walk {
+            what: "- beside a directory".to_owned(),
+            operands,
+        };
+    }
+    if let Some(ch) = walked {
+        if files_from.is_some() || !includes.is_empty() || !excludes.is_empty() {
+            return GrepHostParse::HandBack;
+        }
+        return GrepHostParse::Walk {
+            what: format!("-{ch}"),
+            operands,
+        };
+    }
+    GrepHostParse::Parsed {
+        patterns,
+        dialect,
+        options,
+        with_name,
+        includes,
+        excludes,
+        operands,
+        files_from,
+        counts,
+    }
 }

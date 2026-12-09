@@ -740,7 +740,42 @@ fn compile(pattern: &str) -> crate::machine::pattern::Pattern {
     crate::machine::pattern::Pattern::compile(&chars, false)
 }
 
-pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+/// One index-servable predicate extracted by [`parse_find_host`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct FindHostTest {
+    pub token: &'static str,
+    pub reads: &'static str,
+    pub value: String,
+    pub nocase: bool,
+}
+
+/// Result of parsing `find` words for an indexed host, sharing `FindParser`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FindHostParse {
+    /// Hand back to the shell library (misuse, `--help`/`--version`, or unsupported predicate).
+    HandBack,
+    /// Valid `find` expression that uses a predicate/operator the index cannot serve.
+    Walk {
+        starts: Vec<String>,
+        token: &'static str,
+    },
+    /// Flat conjunction of index-servable predicates with depth bounds.
+    Parsed {
+        starts: Vec<String>,
+        mindepth: usize,
+        maxdepth: Option<usize>,
+        tests: Vec<FindHostTest>,
+    },
+}
+
+struct FindSplit {
+    starts: Vec<String>,
+    tokens: Vec<String>,
+    min_depth: usize,
+    max_depth: Option<usize>,
+}
+
+fn split_find_args(args: &[String]) -> Result<FindSplit, String> {
     let split = args
         .iter()
         .position(|a| a.starts_with('-') && a.len() > 1 || a == "!" || a == "(")
@@ -750,7 +785,6 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     if starts.is_empty() {
         starts.push(".".to_owned());
     }
-    // Global options first, wherever they are.
     let mut max_depth: Option<usize> = None;
     let mut min_depth = 0usize;
     let mut index = 0usize;
@@ -762,11 +796,9 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 .cloned()
                 .unwrap_or_default();
             let Ok(number) = value.parse::<usize>() else {
-                prog.err(&format!(
+                return Err(format!(
                     "Expected a positive decimal integer argument to {token}, but got ‘{value}’"
-                ))
-                .await?;
-                return Ok(1);
+                ));
             };
             if token == "-maxdepth" {
                 max_depth = Some(number);
@@ -778,6 +810,130 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
         index = index.saturating_add(1);
     }
+    Ok(FindSplit {
+        starts,
+        tokens,
+        min_depth,
+        max_depth,
+    })
+}
+
+fn flatten_find_expr(
+    expr: &Expr,
+    is_rightmost: bool,
+    out: &mut Vec<FindHostTest>,
+) -> Result<(), &'static str> {
+    match expr {
+        Expr::True => Ok(()),
+        Expr::Name(value, nocase) => {
+            out.push(FindHostTest {
+                token: if *nocase { "-iname" } else { "-name" },
+                reads: "name",
+                value: value.clone(),
+                nocase: *nocase,
+            });
+            Ok(())
+        }
+        Expr::Path(value, nocase) => {
+            out.push(FindHostTest {
+                token: if *nocase { "-ipath" } else { "-path" },
+                reads: "path",
+                value: value.clone(),
+                nocase: *nocase,
+            });
+            Ok(())
+        }
+        Expr::Type(kind @ ('f' | 'd')) => {
+            out.push(FindHostTest {
+                token: "-type",
+                reads: "type",
+                value: kind.to_string(),
+                nocase: false,
+            });
+            Ok(())
+        }
+        Expr::Type(_) => Err("-type"),
+        Expr::Print(false) if is_rightmost => Ok(()),
+        Expr::Print(false) => Err("-print"),
+        Expr::Print(true) => Err("-print0"),
+        Expr::Empty => Err("-empty"),
+        Expr::Prune => Err("-prune"),
+        Expr::Quit => Err("-quit"),
+        Expr::Size(..) => Err("-size"),
+        Expr::Newer(..) => Err("-newer"),
+        Expr::Or(..) => Err("-o"),
+        Expr::Not(inner) if matches!(inner.as_ref(), Expr::True) => Err("-false"),
+        Expr::Not(_) => Err("!"),
+        Expr::And(left, right) => {
+            flatten_find_expr(left, false, out)?;
+            flatten_find_expr(right, is_rightmost, out)
+        }
+    }
+}
+
+/// Parse `args` as `find` using `FindParser`, classifying the result for an indexed host.
+pub fn parse_find_host(args: &[String]) -> FindHostParse {
+    let Ok(FindSplit {
+        starts,
+        tokens,
+        min_depth,
+        max_depth,
+    }) = split_find_args(args)
+    else {
+        return FindHostParse::HandBack;
+    };
+    let mut parser = FindParser {
+        tokens: &tokens,
+        pos: 0,
+        has_action: false,
+        depth_first: false,
+        needs_stat: false,
+        references: Vec::new(),
+        stray: None,
+        asked: None,
+    };
+    let expr = if tokens.is_empty() {
+        Expr::True
+    } else {
+        match parser.or() {
+            Ok(expr) if parser.pos >= tokens.len() => expr,
+            _ => return FindHostParse::HandBack,
+        }
+    };
+    if parser.asked.is_some() {
+        return FindHostParse::HandBack;
+    }
+    if parser.depth_first {
+        return FindHostParse::Walk {
+            starts,
+            token: "-depth",
+        };
+    }
+    let mut tests = Vec::new();
+    match flatten_find_expr(&expr, true, &mut tests) {
+        Ok(()) => FindHostParse::Parsed {
+            starts,
+            mindepth: min_depth,
+            maxdepth: max_depth,
+            tests,
+        },
+        Err(token) => FindHostParse::Walk { starts, token },
+    }
+}
+
+pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+    let FindSplit {
+        starts,
+        tokens,
+        min_depth,
+        max_depth,
+    } = match split_find_args(args) {
+        Ok(split) => split,
+        Err(message) => {
+            prog.err(&message).await?;
+            return Ok(1);
+        }
+    };
     let mut parser = FindParser {
         tokens: &tokens,
         pos: 0,

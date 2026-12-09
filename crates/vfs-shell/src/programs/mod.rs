@@ -29,6 +29,9 @@ use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
 use crate::manuals;
 
+pub use self::files::{FindHostParse, FindHostTest, parse_find_host};
+pub use self::grep::{GrepHostParse, grep_long_names, parse_grep_host};
+
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
     "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
@@ -842,4 +845,193 @@ fn same(one: &Long, other: &Long) -> bool {
         && one.letter == other.letter
         && one.takes == other.takes
         && one.optional == other.optional
+}
+
+/// Result of parsing a caller-declared GNU `getopt_long` table for a host program.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParsedOptions {
+    /// Options in order typed as `(key, value)` pairs, plus permuted positional operands.
+    Ok {
+        options: Vec<(String, String)>,
+        operands: Vec<String>,
+    },
+    /// `--help` (or a unique prefix of it).
+    Help,
+    /// `--version` (or a unique prefix of it).
+    Version,
+    /// A GNU getopt error message (without the program prefix or usage line).
+    Misuse(String),
+}
+
+enum ResolvedDyn<'a> {
+    Help,
+    Version,
+    Option {
+        name: &'a str,
+        key: &'a str,
+        takes: bool,
+    },
+}
+
+fn resolve_dyn<'a>(
+    arg: &str,
+    name: &str,
+    longs: &'a [(&'a str, &'a str, bool)],
+) -> Result<ResolvedDyn<'a>, String> {
+    let entry_of = |idx: usize| -> Option<(&'a str, &'a str, bool, bool)> {
+        if let Some((n, k, t)) = longs.get(idx) {
+            Some((n, k, *t, false))
+        } else if idx == longs.len() {
+            Some(("help", "help", false, true))
+        } else if idx == longs.len().saturating_add(1) {
+            Some(("version", "version", false, true))
+        } else {
+            None
+        }
+    };
+    let total = longs.len().saturating_add(2);
+    let to_resolved = |(n, k, t, builtin): (&'a str, &'a str, bool, bool)| -> ResolvedDyn<'a> {
+        if builtin {
+            if n == "help" {
+                ResolvedDyn::Help
+            } else {
+                ResolvedDyn::Version
+            }
+        } else {
+            ResolvedDyn::Option {
+                name: n,
+                key: k,
+                takes: t,
+            }
+        }
+    };
+    for idx in 0..total {
+        if let Some(entry) = entry_of(idx)
+            && entry.0 == name
+        {
+            return Ok(to_resolved(entry));
+        }
+    }
+    let mut candidates = Vec::new();
+    for idx in 0..total {
+        if let Some(entry) = entry_of(idx)
+            && entry.0.starts_with(name)
+        {
+            candidates.push(entry);
+        }
+    }
+    let Some((first, others)) = candidates.split_first() else {
+        return Err(format!("unrecognized option '{arg}'"));
+    };
+    let same_entry = |a: &(&str, &str, bool, bool), b: &(&str, &str, bool, bool)| -> bool {
+        !a.3 && !b.3 && a.1 == b.1 && a.2 == b.2
+    };
+    let differing: Vec<_> = others.iter().filter(|o| !same_entry(first, o)).collect();
+    if differing.is_empty() {
+        return Ok(to_resolved(*first));
+    }
+    let names: Vec<String> = std::iter::once(first)
+        .chain(differing)
+        .map(|o| format!("'--{}'", o.0))
+        .collect();
+    Err(format!(
+        "option '{arg}' is ambiguous; possibilities: {}",
+        names.join(" ")
+    ))
+}
+
+/// Parse `args` using GNU `getopt_long` rules against a dynamically supplied option table.
+/// Each entry in `longs` is `(long_name, key, takes_value)`. Short options map to their
+/// single-character string key; `--help` and `--version` are recognized automatically.
+pub fn parse_options(
+    args: &[String],
+    flags: &str,
+    valued: &str,
+    longs: &[(&str, &str, bool)],
+) -> ParsedOptions {
+    let mut options: Vec<(String, String)> = Vec::new();
+    let mut operands: Vec<String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            operands.extend(rest.by_ref().cloned());
+            break;
+        }
+        if let Some(text) = arg.strip_prefix("--") {
+            let (name, inline) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (text, None),
+            };
+            let resolved = match resolve_dyn(arg, name, longs) {
+                Ok(entry) => entry,
+                Err(message) => return ParsedOptions::Misuse(message),
+            };
+            match resolved {
+                ResolvedDyn::Help => {
+                    if inline.is_some() {
+                        return ParsedOptions::Misuse(
+                            "option '--help' doesn't allow an argument".to_owned(),
+                        );
+                    }
+                    return ParsedOptions::Help;
+                }
+                ResolvedDyn::Version => {
+                    if inline.is_some() {
+                        return ParsedOptions::Misuse(
+                            "option '--version' doesn't allow an argument".to_owned(),
+                        );
+                    }
+                    return ParsedOptions::Version;
+                }
+                ResolvedDyn::Option { name, key, takes } => {
+                    let value = match (takes, inline) {
+                        (false, None) => String::new(),
+                        (false, Some(_)) => {
+                            return ParsedOptions::Misuse(format!(
+                                "option '--{name}' doesn't allow an argument"
+                            ));
+                        }
+                        (true, Some(value)) => value,
+                        (true, None) => match rest.next() {
+                            Some(value) => value.clone(),
+                            None => {
+                                return ParsedOptions::Misuse(format!(
+                                    "option '--{name}' requires an argument"
+                                ));
+                            }
+                        },
+                    };
+                    options.push((key.to_owned(), value));
+                }
+            }
+            continue;
+        }
+        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) else {
+            operands.push(arg.clone());
+            continue;
+        };
+        for (at, letter) in cluster.char_indices() {
+            let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
+            if valued.contains(letter) {
+                let value = match attached.filter(|text| !text.is_empty()) {
+                    Some(text) => text.to_owned(),
+                    None => match rest.next() {
+                        Some(text) => text.clone(),
+                        None => {
+                            return ParsedOptions::Misuse(format!(
+                                "option requires an argument -- '{letter}'"
+                            ));
+                        }
+                    },
+                };
+                options.push((letter.to_string(), value));
+                break;
+            }
+            if !flags.contains(letter) {
+                return ParsedOptions::Misuse(format!("invalid option -- '{letter}'"));
+            }
+            options.push((letter.to_string(), String::new()));
+        }
+    }
+    ParsedOptions::Ok { options, operands }
 }
