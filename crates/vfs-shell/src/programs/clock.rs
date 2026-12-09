@@ -318,13 +318,13 @@ fn relative(lower: &str, now: i64) -> Option<i64> {
 /// `at` printed by a `strftime` format, in UTC; `at` is within `LARGEST`. A conversion takes
 /// GNU's flags `-`, `_`, `0` and `^` and a width; a flag or modifier it does not serve is the
 /// error, as the directive was written. A letter GNU does not know prints as it stands.
-// Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
-#[allow(clippy::arithmetic_side_effects)]
 pub fn strftime(format: &str, at: i64) -> Result<String, String> {
     strftime_nanos(format, at, 0)
 }
 
 /// [`strftime`] of an instant with a fraction of a second, which `%N` prints.
+// Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn strftime_nanos(format: &str, at: i64, nanos: u32) -> Result<String, String> {
     let days = at.div_euclid(SECONDS_A_DAY);
     let second_of_day = at.rem_euclid(SECONDS_A_DAY);
