@@ -48,10 +48,6 @@ pub struct Hub {
     pub writers: Vec<std::rc::Weak<RefCell<super::files::FileWriter>>>,
     /// Each job's exit status by its pid, once it has one.
     pub job_status: BTreeMap<u32, Option<i32>>,
-    /// The status of the last command substitution, for a command of assignments alone.
-    pub last_sub_status: Option<i32>,
-    /// How deep in command substitutions the walk is, for `set -x`.
-    pub sub_depth: u32,
     /// A host's own test of whether this step's slice is spent, when it counts fuel itself.
     pub probe: Option<Box<dyn FnMut() -> bool>>,
     /// The `PIPESTATUS` of each pipeline of the line's top level that ran, in order.
@@ -91,8 +87,6 @@ impl Hub {
             fatal: None,
             writers: Vec::new(),
             job_status: BTreeMap::new(),
-            last_sub_status: None,
-            sub_depth: 0,
             probe: None,
             statuses: Vec::new(),
             refusals: Vec::new(),
@@ -213,6 +207,17 @@ impl Future for HostCall {
                 Poll::Ready(Ok(reply))
             }
             None => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for HostCall {
+    fn drop(&mut self) {
+        if self.request.is_none()
+            && let Ok(mut hub) = self.hub.try_borrow_mut()
+        {
+            hub.outstanding.remove(&self.key);
+            hub.replies.remove(&self.key);
         }
     }
 }
@@ -548,5 +553,45 @@ impl<T> Future for JoinAll<'_, T> {
             return Poll::Pending;
         }
         Poll::Ready(this.results.iter_mut().filter_map(Option::take).collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    #[test]
+    fn dropped_host_call_clears_outstanding_key() {
+        let hub = Rc::new(RefCell::new(Hub::new(4096, 1000, 1000)));
+        let key = RequestKey {
+            task: vec![0],
+            ordinal: 1,
+        };
+        let mut call = Box::pin(host_call(
+            &hub,
+            key.clone(),
+            Request::Stat {
+                path: "/a".to_owned(),
+            },
+        ));
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(
+            Pin::as_mut(&mut call).poll(&mut cx),
+            Poll::Pending
+        ));
+        assert!(hub.borrow().outstanding.contains_key(&key));
+        drop(call);
+        assert!(
+            !hub.borrow().outstanding.contains_key(&key),
+            "dropping pending HostCall leaked key in hub.outstanding"
+        );
     }
 }

@@ -204,8 +204,34 @@ impl Options {
     }
 
     pub fn get_set_option(&self, name: &str) -> Option<bool> {
-        let mut copy = self.clone();
-        copy.set_option(name).map(|flag| *flag)
+        Some(match name {
+            "allexport" => self.allexport,
+            "braceexpand" => self.braceexpand,
+            "emacs" => self.emacs,
+            "errexit" => self.errexit,
+            "errtrace" => self.errtrace,
+            "functrace" => self.functrace,
+            "hashall" => self.hashall,
+            "history" => self.history,
+            "ignoreeof" => self.ignoreeof,
+            "interactive-comments" => self.interactive_comments,
+            "keyword" => self.keyword,
+            "monitor" => self.monitor,
+            "noclobber" => self.noclobber,
+            "noexec" => self.noexec,
+            "noglob" => self.noglob,
+            "notify" => self.notify,
+            "nounset" => self.nounset,
+            "onecmd" => self.onecmd,
+            "physical" => self.physical,
+            "pipefail" => self.pipefail,
+            "posix" => self.posix,
+            "privileged" => self.privileged,
+            "verbose" => self.verbose,
+            "vi" => self.vi,
+            "xtrace" => self.xtrace,
+            _ => return None,
+        })
     }
 
     /// The short flag letter of a `set -o` name.
@@ -345,6 +371,10 @@ pub struct Shell {
     pub pending_outputs: Vec<(u32, ReadEnd, crate::syntax::ast::List)>,
     /// The `timeout`s this shell runs under, which its forks copy and its siblings never see.
     pub bounds: Bounds,
+    /// The status of the last command substitution, for a command of assignments alone.
+    pub last_sub_status: Option<i32>,
+    /// How deep in command substitutions this shell is, for `set -x`.
+    pub sub_depth: u32,
 }
 
 impl Shell {
@@ -369,6 +399,7 @@ impl Shell {
         child.literal_splits = false;
         child.jobs = Vec::new();
         child.top_level = false;
+        child.last_sub_status = None;
         child.bash_pid = self
             .bash_pid
             .wrapping_add(self.next_child)

@@ -165,6 +165,8 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         single_word: false,
         pending_outputs: Vec::new(),
         bounds: Bounds::default(),
+        last_sub_status: None,
+        sub_depth: 0,
     };
     for (name, value) in &config.env {
         if is_name(name) {
@@ -1004,7 +1006,7 @@ async fn exec_simple_inner(
     simple: &SimpleCommand,
     staged: bool,
 ) -> Status {
-    sh.hub.borrow_mut().last_sub_status = None;
+    sh.last_sub_status = None;
     // Words first; assignments to declaration builtins are kept whole.
     let mut args: Vec<Expanded> = Vec::new();
     let mut declaration_name = None;
@@ -1336,7 +1338,7 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
     if let Some(code) = failed {
         return Ok(code);
     }
-    Ok(sh.hub.borrow().last_sub_status.unwrap_or(0))
+    Ok(sh.last_sub_status.unwrap_or(0))
 }
 
 fn trace_value(sh: &Shell, assignment: &Assignment) -> String {
@@ -1370,7 +1372,7 @@ pub async fn trace(sh: &mut Shell, text: &str) -> Result<(), Flow> {
 
 impl Shell {
     fn subshell_trace_level(&self) -> u32 {
-        self.hub.borrow().sub_depth
+        self.sub_depth
     }
 }
 
@@ -1865,7 +1867,7 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
         let read = read_whole(sh, &absolute).await?;
         let status = i32::from(read.is_err());
         sh.last_status = status;
-        sh.hub.borrow_mut().last_sub_status = Some(status);
+        sh.last_sub_status = Some(status);
         return match read {
             Ok(bytes) => Ok(trim_newlines(String::from_utf8_lossy(&bytes).into_owned())),
             Err(error) => {
@@ -1883,14 +1885,13 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     let mut child = sh.fork();
     nest(ctx, &mut child)?;
     child.loop_depth = 0;
+    child.sub_depth = sh.sub_depth.saturating_add(1);
     let (reader, writer) = io::pipe(&sh.hub);
     child.fds.insert(1, Fd::PipeOut(writer));
     if !sh.options.shopt("inherit_errexit") {
         child.options.errexit = false;
     }
     let hub = sh.hub.clone();
-    let depth = hub.borrow().sub_depth;
-    hub.borrow_mut().sub_depth = depth.saturating_add(1);
     let (status, bytes) = {
         let run = Box::pin(async {
             let result = exec_list(ctx, &mut child, list).await;
@@ -1941,12 +1942,11 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
         .await;
         (status, bytes)
     };
-    hub.borrow_mut().sub_depth = depth;
     let status = status.unwrap_or(Ok(0))?;
     let bytes = bytes.unwrap_or(Ok(Vec::new()))?;
     sh.hub.borrow_mut().release(bytes.len());
     sh.last_status = status;
-    sh.hub.borrow_mut().last_sub_status = Some(status);
+    sh.last_sub_status = Some(status);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.contains('\0') {
         text.retain(|c| c != '\0');
@@ -1990,7 +1990,7 @@ pub async fn function_sub(
         Err(flow) => return Err(flow),
     };
     sh.last_status = status;
-    sh.hub.borrow_mut().last_sub_status = Some(status);
+    sh.last_sub_status = Some(status);
     Ok(if value { text } else { trim_newlines(text) })
 }
 

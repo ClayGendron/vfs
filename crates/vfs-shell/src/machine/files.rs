@@ -241,9 +241,10 @@ impl FileWriter {
             this.in_flight = true;
             (this.path.clone(), data, mode)
         };
+        let _guard = InFlightGuard(Rc::clone(writer));
         let reply = super::io::host_call(hub, key, Request::Write { path, data, mode }).await;
+        drop(_guard);
         let mut this = writer.borrow_mut();
-        this.in_flight = false;
         let reply = reply?;
         match reply {
             Reply::Error(error) => {
@@ -255,6 +256,17 @@ impl FileWriter {
             _ => this.pending = None,
         }
         Ok(())
+    }
+}
+
+/// Clears `in_flight` even if a `flush` future is dropped before its reply arrives.
+struct InFlightGuard(Rc<RefCell<FileWriter>>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut this) = self.0.try_borrow_mut() {
+            this.in_flight = false;
+        }
     }
 }
 
@@ -361,6 +373,16 @@ pub async fn list_page(
             {
                 return Ok(Err(HostError::Invalid));
             }
+            let bytes: usize = entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .name
+                        .len()
+                        .saturating_add(std::mem::size_of::<Entry>())
+                })
+                .sum();
+            sh.hub.borrow().fits(bytes)?;
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             Ok((entries, next))
         }
@@ -374,12 +396,24 @@ pub async fn list_page(
 pub async fn list_all(sh: &mut Shell, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
     sync_path(sh, path).await?;
     let mut all = Vec::new();
+    let mut held = 0usize;
     let mut after = None;
     loop {
         let (entries, next) = match list_page(sh, path, after).await? {
             Ok(page) => page,
             Err(error) => return Ok(Err(error)),
         };
+        let added: usize = entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .name
+                    .len()
+                    .saturating_add(std::mem::size_of::<Entry>())
+            })
+            .sum();
+        held = held.saturating_add(added);
+        sh.hub.borrow().fits(held)?;
         all.extend(entries);
         match next {
             Some(next) => after = Some(next),
@@ -435,5 +469,27 @@ mod tests {
         drop(fut);
         drop(reader);
         assert_eq!(hub.borrow().memory_used, 100);
+    }
+
+    #[test]
+    fn flush_dropped_mid_flight_clears_in_flight() {
+        let hub = Rc::new(RefCell::new(Hub::new(4096, 1000, 1000)));
+        let writer = FileWriter::open(&hub, "/out".to_owned(), WriteMode::Truncate, &[0]);
+        writer.borrow_mut().push(&hub, b"hello").unwrap();
+
+        let key = RequestKey {
+            task: vec![0],
+            ordinal: 1,
+        };
+        let mut fut = Box::pin(FileWriter::flush(&writer, &hub, key));
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(Pin::as_mut(&mut fut).poll(&mut cx), Poll::Pending));
+        assert!(writer.borrow().in_flight);
+        drop(fut);
+        assert!(
+            !writer.borrow().in_flight,
+            "dropping flush mid-flight left in_flight true"
+        );
     }
 }

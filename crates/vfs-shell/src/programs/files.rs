@@ -224,6 +224,7 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             Vec::new()
         };
         let mut held = Vec::new();
+        let mut held_bytes = 0usize;
         let mut subdirs = Vec::new();
         let mut after = None;
         let mut opened = false;
@@ -267,6 +268,10 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                     subdirs.push((join(&dir, &entry.name), mode));
                 }
                 if reverse {
+                    held_bytes = held_bytes
+                        .saturating_add(entry.name.len())
+                        .saturating_add(std::mem::size_of::<(String, Mode)>());
+                    prog.sh.hub.borrow().fits(held_bytes)?;
                     held.push((entry.name, mode));
                     continue;
                 }

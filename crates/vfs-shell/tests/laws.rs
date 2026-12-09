@@ -942,3 +942,48 @@ fn grep_m_matches_a_line_that_spans_two_chunks_whole() {
         assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
     }
 }
+
+#[test]
+fn list_all_respects_the_memory_budget() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/big");
+    for i in 0..200 {
+        host.add_file(&format!("/big/entry_{i:04}_with_a_long_name.txt"), b"x");
+    }
+    let limits = Limits {
+        memory_bytes: 512,
+        ..Limits::default()
+    };
+    for line in ["ls -r /big >/dev/null", "echo /big/* >/dev/null"] {
+        let mut cfg = config(&host, limits);
+        cfg.cwd = "/big".to_owned();
+        let outcome = host.run(line, cfg);
+        assert_eq!(
+            outcome.ended,
+            Some(format!("{:?}", Fatal::Budget("memory", 512))),
+            "{line}: expected memory budget stop, got ended={:?} status={}",
+            outcome.ended,
+            outcome.status
+        );
+    }
+}
+
+#[test]
+fn pipeline_stages_keep_their_own_substitution_status() {
+    let line = "x=$(cat a.txt >/dev/null; exit 7) | y=$(exit 3); echo \"${PIPESTATUS[@]}\"";
+    let normal = run(line, Limits::default(), |_| {});
+    let reversed = run(line, Limits::default(), |host| host.reverse_replies = true);
+    assert_eq!(String::from_utf8(normal.stdout).unwrap(), "7 3\n");
+    assert_eq!(String::from_utf8(reversed.stdout).unwrap(), "7 3\n");
+
+    let trace = run(
+        "set -x; x=$(cat a.txt >/dev/null) | y=$(cat b.txt >/dev/null)",
+        Limits::default(),
+        |_| {},
+    );
+    let stderr = String::from_utf8(trace.stderr).unwrap();
+    assert!(
+        !stderr.contains("+++"),
+        "sibling pipeline substitutions inflated each other's xtrace depth:\n{stderr}"
+    );
+}
