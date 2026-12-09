@@ -212,7 +212,34 @@ SERVED_LINES = (
     ("grep -rxF m ctx", False),
     ("grep -rx '' ctx", False),
     ("grep -r --line-regexp -C1 m2 ctx", False),
+    ("grep -rni -C1 M ctx", False),
 )
+
+
+async def test_a_served_grep_with_invert_and_include_prints_what_the_library_prints_for_every_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every file of the tree ends in ``.txt``, and the library knows no ``--include``."""
+    want = await _library(monkeypatch, "grep -rvn -C1 m ctx", "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    result = await run_line(fs, "grep -rvn -C1 --include='*.txt' m ctx", AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == ["grep"]
+
+
+async def test_a_served_grep_with_context_over_a_list_prints_what_the_library_prints_for_its_operands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    want = await _library(monkeypatch, "grep -rvn -C1 m ctx/two.txt ctx/sub", "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    line = "printf 'ctx/two.txt\\nctx/sub\\n' | grep -vn -C1 m --files-from=-"
+    result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == ["grep"]
 
 
 @pytest.mark.parametrize(("line", "beneath"), SERVED_LINES)
@@ -643,7 +670,7 @@ async def test_grep_on_vfs_serves_the_forms_its_manual_marks() -> None:
         "grep -r --include '*.md' refund /d",
         "grep -r --exclude='*.txt' --include='*.md' refund /d",
         "grep -r --include='*.md' refund /d/a.md",
-        "grep -rv --include='*.md' zzz /d",
+        "grep -ro --include='*.md' zzz /d",
         "grep -rw --include='*.md' refund /d",
         "grep -r --include='a{b,c}' refund /d",
     ):
@@ -1150,7 +1177,7 @@ async def test_grep_with_capital_l_over_a_list_prints_the_listed_files_that_do_n
     await fs.close()
 
 
-@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -v refund --files-from=/d/list /d"])
+@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -o refund --files-from=/d/list /d"])
 async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
@@ -1161,7 +1188,7 @@ async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     assert (out, status) == ("/d\n", 0)
     assert err == (
         "grep: --files-from is read only by the forms the index serves "
-        "(-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); "
+        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -x -m -A -B -C -NUM --include --exclude); "
         "write it as --files-from=FILE, and give other forms their files as operands\n"
     )
     assert calls == []

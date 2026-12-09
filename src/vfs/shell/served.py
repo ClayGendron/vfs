@@ -9,6 +9,13 @@ handed back to the library, so a served form prints what the library prints for 
 cost differs. The library prints GNU's output for every option it knows; it knows no ``--include``
 or ``--exclude``, so a form of those it is handed back ends in GNU's ``unrecognized option``.
 
+A served ``grep -r`` reads ``-v``, ``-x``, ``-m N`` and the context of ``-A``, ``-B``, ``-C`` and
+``-NUM`` as well as the plain forms: the verb finds the lines and their context, and the host prints
+them in GNU's grammar, ``-`` after the name and number of a context line and ``--`` between groups
+that do not touch. ``-m 0`` and ``-o`` are handed back, and so is ``-w``: the verb's word is
+Unicode's ``\\w`` and the library's a letter, a number or ``_``, which part at a combining mark or a
+superscript digit beside a match, so no pattern is a whole word to both.
+
 A served program holds its whole answer before the line reads a byte of it, so its memory follows
 what it matched, not the size of the tree, and ``| head`` does not bound it as it bounds the library.
 
