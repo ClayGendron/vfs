@@ -4,7 +4,7 @@ A draft, written on 2026-12-09. It is not reviewed, and nothing is built. It was
 
 ## The outcome wanted
 
-The programs of `crates/vfs-shell/src/programs/` answer the option forms below as GNU's do, or refuse them in words that say what to type. `mkdir -pv a/b/c` names each directory it made, `ls -t` sorts by time, `ls -l` prints a `total` line, `timeout -s BOGUS` is refused, and a short option the table refuses by its long name is refused in the same words.
+The programs of `crates/vfs-shell/src/programs/` answer the option forms below as GNU's do, or refuse them in words that say what to type. `mkdir -pv a/b/c` names each directory it made, `ls -t` sorts by time, `ls -l` prints a `total` line, `timeout -k bad` is refused, and a short option the table refuses by its long name is refused in the same words.
 
 ## Builds on
 
@@ -30,7 +30,7 @@ The programs of `crates/vfs-shell/src/programs/` answer the option forms below a
 | `echo abcd \| tr -t abcd 'x[y*]'` | `xyyy` | `xxxx` | `programs/text.rs:1808-1809`: a `[c*]` in SET2 skips the truncation |
 | `ls -i f`; `ls --inode f` | the inode and the name, both | `invalid option -- 'i'` with `Try`; `option '--inode' is not supported` | `programs/files.rs:85`, `:121`: the long name is declared unserved, its letter is not |
 | `echo a \| grep -T a`; `grep --initial-tab` | `a` both | `invalid option -- 'T'`; `option '--initial-tab' is not supported` | the same shape in `programs/grep.rs` |
-| `timeout -s BOGUS 1 true` | `‘BOGUS’: invalid signal`, `Try`, 125 | runs, 0 | `programs/run.rs:393-406`: `signal_name` takes any word |
+| `mkdir "it's"; touch "it's/f"; rmdir "it's"` | the name printed as `"it's"` | the name printed as `'it's'` | every program's message quotes a name in one fixed form |
 | `timeout -k bad 1 true` | `invalid time interval ‘bad’`, 125 | runs, 0 | `programs/run.rs:398-405`: the value of `-k` is skipped unread |
 | `stat -c '%x\|%X'`, `%z`, `%w`, `%U %G` | a time, a time, a time or `-`, `UNKNOWN UNKNOWN` | `the format sequence %x is not supported: the host's stat carries no times or owners` | `programs/inspect.rs:82`, `:124-133` |
 | `grep -r --include=*.py a d` | `d/x.py:a` | `option '--include=*.py' is not supported`, 2 | `programs/grep.rs:84`; listed in `tests/shell/known_failures.txt:27` |
@@ -55,11 +55,12 @@ Each form above is typed from habit. A difference costs a turn: the caller reads
 6. **`uniq -N`, `uniq +N` and `sort +POS1 [-POS2]` are read as GNU's legacy forms.** Reason: GNU 9.12 still serves them when POSIXLY_CORRECT is unset, as the image shows.
 7. **`ls -t` and `ls -S` sort by the modified time and the size the host sends; `ls -f` lists `.`, `..` and every entry unsorted, as `-aU`; `ls -l` prints `total N`.** `N` is the sum of the entries' sizes in 1 KiB blocks rounded up, as GNU computes it from sizes. Reason: the time and size are on every `stat` and every `ls` row; GNU's order for `-f` is the directory's, and the host's order is the one the shell has.
 8. **`tr -t` truncates SET1 to SET2's length after SET2's `[c*]` is expanded to fill.** Reason: GNU's answer, `xyyy` above.
-9. **`timeout -s` refuses a signal name it does not know, and `-k` reads and checks its interval, in GNU's words, status 125.** `-k` still sends no second signal: a line's children end at once on the first. Reason: GNU's words; an interval nobody checks hides a typo.
+9. **`timeout -k` reads and checks its interval, in GNU's words, status 125.** `-k` still sends no second signal: a line's children end at once on the first. Reason: GNU's words; an interval nobody checks hides a typo. `timeout -s` with a signal it does not know is refused since the program fix pass's review.
 10. **`stat -c %x` and `%z` print the modified time, `%X` and `%Z` its seconds, as `%y` and `%Y` do; `%w` prints `-` and `%W` `0`; `%U` and `%G` print `UNKNOWN`.** Reason: vfs keeps one time per file, the one a write sets, so it stands for the access and change times as a file system mounted `noatime` shows; `-` and `0` are GNU's answer where no birth time is kept, and `UNKNOWN` is GNU's answer for an owner with no name, the answer in the image.
 11. **`find -exec`, `-execdir`, `-ok` and `-delete` stay refused in words.** Serving `-exec` runs a program per file. It needs: each child drawn on the line's `verb_calls` and time budgets, as `xargs` children are; a child whose command the shell refuses to report that refusal in words and end `find` with 1; `{} +` batching to the same `ARGV_BYTE_BUDGET` of 128 KiB as `xargs`; and the runner of the spec under Builds on, so that no program runs another. `-delete` is one `delete` per name, bounded the same way.
 12. **`touch -d`, `-t` and `-r` set the modified time where the host can; `find -mtime`, `-mmin` and `-newer` read it.** A host with no time to set refuses in words, as today. Reason: the time is sent on every `stat`; setting it needs a host request the shell does not have.
 13. **`grep --include` and `--exclude` filter the names a recursive walk visits, by GNU's glob on the base name.** Reason: GNU's answer; the known failure `programs/grep/include-glob-with-recursive` passes.
+14. **A name in a message is quoted as GNU quotes it: a name holding a single quote is printed between double quotes.** One helper owns it for every program. Reason: GNU's answer; found on `rmdir` and true of each program that names a file in a message.
 
 ## Cost
 
