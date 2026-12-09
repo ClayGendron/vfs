@@ -160,6 +160,7 @@ class Router(Protocol):
         data: bytes | None = ...,
         if_absent: bool = ...,
         append: bool = ...,
+        executable: bool | None = ...,
     ) -> Rows[Change]: ...
 
     async def edit(
