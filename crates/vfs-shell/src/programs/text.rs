@@ -943,6 +943,7 @@ fn parse_key(spec: &str) -> Option<Key> {
                 options.general |= end_options.general;
                 options.human |= end_options.human;
                 options.version |= end_options.version;
+                options.month |= end_options.month;
             }
             (Some(field), char_index)
         }
@@ -1102,6 +1103,8 @@ fn compare_keys(a: &str, b: &str, options: &KeyOptions) -> Ordering {
             .unwrap_or(Ordering::Equal)
     } else if options.version {
         version_compare(a, b)
+    } else if options.month {
+        month_of(a).cmp(&month_of(b))
     } else {
         let prepare = |t: &str| -> String {
             let mut out: String = if options.dictionary {
@@ -1123,6 +1126,22 @@ fn compare_keys(a: &str, b: &str, options: &KeyOptions) -> Ordering {
     } else {
         ordering
     }
+}
+
+/// The month a key names by its first three letters after its blanks, in any case: 1 for
+/// JAN to 12 for DEC, and 0 for anything else, which sorts first.
+fn month_of(text: &str) -> usize {
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let name = text.trim_start_matches([' ', '\t']);
+    let Some(head) = name.get(..3) else {
+        return 0;
+    };
+    MONTHS
+        .iter()
+        .position(|month| month.eq_ignore_ascii_case(head))
+        .map_or(0, |at| at.saturating_add(1))
 }
 
 fn version_compare(a: &str, b: &str) -> Ordering {
