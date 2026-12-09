@@ -141,6 +141,8 @@ struct PendingDoc {
     strip_tabs: bool,
     quoted: bool,
     index: usize,
+    /// The line of its `<<`.
+    line: u32,
 }
 
 struct DocSlot {
@@ -169,6 +171,8 @@ struct Parser<'a> {
     line_starts: Vec<u32>,
     /// Whether this parser reads the whole line, not a piece of it read on its own.
     whole: bool,
+    /// How many `${ list; }` enclose the cursor: there a `}` ends a list whatever follows it.
+    function_subs: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -186,6 +190,7 @@ impl<'a> Parser<'a> {
             heredocs: Vec::new(),
             line_starts: line_starts(src),
             whole: false,
+            function_subs: 0,
         }
     }
 
@@ -410,7 +415,10 @@ impl<'a> Parser<'a> {
     fn read_heredoc(&mut self, doc: &PendingDoc) -> Parsed<()> {
         let body_start = self.offset();
         let mut body = String::new();
+        let mut last_line = doc.line;
+        let mut delimited = false;
         while !self.at_end() {
+            last_line = self.position().line;
             let line_start = self.pos;
             let mut line_end = line_start;
             while let Some(byte) = self.bytes.get(line_end) {
@@ -428,6 +436,7 @@ impl<'a> Parser<'a> {
                 self.bump(1);
             }
             if line == doc.delimiter {
+                delimited = true;
                 break;
             }
             body.push_str(&line);
@@ -457,6 +466,12 @@ impl<'a> Parser<'a> {
         };
         if let Some(slot) = self.heredocs.get_mut(doc.index) {
             slot.doc.body = word;
+            if !delimited {
+                slot.doc.missing_delimiter = Some(format!(
+                    "line {last_line}: warning: here-document at line {} delimited by end-of-file (wanted `{}')",
+                    doc.line, doc.delimiter
+                ));
+            }
         }
         Ok(())
     }
@@ -513,6 +528,7 @@ impl<'a> Parser<'a> {
     fn at_list_end(&self) -> bool {
         match self.peek() {
             None | Some(b')') => true,
+            Some(b'}') if self.function_subs > 0 => true,
             Some(b';') => self.starts_with(";;") || self.starts_with(";&"),
             _ => ["then", "else", "elif", "fi", "do", "done", "esac", "}"]
                 .iter()
@@ -1377,13 +1393,16 @@ impl<'a> Parser<'a> {
                 body: Word::default(),
                 quoted,
                 strip_tabs,
+                missing_delimiter: None,
             },
         });
+        let line = self.position().line;
         self.pending.push(PendingDoc {
             delimiter,
             strip_tabs,
             quoted,
             index,
+            line,
         });
         Ok(Redirect {
             fd,
@@ -1836,6 +1855,9 @@ impl<'a> Parser<'a> {
                 self.read_command_sub(start).map(Some)
             }
             Some(b'(') => self.read_command_sub(start).map(Some),
+            Some(b'{') if matches!(self.peek_at(2), Some(b' ' | b'\t' | b'\n' | b'|')) => {
+                self.read_function_sub(start).map(Some)
+            }
             Some(b'{') => {
                 self.bump(2);
                 self.read_braced_param(start, in_double).map(Some)
@@ -1883,6 +1905,32 @@ impl<'a> Parser<'a> {
         }
         self.leave();
         Ok(WordPart::CommandSub(Box::new(list), self.span_from(start)))
+    }
+
+    /// `${ list; }` or `${| list; }`: a list that ends at a reserved `}`.
+    fn read_function_sub(&mut self, start: u32) -> Parsed<WordPart> {
+        let value = self.peek_at(2) == Some(b'|');
+        self.bump(if value { 3 } else { 2 });
+        self.enter()?;
+        self.function_subs = self.function_subs.saturating_add(1);
+        let list = self.parse_compound_list();
+        self.function_subs = self.function_subs.saturating_sub(1);
+        let list = list?;
+        self.skip_blanks_and_newlines()?;
+        if !self.eat("}") {
+            return Err(if self.at_end() {
+                self.eof_looking_for('}')
+            } else {
+                self.unexpected(&["}"])
+            });
+        }
+        self.token(1)?;
+        self.leave();
+        Ok(WordPart::FunctionSub(
+            value,
+            Box::new(list),
+            self.span_from(start),
+        ))
     }
 
     fn read_ansi_c(&mut self) -> Parsed<String> {
@@ -1967,6 +2015,10 @@ impl<'a> Parser<'a> {
             }
         }
         out.push_str(&String::from_utf8_lossy(&bytes_out));
+        // The value is a C string in bash, so a NUL ends it.
+        if let Some(at) = out.find('\0') {
+            out.truncate(at);
+        }
         self.token(out.len())?;
         Ok(out)
     }
@@ -2350,11 +2402,12 @@ impl<'a> Parser<'a> {
                     }
                 },
                 _ => {
+                    // A bare `{` does not nest in `${...}`: its first `}` closes it, as bash's does.
                     match (inner, byte) {
-                        (Inner::Arith, b'(') | (Inner::Subscript, b'[') | (Inner::Param, b'{') => {
+                        (Inner::Arith, b'(') | (Inner::Subscript, b'[') => {
                             depth = depth.saturating_add(1);
                         }
-                        (Inner::Arith, b')') | (Inner::Subscript, b']') | (Inner::Param, b'}') => {
+                        (Inner::Arith, b')') | (Inner::Subscript, b']') => {
                             depth = depth.saturating_sub(1);
                         }
                         _ => {}
