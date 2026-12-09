@@ -950,13 +950,16 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
                 continue;
             }
         }
+        // A replacement was accepted only of a file seen at the target; any other occupant is refused.
+        let replace = kind == EntryKind::File && occupant == Some(EntryKind::File);
         let request = if moving {
-            Request::Move { from, to }
+            Request::Move { from, to, replace }
         } else {
             Request::Copy {
                 from,
                 to,
                 recursive: kind == EntryKind::Directory,
+                replace,
             }
         };
         match done_or(prog, request).await? {
@@ -1099,6 +1102,7 @@ fn merge<'a, 's: 'a>(
                         from: prog.abs(&from),
                         to: prog.abs(&to),
                         recursive: entry.kind == EntryKind::Directory,
+                        replace: occupant.is_some(),
                     };
                     if let Err(error) = done_or(prog, request).await? {
                         prog.err(&format!(
