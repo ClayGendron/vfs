@@ -15,6 +15,7 @@ use super::quote;
 use super::shell::{Fd, Options, SHOPT_DEFAULTS, Shell};
 use super::vars::{self, AssocMap, Value, Var};
 use super::{EntryKind, Reply, Request};
+use crate::manuals::{self, Reads};
 use crate::syntax::ast::{AssignValue, List};
 use crate::syntax::is_name;
 
@@ -96,6 +97,16 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name)
 }
 
+/// Every name of bash's builtins, in byte order.
+pub fn builtin_names() -> &'static [&'static str] {
+    BUILTINS
+}
+
+/// Whether `name` is a reserved word of bash.
+pub fn is_keyword(name: &str) -> bool {
+    KEYWORDS.contains(&name)
+}
+
 /// A builtin of the shell: one of bash's own, or a name the line's table runs.
 /// Either is a command word the shell runs itself, at no path.
 fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
@@ -126,8 +137,14 @@ pub async fn run(
     args: Vec<Expanded>,
 ) -> Status {
     let rest: Vec<String> = words.iter().skip(1).cloned().collect();
+    if manuals::reads(name) == Reads::Help && rest.first().is_some_and(|word| word == "--help") {
+        let text = manuals::manual_of(sh, name).unwrap_or_default();
+        out(sh, &text).await?;
+        return Ok(2);
+    }
     match name {
         ":" | "true" => Ok(0),
+        "help" => help(sh, &rest).await,
         "false" => Ok(1),
         "echo" => echo(sh, &rest).await,
         "printf" => printf_builtin(sh, &rest).await,
@@ -344,8 +361,8 @@ pub async fn run(
             out(sh, &format!("{}\n", stack.join(" "))).await?;
             Ok(status)
         }
-        "enable" | "help" | "bind" | "complete" | "compgen" | "compopt" | "history" | "fc"
-        | "ulimit" | "logout" => {
+        "enable" | "bind" | "complete" | "compgen" | "compopt" | "history" | "fc" | "ulimit"
+        | "logout" => {
             err(sh, name, "not supported in this shell").await?;
             Ok(1)
         }
@@ -358,6 +375,71 @@ pub async fn run(
             Err(Flow::Exit(2))
         }
     }
+}
+
+/// `help [-dms] [NAME]...`: the manual of each NAME, or with no NAME the names that have one.
+async fn help(sh: &mut Shell, args: &[String]) -> Status {
+    let mut short = false;
+    let mut synopsis = false;
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        if word == "--" {
+            at = at.saturating_add(1);
+            break;
+        }
+        let Some(letters) = word.strip_prefix('-').filter(|l| !l.is_empty()) else {
+            break;
+        };
+        if let Some(bad) = letters.chars().find(|c| !"dms".contains(*c)) {
+            let shown = if letters.starts_with('-') {
+                word.clone()
+            } else {
+                format!("-{bad}")
+            };
+            err(sh, "help", &format!("{shown}: invalid option")).await?;
+            sh.error_text("help: usage: help [-dms] [NAME]...\n")
+                .await?;
+            return Ok(2);
+        }
+        short |= letters.contains('d');
+        synopsis |= letters.contains('s');
+        at = at.saturating_add(1);
+    }
+    let names = args.get(at..).unwrap_or_default();
+    if names.is_empty() {
+        let text = if short {
+            manuals::listing_long(sh)
+        } else {
+            manuals::listing(sh)
+        };
+        out(sh, &text).await?;
+        return Ok(0);
+    }
+    let mut matched = false;
+    for name in names {
+        let Some(manual) = manuals::manual_of(sh, name) else {
+            continue;
+        };
+        matched = true;
+        let text = if short {
+            format!("{name} - {}\n", manuals::purpose(&manual))
+        } else if synopsis {
+            manuals::synopsis(&manual)
+                .iter()
+                .map(|line| format!("{name}: {line}\n"))
+                .collect()
+        } else {
+            manual
+        };
+        out(sh, &text).await?;
+    }
+    if matched {
+        return Ok(0);
+    }
+    let last = names.last().cloned().unwrap_or_default();
+    let message = format!("no help topics match `{last}'.  Try `help' to list the builtins.");
+    err(sh, "help", &message).await?;
+    Ok(1)
 }
 
 fn tilde(sh: &Shell, path: &str) -> String {

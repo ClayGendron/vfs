@@ -280,10 +280,7 @@ fn ls_long_asks_what_plain_ls_asks_and_one_stat_of_the_parent_under_all() {
 fn ls_still_refuses_an_option_it_does_not_know() {
     let (_, stderr, status) = out("ls -t");
     assert_eq!(status, 2);
-    assert_eq!(
-        stderr,
-        "ls: invalid option -- 't'\nTry 'ls --help' for more information.\n"
-    );
+    assert_eq!(stderr, "ls: option '-t' is not supported\n");
 }
 
 // ---------------------------------------------------------------------------

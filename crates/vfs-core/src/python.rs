@@ -309,6 +309,19 @@ fn glob_atom(op: &str, ranges: Vec<(char, char)>) -> Result<Atom, String> {
     }
 }
 
+/// The manual of a name the shell runs, as `NAME --help` prints it, or `None`
+/// for a name with no manual.
+#[pyfunction]
+fn shell_manual(name: &str) -> Option<String> {
+    shell::manuals::entry(name).map(shell::manuals::printed)
+}
+
+/// What `NAME --version` prints: the shell's own name and version.
+#[pyfunction]
+fn shell_version(name: &str) -> String {
+    shell::manuals::version(name)
+}
+
 /// Grammar names the chunk registry serves; the host's extension map
 /// filters against this instead of guessing.
 #[pyfunction]
@@ -716,6 +729,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_entries, m)?)?;
     m.add_function(wrap_pyfunction!(supported_grammars, m)?)?;
+    m.add_function(wrap_pyfunction!(shell_manual, m)?)?;
+    m.add_function(wrap_pyfunction!(shell_version, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_spans, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_refs, m)?)?;
     m.add_function(wrap_pyfunction!(python_imports, m)?)?;

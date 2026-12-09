@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::regex::{Captures, Regex, bre_to_ere};
 
-use super::{Forms, getopt, long, optional};
+use super::{Forms, Misuse, getopt, long, optional};
+use crate::manuals;
 
 /// The files a run was given: each name maps to its bytes or the error text a read gave.
 type Files = BTreeMap<String, Result<Vec<u8>, String>>;
@@ -30,7 +31,7 @@ const EXTRA_CHARACTERS: &str = "extra characters after command";
 const READ_ERROR: i32 = 4;
 /// `sed`'s options in GNU's order. `-u`, `-b`, `--debug`, `--posix` and `--follow-symlinks`
 /// are taken and change nothing here; the long-only forms read as `D`, `P`, `X`, `S`, `H`, `V`.
-const SED: Forms = Forms {
+pub(super) const SED: Forms = Forms {
     flags: "nErszub",
     valued: "efl",
     long: &[
@@ -49,8 +50,6 @@ const SED: Forms = Forms {
         long("sandbox", 'X', false),
         long("separate", 's', false),
         long("unbuffered", 'u', false),
-        long("version", 'V', false),
-        long("help", 'H', false),
         long("follow-symlinks", 'S', false),
     ],
     unserved: "",
@@ -59,65 +58,6 @@ const SED: Forms = Forms {
     attached: "i",
     status: 1,
 };
-const USAGE: &str = "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...
-
-  -n, --quiet, --silent
-                 suppress automatic printing of pattern space
-      --debug
-                 annotate program execution
-  -e script, --expression=script
-                 add the script to the commands to be executed
-  -f script-file, --file=script-file
-                 add the contents of script-file to the commands to be executed
-  --follow-symlinks
-                 follow symlinks when processing in place
-  -i[SUFFIX], --in-place[=SUFFIX]
-                 edit files in place (makes backup if SUFFIX supplied)
-  -l N, --line-length=N
-                 specify the desired line-wrap length for the `l' command
-  --posix
-                 disable all GNU extensions.
-  -E, -r, --regexp-extended
-                 use extended regular expressions in the script
-                 (for portability use POSIX -E).
-  -s, --separate
-                 consider files as separate rather than as a single,
-                 continuous long stream.
-      --sandbox
-                 operate in sandbox mode (disable e/r/w commands).
-  -u, --unbuffered
-                 load minimal amounts of data from the input files and flush
-                 the output buffers more often
-  -z, --null-data
-                 separate lines by NUL characters
-      --help     display this help and exit
-      --version  output version information and exit
-
-If no -e, --expression, -f, or --file option is given, then the first
-non-option argument is taken as the sed script to interpret.  All
-remaining arguments are names of input files; if no input files are
-specified, then the standard input is read.
-
-GNU sed home page: <https://www.gnu.org/software/sed/>.
-General help using GNU software: <https://www.gnu.org/gethelp/>.
-";
-/// The line `--help` adds after the usage text.
-const BUGS: &str = "E-mail bug reports to: <bug-sed@gnu.org>.\n";
-const VERSION: &str = "sed (GNU sed) 4.9
-Copyright (C) 2022 Free Software Foundation, Inc.
-License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
-This is free software: you are free to change and redistribute it.
-There is NO WARRANTY, to the extent permitted by law.
-
-Written by Jay Fenlason, Tom Lord, Ken Pizzini,
-Paolo Bonzini, Jim Meyering, and Assaf Gordon.
-
-This sed program was built without SELinux support.
-
-GNU sed home page: <https://www.gnu.org/software/sed/>.
-General help using GNU software: <https://www.gnu.org/gethelp/>.
-E-mail bug reports to: <bug-sed@gnu.org>.
-";
 
 /// What a `sed` run produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -231,7 +171,10 @@ impl Options {
             line_width: LIST_WIDTH,
             ..Options::default()
         };
-        let (parsed, operands) = getopt(args, &SED).map_err(|error| usage_error(&error.text()))?;
+        let (parsed, operands) = getopt(args, &SED).map_err(|error| match error {
+            Misuse::Help | Misuse::Version => answered(&error),
+            _ => usage_error(&error.text()),
+        })?;
         options.operands = operands;
         for (flag, value) in parsed {
             match flag {
@@ -242,25 +185,13 @@ impl Options {
                 'X' => options.sandbox = true,
                 'i' => options.in_place = Some(value),
                 'e' | 'f' | 'l' => options.take(flag, value)?,
-                'H' => {
-                    return Err(SedOutput {
-                        stdout: format!("{USAGE}{BUGS}").into_bytes(),
-                        ..SedOutput::default()
-                    });
-                }
-                'V' => {
-                    return Err(SedOutput {
-                        stdout: VERSION.as_bytes().to_vec(),
-                        ..SedOutput::default()
-                    });
-                }
                 _ => {}
             }
         }
         if options.sources.is_empty() {
             if options.operands.is_empty() {
                 return Err(SedOutput {
-                    stderr: USAGE.as_bytes().to_vec(),
+                    stderr: usage().into_bytes(),
                     status: 1,
                     ..SedOutput::default()
                 });
@@ -1814,8 +1745,28 @@ fn failure(message: &str, status: i32) -> SedOutput {
 
 fn usage_error(message: &str) -> SedOutput {
     SedOutput {
-        stderr: format!("sed: {message}\n{USAGE}").into_bytes(),
+        stderr: format!("sed: {message}\n{}", usage()).into_bytes(),
         status: 1,
+        ..SedOutput::default()
+    }
+}
+
+/// The synopsis of `sed`, the first line of its manual.
+pub const USAGE: &str = "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n";
+
+/// The synopsis of `sed` and the pointer to its manual.
+fn usage() -> String {
+    format!("{USAGE}Try 'sed --help' for more information.\n")
+}
+
+/// What `--help` and `--version` print: the manual, or the shell's version.
+fn answered(asked: &Misuse) -> SedOutput {
+    let text = match (asked, manuals::entry("sed")) {
+        (Misuse::Help, Some(manual)) => manuals::printed(manual),
+        _ => manuals::version("sed"),
+    };
+    SedOutput {
+        stdout: text.into_bytes(),
         ..SedOutput::default()
     }
 }
@@ -2651,7 +2602,10 @@ mod tests {
             output.stderr,
             b"sed: file bad.sed line 2: unknown command: `k'\n"
         );
-        assert_eq!(sed_with(&["--version"], "", &[]).stdout, VERSION.as_bytes());
+        assert_eq!(
+            sed_with(&["--version"], "", &[]).stdout,
+            manuals::version("sed").into_bytes()
+        );
     }
 
     #[test]

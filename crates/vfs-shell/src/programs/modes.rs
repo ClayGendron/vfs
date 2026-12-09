@@ -36,7 +36,7 @@ const WITHOUT_BIT: u32 = 0o644;
 const UMASK: u32 = 0o022;
 
 /// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
-const CHMOD: Forms = Forms {
+pub(super) const CHMOD: Forms = Forms {
     flags: "f",
     valued: "",
     long: &[
@@ -50,10 +50,8 @@ const CHMOD: Forms = Forms {
         unserved("reference"),
         long("silent", 'f', false),
         unserved("verbose"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "Rcv",
+    unserved: "Rcvh",
     numbers: false,
     stops: false,
     attached: "",
