@@ -304,3 +304,113 @@ fn mv_learns_an_occupant_is_not_empty_from_one_page() {
         .count();
     assert_eq!(pages, 1);
 }
+
+// ---------------------------------------------------------------------------
+// A transfer is marked as a replacement only where the machine saw a file and accepted it
+// ---------------------------------------------------------------------------
+
+/// Each transfer the line sent, as (from, to, replace).
+fn marks(ran: &Ran) -> Vec<(String, String, bool)> {
+    ran.requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Copy {
+                from, to, replace, ..
+            }
+            | Request::Move { from, to, replace } => Some((from.clone(), to.clone(), *replace)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_transfer_onto_a_file_it_saw_is_marked_and_no_other_is() {
+    let mark =
+        |from: &str, to: &str, replace: bool| vec![(from.to_owned(), to.to_owned(), replace)];
+    for (source, sent) in [
+        (
+            "cp x.txt tree/a.txt",
+            mark("/w/x.txt", "/w/tree/a.txt", true),
+        ),
+        (
+            "mv x.txt tree/a.txt",
+            mark("/w/x.txt", "/w/tree/a.txt", true),
+        ),
+        ("cp -n x.txt tree/a.txt", Vec::new()),
+        ("mv -n x.txt tree/a.txt", Vec::new()),
+        (
+            "cp x.txt fresh.txt",
+            mark("/w/x.txt", "/w/fresh.txt", false),
+        ),
+        (
+            "mv x.txt fresh.txt",
+            mark("/w/x.txt", "/w/fresh.txt", false),
+        ),
+        ("cp -r tree copied", mark("/w/tree", "/w/copied", false)),
+    ] {
+        let (ran, _) = run(source, b"", |_| false);
+        assert_eq!(marks(&ran), sent, "{source}");
+    }
+    let (ran, _) = run("cp -i x.txt tree/a.txt", b"y\n", |_| false);
+    assert_eq!(marks(&ran), mark("/w/x.txt", "/w/tree/a.txt", true));
+    let (ran, _) = run("cp -i x.txt tree/a.txt", b"n\n", |_| false);
+    assert_eq!(marks(&ran), Vec::new());
+}
+
+#[test]
+fn cp_ri_marks_only_the_files_it_replaces() {
+    let mut host = world();
+    host.add_file("/w/into/tree/a.txt", b"old\n");
+    let (ran, host) = run_on(host, "cp -ri tree into; echo st=$?", b"y\n", |_| false);
+    assert_eq!(ran.stdout, "st=0\n", "{}", ran.stderr);
+    assert_eq!(
+        marks(&ran),
+        vec![
+            (
+                "/w/tree/a.txt".to_owned(),
+                "/w/into/tree/a.txt".to_owned(),
+                true
+            ),
+            (
+                "/w/tree/broken".to_owned(),
+                "/w/into/tree/broken".to_owned(),
+                false
+            ),
+        ]
+    );
+    assert_eq!(host.file("/w/into/tree/a.txt"), Some(&b"alpha\n"[..]));
+}
+
+#[test]
+fn the_reference_host_replaces_a_file_only_on_a_marked_transfer() {
+    for replace in [false, true] {
+        let mut host = world();
+        let copy = Request::Copy {
+            from: "/w/x.txt".to_owned(),
+            to: "/w/tree/a.txt".to_owned(),
+            recursive: false,
+            replace,
+        };
+        let reply = host.answer(&copy);
+        let moved = Request::Move {
+            from: "/w/tree/a.txt".to_owned(),
+            to: "/w/tree/broken/b.txt".to_owned(),
+            replace,
+        };
+        let second = host.answer(&moved);
+        if replace {
+            assert_eq!((reply, second), (Reply::Done, Reply::Done));
+            assert_eq!(host.file("/w/tree/broken/b.txt"), Some(&b"x\n"[..]));
+        } else {
+            assert_eq!(
+                (reply, second),
+                (
+                    Reply::Error(HostError::Exists),
+                    Reply::Error(HostError::Exists)
+                )
+            );
+            assert_eq!(host.file("/w/tree/a.txt"), Some(&b"alpha\n"[..]));
+            assert_eq!(host.file("/w/tree/broken/b.txt"), Some(&b"beta\n"[..]));
+        }
+    }
+}
