@@ -1455,6 +1455,9 @@ async fn perform_assignment(
                                 sh.lineno, name
                             ))
                             .await?;
+                            if sh.options.errexit {
+                                return Err(Flow::Exit(1));
+                            }
                             return Err(Flow::CommandFailed(0));
                         }
                         let current = sh.vars.get(&name).cloned();
@@ -1626,6 +1629,10 @@ async fn readonly_error(sh: &mut Shell, name: &str) -> Result<bool, Flow> {
             sh.lineno, name
         ))
         .await?;
+        // Under `set -e` bash ends the shell here, in a condition too.
+        if sh.options.errexit {
+            return Err(Flow::Exit(1));
+        }
         return Ok(true);
     }
     Ok(false)

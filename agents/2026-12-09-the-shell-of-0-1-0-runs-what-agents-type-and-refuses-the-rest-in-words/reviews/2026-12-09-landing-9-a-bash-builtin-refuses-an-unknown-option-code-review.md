@@ -74,7 +74,14 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+- H1, fixed: `readonly_error` and the temporary-assignment arm in `exec.rs` return `Flow::Exit(1)` under `set -e`. The oracle ends the shell in every form, a condition, `!` and `r=2 true` included, so no condition test applies. `$((1/0))` under `set -e` goes on in bash and in the shell, and `((1/0))` ends both; only the read-only arm differed. Pinned by the `builtins/errexit-readonly-*` cases (own line, same line, function, `||`, `if`, `!`, subshell, before a command, `for` and `+=`) and `builtins/errexit-arithmetic-*`; the cases that failed before the fix are own line, function, `||`, `if`, `!` and before a command.
+- H2, fixed: `dirs`, `pushd` and `popd` read their words through one reader, `stack_words`, where `--` ends the options; `pushd` hands its directory to `cd` after `--`. Pinned by `builtins/the-directory-stack-reads-double-dash`.
+- M3, fixed: `readonly` serves `-n`, which sets the value with no read-only flag and no reference, and on a name already read-only changes nothing, as the oracle shows. Pinned by `builtins/readonly-n-sets-a-plain-variable`; the manual lists `-n`.
+- L4, fixed: `umask -S MODE` prints the new mask in the symbolic form. Pinned in `builtins/umask-keeps-the-mask-it-was-given`.
+- L5, fixed: `umask -pS` is added to the same case.
+- L6, fixed: a number too large is `invalid number` with the usage and status 2; `dirs -5` names `5`; an index past a stack with no saved entry is `directory stack empty`. Pinned by `builtins/the-directory-stack-index-messages`.
+- L7, fixed by the reader of H2: `pushd /tmp -n` is `too many arguments`, status 1; `dirs +1 -v` prints ` 1  /work`. Pinned by `builtins/the-directory-stack-reads-options-where-bash-does`.
+- Found, not fixed: a `pushd` to a missing directory says `cd:` where bash says `pushd:`; it predates this landing. `a[1/0]=2` under `set -e` was not checked against the shell.
 
 ## Verdict
 
