@@ -95,48 +95,6 @@ Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",
     },
     Manual {
-        name: "rg",
-        follows: "ripgrep",
-        text: r"Usage: rg [OPTION]... PATTERN [PATH]...
-Search each PATH, piped standard input, or '.', for PATTERN.
-
-Options:
-  -e, --regexp=PATTERN                     PATTERN; may be repeated
-  -F, --fixed-strings, -v, --invert-match  fixed PATTERN; select non-matches
-  -i, --ignore-case, -s, --case-sensitive  ignore case, or do not
-  -S, --smart-case                         -i unless PATTERN has a capital
-  -w, --word-regexp, -x, --line-regexp     match whole words, or lines
-  -n, --line-number, -N, --no-line-number  print line numbers, or not
-  -H, --with-filename, -I, --no-filename   print the path, or not
-      --heading, --no-heading              group lines by path, or not
-  -l, --files-with-matches, --files-without-match
-                                           paths that match, or not
-  -c, --count, -o, --only-matching         counts, or matches only
-  -q, --quiet, --no-messages               print nothing, or no errors
-  -m, --max-count=NUM, -d, --max-depth=NUM, --maxdepth=NUM
-                                           -m lines a file, -d levels deep
-  -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
-                                           NUM lines after, before, around
-  -g, --glob=GLOB                          files GLOB matches; !GLOB skips
-  -t, --type=TYPE, -T, --type-not=TYPE     only, or no, files of TYPE
-  -., --hidden, --files                    search hidden names; list files
-  -u, -L, -a, --unrestricted, --follow, --text, --no-ignore
-                                           no effect, but -uu is --hidden
-  -j, --threads=N, -M, --max-columns=N, --sort=HOW, --color=WHEN, --colour=WHEN
-                                           accepted and has no effect
-      --help                               print this manual and exit
-      --version                            print the shell's version and exit
-
-  Any option not listed here is refused.
-
-Not served: -P, -r, -f, -U, -z, -0, -p, -b, --pcre2, --replace, --file,
-  --multiline, --null, --pretty, --json, --type-list, --search-zip,
-  --byte-offset.
-
-Exit status: 0 a line matched; 1 no line matched; 2 an error.
-",
-    },
-    Manual {
         name: "sed",
         follows: "GNU sed",
         text: r"Usage: sed [OPTION]... SCRIPT [FILE]...

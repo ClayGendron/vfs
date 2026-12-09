@@ -16,7 +16,6 @@ mod inspect;
 mod man;
 mod modes;
 mod pure;
-mod rg;
 mod run;
 pub mod sed;
 mod text;
@@ -33,9 +32,9 @@ use crate::manuals;
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
     "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
-    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rg", "rm", "rmdir", "sed",
-    "seq", "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname",
-    "uniq", "wc", "which", "whoami", "xargs",
+    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rm", "rmdir", "sed", "seq",
+    "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq",
+    "wc", "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -82,7 +81,6 @@ pub async fn run(
         "env" => run::env(ctx, &mut prog, &args).await?,
         "which" => pure::which(&mut prog, &args).await?,
         "man" => man::man(&mut prog, &args).await?,
-        "rg" => rg::rg(&mut prog, &args).await?,
         "date" => clock::date(&mut prog, &args).await?,
         "sleep" => clock::sleep(&mut prog, &args).await?,
         "whoami" => identity::whoami(&mut prog, &args).await?,
@@ -617,7 +615,6 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "mv" => &files::MV,
         "nl" => &pure::NL,
         "printenv" => &pure::PRINTENV,
-        "rg" => &rg::RG,
         "rm" => &files::RM,
         "rmdir" => &files::RMDIR,
         "sed" => &sed::SED,
