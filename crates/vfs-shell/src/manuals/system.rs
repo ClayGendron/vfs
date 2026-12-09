@@ -128,9 +128,9 @@ COMMAND's verb calls are bounded by the line's deadline, not by
 DURATION. COMMAND is a builtin or a program, never a function.
 
 Options:
-      --preserve-status      exit 143, not 124, when DURATION passes
+      --preserve-status      exit 128 and SIGNAL's number when DURATION passes
   -k, --kill-after=DURATION  accepted and has no effect
-  -s, --signal=SIGNAL        the signal -v names
+  -s, --signal=SIGNAL        the signal -v names; KILL exits 137, not 124
       --foreground           accepted and has no effect
   -v, --verbose              say when DURATION passes
       --help                 print this manual and exit

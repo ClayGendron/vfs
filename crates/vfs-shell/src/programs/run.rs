@@ -23,11 +23,13 @@
 //!
 //! `timeout [OPTION] DURATION COMMAND [ARG]...` serves `-s SIGNAL`/`--signal`,
 //! `-k DURATION`/`--kill-after`, `--preserve-status`, `--foreground` and
-//! `-v`/`--verbose`, all accepted; `-v` prints nothing. A duration is a `sleep`
+//! `-v`/`--verbose`; `-s` names a signal Linux knows, or is refused with 125, and
+//! `-v` names it when the interval passes. A duration is a `sleep`
 //! interval; 0 runs the command unbounded. The interval bounds what the command
 //! and everything it starts wait on the host's clock, never a sibling pipeline
 //! stage: a command that would wait past it is stopped
-//! there, and `timeout` exits 124 (143 with `--preserve-status`). Its verb
+//! there, and `timeout` exits 124 (128 and the signal's number with `-s KILL` or
+//! `--preserve-status`). Its verb
 //! calls are bounded by the line's own deadline, not by the interval. Status
 //! 125 on its own misuse, 127 when the command is not found.
 //!
@@ -55,10 +57,9 @@ const XARGS_USAGE: i32 = 1;
 /// GNU's warnings when `-I` and `-n` are both given: the later one wins.
 const REPLACE_OVER_MAX_ARGS: &str = "warning: options --max-args and --replace/-I/-i are mutually exclusive, ignoring previous --max-args value";
 const MAX_ARGS_OVER_REPLACE: &str = "warning: options --replace and --max-args/-n are mutually exclusive, ignoring previous --replace value";
-/// `timeout` statuses, as GNU's: the interval passed, its own failure, the command killed.
+/// `timeout` statuses, as GNU's: the interval passed, and its own failure.
 const TIMED_OUT: i32 = 124;
 const TIMEOUT_FAILED: i32 = 125;
-const KILLED_BY_TERM: i32 = 143;
 /// `env`'s status when the command is not found.
 const ENV_NOT_FOUND: i32 = 127;
 
@@ -391,17 +392,17 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
             "--foreground" => {}
             "-v" | "--verbose" => verbose = true,
             "-s" | "--signal" if !arg.contains('=') => {
-                signal = signal_name(args.get(index).map_or("", String::as_str));
+                signal = args.get(index).cloned().unwrap_or_default();
                 index = index.saturating_add(1);
             }
-            "--signal" => signal = signal_name(arg.split_once('=').map_or("", |(_, v)| v)),
+            "--signal" => signal = arg.split_once('=').map_or("", |(_, v)| v).to_owned(),
             "-k" => index = index.saturating_add(1),
             "--kill-after" if !arg.contains('=') => {
                 index = index.saturating_add(1);
             }
             "--kill-after" => {}
             _ if arg.starts_with("-s") && arg.len() > 2 => {
-                signal = signal_name(arg.get(2..).unwrap_or_default());
+                signal = arg.get(2..).unwrap_or_default().to_owned();
             }
             _ if arg.starts_with("-k") && arg.len() > 2 => {}
             _ if arg.starts_with("--") => {
@@ -413,6 +414,9 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
             }
         }
     }
+    let Some((signal, number)) = signal_of(&signal) else {
+        return timeout_misuse(prog, &format!("‘{signal}’: invalid signal")).await;
+    };
     let rest = args.get(index..).unwrap_or_default();
     let [duration, command @ ..] = rest else {
         let hint = format!("Try '{} --help' for more information.\n", prog.name);
@@ -456,29 +460,48 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
                 prog.err(&format!("sending signal {signal} to command ‘{name}’"))
                     .await?;
             }
-            Ok(if preserve { KILLED_BY_TERM } else { TIMED_OUT })
+            // KILL cannot be caught, so the command dies of it, as `--preserve-status` reports any.
+            Ok(if preserve || number == SIGKILL {
+                SIGNALLED.saturating_add(number)
+            } else {
+                TIMED_OUT
+            })
         }
         Child::Ran(status) => Ok(status),
     }
 }
 
-/// A signal as `timeout -v` names it: upper case, no `SIG`, a number by its name.
-fn signal_name(given: &str) -> String {
+/// Linux's signals by name and number, as GNU's `timeout -s` reads them.
+const SIGNALS: &[(&str, i32)] = &[
+    ("HUP", 1), ("INT", 2), ("QUIT", 3), ("ILL", 4), ("TRAP", 5), ("ABRT", 6), ("IOT", 6),
+    ("BUS", 7), ("FPE", 8), ("KILL", 9), ("USR1", 10), ("SEGV", 11), ("USR2", 12),
+    ("PIPE", 13), ("ALRM", 14), ("TERM", 15), ("STKFLT", 16), ("CHLD", 17), ("CONT", 18),
+    ("STOP", 19), ("TSTP", 20), ("TTIN", 21), ("TTOU", 22), ("URG", 23), ("XCPU", 24),
+    ("XFSZ", 25), ("VTALRM", 26), ("PROF", 27), ("WINCH", 28), ("IO", 29), ("POLL", 29),
+    ("PWR", 30), ("SYS", 31),
+];
+const SIGKILL: i32 = 9;
+/// A command a signal ended exits 128 and the signal's number.
+const SIGNALLED: i32 = 128;
+/// The highest number GNU's `timeout -s` takes, Linux's last real-time signal.
+const LAST_SIGNAL: i32 = 64;
+
+/// A signal as `timeout -v` names it, upper case and no `SIG`, with its number; `None` for a
+/// name or number Linux does not know.
+fn signal_of(given: &str) -> Option<(String, i32)> {
+    if let Ok(number) = given.parse::<i32>() {
+        if !(0..=LAST_SIGNAL).contains(&number) {
+            return None;
+        }
+        let name = SIGNALS.iter().find(|(_, n)| *n == number);
+        return Some((name.map_or_else(|| number.to_string(), |(name, _)| (*name).to_owned()), number));
+    }
     let upper = given.to_ascii_uppercase();
     let bare = upper.strip_prefix("SIG").unwrap_or(&upper);
-    let named = match bare {
-        "1" => "HUP",
-        "2" => "INT",
-        "3" => "QUIT",
-        "6" => "ABRT",
-        "9" => "KILL",
-        "10" => "USR1",
-        "12" => "USR2",
-        "14" => "ALRM",
-        "15" => "TERM",
-        other => other,
-    };
-    named.to_owned()
+    SIGNALS
+        .iter()
+        .find(|(name, _)| *name == bare)
+        .map(|(name, number)| ((*name).to_owned(), *number))
 }
 
 async fn timeout_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {

@@ -247,19 +247,19 @@ fn date_prints_a_files_modified_time() {
 #[test]
 fn timeout_verbose_names_the_signal_it_sends() {
     let cases = [
-        ("timeout -v 1 sleep 5", "TERM"),
-        ("timeout --verbose -s 9 1 sleep 5", "KILL"),
-        ("timeout -v -s kill 1 sleep 5", "KILL"),
-        ("timeout -v --signal=SIGINT 1 sleep 5", "INT"),
-        ("timeout -v -sHUP 1 sleep 5", "HUP"),
+        ("timeout -v 1 sleep 5", "TERM", 124),
+        ("timeout --verbose -s 9 1 sleep 5", "KILL", 137),
+        ("timeout -v -s kill 1 sleep 5", "KILL", 137),
+        ("timeout -v --signal=SIGINT 1 sleep 5", "INT", 124),
+        ("timeout -v -sHUP 1 sleep 5", "HUP", 124),
     ];
-    for (source, signal) in cases {
+    for (source, signal, status) in cases {
         let (_, stderr, status) = out(source);
         assert_eq!(
             (stderr, status),
             (
                 format!("timeout: sending signal {signal} to command ‘sleep’\n"),
-                124
+                status
             ),
             "{source}"
         );
@@ -331,4 +331,28 @@ fn an_empty_operand_never_names_the_working_directory() {
     );
     let after = run_on(&mut host, "ls -d e");
     assert_eq!(String::from_utf8(after.stdout).unwrap(), "e\n");
+}
+
+#[test]
+fn timeout_refuses_a_signal_linux_does_not_know_and_reports_kill_as_the_command_died_of_it() {
+    for given in ["BOGUS", "99", "sigfoo"] {
+        let mut host = host();
+        let outcome = run_on(&mut host, &format!("timeout -s {given} 1 sleep 5"));
+        assert_eq!(
+            (String::from_utf8(outcome.stderr).unwrap(), outcome.status),
+            (
+                format!(
+                    "timeout: ‘{given}’: invalid signal\nTry 'timeout --help' for more information.\n"
+                ),
+                125
+            )
+        );
+        assert_eq!(host.waited_millis(), 0, "{given} ran its command");
+    }
+    assert_eq!(out("timeout -s 0 1 true").2, 0);
+    assert_eq!(out("timeout -s KILL 1 sleep 5").2, 137);
+    assert_eq!(out("timeout -s 9 1 sleep 5").2, 137);
+    assert_eq!(out("timeout -s INT 1 sleep 5").2, 124);
+    assert_eq!(out("timeout --preserve-status -s INT 1 sleep 5").2, 130);
+    assert_eq!(out("timeout --preserve-status 1 sleep 5").2, 143);
 }
