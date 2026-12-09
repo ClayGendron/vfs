@@ -268,6 +268,10 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
         }
         let name = words.first().cloned().unwrap_or_default();
         match children::run(ctx, prog.sh, words, Some(Fd::Null), &[]).await? {
+            Child::Refused { status, message } => {
+                prog.err(&format!("{name}: {message}")).await?;
+                return Ok(status);
+            }
             Child::NotFound => {
                 prog.err(&format!(
                     "failed to run command ‘{name}’: No such file or directory"
@@ -444,6 +448,11 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
     }
     let reached = bound.is_some_and(|bound| bound.reached());
     match ran? {
+        Child::Refused { status, message } => {
+            let name = command.first().cloned().unwrap_or_default();
+            prog.err(&format!("{name}: {message}")).await?;
+            Ok(status)
+        }
         Child::NotFound => {
             let name = command.first().cloned().unwrap_or_default();
             prog.err(&format!(
@@ -586,6 +595,10 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<
     }
     let name = command.first().cloned().unwrap_or_default();
     match children::run(ctx, prog.sh, command.to_vec(), None, &exports).await? {
+        Child::Refused { status, message } => {
+            prog.err(&format!("{name}: {message}")).await?;
+            Ok(status)
+        }
         Child::NotFound => {
             prog.err(&format!("‘{name}’: No such file or directory"))
                 .await?;

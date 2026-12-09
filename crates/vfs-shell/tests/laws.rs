@@ -475,6 +475,56 @@ fn a_name_the_host_resolves_runs_as_the_host_answers() {
 }
 
 #[test]
+fn a_refused_or_hinted_program_under_timeout_env_or_xargs_keeps_its_hosts_words() {
+    let setup = |host: &mut MemoryHost| {
+        host.refuse_program("curl", 126, "network access is not available here");
+        host.refuse_program("git", 127, "command not found; versions are kept by host");
+        host.refuse_program("rg", 127, "command not found; use grep -r");
+    };
+    let cases = [
+        (
+            "timeout 5 curl x",
+            126,
+            "timeout: curl: network access is not available here\n",
+        ),
+        (
+            "env git status",
+            127,
+            "env: git: command not found; versions are kept by host\n",
+        ),
+        (
+            "echo a | xargs rg",
+            127,
+            "xargs: rg: command not found; use grep -r\n",
+        ),
+        (
+            "timeout 5 nosuchprog",
+            127,
+            "timeout: failed to run command ‘nosuchprog’: No such file or directory\n",
+        ),
+        (
+            "env nosuchprog",
+            127,
+            "env: ‘nosuchprog’: No such file or directory\n",
+        ),
+        (
+            "echo a | xargs nosuchprog",
+            127,
+            "xargs: failed to run command ‘nosuchprog’: No such file or directory\n",
+        ),
+    ];
+    for (line, expected_status, expected_stderr) in cases {
+        let outcome = run(line, Limits::default(), setup);
+        assert_eq!(outcome.status, expected_status, "{line}");
+        assert_eq!(
+            String::from_utf8_lossy(&outcome.stderr),
+            expected_stderr,
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn a_name_the_host_starts_is_a_builtin_to_type_and_is_asked_of_the_host_each_time() {
     let line =
         "type grep; command -v grep; grep -c a a.txt; grep -c o b.txt; type shout; shout; echo $?";
