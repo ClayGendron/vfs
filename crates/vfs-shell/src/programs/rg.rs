@@ -394,6 +394,7 @@ pub async fn rg(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 /// Print a misuse as ripgrep does, status 2.
 async fn refuse(prog: &mut Prog<'_>, args: &[String], misuse: Misuse) -> Result<i32, Flow> {
     let message = match misuse {
+        Misuse::Help | Misuse::Version => return super::answer(prog, &misuse).await,
         Misuse::Invalid(letter) => format!("unrecognized flag -{letter}"),
         Misuse::Unserved(form) => format!("flag {form} is not supported"),
         Misuse::Usage(text) => {
