@@ -783,6 +783,10 @@ fn grep_q_and_m_stop_reading_a_pipe_at_their_answer() {
             "5\n15\n141 0\n",
         ),
         ("seq 1 10 | grep -q 5; echo ${PIPESTATUS[@]}", "0 0\n"),
+        (
+            "shopt -s lastpipe; seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}",
+            "141 0\n",
+        ),
     ] {
         let outcome = run(line, Limits::default(), |_| {});
         assert_eq!(outcome.ended, None, "{line}");
