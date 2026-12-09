@@ -55,7 +55,7 @@ directory, with no --include after an --exclude, with no -c beside
 --include or --exclude, with every other option one of -EFGeiynlLcrRhHsq,
 their long forms, --color and --line-buffered, and for a GLOB of
 characters, '*', '?' and brackets with no '/', '**', '{' or '}'. Any
-other form of them is refused as an unrecognized option.
+other form of them is refused as not supported.
 
 Options:
   -E, --extended-regexp, -G, --basic-regexp  extended, or basic, regexps

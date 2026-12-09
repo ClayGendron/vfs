@@ -531,7 +531,7 @@ async def test_grep_on_vfs_serves_the_forms_its_manual_marks() -> None:
         "grep -r --include='a{b,c}' refund /d",
     ):
         _, err, status = await _ran(fs, line)
-        assert "unrecognized option" in err and status == 2, line
+        assert "is not supported" in err and status == 2, line
     await fs.close()
 
 

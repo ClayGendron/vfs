@@ -9,8 +9,9 @@ Unix name are builtins in the shape of a GNU tool, and live here: ``glob``, ``se
 ``traverse``, ``grant``, ``revoke``, ``grants``, ``edit``, ``mkedge`` and ``rmedge``. Each takes
 its options as getopt takes them, prints its manual for ``--help`` and the shell's version for
 ``--version``, answers a misuse with its reason, a usage line and status 2, prints a refusal as
-``name: path: reason`` with status 1, and is one call of its verb. The query programs print absolute paths one a line and exit 0 when they found
-something, 1 when they found nothing and 2 on trouble, as ``grep`` does.
+``name: path: reason`` with status 1, and is one call of its verb. The query programs print
+absolute paths one a line and exit 0 when they found something, 1 when they found nothing and 2
+on trouble, as ``grep`` does.
 
 A line finds things in steps: each finding program prints paths one a line, and the next is told
 to read them with ``--files-from=FILE``, where ``-`` is standard input. ``glob``, ``search``,
