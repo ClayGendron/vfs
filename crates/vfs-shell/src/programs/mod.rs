@@ -493,25 +493,6 @@ pub async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i3
     Ok(status)
 }
 
-/// Split options from operands, GNU style: options may follow operands until `--`.
-pub fn split_args(args: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut options = Vec::new();
-    let mut operands = Vec::new();
-    let mut done = false;
-    for arg in args {
-        if done {
-            operands.push(arg.clone());
-        } else if arg == "--" {
-            done = true;
-        } else if arg.starts_with('-') && arg.len() > 1 {
-            options.push(arg.clone());
-        } else {
-            operands.push(arg.clone());
-        }
-    }
-    (options, operands)
-}
-
 /// The text a GNU tool prints for a host error on a path.
 pub fn describe(error: HostError) -> &'static str {
     error.message()
