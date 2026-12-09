@@ -286,7 +286,8 @@ pub fn dirty_writers(hub: &HubRef, path: Option<&str>) -> Vec<Rc<RefCell<FileWri
 
 /// One page of a directory, its names in byte order, and the key of the next page while more
 /// may follow. A key that does not pass the one asked with is the host's fault, refused as
-/// `Invalid`, so no host can hold a line in a loop of pages. The caller writes the path first.
+/// `Invalid`; a host whose keys ascend without end is stopped by the line's verb budget. The
+/// caller writes the path first.
 pub async fn list_page(
     sh: &mut Shell,
     path: &str,

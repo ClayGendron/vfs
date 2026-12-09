@@ -124,8 +124,8 @@ may stop early, and its open reads it again only at the version it first saw."""
 
 LISTING_PAGE: Final = 1_000
 """Rows one listing request answers with. A directory of more children is listed in pages, each one
-``ls`` after the key ``next_after`` gave the last, so the host and the machine hold one page at a
-time and ``ls | head`` stops after the page its reader needed."""
+``ls`` after the key ``next_after`` gave the last, so the host holds one page at a time, a plain
+``ls`` holds one in the machine, and ``ls | head`` stops after the page its reader needed."""
 
 MICROSECOND: Final = timedelta(microseconds=1)
 """The unit of the time a ``stat`` reply carries, counted from the epoch in UTC, for ``-nt`` and ``-ot``."""
