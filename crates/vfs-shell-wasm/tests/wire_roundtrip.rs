@@ -55,10 +55,23 @@ fn every_request_reads_back_as_itself() {
             from: "/c".to_owned(),
             to: "/d".to_owned(),
             recursive: true,
+            replace: false,
+        },
+        Request::Copy {
+            from: "/c".to_owned(),
+            to: "/d".to_owned(),
+            recursive: false,
+            replace: true,
         },
         Request::Move {
             from: "/m".to_owned(),
             to: "/n".to_owned(),
+            replace: false,
+        },
+        Request::Move {
+            from: "/m".to_owned(),
+            to: "/n".to_owned(),
+            replace: true,
         },
         Request::Chmod {
             path: "/s.sh".to_owned(),
@@ -324,5 +337,32 @@ fn every_start_refusal_reads_back_with_exactly_its_fields() {
     for (error, kind, fields) in cases {
         let refusal = wire::decode_started(&wire::encode_start_error(&error)).unwrap_err();
         assert_eq!((refusal.kind.as_str(), refusal.fields), (kind, fields));
+    }
+}
+
+#[test]
+fn a_transfer_without_the_replace_mark_reads_as_unmarked() {
+    for (text, request) in [
+        (
+            r#"{"key":"0#1","op":"copy","from":"/a","to":"/b","recursive":false}"#,
+            Request::Copy {
+                from: "/a".to_owned(),
+                to: "/b".to_owned(),
+                recursive: false,
+                replace: false,
+            },
+        ),
+        (
+            r#"{"key":"0#1","op":"move","from":"/a","to":"/b"}"#,
+            Request::Move {
+                from: "/a".to_owned(),
+                to: "/b".to_owned(),
+                replace: false,
+            },
+        ),
+    ] {
+        let parsed = wire::parse(text).unwrap();
+        let (_, read) = wire::decode_request(&parsed).unwrap();
+        assert_eq!(read, request, "{text}");
     }
 }

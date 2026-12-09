@@ -44,8 +44,8 @@ async def test_a_stat_answers_with_its_time_in_microseconds() -> None:
     answered, reply = await host.answer("stat", {"path": "/old"})
     assert answered == "stat"
     assert isinstance(reply, tuple)
-    kind, size, executable, modified = reply
-    assert (kind, size, executable) == ("file", 1, False)
+    kind, size, executable, modified, can_read, can_write = reply
+    assert (kind, size, executable, can_read, can_write) == ("file", 1, False, True, True)
     assert isinstance(modified, int)
     assert datetime.fromtimestamp(0, UTC) + host_module.MICROSECOND * modified == stamp
 
