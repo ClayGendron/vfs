@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "0x0p+0\nstatus=0\n0x8p-3\nstatus=0\n-0xcp-3\nstatus=0\n0xc.ccccccccccccccdp-7\nstatus=0\n0xb.f21e44003acdd2dp+993\nstatus=0\n0xa.b70fe17c79ac6cap-1000\nstatus=0\ninf\nstatus=0\nnan\nstatus=0\n0X8P-3\nstatus=0\n",
+  "stderr": ""
+}
