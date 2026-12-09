@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
-use super::{Fatal, Reply, Request, RequestKey};
+use super::{Fatal, HostError, Reply, Request, RequestKey};
 
 /// Bytes a pipe holds before its writer waits.
 pub const PIPE_CAPACITY: usize = 64 * 1024;
@@ -187,6 +187,9 @@ impl Future for HostCall {
             return Poll::Ready(Err(fatal));
         }
         if let Some(request) = this.request.take() {
+            if request.names_empty_path() {
+                return Poll::Ready(Ok(Reply::Error(HostError::NotFound)));
+            }
             if !matches!(
                 request,
                 Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }

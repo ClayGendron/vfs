@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "cat=1\nls=2\nstat=1\nfind=1\ngrep=2\nhead=1\nwc=1\ne=1\nd=1\nf=1\n",
+  "stderr": "cat: '': No such file or directory\nls: cannot access '': No such file or directory\nstat: cannot statx '': No such file or directory\nfind: ‘’: No such file or directory\ngrep: : No such file or directory\nhead: cannot open '' for reading: No such file or directory\nwc: invalid zero-length file name\n"
+}

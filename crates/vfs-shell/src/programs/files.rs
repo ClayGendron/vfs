@@ -410,14 +410,17 @@ const FIND_UNSERVED: &[&str] = &[
 const FIND_RUN_INSTEAD: &str = "run a command on each name with: find ... -print0 | xargs -0 \
     COMMAND, or find ... | while IFS= read -r f; do COMMAND \"$f\"; done";
 
-/// The predicates whose argument is a glob, after which GNU suspects an unquoted pattern.
-const FIND_PATTERNS: &[&str] = &[
+/// The predicates that take a value, after which GNU suspects an unquoted pattern.
+const FIND_VALUED: &[&str] = &[
     "-name",
     "-iname",
     "-path",
     "-ipath",
     "-wholename",
     "-iwholename",
+    "-type",
+    "-size",
+    "-newer",
 ];
 
 #[derive(Clone, Debug)]
@@ -447,6 +450,8 @@ struct FindParser<'a> {
     /// Whether a test reads what only a stat gives: a directory's size or any modified time.
     needs_stat: bool,
     references: Vec<String>,
+    /// A word in the expression that is no predicate, and the valued predicate before it.
+    stray: Option<(String, String)>,
     /// `-help` or `-version` met as a primary: answered before any file is read.
     asked: Option<Misuse>,
 }
@@ -581,18 +586,13 @@ impl FindParser<'_> {
                 return Err(format!("predicate '{other}' is not supported"));
             }
             other if !other.starts_with('-') => {
-                let before = self
+                self.stray = self
                     .pos
                     .checked_sub(3)
                     .and_then(|at| self.tokens.get(at))
-                    .filter(|word| FIND_PATTERNS.contains(&word.as_str()));
-                let mut message = format!("paths must precede expression: `{other}'");
-                if let Some(predicate) = before {
-                    message.push_str(&format!(
-                        "\nfind: possible unquoted pattern after predicate `{predicate}'?"
-                    ));
-                }
-                return Err(message);
+                    .filter(|word| FIND_VALUED.contains(&word.as_str()))
+                    .map(|predicate| (predicate.clone(), other.to_owned()));
+                return Err(format!("paths must precede expression: `{other}'"));
             }
             other => return Err(format!("unknown predicate `{other}'")),
         })
@@ -780,6 +780,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         depth_first: false,
         needs_stat: false,
         references: Vec::new(),
+        stray: None,
         asked: None,
     };
     let mut expr = if tokens.is_empty() {
@@ -801,6 +802,15 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
             Err(message) => {
                 prog.err(&message).await?;
+                // GNU suspects an unquoted pattern only when the stray word names an entry.
+                if let Some((predicate, word)) = parser.stray.take()
+                    && prog.stat(&word).await?.is_some()
+                {
+                    prog.err(&format!(
+                        "possible unquoted pattern after predicate `{predicate}'?"
+                    ))
+                    .await?;
+                }
                 return Ok(1);
             }
         }
@@ -1843,9 +1853,11 @@ pub async fn rmdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             match shown.rfind('/') {
                 Some(at) if parents && at > 0 => {
                     shown.truncate(at);
-                    let kept = shown.trim_end_matches('/').len();
+                    let kept = shown.trim_end_matches('/').len().max(1);
                     shown.truncate(kept);
                 }
+                // An absolute operand's last parent is the root, which GNU also tries.
+                Some(0) if parents && shown.len() > 1 => shown.truncate(1),
                 _ => break,
             }
         }
@@ -1855,9 +1867,11 @@ pub async fn rmdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 
 /// Remove `path` when it is an empty directory, learned from one page of its listing.
 async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), HostError>, Flow> {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    if base == "." || base == ".." {
-        return Ok(Err(HostError::Invalid));
+    // GNU's rmdir is refused `.` as invalid, and `..`, which holds the working directory, as full.
+    match path.rsplit('/').next().unwrap_or(path) {
+        "." => return Ok(Err(HostError::Invalid)),
+        ".." => return Ok(Err(HostError::NotEmpty)),
+        _ => {}
     }
     let absolute = prog.abs(path);
     if absolute == "/" {

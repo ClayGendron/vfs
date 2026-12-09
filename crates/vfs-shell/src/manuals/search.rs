@@ -12,11 +12,11 @@ pub(super) const MANUALS: &[Manual] = &[
         text: r"Usage: find [STARTING-POINT]... [EXPRESSION]
 Print each file below each STARTING-POINT that EXPRESSION holds for.
 
-The start is '.' when none is given; a directory comes before its
-entries. Tests join by -a or -and (or nothing), -o or -or, ! or -not,
-and ( ). With no -print or -print0, a file EXPRESSION is true of is
-printed. -maxdepth and -mindepth apply wherever they stand. A PATTERN
-holds *, ? and brackets. TYPE l, p, s, b and c match nothing.
+The start is '.' when none is given; a directory comes before its entries.
+Tests join by -a, -and or nothing, -o or -or, ! or -not, and ( ). With no
+-print or -print0, a file EXPRESSION is true of is printed. -maxdepth and
+-mindepth apply wherever they stand. A PATTERN holds *, ? and brackets. TYPE
+l, p, s, b and c match nothing. -size and -newer stat each entry.
 
 Options:
   -name PATTERN                      the base name matches PATTERN

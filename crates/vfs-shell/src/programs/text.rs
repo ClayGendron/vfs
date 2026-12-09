@@ -113,7 +113,9 @@ pub async fn cat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let bytes = match read_operand(prog, &name).await? {
             Ok(bytes) => bytes,
             Err(error) => {
-                prog.err(&format!("{}: {}", name, describe(error))).await?;
+                // GNU quotes a name a shell would misread; the empty name is the one met here.
+                let shown = if name.is_empty() { "''" } else { name.as_str() };
+                prog.err(&format!("{}: {}", shown, describe(error))).await?;
                 status = 1;
                 continue;
             }
@@ -599,6 +601,11 @@ pub async fn wc(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     for name in &operands {
         if name == "-" {
             any_stream = true;
+        }
+        if name.is_empty() {
+            prog.err("invalid zero-length file name").await?;
+            status = 1;
+            continue;
         }
         match read_operand(prog, name).await? {
             Ok(bytes) => {
