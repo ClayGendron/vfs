@@ -8,26 +8,32 @@
 //! `NAME`, and `which NAME` prints nothing and exits 1. The names keep the word
 //! "program" in the code; a program, in the documentation, is what `exec` runs.
 
+mod clock;
 mod files;
 mod grep;
+mod identity;
+mod inspect;
 mod modes;
 mod pure;
+mod rg;
+mod run;
 pub mod sed;
 mod text;
 
 use std::collections::BTreeMap;
 
 use crate::machine::exec::Status;
-use crate::machine::exec::{absolute, read_whole, sync_path, write_or_die};
+use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
 use crate::machine::files::FileReader;
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls",
-    "mkdir", "mv", "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr",
-    "uniq", "wc", "which",
+    "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
+    "head", "hostname", "ls", "mkdir", "mv", "nl", "printenv", "rg", "rm", "sed", "seq", "sleep",
+    "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq", "wc",
+    "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -37,7 +43,6 @@ pub async fn run(
     name: &str,
     words: Vec<String>,
 ) -> Result<Option<i32>, Flow> {
-    let _ = ctx;
     let args: Vec<String> = words.into_iter().skip(1).collect();
     let mut prog = Prog {
         sh,
@@ -68,8 +73,19 @@ pub async fn run(
         "seq" => pure::seq(&mut prog, &args).await?,
         "nl" => pure::nl(&mut prog, &args).await?,
         "printenv" => pure::printenv(&mut prog, &args).await?,
-        "env" => pure::env(&mut prog, &args).await?,
+        "env" => run::env(ctx, &mut prog, &args).await?,
         "which" => pure::which(&mut prog, &args).await?,
+        "rg" => rg::rg(&mut prog, &args).await?,
+        "date" => clock::date(&mut prog, &args).await?,
+        "sleep" => clock::sleep(&mut prog, &args).await?,
+        "whoami" => identity::whoami(&mut prog, &args).await?,
+        "hostname" => identity::hostname(&mut prog, &args).await?,
+        "uname" => identity::uname(&mut prog, &args).await?,
+        "xargs" => run::xargs(ctx, &mut prog, &args).await?,
+        "timeout" => run::timeout(ctx, &mut prog, &args).await?,
+        "stat" => inspect::stat(&mut prog, &args).await?,
+        "file" => inspect::file(&mut prog, &args).await?,
+        "tree" => inspect::tree(&mut prog, &args).await?,
         _ => return Ok(None),
     };
     Ok(Some(status))
@@ -134,6 +150,19 @@ impl Prog<'_> {
         }
         write_or_die(self.sh, 1, bytes).await?;
         io::checkpoint(&self.sh.hub).await?;
+        Ok(())
+    }
+
+    /// Wait until standard output asks for more: a pipe's reader parked in a read the pipe cannot
+    /// answer. A reader that has gone ends the program as SIGPIPE does; any other output asks always.
+    pub async fn stdout_wanted(&mut self) -> Result<(), Flow> {
+        let gone = match self.sh.fds.get(&1) {
+            Some(Fd::PipeOut(end)) => end.wanted().await,
+            _ => false,
+        };
+        if gone {
+            return Err(Flow::Exit(BROKEN_PIPE));
+        }
         Ok(())
     }
 
@@ -488,6 +517,47 @@ pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long,
         "option '{arg}' is ambiguous; possibilities: {}",
         names.join(" ")
     )))
+}
+
+/// The status GNU's programs exit with when an option's argument is not one of its words.
+pub const ARGUMENT_STATUS: i32 = 1;
+
+/// The word `value` names among `groups`, as GNU's argmatch reads an option's argument:
+/// exactly, or by a prefix whose words all stand in one group, named by its first word.
+pub fn argument(
+    option: &str,
+    value: &str,
+    groups: &[&[&'static str]],
+) -> Result<&'static str, Misuse> {
+    let named = |test: &dyn Fn(&str) -> bool| -> Vec<&'static str> {
+        groups
+            .iter()
+            .filter(|words| words.iter().any(|word| test(word)))
+            .filter_map(|words| words.first().copied())
+            .collect()
+    };
+    let exact = named(&|word| word == value);
+    let found = if exact.is_empty() {
+        named(&|word| !value.is_empty() && word.starts_with(value))
+    } else {
+        exact
+    };
+    let problem = match found.as_slice() {
+        [one] => return Ok(one),
+        [] => "invalid",
+        _ => "ambiguous",
+    };
+    let mut text = format!(
+        "{problem} argument \u{2018}{value}\u{2019} for \u{2018}--{option}\u{2019}\nValid arguments are:"
+    );
+    for words in groups {
+        let quoted: Vec<String> = words
+            .iter()
+            .map(|w| format!("\u{2018}{w}\u{2019}"))
+            .collect();
+        text.push_str(&format!("\n  - {}", quoted.join(", ")));
+    }
+    Err(Misuse::Usage(text))
 }
 
 /// Print a misuse as GNU's program prints it, and its status.

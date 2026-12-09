@@ -1034,9 +1034,12 @@ async def test_a_verb_awaited_past_the_deadline_is_cancelled_and_ends_the_line(
         return "done", None  # pragma: no cover - the event is never set
 
     monkeypatch.setattr(host_module._Host, "answer", stalled)
+    clock = _Clock(monkeypatch)
+    # The start and the slices run with an hour left; from the first step on, a hundredth of a second.
+    _hops(monkeypatch, before=lambda hop: setattr(clock, "now", 3599.99) if hop > 1 else None)
     fs = AsyncVirtualFileSystem()
-    # The verb never returns, so only the deadline can end this line, however long it takes to pass.
-    result = await run_line(fs, "echo hi; cat /nowhere; echo after", ADA, deadline=Deadline.after(0.05))
+    # The verb never returns, so only the deadline can end this line, however slow its start was.
+    result = await run_line(fs, "echo hi; cat /nowhere; echo after", ADA, deadline=Deadline.after(3600.0))
     timed_out(result)
     assert result.stdout == "hi\n", "what the line printed before the stop is kept"
     assert len(settled) == 1, "the verb was cancelled and settled before the line answered"

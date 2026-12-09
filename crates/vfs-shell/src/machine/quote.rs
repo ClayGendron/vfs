@@ -69,6 +69,7 @@ pub fn backslash(text: &str) -> String {
                 | '('
                 | ')'
                 | '*'
+                | ','
                 | ';'
                 | '<'
                 | '>'
@@ -117,11 +118,7 @@ pub fn trace(text: &str) -> String {
 
 /// A value inside double quotes, as `declare -p` prints it.
 pub fn double(text: &str) -> String {
-    if has_control(text)
-        && text
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t')
-    {
+    if has_control(text) {
         return ansi(text);
     }
     let mut out = String::from("\"");

@@ -7,6 +7,7 @@
 mod arith;
 mod builtins;
 pub(crate) use builtins::read_answer;
+pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;
 mod expand;
@@ -55,7 +56,7 @@ pub struct Limits {
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
     /// Requests the line may send that its host may answer with a call of a verb: every
-    /// request but a `Value` and a `Feed`, which the host answers without one.
+    /// request but a `Value`, a `Wait` and a `Feed`, which the host answers without one.
     pub verb_calls: u64,
 }
 
@@ -219,9 +220,16 @@ pub enum Request {
         path: String,
         executable: bool,
     },
-    /// A value that is not a function of the line: `time` (seconds since the epoch) or `random`.
+    /// A value that is not a function of the line: `time` (seconds since the epoch), `random`,
+    /// `user` (the principal the line runs as), or the host's own `hostname` and `system` name.
     Value {
         name: String,
+    },
+    /// Answer `Done` once `millis` have passed on the host's clock. The machine never waits
+    /// itself: a host waits without holding the machine, and answers at the line's deadline
+    /// when that comes first, which then ends the line.
+    Wait {
+        millis: u64,
     },
     /// Run the program `name`, which is no builtin, function or mounted library program. The host
     /// resolves it: its own program, the library's, a refusal, or not found. `piped` says the
@@ -543,6 +551,13 @@ mod tests {
 
     #[test]
     fn while_read_drains_a_full_pipe_across_listing_pages() {
+        // A slice of 1 yields at every checkpoint, so no count holds for one order of tasks alone.
+        for slice in [Some(1), Some(2), Some(5), None] {
+            drain_a_full_pipe_across_listing_pages(slice);
+        }
+    }
+
+    fn drain_a_full_pipe_across_listing_pages(slice: Option<u64>) {
         let page = PIPE_CAPACITY / RECORD + 1;
         let names: Vec<String> = (0..2 * page + 1)
             .map(|n| format!("{n:06} a\\{}", "x".repeat(RECORD - 10)))
@@ -556,6 +571,9 @@ mod tests {
         host.list_page = Some(page);
         let mut config = host.config();
         config.cwd = "/work".to_owned();
+        if let Some(slice) = slice {
+            config.limits.slice = slice;
+        }
         let line = "ls d | { test -f /release; while IFS= read -r line; do printf '%s\\n' \"$line\"; done; }";
         let mut machine = Machine::new(line, config).unwrap();
         let mut held: Option<RequestKey> = None;

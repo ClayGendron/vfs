@@ -131,7 +131,7 @@ A database server is outside what this page promises. Cancellation has not been 
 
 A shell line's deadline is a cancellation of the verb the line is waiting on. `run_line`, in `shell/host.py`, awaits each slice and each verb inside `asyncio.timeout`, with the time its deadline leaves. When that time runs out, the timeout cancels the line's own task, and the verb's attempt settles as this page says: on SQLite the attempt is marked and waited for, on Postgres it is cancelled in place. Only then does the timeout become the line's end, `timeout` with status 124.
 
-So the deadline is when the line stops starting work, not when the call returns. A database's cleanup can run a little past it. A write that reached its commit has landed, and the line still reports 124. No verb is retried, and nothing is left running in the background.
+So the deadline is when the line stops starting work, not when the call returns. A database's cleanup can run a little past it. A write that reached its commit has landed, and the line still reports 124. No verb is retried, and no verb is left running in the background. A slice of the machine that is running when the deadline passes is not waited for: the call returns at once, and the slice ends on its worker within one tick of the runtime's clock, holding no verb and no lock.
 
 A line past its router's `lines` budget first waits for its turn inside the same `asyncio.timeout`. A line whose deadline passes while it waits ends 124 having made no machine and sent no request, and a waiter that times out or is cancelled leaves the queue without taking a turn. A line gives its turn back in a `finally`, so a line that ends any way at all hands it on.
 
