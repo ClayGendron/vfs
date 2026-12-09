@@ -1222,6 +1222,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut unique = false;
     let mut stable = false;
     let mut check = false;
+    let mut quiet = false;
     let mut output: Option<String> = None;
     let mut zero = false;
     let (options, operands) = match getopt(args, &SORT) {
@@ -1243,12 +1244,14 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             's' => stable = true,
             'c' if !value.is_empty() => {
                 let words: &[&[&str]] = &[&["quiet", "silent"], &["diagnose-first"]];
-                if let Err(error) = argument("check", &value, words) {
-                    return usage(prog, &error.text(), ARGUMENT_STATUS).await;
+                match argument("check", &value, words) {
+                    Ok(word) => quiet = word == "quiet",
+                    Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
                 }
                 check = true;
             }
-            'c' | 'C' => check = true,
+            'c' => check = true,
+            'C' => (check, quiet) = (true, true),
             'z' => zero = true,
             'k' => match parse_key(&value) {
                 Some(key) => keys.push(key),
@@ -1347,6 +1350,9 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             if let [a, b] = pair {
                 let ordering = compare(a, b);
                 if ordering == Ordering::Greater || (unique && ordering == Ordering::Equal) {
+                    if quiet {
+                        return Ok(1);
+                    }
                     let origin = origins
                         .get(i.saturating_add(1))
                         .cloned()

@@ -26,7 +26,6 @@ process-substitution/output-process-substitution-as-function-argument
 process-substitution/output-process-substitution-with-wait
 process-substitution/output-process-substitution-writes-a-file
 programs/grep/include-glob-with-recursive
-programs/sort/quiet-check-with-capital-c
 programs/tr/repeat-construct-in-set2
 programs/wc/directory-operand-is-an-error
 redirections/ambiguous-redirect-message
