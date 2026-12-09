@@ -1041,6 +1041,15 @@ async fn exec_simple_inner(
         .await?;
         return Err(Flow::Exit(2));
     }
+    // Redirections are expanded before the temporary assignments, as bash orders them.
+    sh.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
+    let applied = apply_redirects(ctx, sh, &simple.redirects).await;
+    sh.defer_writes = false;
+    let saved = match applied {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(status)) => return Ok(status),
+        Err(flow) => return Err(flow),
+    };
     // Temporary assignments, visible to this command only.
     let temporary = !simple.assignments.is_empty();
     if temporary {
@@ -1048,28 +1057,11 @@ async fn exec_simple_inner(
         for assignment in &simple.assignments {
             if let Err(flow) = perform_assignment(ctx, sh, assignment, true).await {
                 sh.vars.scopes.pop();
+                restore(sh, saved).await?;
                 return Err(flow);
             }
         }
     }
-    sh.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
-    let applied = apply_redirects(ctx, sh, &simple.redirects).await;
-    sh.defer_writes = false;
-    let saved = match applied {
-        Ok(Ok(saved)) => saved,
-        Ok(Err(status)) => {
-            if temporary {
-                sh.vars.scopes.pop();
-            }
-            return Ok(status);
-        }
-        Err(flow) => {
-            if temporary {
-                sh.vars.scopes.pop();
-            }
-            return Err(flow);
-        }
-    };
     if sh.options.xtrace {
         let mut line: Vec<String> = Vec::new();
         for assignment in &simple.assignments {
@@ -1082,6 +1074,7 @@ async fn exec_simple_inner(
     // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
     let piped = directly_connected(&saved, staged);
     let outer = std::mem::replace(&mut sh.piped, piped);
+    let last_arg = words.last().cloned();
     let mut result = dispatch(ctx, sh, &name, words, args).await;
     sh.piped = outer;
     if !sh.pending_outputs.is_empty()
@@ -1090,10 +1083,30 @@ async fn exec_simple_inner(
         result = Err(flow);
     }
     let restored = restore(sh, saved).await;
-    if temporary {
-        sh.vars.scopes.pop();
+    if temporary && let Some(scope) = sh.vars.scopes.pop() {
+        // In posix mode a special builtin's temporary assignments stay, as bash keeps them.
+        if sh.options.posix && builtins::is_special(&name) {
+            keep_assignments(sh, scope)?;
+        }
+    }
+    // `$_` is the last argument of the command before.
+    if let Some(last) = last_arg {
+        set_value(sh, "_", Value::Scalar(last))?;
     }
     if restored? { result } else { result.map(|_| 1) }
+}
+
+/// A temporary scope's values, bound where plain assignments would bind them.
+fn keep_assignments(sh: &mut Shell, scope: vars::Scope) -> Result<(), Flow> {
+    for (name, var) in scope.vars {
+        if let Some(Var {
+            value: Some(value), ..
+        }) = var
+        {
+            set_value(sh, &name, value)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a simple command's standard input is directly connected: what its own redirections

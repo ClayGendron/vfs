@@ -17,14 +17,11 @@ found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
 found/here-document-delimiter-from-an-expansion-is-literal
 functions/local-dash-restores-shell-options
-here-documents/here-string-of-an-array-joins-with-spaces
 options/xtrace-arithmetic-and-conditional
 options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails
 parameter-expansion/assign-default-to-whole-array-fails
 parameters/readonly-assignment-in-subshell-status
-parameters/temporary-assignment-persists-in-posix-mode
-parameters/underscore-is-the-last-argument
 process-substitution/command-substitution-reading-process-substitution
 process-substitution/output-process-substitution-as-function-argument
 process-substitution/output-process-substitution-with-wait
