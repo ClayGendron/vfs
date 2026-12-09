@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import LargeBinary, and_, column, or_, select, true, tuple_, values
+from sqlalchemy import cast as sql_cast
 
 from vfs.batching import byte_chunked
 from vfs.models import CONTENT_KINDS, EntryRow
@@ -25,6 +26,7 @@ from vfs.storage.protocol import PublicVersionTarget, VersionTarget
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from sqlalchemy import Table
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,10 +79,10 @@ async def read_version_rows(
     if not admitted:
         return Rows[EntryRow](ops=("read",), errors=errors)
 
-    meta_by_index = await _fetch_version_meta(session, tables, admitted)
+    meta_by_index = await _fetch_version_meta(session, tables, profile, parameter_budget, membership_budget, admitted)
 
     by_index: dict[int, EntryRow] = {}
-    pre_findings: list[Finding] = []
+    all_findings: list[Finding] = []
     to_fetch: list[_ToFetch] = []
     for item in admitted:
         vrow = meta_by_index.get(item.index)
@@ -91,7 +93,7 @@ async def read_version_rows(
         body_field = "content" if vrow["source"] == "text" else "data"
         if not vrow["is_snapshot"]:
             if isinstance(item.target, PublicVersionTarget):
-                pre_findings.append(
+                all_findings.append(
                     Finding(
                         str(item.target.path), vid, item.target.version, vrow["content_hash"], "chain", None, body_field
                     )
@@ -101,6 +103,24 @@ async def read_version_rows(
                     classified(ErrorKind.not_found, item.target.path, detail="this version is not stored whole")
                 )
             continue
+        if vrow["body_is_live"] and item.entry_hash != vrow["content_hash"]:
+            if item.entry_hash is None:
+                all_findings.append(
+                    Finding(str(item.target.path), vid, item.target.version, None, "unhashed", None, body_field)
+                )
+            else:
+                all_findings.append(
+                    Finding(
+                        str(item.target.path),
+                        vid,
+                        item.target.version,
+                        vrow["content_hash"],
+                        "mismatch",
+                        item.entry_hash,
+                        body_field,
+                    )
+                )
+            continue
         if (
             isinstance(item.target, VersionTarget)
             and item.target.holding is not None
@@ -108,56 +128,38 @@ async def read_version_rows(
         ):
             by_index[item.index] = _build_row(item.target, vid, vrow, body=None, include_body=False)
             continue
-        if vrow["body_is_live"] and item.entry_hash is not None and item.entry_hash != vrow["content_hash"]:
-            pre_findings.append(
-                Finding(
-                    str(item.target.path),
-                    vid,
-                    item.target.version,
-                    vrow["content_hash"],
-                    "mismatch",
-                    item.entry_hash,
-                    body_field,
-                )
-            )
-            continue
         to_fetch.append(_ToFetch(item.index, item.target, item.entry_id, vid, vrow))
 
-    if not to_fetch:
-        if pre_findings:
-            screened = await check.screen((), mint, pre_findings=pre_findings)
-            errors.extend(screened.errors)
-        return _ordered_answer(targets, by_index, errors)
-
-    pending_pre = list(pre_findings)
     for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
         bodies = await _fetch_page_bodies(session, tables, profile, parameter_budget, membership_budget, page)
-        for wave in _distinct_path_waves(page):
-            passed: list[tuple[str, RowMapping]] = []
-            wave_by_key: dict[str, tuple[_ToFetch, str | bytes | None]] = {}
-            for item in wave:
-                key = str(item.target.path)
-                body_field = "content" if item.vrow["source"] == "text" else "data"
-                body = bodies.get((item.entry_id, int(item.vrow["version_number"]), bool(item.vrow["body_is_live"])))
-                synthetic = cast(
-                    "RowMapping",
-                    {
-                        "entry_id": item.entry_id,
-                        "version": item.target.version,
-                        "source": item.vrow["source"],
-                        "content_hash": item.vrow["content_hash"],
-                        body_field: body,
-                    },
-                )
-                passed.append((key, synthetic))
-                wave_by_key[key] = (item, body)
-            screened = await check.screen(passed, mint, pre_findings=pending_pre)
-            pending_pre = []
-            errors.extend(screened.errors)
-            for key, (item, body) in wave_by_key.items():
-                if key in screened.refused:
-                    continue
-                by_index[item.index] = _build_row(item.target, item.vid, item.vrow, body=body, include_body=True)
+        page_items: list[tuple[int, str, RowMapping]] = []
+        synthetics: dict[int, tuple[_ToFetch, str, RowMapping]] = {}
+        for item in page:
+            body_field = "content" if item.vrow["source"] == "text" else "data"
+            body = bodies.get((item.entry_id, int(item.vrow["version_number"]), bool(item.vrow["body_is_live"])))
+            synthetic = cast(
+                "RowMapping",
+                {
+                    "entry_id": item.entry_id,
+                    "version": item.target.version,
+                    "source": item.vrow["source"],
+                    "content_hash": item.vrow["content_hash"],
+                    body_field: body,
+                },
+            )
+            page_items.append((item.index, str(item.target.path), synthetic))
+            synthetics[item.index] = (item, body_field, synthetic)
+        checked = await check.check_items(page_items, mint)
+        all_findings.extend(checked.findings)
+        errors.extend(checked.errors)
+        for item_id, (item, body_field, synthetic) in synthetics.items():
+            if item_id in checked.refused:
+                continue
+            served_body = checked.served.get(item_id, synthetic)[body_field]
+            by_index[item.index] = _build_row(item.target, item.vid, item.vrow, body=served_body, include_body=True)
+
+    if all_findings:
+        errors.extend(await check.confirm(all_findings))
 
     return _ordered_answer(targets, by_index, errors)
 
@@ -253,16 +255,15 @@ async def _admit_targets(
             if matched is None:
                 errors.append(classified(ErrorKind.not_found, target.path))
                 continue
+            if view is not None and not view.shows(matched):
+                errors.append(classified(ErrorKind.not_found, target.path))
+                continue
             if matched["kind"] not in CONTENT_KINDS:
                 errors.append(wrong_kind(matched["kind"], target.path))
                 continue
-            if view is not None:
-                if not view.shows(matched):
-                    errors.append(classified(ErrorKind.not_found, target.path))
-                    continue
-                if not view.reads(matched):
-                    errors.append(classified(ErrorKind.permission_denied, target.path))
-                    continue
+            if view is not None and not view.reads(matched):
+                errors.append(classified(ErrorKind.permission_denied, target.path))
+                continue
             admitted.append(_Admitted(idx, target, matched["entry_id"], matched["version"], matched["content_hash"]))
     return admitted
 
@@ -313,29 +314,117 @@ def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     )
 
 
-async def _fetch_version_meta(
-    session: AsyncSession, tables: VFSTables, admitted: Sequence[_Admitted]
-) -> dict[int, RowMapping]:
-    """Fetch body-free version metadata for each admitted target via primary-key / live seek."""
+def batch_floor_meta_statement(tables: VFSTables, profile: DialectProfile, pairs: Sequence[tuple[str, int]]) -> Any:
+    """Build the bounded batch statement seeking the newest version ``<= target_v`` per ``(entry_id, target_v)``."""
     v = tables.versions
     cols = _version_meta_columns(tables)
-    found: dict[int, RowMapping] = {}
+    req = values(column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req").data(
+        list(pairs)
+    )
+    if profile.target_seek == "lateral":
+        req_cte = req.cte("req")
+        lateral = (
+            select(*cols)
+            .where(v.c.entry_id == req_cte.c.eid, v.c.version_number <= req_cte.c.target_v)
+            .order_by(v.c.version_number.desc())
+            .limit(1)
+            .lateral("v")
+        )
+        return select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
+
+    req_cte = req.cte("req").prefix_with("MATERIALIZED", dialect="sqlite")
+    v_seek = v.alias("v_seek")
+    floor_v = (
+        select(v_seek.c.version_number)
+        .where(v_seek.c.entry_id == req_cte.c.eid, v_seek.c.version_number <= req_cte.c.target_v)
+        .order_by(v_seek.c.version_number.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return select(req_cte.c.target_v.label("_target_v"), *cols).select_from(
+        req_cte.join(v, and_(v.c.entry_id == req_cte.c.eid, v.c.version_number == floor_v))
+    )
+
+
+def _version_pair_statements(
+    v: Table,
+    cols: Sequence[Any],
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    pairs: Sequence[tuple[str, int]],
+) -> list[Any]:
+    if profile.tuple_in:
+        slice_size = max(1, min(membership_budget, parameter_budget // 2))
+        return [
+            select(*cols).where(tuple_(v.c.entry_id, v.c.version_number).in_(list(chunk)))
+            for chunk in chunked(pairs, slice_size)
+        ]
+    slice_size = max(1, arm_budget(profile, parameter_budget, 2))
+    return [
+        select(*cols).where(or_(*(and_(v.c.entry_id == eid, v.c.version_number == num) for eid, num in chunk)))
+        for chunk in chunked(pairs, slice_size)
+    ]
+
+
+async def _fetch_version_meta(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    admitted: Sequence[_Admitted],
+) -> dict[int, RowMapping]:
+    """Fetch body-free version metadata for *admitted* via chunked set-based queries."""
+    v = tables.versions
+    cols = _version_meta_columns(tables)
+    live_items: list[_Admitted] = []
+    exact_items: list[_Admitted] = []
+    floor_items: list[_Admitted] = []
     for item in admitted:
         if isinstance(item.target, PublicVersionTarget):
             if item.target.version == item.entry_version:
-                stmt = select(*cols).where(v.c.entry_id == item.entry_id, v.c.body_is_live.is_(True)).limit(1)
+                live_items.append(item)
             else:
-                stmt = select(*cols).where(v.c.entry_id == item.entry_id, v.c.version_number == item.target.version)
+                exact_items.append(item)
         else:
-            stmt = (
-                select(*cols)
-                .where(v.c.entry_id == item.entry_id, v.c.version_number <= item.target.version)
-                .order_by(v.c.version_number.desc())
-                .limit(1)
-            )
-        row = (await session.execute(stmt)).mappings().first()
-        if row is not None:
-            found[item.index] = row
+            floor_items.append(item)
+
+    found: dict[int, RowMapping] = {}
+
+    if live_items:
+        live_by_eid: dict[str, RowMapping] = {}
+        ids = list(dict.fromkeys(item.entry_id for item in live_items))
+        for chunk in chunked(ids, membership_budget):
+            stmt = select(*cols).where(membership(v.c.entry_id, chunk, profile), v.c.body_is_live.is_(True))
+            for row in (await session.execute(stmt)).mappings():
+                live_by_eid[row["entry_id"]] = row
+        for item in live_items:
+            if (row := live_by_eid.get(item.entry_id)) is not None:
+                found[item.index] = row
+
+    if exact_items:
+        exact_by_pair: dict[tuple[str, int], RowMapping] = {}
+        pairs = list(dict.fromkeys((item.entry_id, item.target.version) for item in exact_items))
+        for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
+            for row in (await session.execute(stmt)).mappings():
+                exact_by_pair[(row["entry_id"], row["version_number"])] = row
+        for item in exact_items:
+            if (row := exact_by_pair.get((item.entry_id, item.target.version))) is not None:
+                found[item.index] = row
+
+    if floor_items:
+        floor_by_pair: dict[tuple[str, int], RowMapping] = {}
+        pairs = list(dict.fromkeys((item.entry_id, item.target.version) for item in floor_items))
+        slice_size = max(1, min(membership_budget, (parameter_budget - 2) // 2))
+        for chunk in chunked(pairs, slice_size):
+            stmt = batch_floor_meta_statement(tables, profile, chunk)
+            for row in (await session.execute(stmt)).mappings():
+                floor_by_pair[(row["entry_id"], row["_target_v"])] = row
+        for item in floor_items:
+            if (row := floor_by_pair.get((item.entry_id, item.target.version))) is not None:
+                found[item.index] = row
+
     return found
 
 
@@ -354,11 +443,14 @@ async def _fetch_page_bodies(
 
     if live_items:
         entry, content, blobs = tables.entry, tables.content, tables.blobs
-        live_by_eid: dict[str, tuple[str | None, bytes | None]] = {}
+        live_content = (
+            sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
+        )
+        live_by_eid: dict[str, tuple[str | bytes | None, bytes | None]] = {}
         ids = list(dict.fromkeys(item.entry_id for item in live_items))
         for chunk in chunked(ids, membership_budget):
             stmt = (
-                select(entry.c.entry_id, content.c.content, blobs.c.data)
+                select(entry.c.entry_id, live_content, blobs.c.data)
                 .select_from(tables.bodies_joined(content=True, data=True))
                 .where(membership(entry.c.entry_id, chunk, profile))
             )
@@ -371,23 +463,13 @@ async def _fetch_page_bodies(
 
     if hist_items:
         v = tables.versions
+        hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
         pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in hist_items))
-        raw_hist: dict[tuple[str, int], tuple[str | None, bytes | None]] = {}
-        if profile.tuple_in:
-            slice_size = max(1, min(membership_budget, parameter_budget // 2))
-            for chunk in chunked(pairs, slice_size):
-                stmt = select(v.c.entry_id, v.c.version_number, v.c.content, v.c.data).where(
-                    tuple_(v.c.entry_id, v.c.version_number).in_(list(chunk))
-                )
-                for row in await session.execute(stmt):
-                    raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
-        else:
-            slice_size = max(1, arm_budget(profile, parameter_budget, 2))
-            for chunk in chunked(pairs, slice_size):
-                pred = or_(*(and_(v.c.entry_id == eid, v.c.version_number == num) for eid, num in chunk))
-                stmt = select(v.c.entry_id, v.c.version_number, v.c.content, v.c.data).where(pred)
-                for row in await session.execute(stmt):
-                    raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
+        raw_hist: dict[tuple[str, int], tuple[str | bytes | None, bytes | None]] = {}
+        cols = (v.c.entry_id, v.c.version_number, hist_content, v.c.data)
+        for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
+            for row in await session.execute(stmt):
+                raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
         for item in hist_items:
             num = int(item.vrow["version_number"])
             text, data = raw_hist.get((item.entry_id, num), (None, None))
@@ -399,23 +481,6 @@ async def _fetch_page_bodies(
 # ---------------------------------------------------------------------------
 # Row construction & helpers
 # ---------------------------------------------------------------------------
-
-
-def _distinct_path_waves(items: Sequence[_ToFetch]) -> list[list[_ToFetch]]:
-    """Split *items* into minimal waves with distinct path keys for ``BodyCheck.screen``."""
-    waves: list[list[_ToFetch]] = []
-    seen_per_wave: list[set[str]] = []
-    for item in items:
-        key = str(item.target.path)
-        for wave, seen in zip(waves, seen_per_wave, strict=True):
-            if key not in seen:
-                wave.append(item)
-                seen.add(key)
-                break
-        else:
-            waves.append([item])
-            seen_per_wave.append({key})
-    return waves
 
 
 def _build_row(

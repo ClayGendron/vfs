@@ -79,6 +79,15 @@ class Screened(NamedTuple):
     served: dict[str, RowMapping]
 
 
+class CheckedItems(NamedTuple):
+    """Per-item body check output before cross-page confirmation."""
+
+    refused: frozenset[int]
+    findings: list[Finding]
+    errors: list[ResultError]
+    served: dict[int, RowMapping]
+
+
 class _Digested(NamedTuple):
     digest: str | None
     text: str | None
@@ -97,23 +106,14 @@ class BodyCheck:
         self._executor = executor
         self._seen: set[Finding] = set()
 
-    async def screen(
-        self,
-        passed: Sequence[tuple[str, RowMapping]],
-        mint: VidMint,
-        *,
-        pre_findings: Sequence[Finding] = (),
-    ) -> Screened:
+    async def screen(self, passed: Sequence[tuple[str, RowMapping]], mint: VidMint) -> Screened:
         """Check each body *passed* serves; raise :class:`StaleSnapshot` when any finding is new.
 
         *passed* holds the targets past every refusal, with their rows,
-        in target order; a target named twice is hashed once. *pre_findings*
-        carries faults already detected before hashing (such as an invalid
-        version chain or a live-head hash disagreement) into the same
-        two-attempt confirmation gate.
+        in target order; a target named twice is hashed once.
         """
         rows = dict(passed)
-        findings: dict[str, Finding] = {f.target: f for f in pre_findings}
+        findings: dict[str, Finding] = {}
         hashed: dict[str, tuple[str | bytes, bool]] = {}
         fields: dict[str, str] = {}
         renderings: dict[str, bytes] = {}
@@ -148,10 +148,7 @@ class BodyCheck:
                 )
             elif outcome.text is not None:
                 served[target] = _with_content(mapping, outcome.text)
-        if set(findings.values()) - self._seen:
-            self._seen |= set(findings.values())
-            await seam("read:before-confirm")
-            raise StaleSnapshot("a body failed its hash; confirming")
+        confirmed = await self.confirm(list(findings.values()))
         for target in renderings:
             if target in findings:
                 continue
@@ -163,8 +160,53 @@ class BodyCheck:
                     classified(ErrorKind.unavailable, Path._brand(target), severity=Severity.warning, detail=detail)
                 )
         refused |= set(findings)
-        errors.extend(_refusal(finding) for finding in findings.values())
+        errors.extend(confirmed)
         return Screened(frozenset(refused), errors, served)
+
+    async def check_items(self, items: Sequence[tuple[int, str, RowMapping]], mint: VidMint) -> CheckedItems:
+        """Hash and decode each ``(item_id, target, mapping)`` without path deduplication or raising.
+
+        Callers that span multiple body pages or duplicate paths at
+        different versions accumulate the returned findings and call
+        :meth:`confirm` once per attempt.
+        """
+        findings: list[Finding] = []
+        hashed: dict[int, tuple[str, RowMapping, str | bytes, str]] = {}
+        refused: set[int] = set()
+        errors: list[ResultError] = []
+        served: dict[int, RowMapping] = {}
+        for item_id, target, mapping in items:
+            field = "content" if mapping["source"] == "text" else "data"
+            body, recorded = mapping[field], mapping["content_hash"]
+            if body is None or recorded is None:
+                reason = "missing" if body is None else "unhashed"
+                findings.append(_finding(mint, target, mapping, reason, None, field))
+                refused.add(item_id)
+            else:
+                hashed[item_id] = (target, mapping, body, field)
+        work = [(body, field == "content", True) for _, _, body, field in hashed.values()]
+        digested = await offloaded_per_call(self._executor, work, _digested, size=_size)
+        for (item_id, (target, mapping, _body, field)), outcome in zip(hashed.items(), digested, strict=True):
+            if outcome.digest != mapping["content_hash"]:
+                findings.append(_finding(mint, target, mapping, "mismatch", outcome.digest, field))
+                refused.add(item_id)
+            elif not outcome.decodes:
+                refused.add(item_id)
+                errors.append(
+                    classified(ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT)
+                )
+            elif outcome.text is not None:
+                served[item_id] = _with_content(mapping, outcome.text)
+        return CheckedItems(frozenset(refused), findings, errors, served)
+
+    async def confirm(self, findings: Sequence[Finding]) -> list[ResultError]:
+        """Raise :class:`StaleSnapshot` when any finding is new; return refusals once all are confirmed."""
+        unseen = set(findings) - self._seen
+        if unseen:
+            self._seen |= unseen
+            await seam("read:before-confirm")
+            raise StaleSnapshot("a body failed its hash; confirming")
+        return [_refusal(finding) for finding in findings]
 
 
 # ---------------------------------------------------------------------------
