@@ -20,8 +20,9 @@ from vfs.models import VersionRow
 from vfs.paths import Path, rebase_overflows
 from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
+from vfs.results.kinds import Severity
 from vfs.results.projection import resolve_projection, validate_projection
-from vfs.results.render import render_errors
+from vfs.results.render import is_bytes_sourced, render_errors, render_placeholder
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -145,6 +146,11 @@ class Versions(Rows[VersionRow]):
             keys.pop(path, None)
         return cls(ops=merged_ops, rows=tuple(rows), errors=errors, next_versions=keys)
 
+    def _demoted(self) -> Self:
+        """A copy of this answer preserving ``next_versions`` with every fatal error demoted to a warning."""
+        errors = [e.model_copy(update={"severity": Severity.warning}) if e.is_fatal else e for e in self.errors]
+        return self.model_copy(update={"errors": errors})
+
     def reorder_by_paths(self, requested: Sequence[Path]) -> Self:
         """Order rows by first-occurrence position in *requested*, preserving order within each path."""
         order = {path: idx for idx, path in enumerate(dict.fromkeys(requested))}
@@ -226,21 +232,11 @@ class Versions(Rows[VersionRow]):
         blocks = [Block(f"{header}\n{sep}", 0, ())]
         blocks.extend(Block(_render_row_line(row, columns), 1, (str(row.path),)) for row in self.rows)
         body = Body(blocks, "\n")
-
-        if limit is None:
-            text = body.text
-            more = _more_lines(self.next_versions)
-        else:
-            more_full = _more_lines(self.next_versions)
-            fixed_tail = _join_tail(more_full, err_text)
-            if len(body.text) + (len(fixed_tail) + 2 if fixed_tail else 0) <= limit:
-                text = body.text
-                more = more_full
-            else:
-                text, more = _cut_versions_body(body, self.rows, self.next_versions, err_text, limit)
-
-        parts = [p for p in (text, more, err_text) if p]
-        return "\n\n".join(parts)
+        more_full = _more_lines(self.next_versions)
+        whole = "\n\n".join(p for p in (body.text, more_full, err_text) if p)
+        if limit is None or len(whole) <= limit:
+            return whole
+        return _cut_versions_body(body, self.rows, self.next_versions, err_text, limit, whole)
 
 
 def _cut_versions_body(
@@ -249,21 +245,23 @@ def _cut_versions_body(
     existing_keys: dict[Path, str],
     err_text: str,
     limit: int,
-) -> tuple[str, str]:
-    """Fit the table body, marker and recomputed continuation keys inside *limit* characters."""
-    # Fixed-point in at most two passes: marker length + recomputed more-lines determine allowance.
-    more = _more_lines(existing_keys)
-    marker = _truncation_marker(len(body.text), len(rows))
-    for _ in range(3):
-        tail = _join_tail(more, err_text)
-        overhead = len(marker) + 1 + (len(tail) + 2 if tail else 0)
-        allowance = max(0, limit - overhead)
-        cut = cut_body(body, allowance)
-        shown_count = max(0, len(rows) - cut.rows_remaining)
-        more = _more_lines(_continuation_after_cut(rows, shown_count, existing_keys))
-        marker = _truncation_marker(cut.characters_removed, cut.rows_remaining)
-    text = f"{cut.text}\n{marker}" if cut.text else marker
-    return text, more
+    whole: str,
+) -> str:
+    """Fit the table body, marker and recomputed continuation keys inside *limit* without lengthening *whole*."""
+    upper = min(len(rows) - 1, max(0, len(rows) - cut_body(body, max(0, limit - len(err_text))).rows_remaining))
+    for k in range(upper, -1, -1):
+        if k == 0:
+            shown_text, removed, more = "", len(body.text), ""
+        else:
+            shown_text = "\n".join(block.text for block in body.blocks[: k + 1])
+            removed = len(body.text) - len(shown_text)
+            more = _more_lines(_continuation_after_cut(rows, k, existing_keys))
+        marker = _truncation_marker(removed, len(rows) - k)
+        text = f"{shown_text}\n{marker}" if shown_text else marker
+        candidate = "\n\n".join(p for p in (text, more, err_text) if p)
+        if len(candidate) <= limit or k == 0:
+            return candidate if len(candidate) < len(whole) else whole
+    return whole  # pragma: no cover - loop always visits k == 0
 
 
 def _truncation_marker(removed: int, remaining: int) -> str:
@@ -303,6 +301,8 @@ def _render_row_line(row: VersionRow, columns: Sequence[str]) -> str:
             cells.append(f"{row.size_bytes}B" if row.size_bytes is not None else "-")
         elif col == "subjects":
             cells.append(", ".join(row.subjects) if row.subjects else "-")
+        elif col == "data" or (col == "content" and is_bytes_sourced(row)):
+            cells.append(render_placeholder(row) if is_bytes_sourced(row) else "-")
         else:
             val = getattr(row, col, None)
             cells.append("-" if val is None else str(val))
@@ -313,10 +313,6 @@ def _more_lines(next_versions: dict[Path, str]) -> str:
     if not next_versions:
         return ""
     return "\n".join(f"more: {path} after={token}" for path, token in next_versions.items())
-
-
-def _join_tail(more: str, err_text: str) -> str:
-    return "\n\n".join(p for p in (more, err_text) if p)
 
 
 def _continuation_after_cut(

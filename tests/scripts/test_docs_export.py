@@ -885,7 +885,7 @@ def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
     listings = ["AsyncVirtualFileSystem.glob", "AsyncVirtualFileSystem.ls", "AsyncVirtualFileSystem.tree"]
     assert [cited["name"] for cited in real_export["glossary"]["Page"]["code"]] == listings
     assert real_export["glossary"]["Page"]["related"] == ["Answer", "Hit", "Mount", "Row"]
-    answers = ["Outcome", "Rows", "Ranking", "Graph", "Grants", "Run", "Maintenance"]
+    answers = ["Outcome", "Rows", "Ranking", "Versions", "Graph", "Grants", "Run", "Maintenance"]
     assert [cited["name"] for cited in real_export["glossary"]["Answer"]["types"]] == answers
     assert [cited["name"] for cited in real_export["glossary"]["Entry"]["types"]] == ["Entry"]
     assert [cited["name"] for cited in real_export["glossary"]["Vid"]["types"]] == ["Vid"]

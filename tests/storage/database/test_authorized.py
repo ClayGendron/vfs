@@ -49,7 +49,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
-from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.authorized import left_nothing_live
@@ -479,7 +479,8 @@ class TestCost:
         assert "vfs_meta" in statements[begun + 1]
         statements.clear()
         assert (await storage.write(entries=[Entry(path=Path("/g/sys.txt"), content="n")], authority=SYSTEM)).success
-        assert (_naming(statements, "vfs_principal_revisions"), _naming(statements, "vfs_meta")) == (2, 0)
+        # System skips the opening fence read, and minting the v1 version row reads vfs_meta once for grant_revision.
+        assert (_naming(statements, "vfs_principal_revisions"), _naming(statements, "vfs_meta")) == (2, 1)
         statements.clear()
         assert (await storage.read(path=Path("/g/d/f.txt"), authority=BOB)).success is True
         assert (_naming(statements, "vfs_principal_revisions"), _naming(statements, "vfs_meta")) == (1, 0)
@@ -562,7 +563,7 @@ class TestCost:
         """
         storage = await _gate_world(size)
         statements = _statements(storage)
-        counts = _while(monkeypatch, backend_module, "admit_destinations", statements)
+        counts = _while(monkeypatch, authorized_module, "admit_destinations", statements)
 
         async def calls(who: Authority) -> list[Rows[Change]]:
             pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]

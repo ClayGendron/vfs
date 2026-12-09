@@ -41,6 +41,7 @@ from vfs.models.entry import CONTENT_KINDS
 from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, measure_bytes, measure_text
 from vfs.models.versioning import diff_line_count, line_diff_stats_batch
 from vfs.offload import call_offloaded, offload_pool
+from vfs.storage.backends.database.authorized import ATTEMPT_KEY
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.membership import membership
@@ -81,7 +82,7 @@ async def mint_versions(
     if not files:
         return 0
     who = Authority.system() if authority is None else authority
-    revision = await read_revision(session, tables)
+    revision = await _grant_revision(session, tables)
     created = [s for s in files if s.entry_id in fresh_ids]
     replaced = [s for s in files if s.entry_id not in fresh_ids]
     minted = await _mint_created(session, tables, created, who=who, revision=revision, now=now)
@@ -108,7 +109,7 @@ async def mint_copied_versions(
     if not bearing:
         return 0
     who = Authority.system() if authority is None else authority
-    revision = await read_revision(session, tables)
+    revision = await _grant_revision(session, tables)
     rows: list[dict[str, object]] = []
     subjects: list[dict[str, object]] = []
     for row in bearing:
@@ -505,3 +506,11 @@ def _completion_text_size(row: Mapping[str, object]) -> int:
     size = row["u_size_bytes"]
     assert isinstance(size, int)
     return size
+
+
+async def _grant_revision(session: AsyncSession, tables: VFSTables) -> int:
+    """Reuse the grant revision already read by a fenced gate when present, else read ``vfs_meta``."""
+    attempt = session.info.get(ATTEMPT_KEY)
+    if attempt is not None and attempt.basis is not None:
+        return attempt.basis.revision
+    return await read_revision(session, tables)

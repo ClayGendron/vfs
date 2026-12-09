@@ -55,7 +55,7 @@ from vfs.results import (
     Versions,
 )
 from vfs.session import AsyncSession
-from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
+from vfs.storage import PublicVersionTarget, RecordPlace, ResolvedPair, StorageBackend, VersionTarget, ranking
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
@@ -116,6 +116,7 @@ __all__ = [
     "Principal",
     "PrincipalKind",
     "Provenance",
+    "PublicVersionTarget",
     "Ranking",
     "RecordPlace",
     "RelabelReport",
@@ -141,6 +142,7 @@ __all__ = [
     "VFSError",
     "ValidationError",
     "VersionRow",
+    "VersionTarget",
     "Versions",
     "Vid",
     "VidMint",

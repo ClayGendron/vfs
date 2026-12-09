@@ -36,6 +36,10 @@ from vfs import RecordPlace, VidMint
 
 ::: vfs.ResolvedPair
 
+::: vfs.VersionTarget
+
+::: vfs.PublicVersionTarget
+
 ::: vfs.ScopeChannel
 
 ::: vfs.VidMint

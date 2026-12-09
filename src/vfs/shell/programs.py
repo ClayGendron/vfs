@@ -289,7 +289,7 @@ async def versions(caller: Caller, asked: Invocation) -> Ran:
         return out.done(1)
     for row in result.rows:
         date = format_iso_utc(row.created_at)
-        actor = row.actor or "-"
+        actor = " ".join((row.actor or "-").split()) or "-"
         diff = format_diff_stats(row.lines_added, row.lines_removed)
         size = f"{row.size_bytes}B" if row.size_bytes is not None else "-"
         out.out(f"v{row.version}\t{date}\t{actor}\t{diff}\t{size}\n")

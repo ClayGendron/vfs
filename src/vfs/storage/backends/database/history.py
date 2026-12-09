@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, column, or_, select, true, tuple_, values
+from sqlalchemy import and_, column, func, or_, select, true, tuple_, values
 
 from vfs.models import CONTENT_KINDS, VersionRow
 from vfs.models.rows import ULIDKey, vid_at
@@ -121,10 +121,7 @@ async def version_rows(
         if key in road:
             errors.append(wrong_kind("directory", target))
             continue
-        mapping = shown.get(key)
-        if mapping is None:
-            errors.append(classified(ErrorKind.not_found, target))
-            continue
+        mapping = shown[key]
         if mapping["kind"] not in CONTENT_KINDS:
             errors.append(wrong_kind(mapping["kind"], target))
             continue
@@ -230,6 +227,51 @@ def _meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     )
 
 
+def batch_version_meta_statement(
+    tables: VFSTables, profile: DialectProfile, ids: Sequence[str], *, page_size: int
+) -> Any:
+    """Build the bounded batch statement fetching up to ``page_size + 1`` newest versions per entry."""
+    versions = tables.versions
+    cols = _meta_columns(tables)
+    if profile.name == "postgresql":
+        req = values(column("eid", ULIDKey()), name="req").data([(eid,) for eid in ids])
+        lateral = (
+            select(*cols)
+            .where(versions.c.entry_id == req.c.eid)
+            .order_by(versions.c.version_number.desc())
+            .limit(page_size + 1)
+            .lateral("v")
+        )
+        return select(lateral).select_from(req.join(lateral, true()))
+
+    entry = tables.entry
+    v_floor = versions.alias("v_floor")
+    cutoff = (
+        select(v_floor.c.version_number)
+        .where(v_floor.c.entry_id == entry.c.entry_id)
+        .order_by(v_floor.c.version_number.desc())
+        .offset(page_size)
+        .limit(1)
+        .scalar_subquery()
+    )
+    floors = (
+        select(entry.c.entry_id.label("eid"), func.coalesce(cutoff, 1).label("floor_v"))
+        .where(membership(entry.c.entry_id, ids, profile))
+        .cte("floors")
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    return (
+        select(*cols)
+        .select_from(
+            floors.join(
+                versions,
+                and_(versions.c.entry_id == floors.c.eid, versions.c.version_number >= floors.c.floor_v),
+            )
+        )
+        .order_by(versions.c.entry_id, versions.c.version_number.desc())
+    )
+
+
 async def _fetch_version_metadata(
     session: AsyncSession,
     tables: VFSTables,
@@ -255,34 +297,7 @@ async def _fetch_version_metadata(
 
     entry_ids = [entry_id for _, entry_id in admitted]
     for ids in chunked(entry_ids, membership_budget):
-        if profile.name == "postgresql":
-            req = values(column("eid", ULIDKey()), name="req").data([(eid,) for eid in ids])
-            lateral = (
-                select(*cols)
-                .where(versions.c.entry_id == req.c.eid)
-                .order_by(versions.c.version_number.desc())
-                .limit(page_size + 1)
-                .lateral("v")
-            )
-            batch_stmt = select(lateral).select_from(req.join(lateral, true()))
-        else:
-            v_floor = versions.alias("v_floor")
-            cutoff = (
-                select(v_floor.c.version_number)
-                .where(v_floor.c.entry_id == versions.c.entry_id)
-                .order_by(v_floor.c.version_number.desc())
-                .offset(page_size)
-                .limit(1)
-                .scalar_subquery()
-            )
-            batch_stmt = (
-                select(*cols)
-                .where(
-                    membership(versions.c.entry_id, ids, profile),
-                    or_(cutoff.is_(None), versions.c.version_number >= cutoff),
-                )
-                .order_by(versions.c.entry_id, versions.c.version_number.desc())
-            )
+        batch_stmt = batch_version_meta_statement(tables, profile, ids, page_size=page_size)
         for row in (await session.execute(batch_stmt)).mappings():
             grouped.setdefault(row["entry_id"], []).append(row)
     return grouped

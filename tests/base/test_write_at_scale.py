@@ -50,6 +50,8 @@ FAMILIES: tuple[tuple[str, str], ...] = (
     ("segments", "INSERT INTO vfs_segments "),
     ("edges", "INSERT INTO vfs_edges "),
     ("content", "INSERT INTO vfs_content "),
+    ("versions", "INSERT INTO vfs_versions "),
+    ("version subjects", "INSERT INTO vfs_version_subjects "),
     ("parent bump", "UPDATE vfs_entries SET version="),
 )
 INSERT_COLUMNS = re.compile(r"INSERT INTO \w+ \(([^)]*)\)")
@@ -124,6 +126,8 @@ def _expected(host: EngineHost, columns: dict[str, tuple[str, ...]], directories
             "segments": math.ceil(segment_rows / per("segments")),
             "edges": math.ceil(rows / per("edges")),
             "content": math.ceil(files / per("content")),
+            "versions": math.ceil(files / per("versions")),
+            "version subjects": math.ceil(files / per("version subjects")),
             "parent bump": math.ceil(1 / membership_budget),
         }
     )

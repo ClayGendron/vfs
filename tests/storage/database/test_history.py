@@ -1,0 +1,128 @@
+"""Database-level tests for ``history.py`` — SQLite range-join plan, Postgres LATERAL compilation, and edge branches."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql
+
+from tests.support.database_helpers import _url
+from vfs.authority import Authority, Principal
+from vfs.models import Entry
+from vfs.paths import Path
+from vfs.results import ErrorKind
+from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database.dialects import POSTGRESQL
+from vfs.storage.backends.database.history import batch_version_meta_statement
+
+if TYPE_CHECKING:
+    from pathlib import Path as FsPath
+
+    import pytest
+
+ALICE = Authority.of(Principal("alice"))
+BOB = Authority.of(Principal("bob"))
+SYSTEM = Authority.system()
+
+
+async def test_sqlite_batch_query_uses_range_join_and_postgres_compiles_lateral(tmp_path: FsPath) -> None:
+    """SQLite batch uses entry-driven COALESCE range-join (not full-history scan); Postgres compiles LATERAL."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+
+    for name in ("/a.md", "/b.md"):
+        for n in range(1, 6):
+            assert (
+                await storage.write(entries=[Entry(path=Path(name), content=f"{name}-v{n}\n")], authority=ALICE)
+            ).success
+
+    tables = storage._host.tables
+    captured: list[tuple[str, Any]] = []
+
+    def spy(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        if "FROM floors" in statement or "AS floors" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+    batch = await storage.versions(paths=[Path("/a.md"), Path("/b.md")], limit=2, authority=ALICE)
+    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+
+    assert batch.success is True
+    assert [(str(r.path), r.version) for r in batch.rows] == [
+        ("/a.md", 5),
+        ("/a.md", 4),
+        ("/b.md", 5),
+        ("/b.md", 4),
+    ]
+    assert set(batch.next_versions) == {Path("/a.md"), Path("/b.md")}
+    assert len(captured) == 1
+    sql, params = captured[0]
+    async with storage._host.engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        driver_conn: Any = raw.driver_connection
+        plan_rows = await driver_conn.execute_fetchall(f"EXPLAIN QUERY PLAN {sql}", params)
+    plan = "\n".join(str(r) for r in plan_rows)
+    # Must range-seek vfs_versions on (entry_id=? AND version_number>=?) rather than scanning all versions.
+    assert "version_number>?" in plan or "version_number>=?" in plan, plan
+
+    # Postgres LATERAL statement compiles cleanly against postgresql dialect.
+    async with storage._host.session_factory() as session:
+        eids = [
+            row[0]
+            for row in await session.execute(
+                select(tables.entry.c.entry_id).where(tables.entry.c.kind == "file").order_by(tables.entry.c.path)
+            )
+        ]
+    pg_stmt = batch_version_meta_statement(tables, POSTGRESQL, eids, page_size=2)
+    pg_sql = str(pg_stmt.compile(dialect=postgresql.dialect()))
+    assert "LATERAL" in pg_sql and "VALUES" in pg_sql
+    await storage.close()
+
+
+async def test_history_direct_validation_road_empty_page_and_non_tuple_in(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover direct storage validation, road directories, empty-page subject skip, and tuple_in=False."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    assert (await storage.mkdir(path=Path("/road"), authority=SYSTEM)).success
+    assert (await storage.mkdir(path=Path("/road/sub"), authority=SYSTEM)).success
+    assert (await storage.write(entries=[Entry(path=Path("/road/sub/f.md"), content="v1\n")], authority=SYSTEM)).success
+    assert (
+        await storage.grant(path=Path("/road/sub"), principal="alice", level="read_write", authority=SYSTEM)
+    ).success
+    assert (await storage.write(entries=[Entry(path=Path("/road/sub/f.md"), content="v2\n")], authority=ALICE)).success
+    assert (await storage.grant(path=Path("/road/sub"), principal="bob", level="read", authority=SYSTEM)).success
+
+    # Direct storage validation branches.
+    assert (await storage.versions(paths=[Path("/road/sub/f.md")], after=f"1.{'a' * 20}", authority=BOB)).errors[
+        0
+    ].kind == ErrorKind.invalid
+    assert (await storage.versions(path=Path("/road/sub/f.md"), after="bad", authority=BOB)).errors[
+        0
+    ].kind == ErrorKind.invalid
+    assert (await storage.versions(path=Path("/road/sub/f.md"), limit=0, authority=BOB)).errors[
+        0
+    ].kind == ErrorKind.invalid
+
+    # Road directory returns wrong_kind.
+    road = await storage.versions(path=Path("/road"), authority=BOB)
+    assert road.success is False and road.errors[0].kind == ErrorKind.wrong_kind
+
+    # Empty page after v1 hits _fetch_subjects([]) cleanly.
+    full = await storage.versions(path=Path("/road/sub/f.md"), authority=BOB)
+    v1 = full.rows[-1]
+    assert v1.version == 1 and v1.vid is not None
+    after_v1 = await storage.versions(path=Path("/road/sub/f.md"), after=f"1.{v1.vid}", authority=BOB)
+    assert after_v1.success is True and after_v1.rows == () and after_v1.next_versions == {}
+
+    # Non-tuple_in (GENERIC) subjects fallback matches tuple_in=True.
+    monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, tuple_in=False))
+    fallback = await storage.versions(path=Path("/road/sub/f.md"), authority=BOB)
+    assert fallback.success is True
+    assert [(r.version, r.subjects) for r in fallback.rows] == [(2, ("alice",)), (1, ())]
+    await storage.close()

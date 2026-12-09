@@ -22,9 +22,19 @@ async def test_versions_param_validation_rejects_malformed_inputs() -> None:
     assert (await fs.versions(paths=["/a.md"], after=f"1.{'a' * 20}")).errors[0].kind == ErrorKind.invalid
     assert (await fs.versions("/a.md", limit=0)).errors[0].kind == ErrorKind.invalid
     assert (await fs.versions("/a.md", limit=True)).errors[0].kind == ErrorKind.invalid  # type: ignore[arg-type]
-    for bad_after in ("", "0." + "a" * 20, "01." + "a" * 20, "1.notavid", "abc." + "a" * 20, "1." + "A" * 20):
+    for bad_after in (
+        "",
+        "0." + "a" * 20,
+        "01." + "a" * 20,
+        "1.notavid",
+        "abc." + "a" * 20,
+        "1." + "A" * 20,
+        "2147483648." + "a" * 20,
+        "1." + "a" * 50,
+    ):
         res = await fs.versions("/a.md", after=bad_after)
         assert res.success is False and res.errors[0].kind == ErrorKind.invalid, bad_after
+    assert (await fs.versions("/a.md", after=123)).errors[0].kind == ErrorKind.invalid  # ty: ignore[invalid-argument-type]
     await fs.close()
 
 
@@ -127,6 +137,15 @@ async def test_versions_shell_builtin_matches_plan9_headerless_tsv() -> None:
     p2 = await fs.cli(f"versions --after={token} /notes.md", authority=ALICE)
     assert p2.exit_code == 0 and [line.split("\t")[0] for line in p2.stdout.splitlines()] == ["v1"]
     assert p2.stderr == ""
+
+    # Actor names with tabs or newlines are sanitized so TSV stays 1 line and 5 columns.
+    assert (
+        await fs.write(path="/notes.md", content="a\nB\nc\nd\n", authority=Authority.of(Principal("bob\tline\n2")))
+    ).success
+    san = await fs.cli("versions /notes.md", authority=ALICE)
+    assert san.exit_code == 0 and len(san.stdout.splitlines()) == 4
+    first_cols = san.stdout.splitlines()[0].split("\t")
+    assert len(first_cols) == 5 and first_cols[2] == "bob line 2"
 
     # --help exits 0; misuse exits 2; missing file exits 1.
     help_run = await fs.cli("versions --help", authority=ALICE)

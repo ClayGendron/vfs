@@ -2,7 +2,7 @@
   {
     "term": "Answer",
     "summary": "What a verb returns: the envelope every verb shares, and the verb's own data, such as rows, a graph or what a program printed.",
-    "types": ["Outcome", "Rows", "Ranking", "Graph", "Grants", "Run", "Maintenance"]
+    "types": ["Outcome", "Rows", "Ranking", "Versions", "Graph", "Grants", "Run", "Maintenance"]
   },
   {
     "term": "Arm",
@@ -72,7 +72,7 @@
   {
     "term": "Row",
     "summary": "One thing an answer names at a path: an entry with the facts the call fetched, or an edge.",
-    "types": ["Row", "EntryRow", "Change", "GrepHit", "SearchHit", "Node", "EdgeRow", "EdgeChange"]
+    "types": ["Row", "EntryRow", "VersionRow", "Change", "GrepHit", "SearchHit", "Node", "EdgeRow", "EdgeChange"]
   },
   {
     "term": "Session",

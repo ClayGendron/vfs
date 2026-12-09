@@ -86,7 +86,7 @@ def parse_version_key(value: object) -> tuple[int, str] | None:
     if not is_vid(tail):
         return None
     version = int(head)
-    if version < 1 or version > _VERSION_CEILING:
+    if version > _VERSION_CEILING:
         return None
     return (version, tail)
 

@@ -149,6 +149,10 @@ print((listed - gone).paths)
 
 ::: vfs.Ranking
 
+::: vfs.VersionRow
+
+::: vfs.Versions
+
 ## What a Walk Returns
 
 `traverse` returns a `Graph`. A walk starts from one or more entries and follows the edges between entries. An edge is a typed link from one entry to another. A `Graph` holds what the walk reached, in two tuples.

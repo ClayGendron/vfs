@@ -815,6 +815,7 @@ class TestUnlandedVerbStubs:
         assert storage.capabilities() == {
             "read",
             "stat",
+            "versions",
             "ls",
             "tree",
             "glob",

@@ -813,6 +813,16 @@ _ROWS_RULES = _OUTCOME_RULES | {"next_after": "text"}
 # The rule of every field of a search's answer, which names its own fields, and of the hit it holds.
 _RANKING_RULES = _ROWS_RULES | {"rows": "SearchHit list", "legs": "free-form", "lexical_stats": "free-form"}
 _SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list"}
+_VERSIONS_RULES = _ROWS_RULES | {"rows": "VersionRow list", "next_versions": "text map"}
+_VERSION_ROW_RULES = _ENTRY_ROW_RULES | {
+    "actor": "text",
+    "provenance": "text",
+    "source_identity": "text",
+    "subjects": "text list",
+    "grant_revision": "integer",
+    "lines_added": "integer",
+    "lines_removed": "integer",
+}
 # The rule of every field of each answer that holds no rows, and of each model it holds, by the model's name.
 _ROWLESS_RULES = {
     "Outcome": _OUTCOME_RULES,
@@ -861,6 +871,8 @@ _RULES = {
     **{(row, name): rule for row, fields in _ROW_RULES.items() for name, rule in fields.items()},
     **{("Ranking", name): rule for name, rule in _RANKING_RULES.items()},
     **{("SearchHit", name): rule for name, rule in _SEARCH_HIT_RULES.items()},
+    **{("Versions", name): rule for name, rule in _VERSIONS_RULES.items()},
+    **{("VersionRow", name): rule for name, rule in _VERSION_ROW_RULES.items()},
     **{(model, name): rule for model, fields in _ROWLESS_RULES.items() for name, rule in fields.items()},
     ("Run", "ops"): "text list",
     ("Run", "errors"): "ResultError list",

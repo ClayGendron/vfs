@@ -8,7 +8,8 @@ import pytest
 
 from vfs.models import EntryRow, VersionRow
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import Rows, Versions
+from vfs.results import ErrorKind, ResultError, Rows, Versions
+from vfs.results.versions import format_iso_utc
 
 
 def _row(
@@ -117,3 +118,102 @@ def test_versions_default_render_omits_hash_and_budget_cut_advances_only_to_last
     assert "[output truncated:" in cut
     assert f"after=1.{'1' * 20}" not in cut
     assert (f"after=2.{'2' * 20}" in cut) or (f"after=3.{'3' * 20}" in cut)
+
+
+def test_versions_budget_never_overshoots_or_lengthens_and_bytes_use_placeholder() -> None:
+    rows = tuple(
+        _row("/notes.md", n, f"{n}" * 20, actor="alice", lines_added=n, lines_removed=0, size_bytes=64)
+        for n in range(5, 0, -1)
+    )
+    ans = Versions(ops=("versions",), rows=rows)
+    whole = ans.to_str()
+    assert ans.to_str(budget=len(whole) + 50) == whole
+    for budget in range(1, len(whole) + 1):
+        out = ans.to_str(budget=budget)
+        assert len(out) <= len(whole), f"budget={budget} lengthened output"
+        # Whenever a cut fits inside budget, it never overshoots.
+        if "\n" in out and "[output truncated:" in out and budget >= 110:
+            assert len(out) <= budget, f"budget={budget} overshot ({len(out)}): {out!r}"
+
+    # Short 1-row projection under tiny budget never lengthens past unbudgeted output.
+    short = Versions(ops=("versions",), rows=(_row("/a.md", 1, "1" * 20),))
+    unbudgeted = short.to_str(projection=("version",))
+    assert short.to_str(projection=("version",), budget=10) == unbudgeted
+
+    # Bytes-sourced row with data or content projected renders placeholder, never raw b'...'.
+    bin_row = VersionRow(
+        path=Path("/a.bin"),
+        kind="file",
+        version=1,
+        vid="a" * 20,
+        source="bytes",
+        mime_type="application/octet-stream",
+        size_bytes=6,
+        data=b"\xfb\xff\xbf\x00\x01\x02",
+        actor="alice",
+        subjects=("alice", "bob"),
+        populated=frozenset(
+            {"path", "kind", "version", "vid", "source", "mime_type", "size_bytes", "data", "actor", "subjects"}
+        ),
+    )
+    bin_ans = Versions(ops=("versions",), rows=(bin_row,))
+    bin_str = bin_ans.to_str(projection=("path", "data", "content", "subjects", "version"))
+    assert "b'" not in bin_str and "[binary /a.bin application/octet-stream 6B v1]" in bin_str
+    assert "alice, bob" in bin_str
+
+
+def test_versions_edge_algebra_merge_demote_mounts_and_empty_renders() -> None:
+    assert format_iso_utc(None) == "-"
+    v2_a = _row("/a.md", 2, "2" * 20, actor="bob")
+    v1_a = _row("/a.md", 1, "1" * 20, actor="alice")
+    v1_b = _row("/b.md", 1, "b" * 20, actor="alice")
+    ans = Versions(
+        ops=("versions",),
+        rows=(v2_a, v1_a, v1_b),
+        next_versions={Path("/a.md"): f"1.{'1' * 20}", Path("/b.md"): f"1.{'b' * 20}"},
+    )
+    # Subtract non-Versions Rows removes matching paths; filter keeps next_versions.
+    entries = Rows[EntryRow](ops=("stat",), rows=(EntryRow(path=Path("/b.md"), kind="file"),))
+    subbed = ans - entries
+    assert [r.path for r in subbed.rows] == [Path("/a.md"), Path("/a.md")]
+    filtered = ans.filter(lambda r: r.version == 2)
+    assert [r.version for r in filtered.rows] == [2] and filtered.next_versions == ans.next_versions
+
+    # Merge fuses duplicate (path, vid) rows and drops colliding next_versions keys.
+    b1 = Versions(ops=("versions",), rows=(v1_a,), next_versions={Path("/a.md"): f"1.{'1' * 20}"})
+    b2 = Versions(ops=("versions",), rows=(v1_a,), next_versions={Path("/a.md"): f"1.{'9' * 20}"})
+    merged = Versions.merge([b1, b2])
+    assert len(merged.rows) == 1 and merged.next_versions == {}
+
+    # merge_branches preserves next_versions on demoted branches (M1).
+    err_branch = Versions(
+        ops=("versions",),
+        rows=(v1_a,),
+        errors=[ResultError(kind=ErrorKind.unavailable, message="partial")],
+        next_versions={Path("/a.md"): f"1.{'1' * 20}"},
+    )
+    ok_branch = Versions(ops=("versions",), rows=(v1_b,), next_versions={Path("/b.md"): f"1.{'b' * 20}"})
+    combined = Versions.merge_branches([err_branch, ok_branch], op="versions")
+    assert combined.success is True
+    assert combined.next_versions == {Path("/a.md"): f"1.{'1' * 20}", Path("/b.md"): f"1.{'b' * 20}"}
+
+    # Multi-path budget cut preserves existing key on a fully-shown earlier path.
+    whole_multi = ans.to_str()
+    # Pick a budget that fits /a.md's two rows + truncation marker + /a.md's more: line, while dropping /b.md.
+    multi_cut = ans.to_str(budget=len(whole_multi) - 5)
+    assert f"more: /a.md after=1.{'1' * 20}" in multi_cut
+
+    # Empty/root mount rebases and next_versions-only overflow.
+    assert b1.with_mount("") is b1 and b1.without_mount("") is b1
+    assert b1.with_mount("/") == b1 and b1.without_mount("/") == b1
+    segs = ["x" * 200] * (MAX_PATH_LENGTH // 201)
+    long_path = "/" + "/".join(segs) + "/" + "z" * (MAX_PATH_LENGTH - len("/" + "/".join(segs)) - 3)
+    key_only = Versions(ops=("versions",), rows=(), next_versions={Path(long_path): f"1.{'a' * 20}"})
+    key_ov = key_only.with_mount("/mount")
+    assert key_ov.next_versions == {} and key_ov.warnings
+
+    # Empty ok and empty error renders.
+    empty_ok = Versions(ops=("versions",))
+    assert empty_ok.to_str() == "(no versions)"
+    empty_fail = Versions(ops=("versions",), errors=[ResultError(kind=ErrorKind.not_found, message="missing")])
+    assert "missing" in empty_fail.to_str() and "(no versions)" not in empty_fail.to_str()
