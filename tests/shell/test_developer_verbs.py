@@ -3,14 +3,15 @@ keeps one ``vfs.unrecognized`` warning naming it, as every name vfs knows and ne
 
 from __future__ import annotations
 
-from typing import Any
-
-import pytest
+from typing import TYPE_CHECKING, Any
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.results import ErrorKind
 from vfs.shell import host as host_module
+
+if TYPE_CHECKING:
+    import pytest
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
