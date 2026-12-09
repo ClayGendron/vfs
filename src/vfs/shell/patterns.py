@@ -37,7 +37,6 @@ _ERE_ESCAPABLE: Final = frozenset("\\.[]()*+?{}|^$")
 _BRE_ESCAPABLE: Final = frozenset("\\.[]*^$/")
 """Characters a basic pattern may escape to mean themselves."""
 
-_UNFOLDED: Final = frozenset("iIkK[")
 """What keeps an ASCII pattern from ``-i``: the two letters the two sides fold apart, and a bracket."""
 
 
@@ -66,14 +65,14 @@ def verb_regex(pattern: str, dialect: Dialect) -> Translated | None:
 
 
 def case_folds_alike(pattern: str) -> bool:
-    """Whether ``-i`` over ``pattern`` folds each letter as glibc's ``towlower`` and the verb both do.
+    """Whether ``-i`` over ``pattern`` is served: a pattern of ASCII, folded alike but for two letters.
 
     The two fold every ASCII letter alike, ``s`` with the long s (U+017F) included, except two:
     glibc also folds ``i`` with the dotless i (U+0131), and the verb also folds ``k`` with the
-    Kelvin sign (U+212A). So a pattern is served under ``-i`` when it is ASCII and holds neither
-    letter and no bracket, whose range may.
+    Kelvin sign (U+212A). The answers differ only where the text holds one of those two, which is
+    a written difference of the served ``grep``.
     """
-    return pattern.isascii() and not (_UNFOLDED & set(pattern))
+    return pattern.isascii()
 
 
 # ---------------------------------------------------------------------------

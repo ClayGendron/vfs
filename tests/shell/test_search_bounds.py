@@ -16,6 +16,7 @@ from vfs.shell import programs as programs_module
 from vfs.shell import run_line
 from vfs.shell import served as served_module
 from vfs.shell.host import ENVIRONMENT
+from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.memory import InMemoryStorage
 
 from .test_host import AGENT, ok
@@ -153,7 +154,7 @@ async def test_v_over_the_bound_is_refused_in_words(monkeypatch: pytest.MonkeyPa
     result, calls = await _ran(monkeypatch, "grep -rv token /t /t/d", scan=5)
     assert calls == ["glob"]
     assert (result.stderr, result.exit_code) == (
-        "grep: -v reads every file beneath /t and /t/d, which hold more than 5; name a smaller directory\n",
+        "grep: -v reads every file beneath /t and /t/d, which hold more than 5 files; name a smaller directory\n",
         2,
     )
 
@@ -172,7 +173,7 @@ async def test_the_listing_behind_c_and_l_is_capped(
     assert result.exit_code == status
     if status == 2:
         assert result.stderr == (
-            f"grep: {flag} prints a line for every file beneath /t, which holds more than 5; "
+            f"grep: {flag} prints a line for every file beneath /t, which holds more than 5 files; "
             "use -l for the files that match, or name a smaller directory\n"
         )
 
@@ -400,3 +401,109 @@ async def test_a_long_option_the_library_refuses_is_never_counted(monkeypatch: p
     result, calls = await _ran(monkeypatch, line, walk=0)
     assert calls == []
     assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------------------
+# What a count fetches, a count that failed, and -i over ASCII
+# ---------------------------------------------------------------------------
+
+
+async def _fetched(monkeypatch: pytest.MonkeyPatch, files: int, line: str) -> tuple[Any, list[int]]:
+    """The rows each statement of a counting or listing ``glob`` fetched, over ``files`` files."""
+    monkeypatch.setattr(served_module, "SCAN_BOUND", 5)
+    monkeypatch.setattr(served_module, "WALK_BOUND", 5)
+    fs = AsyncVirtualFileSystem()
+    for n in range(files):
+        ok(await fs.write(path=f"/t/d{n % 4}/f{n}.txt", content="token\n", parents=True, authority=SYSTEM))
+    ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
+    fetched: list[int] = []
+    inside = [False]
+    original = reads_module.merged_statements
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        rows = await original(*args, **kwargs)
+        if inside[0]:
+            fetched.append(len(rows))
+        return rows
+
+    real_glob = fs.glob
+
+    async def glob(*args: Any, **kwargs: Any) -> Any:
+        inside[0] = True
+        try:
+            return await real_glob(*args, **kwargs)
+        finally:
+            inside[0] = False
+
+    monkeypatch.setattr(reads_module, "merged_statements", counted)
+    monkeypatch.setattr(fs, "glob", glob)
+    result = await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)
+    await fs.close()
+    return result, fetched
+
+
+@pytest.mark.parametrize("line", ["grep -rv token /t", "grep -ro token /t", "grep -rc token /t", "grep -rL token /t"])
+async def test_a_count_fetches_the_same_rows_whatever_the_tree_holds(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    small, few = await _fetched(monkeypatch, 40, line)
+    large, many = await _fetched(monkeypatch, 400, line)
+    assert small.exit_code == large.exit_code == 2
+    assert few == many
+    assert sum(many) <= 10
+
+
+@pytest.mark.parametrize(
+    ("line", "root"), [("grep -rv token /t", "/t"), ("grep -rl be /t", "/t"), ("grep -ro token /t", "/t")]
+)
+async def test_a_count_that_carries_an_error_refuses_the_line_with_its_words(
+    monkeypatch: pytest.MonkeyPatch, line: str, root: str
+) -> None:
+    fs = await _tree()
+    original = fs.glob
+
+    async def cut(*args: Any, **kwargs: Any) -> Any:
+        answer = await original(*args, **kwargs)
+        record = classified(ErrorKind.truncated, detail="at the wall; scope with paths", severity=Severity.warning)
+        return answer.model_copy(update={"errors": [record]})
+
+    monkeypatch.setattr(fs, "glob", cut)
+    calls = _spy(monkeypatch, fs)
+    result = await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.exit_code) == ("", 2)
+    assert result.stderr == (
+        f"grep: could not count the {'entries' if '-ro' in line else 'files'} beneath {root}: "
+        "the answer is incomplete: at the wall; scope with paths; "
+        "name a smaller directory\n"
+    )
+    assert "read" not in calls
+    assert "ls" not in calls
+
+
+async def test_a_refusal_keeps_the_lines_written_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _ = await _ran(monkeypatch, "grep -rv token /nope /t", scan=5)
+    assert result.stderr == (
+        "grep: /nope: No such file or directory\n"
+        "grep: -v reads every file beneath /t, which holds more than 5 files; name a smaller directory\n"
+    )
+
+
+async def test_i_beside_a_dotless_i_or_a_kelvin_sign_is_the_documented_difference() -> None:
+    """The verb folds ``k`` with the Kelvin sign and not ``i`` with the dotless i, where GNU grep 3.11
+    in ``C.UTF-8`` folds the dotless i and not the Kelvin sign: ``grep -ril k`` lists ``plain.txt``
+    alone there, and ``grep -ril i`` lists ``dotless.txt`` and ``plain.txt``. The library folds as
+    the verb does; a bracket range under ``-i`` folds the Kelvin sign in the verb and not in the library."""
+    fs = AsyncVirtualFileSystem()
+    for name, body in (("kelvin", "\u212a"), ("dotless", "\u0131"), ("plain", "Kit")):
+        ok(await fs.write(path=f"/u/{name}.txt", content=f"{body}\n", parents=True, authority=SYSTEM))
+    ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
+    lines = ("grep -ril k /u", "grep -ril i /u", "grep -ril '[i-k]' /u")
+    served = [(await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)).stdout for line in lines]
+    await fs.close()
+    assert served == ["/u/kelvin.txt\n/u/plain.txt\n", "/u/plain.txt\n", "/u/kelvin.txt\n/u/plain.txt\n"]
+
+
+async def test_i_with_a_pattern_not_of_ascii_says_to_drop_i(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _ = await _ran(monkeypatch, "grep -ri 'été' /t", walk=6)
+    assert result.stderr.endswith("name a smaller directory, or drop -i and write both cases in brackets\n")

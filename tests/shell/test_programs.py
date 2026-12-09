@@ -143,6 +143,10 @@ SERVED_GREP = (
     "grep -rL alpha docs/a.md src",
     "grep -rw add src",
     "grep -rwi alpha docs",
+    "grep -ri INTRO docs",
+    "grep -ri KEY src",
+    "grep -ri '[a-c]lpha' docs",
+    "grep -rni 'LINE OF' docs",
 )
 
 
@@ -309,9 +313,6 @@ LIBRARY_GREP = (
     "grep -r '[[:digit:]]' data",
     "grep -rw 'a.b' src",
     "grep -ri 'été' docs",
-    "grep -ri INTRO docs",
-    "grep -ri KEY src",
-    "grep -ri '[a-c]lpha' docs",
     "grep -r alpha - < docs/a.md",
     "grep -rf docs/a.md docs",
     "echo alpha | grep alpha",

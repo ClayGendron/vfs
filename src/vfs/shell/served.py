@@ -114,10 +114,10 @@ _GREP_LONG_WALKED: Final[dict[str, str]] = {
 }
 
 _GREP_VALUED: Final = frozenset("mABC")
+"""The short options of ``grep`` a served form may carry that take a count: ``-m`` and the context."""
 
 _LIBRARY_COUNT: Final = 2**32 - 1
 """The largest context the library reads; it reads a larger ``-A``, ``-B`` or ``-C`` as none."""
-"""The short options of ``grep`` a served form may carry that take a count: ``-m`` and the context."""
 
 _GREP_LONG: Final[dict[str, str]] = {
     "extended-regexp": "E",
@@ -258,14 +258,14 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     names = [root.shown or "." for root in roots if root.directory]
     if roots:
         invert = "invert" in form.options
-        if invert and dirs and await _more_than(caller, dirs, "file", SCAN_BOUND):
-            return _refused(
-                caller,
-                "grep",
-                f"-v reads every file beneath {_held(names, which=True)} more than {SCAN_BOUND:,}; "
-                "name a smaller directory",
-                2,
-            )
+        if invert and dirs:
+            over = await _over(caller, out, dirs, names, "file", SCAN_BOUND)
+            if over is not False:
+                said = (
+                    f"-v reads every file beneath {_held(names, which=True)} more than {SCAN_BOUND:,} files; "
+                    "name a smaller directory"
+                )
+                return over if isinstance(over, Ran) else _refused(caller, out, said, 2)
         one = len(form.patterns) == 1 and form.dialect == "fixed" and "line" not in form.options
         lines = mode == "lines"
         ask = partial(
@@ -286,27 +286,29 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
         )
         result = await ask(allow_scan=invert)
         if any(fact.kind == ErrorKind.unindexable_pattern for fact in result.errors):
-            if dirs and await _more_than(caller, dirs, "file", SCAN_BOUND):
+            over = await _over(caller, out, dirs, names, "file", SCAN_BOUND) if dirs else False
+            if over is not False:
                 shown = " ".join(form.patterns)
                 said = (
                     f"'{shown}' has no run of 3 characters the index can look up, and {_held(names)} more than "
                     f"{SCAN_BOUND:,} files; add a literal of 3 or more characters, or name a smaller directory"
                 )
-                return _refused(caller, "grep", said, 2)
+                return over if isinstance(over, Ran) else _refused(caller, out, said, 2)
             result = await ask(allow_scan=True)
         facts.extend(fact for fact in result.errors if fact.severity != "info")
         found = {str(row.path): row for row in result.rows}
         if listed_beneath and dirs:
             beneath = await caller.fs.glob(
-                "*", paths=dirs, kind="file", max_count=SCAN_BOUND + 1, authority=caller.authority
+                "*", paths=dirs, kind="file", limit=SCAN_BOUND + 1, authority=caller.authority
             )
             if len(beneath.rows) > SCAN_BOUND:
                 flag = "-c" if mode == "count" else "-L"
                 said = (
-                    f"{flag} prints a line for every file beneath {_held(names, which=True)} more than {SCAN_BOUND:,}; "
+                    f"{flag} prints a line for every file beneath {_held(names, which=True)} more than "
+                    f"{SCAN_BOUND:,} files; "
                     "use -l for the files that match, or name a smaller directory"
                 )
-                return _refused(caller, "grep", said, 2)
+                return _refused(caller, out, said, 2)
             facts.extend(fact for fact in beneath.errors if fact.severity != "info")
             every = list(beneath.rows)
     selected = _grep_print(out, form, roots, mode, found, every if listed_beneath else None)
@@ -606,7 +608,9 @@ def _grep_pattern(form: _GrepForm) -> Translated | _Walks:
         if translated is None:
             return _grep_unread(pattern, form.operands)
         if "ignore_case" in form.options and not case_folds_alike(pattern):
-            return _Walks(f"-i with the pattern '{pattern}'", ", or write both cases in brackets", form.operands)
+            return _Walks(
+                f"-i with the pattern '{pattern}'", ", or drop -i and write both cases in brackets", form.operands
+            )
         if "word" in form.options and not _word_edged(translated.literal):
             return _Walks(f"-w with the pattern '{pattern}'", ", or use -w with a plain word", form.operands)
         if "line" in form.options:
@@ -777,28 +781,50 @@ async def _walk_gate(caller: Caller, program: str, cwd: str, walks: _Walks) -> R
     :data:`WALK_BOUND` entries; over it, the line is refused in words that say what to type."""
     typed = walks.operands or (".",)
     paths = tuple(dict.fromkeys(absolute(cwd, one) for one in typed))
-    if not await _more_than(caller, paths, None, WALK_BOUND):
+    out = Out(program)
+    status = 2 if program == "grep" else 1
+    over = await _over(caller, out, paths, list(typed), None, WALK_BOUND, status=status)
+    if over is False:
         return None
     said = (
         f"{walks.what} is not served from the index, and {_held(list(typed))} more than {WALK_BOUND:,} "
         f"entries; name a smaller directory{walks.advice}"
     )
-    return _refused(caller, program, said, 2 if program == "grep" else 1)
+    return over if isinstance(over, Ran) else _refused(caller, out, said, status)
 
 
-async def _more_than(caller: Caller, roots: tuple[str, ...], kind: ObjectKind | None, bound: int) -> bool:
-    """Whether more than ``bound`` entries of ``kind`` lie beneath ``roots``, by one ``glob`` capped
-    just past the bound, as the caller: a caller who sees part of a root is counted on that part."""
-    found = await caller.fs.glob(
-        "*", paths=roots, kind=kind, max_count=bound + 1 + len(roots), authority=caller.authority
-    )
+async def _over(
+    caller: Caller,
+    out: Out,
+    roots: tuple[str, ...],
+    names: list[str],
+    kind: ObjectKind | None,
+    bound: int,
+    *,
+    status: int = 2,
+) -> bool | Ran:
+    """Whether more than ``bound`` entries of ``kind`` lie beneath ``roots``: one page of ``glob``
+    whose ``limit`` stops the fetch just past the bound, as the caller, so a caller who sees part
+    of a root is counted on that part. A count that failed or was cut short refuses the line."""
+    found = await caller.fs.glob("*", paths=roots, kind=kind, limit=bound + 1 + len(roots), authority=caller.authority)
+    fact = next((one for one in found.errors if one.severity != "info" and one.kind != ErrorKind.not_found), None)
+    if fact is not None:
+        caller.keep(fact)
+        what = "files" if kind == "file" else "entries"
+        out.err(
+            f"{out.name}: could not count the {what} beneath {', '.join(names)}: {reason(fact)}; "
+            "name a smaller directory\n"
+        )
+        return out.done(status)
     return sum(1 for row in found.rows if any(_under(root, str(row.path)) for root in roots)) > bound
 
 
-def _refused(caller: Caller, program: str, said: str, status: int) -> Ran:
-    """A line refused before it reads, kept as a fact of the line and said on one line."""
+def _refused(caller: Caller, out: Out, said: str, status: int) -> Ran:
+    """A line refused before it reads, kept as a fact of the line and said on one line after what
+    the line has written."""
     caller.keep(classified(ErrorKind.budget_exhausted, detail=said))
-    return Ran(((2, f"{program}: {said}\n".encode()),), status)
+    out.err(f"{out.name}: {said}\n")
+    return out.done(status)
 
 
 def _held(names: list[str], *, which: bool = False) -> str:

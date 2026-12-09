@@ -126,7 +126,8 @@ class Router(Protocol):
         *,
         paths: Sequence[str] | None,
         kind: ObjectKind | None,
-        max_count: int | None,
+        max_count: int | None = ...,
+        limit: int | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
