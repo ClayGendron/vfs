@@ -10,11 +10,12 @@ use shell::syntax::{ParseError, Position};
 /// Nesting a document may have; deeper input is refused, never recursed into.
 const DEPTH: u32 = 32;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Json {
     Null,
     Bool(bool),
-    Number(f64),
+    Int(i64),
+    Uint(u64),
     Text(String),
     List(Vec<Json>),
     Object(Vec<(String, Json)>),
@@ -35,9 +36,18 @@ impl Json {
         }
     }
 
-    pub fn number(&self) -> Option<f64> {
+    pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Json::Number(n) => Some(*n),
+            Json::Uint(n) => Some(*n),
+            Json::Int(n) => u64::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            Json::Uint(n) => i64::try_from(*n).ok(),
             _ => None,
         }
     }
@@ -54,9 +64,14 @@ impl Json {
     }
 
     fn u64_or(&self, key: &str, default: u64) -> u64 {
+        self.get(key).and_then(Json::as_u64).unwrap_or(default)
+    }
+
+    fn i32_or(&self, key: &str, default: i32) -> i32 {
         self.get(key)
-            .and_then(Json::number)
-            .map_or(default, |n| n.max(0.0) as u64)
+            .and_then(Json::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(default)
     }
 }
 
@@ -200,11 +215,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
                 readable: matches!(item.get("readable"), Some(Json::Bool(true))),
                 writable: matches!(item.get("writable"), Some(Json::Bool(true))),
-                // Microseconds since the epoch are exact in a JSON number until the year 2255.
-                modified: item
-                    .get("modified")
-                    .and_then(Json::number)
-                    .map(|n| n as i64),
+                modified: item.get("modified").and_then(Json::as_i64),
             },
             "entries" => Reply::Entries {
                 entries: item
@@ -237,10 +248,13 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             "output" => Reply::Output {
                 stdout: item.get("stdout").map(Json::bytes).unwrap_or_default(),
                 stderr: item.get("stderr").map(Json::bytes).unwrap_or_default(),
-                status: item.get("status").and_then(Json::number).map(|n| n as i32),
+                status: item
+                    .get("status")
+                    .and_then(Json::as_i64)
+                    .and_then(|n| i32::try_from(n).ok()),
             },
             "refused" => Reply::Refused {
-                status: i32::try_from(item.u64_or("status", 126)).unwrap_or(126),
+                status: item.i32_or("status", 126),
                 message: item
                     .get("message")
                     .and_then(Json::text)
@@ -620,8 +634,10 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
     }
     let mut output = Vec::new();
     for chunk in doc.get("output").map(Json::list).unwrap_or_default() {
-        if let [Json::Number(fd), Json::Text(bytes)] = chunk.list() {
-            let stream = if *fd == 2.0 {
+        if let [fd, Json::Text(bytes)] = chunk.list()
+            && let Some(fd) = fd.as_u64()
+        {
+            let stream = if fd == 2 {
                 Stream::Stderr
             } else {
                 Stream::Stdout
@@ -634,7 +650,7 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
         requests.push(decode_request(item).ok_or("a request the host cannot read")?);
     }
     let status = doc.get("status").ok_or("a step without a status")?;
-    let code = |key: &str| i32::try_from(status.u64_or(key, 1)).unwrap_or(1);
+    let code = |key: &str| status.i32_or(key, 1);
     let status = if let Some(reason) = status.get("ended").and_then(Json::text) {
         WireStatus::Ended(reason.to_owned(), code("status"))
     } else if status.get("done").is_some() {
@@ -647,7 +663,7 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
         let stages: Option<Vec<i32>> = entry
             .list()
             .iter()
-            .map(|stage| stage.number().and_then(|n| i32::try_from(n as i64).ok()))
+            .map(|stage| stage.as_i64().and_then(|n| i32::try_from(n).ok()))
             .collect();
         statuses.push(stages.ok_or("a status the host cannot read")?);
     }
@@ -766,7 +782,8 @@ pub fn decode_started(text: &str) -> Result<(), StartRefusal> {
             if let Json::Object(pairs) = error {
                 for (name, value) in pairs {
                     let field = match value {
-                        Json::Number(n) => StartField::Count(n.max(0.0) as u64),
+                        Json::Uint(n) => StartField::Count(*n),
+                        Json::Int(n) => StartField::Count(u64::try_from(*n).unwrap_or(0)),
                         Json::Bool(flag) => StartField::Flag(*flag),
                         Json::Text(text) if name != "kind" && name != "message" => {
                             StartField::Text(text.clone())
@@ -844,27 +861,28 @@ pub fn quote(text: &str) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn parse(text: &str) -> Result<Json, String> {
-    let chars: Vec<char> = text.chars().collect();
     let mut reader = Reader {
-        chars: &chars,
+        text,
+        bytes: text.as_bytes(),
         pos: 0,
     };
     let value = reader.value(0)?;
     reader.blank();
-    if reader.pos < chars.len() {
+    if reader.pos < reader.bytes.len() {
         return Err("trailing text after the document".to_owned());
     }
     Ok(value)
 }
 
 struct Reader<'a> {
-    chars: &'a [char],
+    text: &'a str,
+    bytes: &'a [u8],
     pos: usize,
 }
 
 impl Reader<'_> {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
     fn bump(&mut self) {
@@ -872,18 +890,21 @@ impl Reader<'_> {
     }
 
     fn blank(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
+        while self
+            .peek()
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
             self.bump();
         }
     }
 
-    fn eat(&mut self, ch: char) -> Result<(), String> {
+    fn eat(&mut self, ch: u8) -> Result<(), String> {
         self.blank();
         if self.peek() == Some(ch) {
             self.bump();
             Ok(())
         } else {
-            Err(format!("expected `{ch}` at {}", self.pos))
+            Err(format!("expected `{}` at {}", char::from(ch), self.pos))
         }
     }
 
@@ -893,24 +914,24 @@ impl Reader<'_> {
         }
         self.blank();
         match self.peek() {
-            Some('{') => {
+            Some(b'{') => {
                 self.bump();
                 let mut fields = Vec::new();
                 self.blank();
-                if self.peek() == Some('}') {
+                if self.peek() == Some(b'}') {
                     self.bump();
                     return Ok(Json::Object(fields));
                 }
                 loop {
                     self.blank();
                     let key = self.string()?;
-                    self.eat(':')?;
+                    self.eat(b':')?;
                     let value = self.value(depth.saturating_add(1))?;
                     fields.push((key, value));
                     self.blank();
                     match self.peek() {
-                        Some(',') => self.bump(),
-                        Some('}') => {
+                        Some(b',') => self.bump(),
+                        Some(b'}') => {
                             self.bump();
                             return Ok(Json::Object(fields));
                         }
@@ -918,11 +939,11 @@ impl Reader<'_> {
                     }
                 }
             }
-            Some('[') => {
+            Some(b'[') => {
                 self.bump();
                 let mut items = Vec::new();
                 self.blank();
-                if self.peek() == Some(']') {
+                if self.peek() == Some(b']') {
                     self.bump();
                     return Ok(Json::List(items));
                 }
@@ -930,8 +951,8 @@ impl Reader<'_> {
                     items.push(self.value(depth.saturating_add(1))?);
                     self.blank();
                     match self.peek() {
-                        Some(',') => self.bump(),
-                        Some(']') => {
+                        Some(b',') => self.bump(),
+                        Some(b']') => {
                             self.bump();
                             return Ok(Json::List(items));
                         }
@@ -939,34 +960,37 @@ impl Reader<'_> {
                     }
                 }
             }
-            Some('"') => Ok(Json::Text(self.string()?)),
-            Some('t') => self.word("true", Json::Bool(true)),
-            Some('f') => self.word("false", Json::Bool(false)),
-            Some('n') => self.word("null", Json::Null),
+            Some(b'"') => Ok(Json::Text(self.string()?)),
+            Some(b't') => self.word(b"true", Json::Bool(true)),
+            Some(b'f') => self.word(b"false", Json::Bool(false)),
+            Some(b'n') => self.word(b"null", Json::Null),
             Some(_) => {
                 let start = self.pos;
                 while self
                     .peek()
-                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+                    .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+'))
                 {
                     self.bump();
                 }
-                let text: String = self
-                    .chars
-                    .get(start..self.pos)
-                    .unwrap_or_default()
-                    .iter()
-                    .collect();
-                text.parse::<f64>()
-                    .map(Json::Number)
-                    .map_err(|_| format!("bad number at {start}"))
+                let slice = self.text.get(start..self.pos).unwrap_or_default();
+                if slice.starts_with('-') {
+                    slice
+                        .parse::<i64>()
+                        .map(Json::Int)
+                        .map_err(|_| format!("bad number at {start}"))
+                } else {
+                    slice
+                        .parse::<u64>()
+                        .map(Json::Uint)
+                        .map_err(|_| format!("bad number at {start}"))
+                }
             }
             None => Err("unexpected end of the document".to_owned()),
         }
     }
 
-    fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
-        for expected in word.chars() {
+    fn word(&mut self, word: &[u8], value: Json) -> Result<Json, String> {
+        for &expected in word {
             if self.peek() != Some(expected) {
                 return Err(format!("bad literal at {}", self.pos));
             }
@@ -975,46 +999,82 @@ impl Reader<'_> {
         Ok(value)
     }
 
+    fn hex4(&mut self) -> Result<u16, String> {
+        let end = self.pos.saturating_add(4);
+        let hex = self
+            .text
+            .get(self.pos..end)
+            .ok_or_else(|| "a bad \\u escape".to_owned())?;
+        self.pos = end;
+        u16::from_str_radix(hex, 16).map_err(|_| "a bad \\u escape".to_owned())
+    }
+
     fn string(&mut self) -> Result<String, String> {
-        if self.peek() != Some('"') {
+        if self.peek() != Some(b'"') {
             return Err(format!("expected a string at {}", self.pos));
         }
         self.bump();
         let mut out = String::new();
+        let mut chunk_start = self.pos;
         loop {
-            let Some(ch) = self.peek() else {
+            let Some(byte) = self.peek() else {
                 return Err("an unterminated string".to_owned());
             };
-            self.bump();
-            match ch {
-                '"' => return Ok(out),
-                '\\' => {
+            match byte {
+                b'"' => {
+                    out.push_str(self.text.get(chunk_start..self.pos).unwrap_or_default());
+                    self.bump();
+                    return Ok(out);
+                }
+                b'\\' => {
+                    out.push_str(self.text.get(chunk_start..self.pos).unwrap_or_default());
+                    self.bump();
                     let Some(escape) = self.peek() else {
                         return Err("an unterminated escape".to_owned());
                     };
                     self.bump();
                     match escape {
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        'r' => out.push('\r'),
-                        'b' => out.push('\u{8}'),
-                        'f' => out.push('\u{c}'),
-                        'u' => {
-                            let hex: String = self
-                                .chars
-                                .get(self.pos..self.pos.saturating_add(4))
-                                .unwrap_or_default()
-                                .iter()
-                                .collect();
-                            self.pos = self.pos.saturating_add(4);
-                            let code = u32::from_str_radix(&hex, 16)
-                                .map_err(|_| "a bad \\u escape".to_owned())?;
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                        b'n' => out.push('\n'),
+                        b't' => out.push('\t'),
+                        b'r' => out.push('\r'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'u' => {
+                            let code = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && self.bytes.get(self.pos..self.pos.saturating_add(2))
+                                    == Some(b"\\u")
+                            {
+                                self.pos = self.pos.saturating_add(2);
+                                let low = self.hex4()?;
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let combined = 0x10000u32
+                                        .saturating_add(
+                                            u32::from(code).saturating_sub(0xD800) << 10,
+                                        )
+                                        .saturating_add(u32::from(low).saturating_sub(0xDC00));
+                                    out.push(char::from_u32(combined).unwrap_or('\u{fffd}'));
+                                } else {
+                                    out.push('\u{fffd}');
+                                }
+                            } else {
+                                out.push(char::from_u32(u32::from(code)).unwrap_or('\u{fffd}'));
+                            }
                         }
-                        other => out.push(other),
+                        other if other.is_ascii() => out.push(char::from(other)),
+                        _ => {
+                            self.pos = self.pos.saturating_sub(1);
+                            if let Some(ch) =
+                                self.text.get(self.pos..).and_then(|s| s.chars().next())
+                            {
+                                out.push(ch);
+                                self.pos = self.pos.saturating_add(ch.len_utf8());
+                            }
+                        }
                     }
+                    chunk_start = self.pos;
                 }
-                other => out.push(other),
+                _ => self.bump(),
             }
         }
     }

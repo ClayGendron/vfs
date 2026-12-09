@@ -366,3 +366,57 @@ fn a_transfer_without_the_replace_mark_reads_as_unmarked() {
         assert_eq!(read, request, "{text}");
     }
 }
+
+#[test]
+fn integers_above_2_to_53_and_negative_values_cross_the_wire_unchanged() {
+    let huge_u64 = (1u64 << 53) + 7;
+    let huge_neg_i64 = -((1i64 << 53) + 9);
+
+    let read_req = Request::Read {
+        path: "/café/🚀".to_owned(),
+        open: key(1),
+        offset: huge_u64,
+        length: u64::MAX - 1,
+    };
+    let step = shell::machine::Step {
+        output: Vec::new(),
+        requests: vec![(key(2), read_req.clone())],
+        status: shell::machine::Status::Done(-1),
+        statuses: vec![vec![-1, 0, 127]],
+    };
+    let decoded_step = wire::decode_step(&wire::encode_step(&step, 0)).unwrap();
+    assert_eq!(decoded_step.requests, vec![(key(2), read_req)]);
+    assert_eq!(decoded_step.status, wire::WireStatus::Done(-1));
+    assert_eq!(decoded_step.statuses, vec![vec![-1, 0, 127]]);
+
+    let replies = vec![
+        (
+            key(3),
+            Reply::Stat {
+                kind: EntryKind::File,
+                size: huge_u64,
+                executable: false,
+                modified: Some(huge_neg_i64),
+                readable: true,
+                writable: true,
+            },
+        ),
+        (
+            key(4),
+            Reply::Output {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                status: Some(-1),
+            },
+        ),
+        (
+            key(5),
+            Reply::Refused {
+                status: -2,
+                message: "nope".to_owned(),
+            },
+        ),
+    ];
+    let encoded = wire::encode_replies(&replies);
+    assert_eq!(wire::decode_replies(&encoded).unwrap(), replies);
+}
