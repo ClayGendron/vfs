@@ -1068,14 +1068,14 @@ fn walk<'a, 's: 'a>(
 /// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
 pub(super) const MKDIR: Forms = Forms {
     flags: "pv",
-    valued: "",
+    valued: "m",
     long: &[
-        unserved("mode"),
+        long("mode", 'm', true),
         long("parents", 'p', false),
         long("verbose", 'v', false),
         unserved("context"),
     ],
-    unserved: "m",
+    unserved: "",
     numbers: false,
     stops: false,
     attached: "",

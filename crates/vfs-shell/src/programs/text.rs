@@ -1765,7 +1765,7 @@ pub(super) const TEE: Forms = Forms {
     long: &[
         long("append", 'a', false),
         long("ignore-interrupts", 'i', false),
-        unserved("output-error"),
+        optional("output-error", 'p'),
     ],
     unserved: "",
     numbers: false,

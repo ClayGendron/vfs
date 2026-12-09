@@ -505,7 +505,7 @@ fn refused(stderr: &str, form: &str) -> bool {
 
 #[test]
 fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
-    let mut ran = 0usize;
+    let mut ran: BTreeMap<&str, usize> = BTreeMap::new();
     let mut wrong = Vec::new();
     for (group, entry) in written() {
         let line = |form: &str, value: &str| match entry.name {
@@ -522,29 +522,38 @@ fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
             }
             let value = value_of(entry.text, form);
             let (_, stderr, _) = texts(&line(form, &value));
-            ran += 1;
+            *ran.entry(group.file).or_default() += 1;
             if refused(&stderr, form) {
                 wrong.push(format!("{}: served {form} refused: {stderr}", entry.name));
             }
         }
         for form in &found.not_served {
             let (_, stderr, _) = texts(&line(form, ""));
-            ran += 1;
+            *ran.entry(group.file).or_default() += 1;
             if !refused(&stderr, form) {
                 wrong.push(format!("{}: unserved {form} ran: {stderr}", entry.name));
             }
         }
         if found.fixed_line {
             let (_, stderr, _) = texts(&line("-Z", ""));
-            ran += 1;
+            *ran.entry(group.file).or_default() += 1;
             if !refused(&stderr, "-Z") {
                 wrong.push(format!("{}: -Z ran: {stderr}", entry.name));
             }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    let declared: usize = GROUPS.iter().map(|group| group.forms_run).sum();
-    assert_eq!(ran, declared, "the forms run and the sum of FORMS_RUN");
+    for group in GROUPS {
+        let count = ran.get(group.file).copied().unwrap_or_default();
+        assert_eq!(count, group.forms_run, "{}: the lines run and FORMS_RUN", group.file);
+    }
+}
+
+/// How many lines the synopsis takes.
+fn synopsis_lines(text: &str) -> usize {
+    text.lines()
+        .take_while(|line| line.starts_with("Usage: ") || line.starts_with("  or:  "))
+        .count()
 }
 
 /// The parts of a manual in their order, and the lines of its description.
@@ -601,7 +610,7 @@ fn shaped(name: &str, text: &str) {
 
 #[test]
 fn every_manual_keeps_the_layout_and_the_budget() {
-    for (_, entry) in written() {
+    for (group, entry) in written() {
         let name = entry.name;
         let mut host = world();
         let printed = run_on(&mut host, &format!("help {name}"), true);
@@ -618,10 +627,12 @@ fn every_manual_keeps_the_layout_and_the_budget() {
             "{name}: line 1"
         );
         let purpose = manuals::purpose(&text);
-        assert!(
-            purpose.len() <= 68 && purpose.ends_with('.'),
-            "{name}: {purpose}"
-        );
+        let refused = group.kind == Kind::Refused;
+        let most = if refused { 2 } else { 1 };
+        let head = text.split("\n\n").next().unwrap().lines().count();
+        let wrapped = head - synopsis_lines(&text);
+        assert!(wrapped <= most && purpose.ends_with('.'), "{name}: {purpose}");
+        assert!(refused || purpose.len() <= 68, "{name}: {purpose}");
         let found = parts(name, &text);
         let mut at = 0;
         for part in &found {
@@ -737,6 +748,10 @@ fn help_and_man_answer_as_bash_and_man_db() {
         (String::new(), none("nosuch2"), 1)
     );
     assert_eq!(texts("help then"), (String::new(), none("then"), 1));
+    for word in KEYWORDS.iter().chain(REFUSED) {
+        let (stdout, _, status) = texts(&format!("help '{word}'"));
+        assert_eq!((stdout, status), (manual(word), 0), "help {word}");
+    }
     assert_eq!(
         out("help -d man"),
         format!("man - {}\n", manuals::purpose(&man))
@@ -842,13 +857,8 @@ fn no_reader_takes_an_option_as_an_operand() {
         "mkdir --mode=755 d",
         "mkdir -pm 755 d",
     ] {
-        let (stderr, status, made) = created(line, "/w/d");
-        assert!(
-            stderr == "mkdir: option '-m' is not supported\n"
-                || stderr == "mkdir: option '--mode=755' is not supported\n",
-            "{line}: {stderr}"
-        );
-        assert_eq!((status, made), (1, false), "{line}");
+        // The mode is served and checked: every valid mode gives the same directory here.
+        assert_eq!(created(line, "/w/d"), (String::new(), 0, true), "{line}");
         assert!(!created(line, "/w/755").2, "{line}");
     }
     let (_, status, made) = created("tee -ai t < /dev/null", "/w/t");
@@ -857,9 +867,10 @@ fn no_reader_takes_an_option_as_an_operand() {
     assert!(created("tee -- --x < /dev/null", "/w/--x").2);
     assert!(!created("tee -- --x < /dev/null", "/w/--").2);
     assert!(created("tee - < /dev/null", "/w/-").2);
+    // `--output-error` takes its value only after `=`, so `warn` is a file, as in GNU's tee.
     let (stderr, status, made) = created("tee --output-error warn < /dev/null", "/w/warn");
-    assert!(stderr.contains("not supported"), "{stderr}");
-    assert_eq!((status, made), (1, false));
+    assert_eq!((stderr.as_str(), status, made), ("", 0, true));
+    assert!(!created("tee --output-error warn < /dev/null", "/w/--output-error").2);
     for name in ["sort", "cat", "ls"] {
         let operand = if name == "ls" { "" } else { " a.txt" };
         let (_, stderr, _) = texts(&format!("{name} --nosuch{operand}"));
@@ -874,11 +885,6 @@ fn no_reader_takes_an_option_as_an_operand() {
     assert_eq!(
         (stderr.as_str(), status, made),
         ("touch: option '--date=x' is not supported\n", 1, false)
-    );
-    let (stderr, status, _) = created("mkdir --mode=755 d", "/w/d");
-    assert_eq!(
-        (stderr.as_str(), status),
-        ("mkdir: option '--mode=755' is not supported\n", 1)
     );
     for line in [
         "grep --max-count 1 needle a.txt",

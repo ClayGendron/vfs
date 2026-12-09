@@ -152,7 +152,11 @@ pub fn is_stub(manual: &Manual) -> bool {
 /// The manual of `name` as the line prints it, for a name the line has: a name of its
 /// program table, a builtin of bash, a keyword, or a refused word.
 pub fn manual_of(sh: &Shell, name: &str) -> Option<String> {
-    let known = sh.programs.contains_key(name) || is_builtin(name) || is_keyword(name);
+    let known = sh.programs.contains_key(name)
+        || is_builtin(name)
+        || is_keyword(name)
+        || names_of(Kind::Keywords).any(|word| word == name)
+        || names_of(Kind::Refused).any(|word| word == name);
     known.then(|| entry(name)).flatten().map(printed)
 }
 
@@ -259,17 +263,15 @@ pub fn listing_long(sh: &Shell) -> String {
     text
 }
 
-/// A manual's purpose line: the first line that follows the synopsis.
+/// A manual's purpose: the lines after the synopsis up to the first blank line, joined by a
+/// space. It is one line but for a refused word, whose reason may wrap onto a second.
 pub fn purpose(manual: &str) -> String {
-    let mut lines = manual.lines();
-    let first = lines.next().unwrap_or_default();
-    if !first.starts_with("Usage: ") {
-        return first.to_owned();
-    }
-    lines
-        .find(|line| !line.starts_with("  or:  "))
-        .unwrap_or_default()
-        .to_owned()
+    let lines: Vec<&str> = manual
+        .lines()
+        .skip_while(|line| line.starts_with("Usage: ") || line.starts_with("  or:  "))
+        .take_while(|line| !line.is_empty())
+        .collect();
+    lines.join(" ")
 }
 
 /// A manual's synopsis: its usage lines, each without `Usage: ` or `  or:  `.

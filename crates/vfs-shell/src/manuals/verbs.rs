@@ -170,7 +170,7 @@ Example:
     Manual {
         name: "traverse",
         follows: "",
-        text: r"Usage: traverse [OPTION]... METHOD [START]...
+        text: r"Usage: traverse [OPTION]... [--files-from=FILE] METHOD [START]...
 Walk the edges from each START by METHOD.
 
 METHOD is inbound, outbound, neighborhood or meet.

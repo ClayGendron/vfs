@@ -316,6 +316,7 @@ def test_the_syntax_kind_is_a_child_of_invalid() -> None:
 # A program the shell does not run explains itself; trav is traverse
 # ---------------------------------------------------------------------------
 
+# The fifteen of the scope, less `man`, which prints manuals.
 THE_FIFTEEN = [
     "rev",
     "comm",
@@ -330,7 +331,6 @@ THE_FIFTEEN = [
     "md5sum",
     "sha256sum",
     "base64",
-    "man",
     "less",
 ]
 

@@ -7,9 +7,9 @@ Two families share one table, :data:`PROGRAMS`. ``grep`` and ``find`` keep GNU's
 GNU's output, and are served from the indexed verbs (:mod:`vfs.shell.served`). The verbs with no
 Unix name are builtins in the shape of a GNU tool, and live here: ``glob``, ``search``,
 ``traverse``, ``grant``, ``revoke``, ``grants``, ``edit``, ``mkedge`` and ``rmedge``. Each takes
-its options as getopt takes them, prints ``--help``, answers a misuse with its reason, a usage
-line and status 2, prints a refusal as ``name: path: reason`` with status 1, and is one call of
-its verb. The query programs print absolute paths one a line and exit 0 when they found
+its options as getopt takes them, prints its manual for ``--help`` and the shell's version for
+``--version``, answers a misuse with its reason, a usage line and status 2, prints a refusal as
+``name: path: reason`` with status 1, and is one call of its verb. The query programs print absolute paths one a line and exit 0 when they found
 something, 1 when they found nothing and 2 on trouble, as ``grep`` does.
 
 A line finds things in steps: each finding program prints paths one a line, and the next is told
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from vfs.native import extension
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
@@ -44,8 +45,7 @@ if TYPE_CHECKING:
 USAGE: Final[dict[str, str]] = {
     "glob": "Usage: glob [-t f|d] [-n MAX] [--files-from=FILE] PATTERN [PATH]...\n",
     "search": "Usage: search [-n LIMIT] [--files-from=FILE] QUERY [PATH]...\n",
-    "traverse": "Usage: traverse [-e] [-m] [-d DEPTH|all] [-t TYPE]... [-T TYPE]... [-n LIMIT] "
-    "[--files-from=FILE] METHOD [START]...\n",
+    "traverse": "Usage: traverse [OPTION]... [--files-from=FILE] METHOD [START]...\n",
     "grant": "Usage: grant PATH PRINCIPAL LEVEL\n",
     "revoke": "Usage: revoke PATH PRINCIPAL\n",
     "grants": "Usage: grants PATH\n",
@@ -53,31 +53,7 @@ USAGE: Final[dict[str, str]] = {
     "mkedge": "Usage: mkedge -t TYPE SOURCE TARGET\n",
     "rmedge": "Usage: rmedge -t TYPE SOURCE TARGET\n",
 }
-"""Each verb program's usage line, the first line of its ``--help`` and of a misuse."""
-
-_HELP: Final[dict[str, str]] = {
-    "glob": "Print the paths whose names or paths match PATTERN beneath each PATH, or every mount.\n"
-    "  -t, --type=f|d       only files, or only directories\n"
-    "  -n, --max-count=MAX  print at most MAX paths\n"
-    "      --files-from=FILE  read more PATHs from FILE, one a line; - is standard input\n",
-    "search": "Print the paths that best match QUERY beneath each PATH, or every mount, best first.\n"
-    "  -n, --limit=LIMIT    print at most LIMIT paths (10)\n"
-    "      --files-from=FILE  read more PATHs from FILE, one a line; - is standard input\n",
-    "traverse": "Walk the edges from each START by METHOD: inbound, outbound, neighborhood or meet.\n"
-    "  -d, --depth=DEPTH    hops from the nearest start, or all (1)\n"
-    "  -t, --type=TYPE      follow edges of TYPE\n"
-    "  -T, --exclude-type=TYPE  leave edges of TYPE out\n"
-    "  -n, --limit=LIMIT    at most LIMIT nodes from each storage (128)\n"
-    "  -m, --minimal        a meet keeps only the nodes that hold the starts together\n"
-    "  -e, --edges          print SOURCE TYPE TARGET for each edge, not the nodes\n"
-    "      --files-from=FILE  read more STARTs from FILE, one a line; - is standard input\n",
-    "grant": "Give PRINCIPAL the level LEVEL at PATH and beneath: list, read, add, contribute or read_write.\n",
-    "revoke": "Remove the grant of PRINCIPAL at exactly PATH.\n",
-    "grants": "Print PATH PRINCIPAL LEVEL for each grant that decides access at PATH.\n",
-    "edit": "Replace the first OLD in PATH with NEW.\n  -a, --all            replace every OLD\n",
-    "mkedge": "Make an edge of TYPE from SOURCE to TARGET, or refresh it.\n  -t, --type=TYPE      the edge's type\n",
-    "rmedge": "Remove the edge of TYPE from SOURCE to TARGET.\n  -t, --type=TYPE      the edge's type\n",
-}
+"""Each verb program's usage line, the first line of its manual and of a misuse."""
 
 UNREAD_INPUT: Final = "standard input was not read; add --files-from=- to read paths from it"
 """What a finding program prints for a pipe it was handed and not told to read; it exits 2."""
@@ -323,7 +299,7 @@ def _getopt(
     longs: Mapping[str, str] | None = None,
     named: tuple[str, ...] = (),
 ) -> tuple[dict[str, list[str]], list[str]] | Ran:
-    """Options and operands as GNU getopt reads them, permuted; ``--help`` or a misuse as its ``Ran``.
+    """Options and operands as GNU getopt reads them, permuted; ``--help``, ``--version`` or a misuse as its ``Ran``.
 
     Each option maps to its values in order, an empty string for each use of a flag. A long option
     of ``named`` has no letter and requires a value; it is kept under its own name.
@@ -339,7 +315,9 @@ def _getopt(
             operands.extend(words[index:])
             break
         if word == "--help":
-            return Ran(((1, (USAGE[name] + _HELP[name]).encode()),), 0)
+            return Ran(((1, (extension().shell_manual(name) or "").encode()),), 0)
+        if word == "--version":
+            return Ran(((1, extension().shell_version(name).encode()),), 0)
         if not word.startswith("-") or word == "-":
             operands.append(word)
             continue
