@@ -913,7 +913,13 @@ async fn run_for(
         for item in items {
             sh.hub.borrow_mut().count_iteration()?;
             io::checkpoint(&sh.hub).await?;
-            if let Err(flow) = assign_scalar(sh, name, item, false).await {
+            // A nameref loop variable is pointed at each word in turn.
+            let assigned = if sh.vars.get(name).is_some_and(|v| v.has(vars::NAMEREF)) {
+                set_value(sh, name, Value::Scalar(item))
+            } else {
+                assign_scalar(sh, name, item, false).await
+            };
+            if let Err(flow) = assigned {
                 if let Flow::CommandFailed(code) = flow {
                     return Ok(code);
                 }
@@ -1349,6 +1355,13 @@ pub fn resolve_nameref(sh: &Shell, name: &str) -> String {
     current
 }
 
+/// `name[sub]` split, as a nameref's target may name one element.
+pub fn split_element(text: &str) -> Option<(&str, &str)> {
+    let (name, rest) = text.split_once('[')?;
+    let sub = rest.strip_suffix(']')?;
+    is_name(name).then_some((name, sub))
+}
+
 /// The subscript of `name[sub]`, evaluated as the array's kind asks.
 pub async fn subscript(
     ctx: &Ctx<'_>,
@@ -1582,6 +1595,14 @@ pub async fn assign_scalar(
     append: bool,
 ) -> Result<(), Flow> {
     let name = resolve_nameref(sh, name);
+    if let Some((base, sub)) = split_element(&name) {
+        let index = if sh.vars.get(base).is_some_and(Var::is_assoc) {
+            Index::Key(sub.to_owned())
+        } else {
+            Index::Number(super::arith::evaluate(sh, sub).unwrap_or(0))
+        };
+        return assign_element(sh, base, index, value, append).await;
+    }
     if !is_name(&name) {
         sh.error_text(&format!(
             "bash: line {}: `{}': not a valid identifier\n",

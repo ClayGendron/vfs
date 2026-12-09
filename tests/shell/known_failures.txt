@@ -2,7 +2,6 @@
 # and when a listed case passes; `scripts/shell_score.sh --write` rewrites this file.
 arithmetic/obsolete-bracket-form
 arrays/associative-empty-key
-arrays/nameref-to-an-element
 arrays/octal-looking-subscripts
 brace-expansion/brace-expansion-in-declare-argument
 brace-expansion/dollar-before-brace-list
@@ -10,9 +9,6 @@ brace-expansion/letter-sequence-across-case
 builtin-cd/cd-invalid-option
 builtin-cd/cdable-vars-option
 builtin-declare/declare-g-skips-a-local-shadow
-builtin-declare/nameref-in-for-loop
-builtin-declare/nameref-self-reference-is-refused
-builtin-declare/nameref-to-array-element
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset

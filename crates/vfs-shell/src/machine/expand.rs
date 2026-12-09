@@ -1253,7 +1253,10 @@ async fn lookup_owned(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Go
             }
             element_by_text(ctx, sh, &name, &text).await
         }
-        other => lookup_simple(sh, other),
+        other => match named_element(ctx, sh, other).await? {
+            Some(got) => Ok(got),
+            None => lookup_simple(sh, other),
+        },
     }
 }
 
@@ -1279,7 +1282,10 @@ async fn lookup(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Got, Flo
             }
             Ok(element(sh, &name, &index))
         }
-        other => lookup_simple(sh, other),
+        other => match named_element(ctx, sh, other).await? {
+            Some(got) => Ok(got),
+            None => lookup_simple(sh, other),
+        },
     }
 }
 
@@ -1294,6 +1300,19 @@ fn before_first(sh: &Shell, name: &str, n: i64) -> bool {
         Some(Value::Assoc(_)) | None => return false,
     };
     end.saturating_add(n) < 0
+}
+
+/// A name whose nameref points at one element, `declare -n r='a[1]'`, looked up as that element.
+async fn named_element(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Option<Got>, Flow> {
+    let Param::Named(name) = param else {
+        return Ok(None);
+    };
+    let resolved = super::exec::resolve_nameref(sh, name);
+    let Some((base, sub)) = super::exec::split_element(&resolved) else {
+        return Ok(None);
+    };
+    let (base, sub) = (base.to_owned(), sub.to_owned());
+    element_by_text(ctx, sh, &base, &sub).await.map(Some)
 }
 
 async fn element_by_text(

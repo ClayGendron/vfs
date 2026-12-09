@@ -1434,6 +1434,11 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
             }
         }
         match value {
+            Some(Pending::Scalar(text, _, _)) if set_attrs & vars::NAMEREF != 0 && text == base => {
+                let message = format!("{base}: nameref variable self references not allowed");
+                err(sh, name, &message).await?;
+                status = 1;
+            }
             Some(Pending::Scalar(text, append, index)) => {
                 if set_attrs & vars::NAMEREF != 0 {
                     set_value(sh, &base, Value::Scalar(text))?;
