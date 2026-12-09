@@ -444,8 +444,9 @@ Example:
         text: r#"Usage: printf [-v VAR] FORMAT [ARG]...
 Write the ARGs as FORMAT says, using FORMAT again while ARGs remain.
 
-FORMAT reads %s %b %q %c %d %i %o %u %x %X %e %f %g %a %%, %(FMT)T for
-a time, with flags, width and precision, and backslash escapes.
+FORMAT reads %s %b %q %c %d %i %o %u %x %X %e %f %g %%, %(FMT)T for
+a time, with flags, width and precision, and backslash escapes. The
+hex floats %a and %A are not served: each is an invalid format character.
 
 Options:
   -v VAR                 assign the output to VAR, not to standard output
@@ -687,6 +688,7 @@ STRING: -z S, -n S, S1 = S2, S1 != S2, S1 < S2, S1 > S2, or S alone.
 INTEGER: N1 -eq N2, and -ne, -lt, -le, -gt and -ge alike.
 Other: -v VAR, -o OPTNAME, ! EXPR, EXPR -a EXPR, EXPR -o EXPR, ( EXPR ).
 -h, -L, -p, -S, -b, -c, -g, -u, -k, -N and -t are never true here.
+-r, -w and -x answer from what the caller may do, not from stored bits.
 
 Exit status: 0 true; 1 false; 2 a bad expression.
 

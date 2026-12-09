@@ -469,6 +469,8 @@ const VALUES: &[(&str, &str)] = &[
     ("TIME", "1"),
     ("PROMPT", "p"),
     ("DELIM", ","),
+    ("R", "x"),
+    ("DURATION", "1"),
 ];
 
 /// The value a form's value name stands for, read from the options line it is on.
@@ -949,12 +951,7 @@ fn a_help_word_is_the_manual_as_an_option_and_the_value_as_a_value() {
     assert_eq!(texts("find . -help"), (manual("find"), String::new(), 0));
     assert_eq!(texts("find --help"), (manual("find"), String::new(), 0));
     assert_eq!(texts("find . -version").0, manuals::version("find"));
-    // `env` runs a command once the program table's build lands; before it, it refuses one.
-    let (stdout, _, status) = texts("env sort --help");
-    assert_ne!(stdout, manual("env"));
-    if status == 0 {
-        assert_eq!(stdout, manual("sort"));
-    }
+    assert_eq!(texts("env sort --help"), (manual("sort"), String::new(), 0));
     assert_eq!(texts("env --help"), (manual("env"), String::new(), 0));
     assert_eq!(texts("sed --he"), (manual("sed"), String::new(), 0));
     assert_eq!(texts("sort --he"), (manual("sort"), String::new(), 0));
@@ -1043,4 +1040,65 @@ fn a_manual_sends_no_request() {
             outcome.requests
         );
     }
+}
+
+#[test]
+fn every_listed_form_of_xargs_and_timeout_runs() {
+    let mut wrong = Vec::new();
+    let mut ran = 0;
+    for name in ["xargs", "timeout"] {
+        let text = manual(name);
+        for form in listed(&text).forms.keys() {
+            if form == "--help" || form == "--version" {
+                continue;
+            }
+            let value = value_of(&text, form);
+            let line = match name {
+                "xargs" => format!("xargs {form} {value} echo </dev/null"),
+                _ => format!("timeout {form} {value} 1 true"),
+            };
+            let (_, stderr, _) = texts(&line);
+            ran += 1;
+            if refused(&stderr, form) || stderr.contains("unrecognized option") {
+                wrong.push(format!("{line}: {stderr}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert!(ran > 10, "{ran} forms run");
+}
+
+#[test]
+fn the_manuals_of_stat_and_ls_name_what_the_programs_serve() {
+    let text = manual("stat");
+    let takes = text.split("FORMAT takes").nth(1).unwrap();
+    let listed = takes.split('.').next().unwrap();
+    for sequence in ["%n", "%N", "%s", "%F", "%A", "%a", "%y", "%Y", "%U"] {
+        let (_, _, status) = texts(&format!("stat -c {sequence} /w/a.txt"));
+        assert_eq!(
+            status == 0,
+            listed.contains(sequence),
+            "stat -c {sequence}: status {status}, manual lists: {listed}"
+        );
+    }
+    let (stdout, _, _) = texts("ls -l /w");
+    assert!(stdout.starts_with("-rw"), "{stdout}");
+    let l = manual("ls");
+    let line = l.lines().find(|line| line.starts_with("  -l ")).unwrap();
+    assert!(line.contains("mode"), "{line}");
+}
+
+#[test]
+fn a_spelling_prints_its_programs_manual_three_ways() {
+    let mut host = world();
+    let mut config = host.config();
+    config.cwd = "/w".to_owned();
+    for name in ["traverse", "trav"] {
+        config.programs.push((name.to_owned(), ProgramKind::Host));
+    }
+    let help = host.run("help trav", config.clone());
+    let man = host.run("man trav", config);
+    let traverse = manual("traverse").into_bytes();
+    assert_eq!((help.stdout, help.status), (traverse.clone(), 0));
+    assert_eq!((man.stdout, man.status), (traverse, 0));
 }
