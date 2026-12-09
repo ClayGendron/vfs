@@ -96,7 +96,11 @@ Trust boundary touched: the line an agent types, parsed and run by the shell aga
 
 ## Disposition
 
-Awaits the author.
+H1: fixed. A last `**` names its prefix as `dir/` only when the prefix is a directory. The recorded case `filename-expansion/globstar-under-a-missing-or-file-prefix` holds `nomatch/**` and `file/**`, the same under `nullglob` and `failglob`, `**/` and `**/x` under a missing prefix and a file, `**` and `**/` alone in an empty directory, and a deep tree under `dotglob`. It was seen failing before the fix: `[nomatch/]` and `[file/]` against bash's words unchanged, the `nullglob` words kept as paths, and `failglob` printing `nomatch/` with status 0 against bash's `no match` and status 1. The other forms already agreed.
+L1: fixed. A command of assignments alone sets `$_` empty. The recorded case `parameters/underscore-after-an-assignment-only-command` holds a plain assignment, two assignments and a command substitution's value; it was seen failing with `[b]` against bash's `[]`. The startup value of `$_` is not changed.
+L2: fixed. `cd` through `cdable_vars` prints the value the variable held. The recorded case `builtin-cd/cdable-vars-prints-the-value` holds a relative and an absolute value; it was seen failing with `/tmp/cv/sub` against bash's `sub`.
+L3: not changed in code. Moving the warning to parse time changes what the parser hands the line driver, including on a syntax error, which is more than a local fix. Decision 3 of the known-failures spec is amended to name the three forms as known differences, with bash's output for each.
+The four pre-existing differences: no code. Each is a row of the known-failures spec's table of what is left, with its line and bash's answer, checked against bash 5.3.15 in `debian:pinned`.
 
 ## Verdict
 
