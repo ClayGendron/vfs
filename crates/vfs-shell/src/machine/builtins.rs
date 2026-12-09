@@ -1704,11 +1704,7 @@ async fn getopts(sh: &mut Shell, args: &[String]) -> Status {
                 assign_scalar(sh, &name, "?".to_owned(), false).await?;
                 set_value(sh, "OPTARG", Value::Scalar(option.to_string()))?;
             } else {
-                sh.error_text(&format!(
-                    "bash: line {}: illegal option -- {}\n",
-                    sh.lineno, option
-                ))
-                .await?;
+                getopts_complain(sh, &format!("illegal option -- {}", option)).await?;
                 assign_scalar(sh, &name, "?".to_owned(), false).await?;
                 sh.vars.unset("OPTARG");
             }
@@ -1744,11 +1740,7 @@ async fn getopts(sh: &mut Shell, args: &[String]) -> Status {
                             assign_scalar(sh, &name, ":".to_owned(), false).await?;
                             set_value(sh, "OPTARG", Value::Scalar(option.to_string()))?;
                         } else {
-                            sh.error_text(&format!(
-                                "bash: line {}: option requires an argument -- {}\n",
-                                sh.lineno, option
-                            ))
-                            .await?;
+                            getopts_complain(sh, &format!("option requires an argument -- {}", option)).await?;
                             assign_scalar(sh, &name, "?".to_owned(), false).await?;
                             sh.vars.unset("OPTARG");
                         }
@@ -1762,6 +1754,16 @@ async fn getopts(sh: &mut Shell, args: &[String]) -> Status {
             Ok(0)
         }
     }
+}
+
+/// A getopts diagnostic, named by `$0` as bash names it, and silenced by `OPTERR=0`.
+async fn getopts_complain(sh: &mut Shell, message: &str) -> Result<(), Flow> {
+    if sh.get_var("OPTERR").is_some_and(|v| v.trim() == "0") {
+        return Ok(());
+    }
+    let text = format!("{}: {message}\n", sh.arg0);
+    sh.error_text(&text).await?;
+    Ok(())
 }
 
 async fn set(sh: &mut Shell, args: &[String]) -> Status {

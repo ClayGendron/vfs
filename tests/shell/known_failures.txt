@@ -28,9 +28,6 @@ builtin-declare/readonly-function-cannot-be-redefined
 builtin-declare/readonly-function-cannot-be-unset
 builtin-declare/readonly-p-of-one-name
 builtin-declare/uppercase-on-array-elements
-builtin-getopts/getopts-invalid-option-message
-builtin-getopts/getopts-missing-argument-message
-builtin-getopts/getopts-opterr-zero-suppresses-messages
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset
