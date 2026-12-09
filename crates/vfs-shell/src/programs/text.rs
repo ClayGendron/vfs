@@ -1426,6 +1426,14 @@ const UNIQ: Forms = Forms {
     status: 1,
 };
 
+/// A count of `uniq`'s: decimal digits, a count too large for a `usize` read as the largest.
+fn uniq_count(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(text.parse().unwrap_or(usize::MAX))
+}
+
 pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut counted = false;
     let mut repeated = false;
@@ -1455,9 +1463,19 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'D' => all_repeated = true,
             'u' => unique_only = true,
             'i' => ignore_case = true,
-            'f' => skip_fields = value.parse().unwrap_or(0),
-            's' => skip_chars = value.parse().unwrap_or(0),
-            _ => compare_chars = value.parse().ok(),
+            _ => {
+                let (slot, what) = match flag {
+                    'f' => (&mut skip_fields, "fields to skip"),
+                    's' => (&mut skip_chars, "bytes to skip"),
+                    _ => (compare_chars.insert(0), "bytes to compare"),
+                };
+                let Some(count) = uniq_count(&value) else {
+                    prog.err(&format!("{value}: invalid number of {what}"))
+                        .await?;
+                    return Ok(1);
+                };
+                *slot = count;
+            }
         }
     }
     let input = operands.first().cloned().unwrap_or_else(|| "-".to_owned());
