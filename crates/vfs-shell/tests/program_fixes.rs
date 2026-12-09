@@ -253,13 +253,13 @@ fn timeout_verbose_names_the_signal_it_sends() {
         ("timeout -v --signal=SIGINT 1 sleep 5", "INT", 124),
         ("timeout -v -sHUP 1 sleep 5", "HUP", 124),
     ];
-    for (source, signal, status) in cases {
+    for (source, signal, wanted) in cases {
         let (_, stderr, status) = out(source);
         assert_eq!(
             (stderr, status),
             (
                 format!("timeout: sending signal {signal} to command ‘sleep’\n"),
-                status
+                wanted
             ),
             "{source}"
         );
