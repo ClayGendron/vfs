@@ -31,6 +31,7 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from vfs.params import INT_CEILING
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered, named_paths, quoted, reason
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
 
@@ -60,8 +61,13 @@ _GREP_FLAGS: Final[dict[str, str]] = {
     "H": "with_name",
     "s": "silent",
     "q": "quiet",
+    "v": "invert",
+    "x": "line",
 }
 """The short options of ``grep`` a served form may carry, each by what it sets."""
+
+_GREP_VALUED: Final = frozenset("mABC")
+"""The short options of ``grep`` a served form may carry that take a count: ``-m`` and the context."""
 
 _GREP_LONG: Final[dict[str, str]] = {
     "extended-regexp": "E",
@@ -79,6 +85,15 @@ _GREP_LONG: Final[dict[str, str]] = {
     "no-messages": "s",
     "quiet": "q",
     "silent": "q",
+    "invert-match": "v",
+    "line-regexp": "x",
+}
+
+_GREP_LONG_VALUED: Final[dict[str, str]] = {
+    "max-count": "m",
+    "after-context": "A",
+    "before-context": "B",
+    "context": "C",
 }
 
 _GREP_IGNORED: Final = frozenset({"color", "colour", "line-buffered"})
@@ -104,6 +119,9 @@ class _GrepForm(NamedTuple):
     excludes: tuple[str, ...]
     operands: tuple[str, ...]
     files_from: str | None
+    before: int = 0
+    after: int = 0
+    max_count: int | None = None
 
 
 class _GrepRoot(NamedTuple):
@@ -152,7 +170,8 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     every: list[EntryRow] = []
     facts: list[ResultError] = []
     if roots:
-        one = len(form.patterns) == 1 and form.dialect == "fixed"
+        one = len(form.patterns) == 1 and form.dialect == "fixed" and "line" not in form.options
+        lines = mode == "lines"
         result = await caller.fs.grep(
             form.patterns[0] if one else translated.regex,
             paths=tuple(dict.fromkeys(root.path for root in roots)),
@@ -160,7 +179,11 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
             globs_not=form.excludes,
             case_mode="insensitive" if "ignore_case" in form.options else "sensitive",
             fixed_strings=one,
+            invert_match="invert" in form.options,
+            before_context=form.before if lines else 0,
+            after_context=form.after if lines else 0,
             output_mode=mode,
+            max_count=form.max_count if mode != "files" else None,
             allow_scan=True,
             authority=caller.authority,
         )
@@ -230,6 +253,8 @@ def _grep_print(
     quiet = "quiet" in form.options
     without = "files_without" in form.options and "files_with" not in form.options
     show_name = form.with_name if form.with_name is not None else True
+    context = form.before > 0 or form.after > 0
+    grouped = False
     selected = False
     for root in roots:
         files = [(root.path, root.shown)]
@@ -248,11 +273,19 @@ def _grep_print(
             elif mode == "count":
                 count = (row.count or 0) if row is not None else 0
                 out.out(f"{name}:{count}\n" if show_name else f"{count}\n")
-            elif row is not None:
-                prefix = f"{name}:" if show_name else ""
-                for line in row.lines or ():
-                    number = f"{line.number}:" if "number" in form.options else ""
-                    out.out(f"{prefix}{number}{line.content}\n")
+            elif row is not None and row.lines:
+                # Under context a separator stands between groups that do not touch, in a file and across files.
+                last = None
+                for line in row.lines:
+                    if context and (grouped if last is None else line.start > last + 1):
+                        out.out("--\n")
+                    for at, text in enumerate(line.content.split("\n"), start=line.start):
+                        mark = ":" if at == line.number else "-"
+                        named = f"{name}{mark}" if show_name else ""
+                        number = f"{at}{mark}" if "number" in form.options else ""
+                        out.out(f"{named}{number}{text}\n")
+                    last = line.end
+                grouped = True
     return selected
 
 
@@ -267,6 +300,8 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
     excludes: list[str] = []
     operands: list[str] = []
     files_from: str | None = None
+    counts: list[tuple[str, int]] = []
+    digits: str | None = None
     index = 0
     done = False
     while index < len(words):
@@ -280,6 +315,7 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
             continue
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
+            digits = None
             if name in _GREP_IGNORED:
                 continue
             if name == FILES_FROM:
@@ -301,6 +337,14 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
                 else:
                     includes.append(value)
                 continue
+            if name in _GREP_LONG_VALUED:
+                if not equals:
+                    if index >= len(words):
+                        return None
+                    value = words[index]
+                    index += 1
+                counts.append((_GREP_LONG_VALUED[name], _count(value)))
+                continue
             if equals or name not in _GREP_LONG:
                 return None
             letters = _GREP_LONG[name]
@@ -310,13 +354,22 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
         while at < len(letters):
             letter = letters[at]
             at += 1
-            if letter == "e":
+            if letter.isascii() and letter.isdigit():
+                # Adjacent digits are one context count, as the library reads GNU's ``-NUM``.
+                digits = (digits or "") + letter
+                counts.append(("C", _count(digits)))
+                continue
+            digits = None
+            if letter == "e" or letter in _GREP_VALUED:
                 value = letters[at:] if at < len(letters) else (words[index] if index < len(words) else None)
                 if value is None:
                     return None
                 if at >= len(letters):
                     index += 1
-                patterns.extend(value.split("\n"))
+                if letter == "e":
+                    patterns.extend(value.split("\n"))
+                else:
+                    counts.append((letter, _count(value)))
                 break
             setting = _GREP_FLAGS.get(letter)
             if setting is None:
@@ -330,6 +383,9 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
             else:
                 options.add(setting)
     if "recursive" not in options and files_from is None:
+        return None
+    before, after, max_count = _grep_counts(counts)
+    if before < 0 or after < 0 or (max_count is not None and max_count < 1):
         return None
     if not patterns:
         if not operands:
@@ -350,7 +406,25 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
         tuple(excludes),
         tuple(operands),
         files_from,
+        before,
+        after,
+        max_count,
     )
+
+
+def _grep_counts(counts: list[tuple[str, int]]) -> tuple[int, int, int | None]:
+    """The context before and after a line and the cap of ``-m``, read in the order typed as the
+    library reads them: ``-C`` and ``-NUM`` set both sides, and a later count overrides an earlier."""
+    before, after, max_count = 0, 0, None
+    for letter, count in counts:
+        if letter == "m":
+            max_count = count
+            continue
+        if letter != "B":
+            after = count
+        if letter != "A":
+            before = count
+    return before, after, max_count
 
 
 def _grep_pattern(form: _GrepForm) -> Translated | None:
@@ -362,6 +436,8 @@ def _grep_pattern(form: _GrepForm) -> Translated | None:
             return None
         if "ignore_case" in form.options and not case_folds_alike(pattern):
             return None
+        if "line" in form.options:
+            translated = translated._replace(regex=f"^(?:{translated.regex})$", literal=None)
         parts.append(translated)
     if len(parts) == 1:
         return parts[0]
@@ -502,6 +578,13 @@ def _find_passes(test: _FindTest, shown: str, directory: bool) -> bool:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _count(value: str) -> int:
+    """A count typed to ``grep`` as GNU reads it, in decimal digits alone, or ``-1`` where it is not served."""
+    if not (value.isascii() and value.isdigit()) or int(value) > INT_CEILING:
+        return -1
+    return int(value)
 
 
 def _lowered(text: str) -> str:

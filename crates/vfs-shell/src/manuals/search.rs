@@ -57,9 +57,10 @@ On vfs, --include, --exclude and --files-from are served with -r or -R
 (--files-from implies -r), spelled with '=', when every FILE is a
 directory, with no --include after an --exclude, with no -c beside
 --include or --exclude, with every other option one of -EFGeiynlLcrRhHsq,
-their long forms, --color and --line-buffered, and for a GLOB of
-characters, '*', '?' and brackets with no '/', '**', '{' or '}'. Any
-other form of them is refused as not supported.
+-vx, -m, -A, -B, -C and -NUM with a count in digits, -m above 0, their
+long forms, --color and --line-buffered, and for a GLOB of characters,
+'*', '?' and brackets with no '/', '**', '{' or '}'. Any other form of
+them is refused as not supported.
 
 Options:
   -E, --extended-regexp, -G, --basic-regexp  extended, or basic, regexps
