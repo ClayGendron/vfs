@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 199;
+pub(super) const FORMS_RUN: usize = 192;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -43,7 +43,7 @@ Options:
       --help             print this manual and exit 2
 
 Exit status: 0; 1 when N is below 1; a word that is not a number ends the
-shell with status 128.
+shell with status 2.
 
 Example:
   for f in *.txt; do grep -q needle "$f" && break; done
@@ -58,8 +58,10 @@ Run the builtin NAME with ARGs, even where a function has its name.
 Options:
       --help             print this manual and exit 2
 
+  Any option not listed here is refused.
+
 Exit status: the status of NAME; 0 with no NAME; 1 when NAME is not a
-builtin.
+builtin; 2 an invalid option.
 
 Example:
   cd() { builtin cd "$@" && pwd; }
@@ -87,17 +89,20 @@ Example:
     Manual {
         name: "cd",
         follows: "",
-        text: r#"Usage: cd [-L] [-P] [-e] [-@] [DIR]
+        text: r#"Usage: cd [-LPe] [DIR]
 Change the working directory to DIR, or to HOME with no DIR.
 
 'cd -' changes to OLDPWD and prints it. A relative DIR is looked up
 under each directory of CDPATH first. PWD and OLDPWD are set.
 
 Options:
-  -L, -P, -e, -@         accepted and has no effect
+  -L, -P, -e             accepted and has no effect
       --help             print this manual and exit 2
 
-Exit status: 0 changed; 1 no such directory; 2 more than one DIR.
+  Any option not listed here is refused.
+
+Exit status: 0 changed; 1 no such directory; 2 more than one DIR or an
+invalid option.
 
 Example:
   cd /w/src && ls
@@ -106,7 +111,7 @@ Example:
     Manual {
         name: "command",
         follows: "",
-        text: r#"Usage: command [-p] [-v] [-V] NAME [ARG]...
+        text: r#"Usage: command [-pvV] NAME [ARG]...
 Run NAME with ARGs as a builtin, never as a function.
 
 Options:
@@ -115,8 +120,10 @@ Options:
   -p                     accepted and has no effect
       --help             print this manual and exit 2
 
+  Any option not listed here is refused.
+
 Exit status: the status of NAME; 127 when it is not found; with -v or -V,
-0 when every NAME is found and 1 when one is not.
+0 when every NAME is found and 1 when one is not; 2 an invalid option.
 
 Example:
   command -v rg >/dev/null && rg needle
@@ -132,7 +139,7 @@ Options:
       --help             print this manual and exit 2
 
 Exit status: 0; 1 when N is below 1; a word that is not a number ends the
-shell with status 128.
+shell with status 2.
 
 Example:
   for f in *; do [ -d "$f" ] && continue; wc -l "$f"; done
@@ -231,28 +238,13 @@ Example:
     Manual {
         name: "export",
         follows: "",
-        text: r#"Usage: export [-aAcfFgiIlnprtux] [NAME[=VALUE]]...
+        text: r#"Usage: export [-fnp] [NAME[=VALUE]]...
 Export each NAME, so that env and printenv see it, or list them.
 
-export reads the options of declare, with -x always on. Unlike bash,
--n does not take the export off; 'declare +x NAME' does.
-
 Options:
-  -a                     make each NAME an indexed array
-  -A                     make each NAME an associative array
-  -i                     make each NAME an integer; a value is evaluated
-  -l                     turn the value to lower case
-  -u                     turn the value to upper case
-  -c                     capitalize the value
-  -n                     make each NAME refer to the variable its value names
-  -r                     make each NAME read-only
-  -x                     accepted and has no effect
-  -t                     give each NAME the trace attribute
+  -n                     take the export off each NAME
   -p                     print each NAME, or every exported one
   -f                     print each function NAME, or every function
-  -F                     print only the names of functions
-  -g                     make each NAME global inside a function
-  -I                     accepted and has no effect
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
@@ -289,7 +281,10 @@ leading ':' in OPTSTRING sets OPTARG to the letter and prints nothing.
 Options:
       --help             print this manual and exit 2
 
-Exit status: 0 an option was read; 1 no option is left; 2 misuse.
+  Any option not listed here is refused.
+
+Exit status: 0 an option was read; 1 no option is left; 2 misuse or an
+invalid option.
 
 Example:
   while getopts 'vo:' opt; do case $opt in o) out=$OPTARG;; esac; done
@@ -298,15 +293,19 @@ Example:
     Manual {
         name: "hash",
         follows: "",
-        text: r#"Usage: hash [NAME]...
+        text: r#"Usage: hash [-dlrt] [-p FILE] [NAME]...
 Do nothing; no command is found on PATH, so none is remembered.
 
-Every option and NAME is accepted and ignored.
+Each NAME is accepted and ignored.
 
 Options:
+  -d, -l, -r, -t         accepted and has no effect
+  -p FILE                accepted and has no effect
       --help             print this manual and exit 2
 
-Exit status: 0.
+  Any option not listed here is refused.
+
+Exit status: 0; 2 an invalid option.
 
 Example:
   hash -r   # does nothing
@@ -387,8 +386,8 @@ Example:
         text: r#"Usage: mapfile [OPTION]... [ARRAY]
 Read the lines of standard input into an indexed array, MAPFILE.
 
-Each option is a word of its own and takes its value from the next
-word; any other word is the name of the ARRAY.
+An option takes its value from the rest of its word or from the next
+word; the first word that is not an option is the ARRAY.
 
 Options:
   -d DELIM               end each line at the first character of DELIM
@@ -401,7 +400,10 @@ Options:
   -c N                   call it every N lines, every 5000 by default
       --help             print this manual and exit 2
 
-Exit status: 0; 1 when the file descriptor is not open.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 when the file descriptor is not open; 2 an invalid
+option.
 
 Example:
   mapfile -t lines < list.txt; echo "${#lines[@]}"
@@ -468,14 +470,16 @@ Example:
     Manual {
         name: "pwd",
         follows: "",
-        text: r#"Usage: pwd [-L] [-P]
+        text: r#"Usage: pwd [-LP]
 Print the working directory.
 
 Options:
   -L, -P                 accepted and has no effect
       --help             print this manual and exit 2
 
-Exit status: 0.
+  Any option not listed here is refused.
+
+Exit status: 0; 2 an invalid option.
 
 Example:
   here=$(pwd)
@@ -520,8 +524,9 @@ Example:
         text: r#"Usage: readarray [OPTION]... [ARRAY]
 Read the lines of standard input into an indexed array, as mapfile.
 
-Each option is a word of its own and takes its value from the next
-word; any other word is the name of the ARRAY, MAPFILE by default.
+An option takes its value from the rest of its word or from the next
+word; the first word that is not an option is the ARRAY, MAPFILE by
+default.
 
 Options:
   -d DELIM               end each line at the first character of DELIM
@@ -534,7 +539,10 @@ Options:
   -c N                   call it every N lines, every 5000 by default
       --help             print this manual and exit 2
 
-Exit status: 0; 1 when the file descriptor is not open.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 when the file descriptor is not open; 2 an invalid
+option.
 
 Example:
   readarray -t lines < list.txt
@@ -543,27 +551,14 @@ Example:
     Manual {
         name: "readonly",
         follows: "",
-        text: r#"Usage: readonly [-aAcfFgiIlnprtux] [NAME[=VALUE]]...
+        text: r#"Usage: readonly [-aAfp] [NAME[=VALUE]]...
 Make each NAME read-only, or list the read-only variables.
-
-readonly reads the options of declare, with -r always on.
 
 Options:
   -a                     make each NAME an indexed array
   -A                     make each NAME an associative array
-  -i                     make each NAME an integer; a value is evaluated
-  -l                     turn the value to lower case
-  -u                     turn the value to upper case
-  -c                     capitalize the value
-  -n                     make each NAME refer to the variable its value names
-  -r                     accepted and has no effect
-  -x                     export each NAME
-  -t                     give each NAME the trace attribute
   -p                     print each NAME, or every read-only one
   -f                     print each function NAME, or every function
-  -F                     print only the names of functions
-  -g                     make each NAME global inside a function
-  -I                     accepted and has no effect
       --help             print this manual and exit 2
 
   Any option not listed here is refused.
@@ -644,11 +639,11 @@ Example:
     Manual {
         name: "shopt",
         follows: "",
-        text: r#"Usage: shopt [-p] [-q] [-s] [-u] [-o] [OPTNAME]...
+        text: r#"Usage: shopt [-pqsuo] [OPTNAME]...
 Turn the shell's optional behaviours on or off, or print them.
 
-With no OPTNAME, act on every one. Any other word is read as an
-OPTNAME.
+With no OPTNAME, act on every one. The first word that is not an
+option starts the OPTNAMEs.
 
 Options:
   -s                     turn each OPTNAME on; alone, list those on
@@ -658,7 +653,10 @@ Options:
   -o                     act on the OPTNAMEs of 'set -o', such as pipefail
       --help             print this manual and exit 2
 
-Exit status: 0; 1 when an OPTNAME is off or unknown.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 when an OPTNAME is off or unknown; 2 an invalid
+option.
 
 Example:
   shopt -s nullglob globstar
@@ -688,12 +686,14 @@ Example:
         text: r#"Usage: times [ARG]...
 Print the time the shell and its commands used: always zero here.
 
-Every argument is ignored.
+Every word that is not an option is ignored.
 
 Options:
       --help             print this manual and exit 2
 
-Exit status: 0.
+  Any option not listed here is refused.
+
+Exit status: 0; 2 an invalid option.
 
 Example:
   times
@@ -806,7 +806,10 @@ Options:
   -n                     remove a reference variable, not what it refers to
       --help             print this manual and exit 2
 
-Exit status: 0; 1 a read-only variable or an invalid NAME.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 a read-only variable or an invalid NAME; 2 an invalid
+option.
 
 Example:
   unset 'size[a]' tmp
@@ -826,8 +829,10 @@ Options:
   -f                     accepted and has no effect
       --help             print this manual and exit 2
 
+  Any option not listed here is refused.
+
 Exit status: that of the last ID; 0 with no ID; 127 for an ID that is
-no job of this shell.
+no job of this shell; 2 an invalid option.
 
 Example:
   grep -r needle /w > hits.txt & wait $!
