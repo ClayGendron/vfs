@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::bounds::Bounds;
 use super::files::{FileReader, FileWriter, ReadBuffer};
 use super::io::{HubRef, ReadEnd, Stream, WriteEnd, Written};
 use super::vars::{Value, Var, Vars};
@@ -340,6 +341,8 @@ pub struct Shell {
     pub single_word: bool,
     /// Each `>(list)` of the current command: its descriptor, what was written, and the list.
     pub pending_outputs: Vec<(u32, ReadEnd, crate::syntax::ast::List)>,
+    /// The `timeout`s this shell runs under, which its forks copy and its siblings never see.
+    pub bounds: Bounds,
 }
 
 impl Shell {

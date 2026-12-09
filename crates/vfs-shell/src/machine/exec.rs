@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use super::bounds::Bounds;
 use super::expand::{self, Mode, eval_arith, expand_fields, expand_single};
 use super::files::{self, FileReader, FileWriter, ReadBuffer};
 use super::io::{self, HubRef, Stream, Task, join_all};
@@ -162,6 +163,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         literal_splits: false,
         single_word: false,
         pending_outputs: Vec::new(),
+        bounds: Bounds::default(),
     };
     for (name, value) in &config.env {
         if is_name(name) {
