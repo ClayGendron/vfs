@@ -200,7 +200,9 @@ fn brace_expand<'w>(sh: &Shell, word: &'w Word) -> Result<Vec<Cow<'w, [WordPart]
     }
     let mut words = Vec::new();
     expand_braces(&tokens, &mut words, 0)?;
-    if words.len() == 1 {
+    if let [only] = words.as_slice()
+        && same_tokens(only, &tokens)
+    {
         return Ok(vec![Cow::Borrowed(word.parts.as_slice())]);
     }
     Ok(words
@@ -307,6 +309,16 @@ fn expand_braces<'a>(
     }
     out.push(tokens.to_vec());
     Ok(())
+}
+
+/// Whether brace expansion left a word as it was: `{5..5}` makes one word, but a new one.
+fn same_tokens(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (Token::Char(x), Token::Char(y)) => x == y,
+            (Token::Part(x), Token::Part(y)) => std::ptr::eq(*x, *y),
+            _ => false,
+        })
 }
 
 fn is_dollar_brace(tokens: &[Token<'_>], index: usize) -> bool {
