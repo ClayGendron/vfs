@@ -71,3 +71,13 @@ Not reached:
 - the Postgres leg of a verb cancelled by the deadline;
 - a forced fork inside a wasmtime-global lock;
 - `ty check`.
+
+## Disposition
+
+Finding 1 is fixed in `94a22beb`: the test builds its deadline an hour away on the test's clock and moves the clock to a hundredth of a second before the deadline at the line's first step, so the start and the slices never race the deadline and only the stalled verb can meet it.
+
+Finding 2 is fixed in the same commit: `documentation/maintainers/cancellation.md` says no verb is left running, and that a slice running at the deadline ends on its worker within one tick of the runtime's clock, after the call has returned.
+
+Finding 3 is recorded and not changed: an exception a verb raises while it is cancelled escapes the line as any exception of a verb does, and no storage was found that raises one. It is left for the spec that makes a verb's own exception a classified answer of the line.
+
+Finding 4 is recorded and not changed: the fork test relies on a cold compile outlasting the fork, as the termination spec's decisions already state.
