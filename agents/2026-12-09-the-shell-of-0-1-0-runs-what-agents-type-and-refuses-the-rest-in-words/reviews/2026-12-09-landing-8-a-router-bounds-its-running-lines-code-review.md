@@ -102,7 +102,15 @@ Tooling: `ruff check`, `ruff format --check` and `ty` clean on the touched files
 
 ## Disposition
 
-Awaits the author.
+H1: fixed in `5d7e0952`. `tests/shell/test_lines.py::test_a_line_leaves_no_turn_held_in_its_callers_context` runs one `fs.cli` at `lines` 1 from the test's task, asserts `_HELD.get() == ()` after it, takes the only turn by hand, then runs a second line from the same task under `Deadline.after(0.05)`, which must end 124 with no machine made (the `_Hops` count). With `_HELD.reset(token)` replaced by `pass`, that test failed and the other 20 passed (EXECUTED); the file was restored from a scratch copy and compared byte for byte.
+
+H1, the same kind of pin for `turns.release()`: added. `_ends_and_hands_on` now requires the line queued behind to make its machine within 100 turns of the loop after the first line ends, counted and with no clock read, and fails at once otherwise. With `turns.release()` replaced by `pass`, all six `test_the_turn_comes_back_after_*` tests failed within the run, about 29 s for the six with no 30 s deadline waited (EXECUTED). Other tests of the file then wait out real deadlines (the arrival-order and bound tests poll until their lines run), so the whole file under that mutant hit a 300 s command timeout; the six named tests are the pin.
+
+H1, the same kind of pin for the `turns in held` check: added. The nested test's verb now starts the inner `cli` as a task in the line's context and requires it to make its machine within 100 turns of the loop, failing at once otherwise. With the check removed, that test failed and the other 20 passed (EXECUTED).
+
+L1: fixed in `44a3694a`. The spec's known limit reads "one after the other or at once" and says a line that must wait raises `RuntimeError`; the router's docstring carries the review's sentence after the one on `lines`.
+
+L2: fixed in `e63e25d8`. `_driven` moved under "Internal helpers", between `_timed_out` and `_started`; the file's sorted lines are identical before and after, so the commit moves and changes nothing.
 
 ## Verdict
 
