@@ -8,7 +8,6 @@ brace-expansion/dollar-before-brace-list
 brace-expansion/letter-sequence-across-case
 builtin-cd/cd-invalid-option
 builtin-cd/cdable-vars-option
-builtin-declare/declare-g-skips-a-local-shadow
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
 builtin-printf/time-format-posix-tz-offset

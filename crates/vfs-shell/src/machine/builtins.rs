@@ -1304,6 +1304,13 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
     let local = (name == "local"
         || (sh.function_depth > 0 && matches!(name, "declare" | "typeset")))
         && !global;
+    let flags = DeclareFlags {
+        set_attrs,
+        clear_attrs,
+        print,
+        local,
+        global,
+    };
     let mut status = 0;
     for operand in operands {
         let written = match &operand {
@@ -1335,154 +1342,194 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
                 None => (text, None),
             },
         };
-        let (base, sub) = match parse_target(&var_name) {
-            Some(parts) => parts,
-            None => {
-                err(sh, name, &format!("`{written}': not a valid identifier")).await?;
-                status = 1;
-                continue;
-            }
-        };
-        if print {
-            match sh.vars.get(&base) {
-                Some(var) => {
-                    let text = quote::declaration(&base, var);
-                    out(sh, &format!("{text}\n")).await?;
-                }
-                None => {
-                    err(sh, name, &format!("{base}: not found")).await?;
-                    status = 1;
-                }
-            }
-            continue;
+        let hidden = flags.global.then(|| std::mem::take(&mut sh.vars.scopes));
+        let outcome = declare_one(ctx, sh, name, &flags, &written, &var_name, value).await;
+        // `declare -g` sees past every local, so its scopes are hidden while it binds.
+        if let Some(scopes) = hidden {
+            sh.vars.scopes = scopes;
         }
-        let existing = sh.vars.get(&base).cloned();
-        if existing.as_ref().is_some_and(|v| v.has(vars::READONLY))
-            && (value.is_some() || clear_attrs & vars::READONLY != 0)
-        {
-            err(sh, name, &format!("{base}: readonly variable")).await?;
+        let code = outcome?;
+        if code != 0 {
+            status = code;
+        }
+    }
+    Ok(status)
+}
+
+/// How a `declare` binds each operand.
+struct DeclareFlags {
+    set_attrs: u16,
+    clear_attrs: u16,
+    print: bool,
+    local: bool,
+    global: bool,
+}
+
+/// One operand of `declare`, its value already expanded: its status.
+async fn declare_one(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    flags: &DeclareFlags,
+    written: &str,
+    var_name: &str,
+    value: Option<Pending>,
+) -> Status {
+    let DeclareFlags {
+        set_attrs,
+        clear_attrs,
+        print,
+        local,
+        global,
+    } = *flags;
+    let mut status = 0;
+    let (base, sub) = match parse_target(var_name) {
+        Some(parts) => parts,
+        None => {
+            err(sh, name, &format!("`{written}': not a valid identifier")).await?;
             status = 1;
-            continue;
+            return Ok(status);
         }
-        if set_attrs & vars::ASSOC != 0
-            && existing
-                .as_ref()
-                .is_some_and(|v| v.is_array() && !v.is_assoc())
-        {
-            err(
-                sh,
-                name,
-                &format!("{base}: cannot convert indexed to associative array"),
-            )
-            .await?;
-            status = 1;
-            continue;
-        }
-        if set_attrs & vars::INDEXED != 0 && existing.as_ref().is_some_and(Var::is_assoc) {
-            err(
-                sh,
-                name,
-                &format!("{base}: cannot convert associative to indexed array"),
-            )
-            .await?;
-            status = 1;
-            continue;
-        }
-        // Make the variable where it belongs.
-        if local {
-            let current = sh.vars.get(&base).cloned();
-            let here = sh.vars.is_local_here(&base);
-            if let Some(var) = sh.vars.local(&base)
-                && !here
-                && let Some(current) = current
-            {
-                if sh.options.shopt("localvar_inherit") {
-                    *var = current;
-                } else {
-                    var.attrs = current.attrs & (vars::EXPORT);
-                }
-            }
-        } else if global && sh.vars.get(&base).is_none() {
-            sh.vars.global.entry(base.clone()).or_insert(Var {
-                value: None,
-                attrs: 0,
-            });
-        } else {
-            sh.vars.entry(&base);
-        }
-        let var = if global {
-            sh.vars.global.get_mut(&base)
-        } else {
-            sh.vars.get_mut(&base)
-        };
-        if let Some(var) = var {
-            var.attrs |= set_attrs & !vars::READONLY;
-            var.attrs &= !(clear_attrs & !vars::INDEXED & !vars::ASSOC);
-            if set_attrs & vars::LOWER != 0 {
-                var.attrs &= !vars::UPPER;
-            }
-            if set_attrs & vars::UPPER != 0 {
-                var.attrs &= !vars::LOWER;
-            }
-            if set_attrs & vars::ASSOC != 0 && var.value.is_none() {
-                var.value = None;
-            }
-            if set_attrs & vars::INDEXED != 0
-                && let Some(Value::Scalar(text)) = var.value.clone()
-            {
-                var.value = Some(Value::Indexed(BTreeMap::from([(0, text)])));
-            }
-        }
-        match value {
-            Some(Pending::Scalar(text, _, _)) if set_attrs & vars::NAMEREF != 0 && text == base => {
-                let message = format!("{base}: nameref variable self references not allowed");
-                err(sh, name, &message).await?;
-                status = 1;
-            }
-            Some(Pending::Scalar(text, append, index)) => {
-                if set_attrs & vars::NAMEREF != 0 {
-                    set_value(sh, &base, Value::Scalar(text))?;
-                } else if let Some(sub) = sub.or_else(|| index.and_then(|w| w.static_text())) {
-                    let index = if sh.vars.get(&base).is_some_and(Var::is_assoc) {
-                        Index::Key(sub)
-                    } else {
-                        Index::Number(super::arith::evaluate(sh, &sub).unwrap_or(0))
-                    };
-                    assign_element(sh, &base, index, text, append).await?;
-                } else if sh.vars.get(&base).is_some_and(|v| v.has(vars::ASSOC))
-                    && text.starts_with('(')
-                {
-                    status = 1;
-                } else {
-                    match assign_scalar(sh, &base, text, append).await {
-                        Ok(()) => {}
-                        Err(Flow::CommandFailed(code)) => status = code,
-                        Err(Flow::Return(code)) => status = code,
-                        Err(flow) => return Err(flow),
-                    }
-                }
-            }
-            Some(Pending::Array(elements, append)) => {
-                if sh.vars.get(&base).is_some_and(|v| v.has(vars::ASSOC))
-                    && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
-                {
-                    set_value(sh, &base, Value::Assoc(AssocMap::new()))?;
-                }
-                assign_array(ctx, sh, &base, &elements, append).await?;
+    };
+    if print {
+        match sh.vars.get(&base) {
+            Some(var) => {
+                let text = quote::declaration(&base, var);
+                out(sh, &format!("{text}\n")).await?;
             }
             None => {
-                if set_attrs & vars::ASSOC != 0
-                    && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
-                {
-                    // Declared, still unset.
+                err(sh, name, &format!("{base}: not found")).await?;
+                status = 1;
+            }
+        }
+        return Ok(status);
+    }
+    let existing = sh.vars.get(&base).cloned();
+    if existing.as_ref().is_some_and(|v| v.has(vars::READONLY))
+        && (value.is_some() || clear_attrs & vars::READONLY != 0)
+    {
+        err(sh, name, &format!("{base}: readonly variable")).await?;
+        status = 1;
+        return Ok(status);
+    }
+    if set_attrs & vars::ASSOC != 0
+        && existing
+            .as_ref()
+            .is_some_and(|v| v.is_array() && !v.is_assoc())
+    {
+        err(
+            sh,
+            name,
+            &format!("{base}: cannot convert indexed to associative array"),
+        )
+        .await?;
+        status = 1;
+        return Ok(status);
+    }
+    if set_attrs & vars::INDEXED != 0 && existing.as_ref().is_some_and(Var::is_assoc) {
+        err(
+            sh,
+            name,
+            &format!("{base}: cannot convert associative to indexed array"),
+        )
+        .await?;
+        status = 1;
+        return Ok(status);
+    }
+    // Make the variable where it belongs.
+    if local {
+        let current = sh.vars.get(&base).cloned();
+        let here = sh.vars.is_local_here(&base);
+        if let Some(var) = sh.vars.local(&base)
+            && !here
+            && let Some(current) = current
+        {
+            if sh.options.shopt("localvar_inherit") {
+                *var = current;
+            } else {
+                var.attrs = current.attrs & (vars::EXPORT);
+            }
+        }
+    } else if global && sh.vars.get(&base).is_none() {
+        sh.vars.global.entry(base.clone()).or_insert(Var {
+            value: None,
+            attrs: 0,
+        });
+    } else {
+        sh.vars.entry(&base);
+    }
+    let var = if global {
+        sh.vars.global.get_mut(&base)
+    } else {
+        sh.vars.get_mut(&base)
+    };
+    if let Some(var) = var {
+        var.attrs |= set_attrs & !vars::READONLY;
+        var.attrs &= !(clear_attrs & !vars::INDEXED & !vars::ASSOC);
+        if set_attrs & vars::LOWER != 0 {
+            var.attrs &= !vars::UPPER;
+        }
+        if set_attrs & vars::UPPER != 0 {
+            var.attrs &= !vars::LOWER;
+        }
+        if set_attrs & vars::ASSOC != 0 && var.value.is_none() {
+            var.value = None;
+        }
+        if set_attrs & vars::INDEXED != 0
+            && let Some(Value::Scalar(text)) = var.value.clone()
+        {
+            var.value = Some(Value::Indexed(BTreeMap::from([(0, text)])));
+        }
+    }
+    match value {
+        Some(Pending::Scalar(text, _, _)) if set_attrs & vars::NAMEREF != 0 && text == base => {
+            let message = format!("{base}: nameref variable self references not allowed");
+            err(sh, name, &message).await?;
+            status = 1;
+        }
+        Some(Pending::Scalar(text, append, index)) => {
+            if set_attrs & vars::NAMEREF != 0 {
+                set_value(sh, &base, Value::Scalar(text))?;
+            } else if let Some(sub) = sub.or_else(|| index.and_then(|w| w.static_text())) {
+                let index = if sh.vars.get(&base).is_some_and(Var::is_assoc) {
+                    Index::Key(sub)
+                } else {
+                    Index::Number(super::arith::evaluate(sh, &sub).unwrap_or(0))
+                };
+                assign_element(sh, &base, index, text, append).await?;
+            } else if sh.vars.get(&base).is_some_and(|v| v.has(vars::ASSOC))
+                && text.starts_with('(')
+            {
+                status = 1;
+            } else {
+                match assign_scalar(sh, &base, text, append).await {
+                    Ok(()) => {}
+                    Err(Flow::CommandFailed(code)) => status = code,
+                    Err(Flow::Return(code)) => status = code,
+                    Err(flow) => return Err(flow),
                 }
             }
         }
-        if set_attrs & vars::READONLY != 0
-            && let Some(var) = sh.vars.get_mut(&base)
-        {
-            var.attrs |= vars::READONLY;
+        Some(Pending::Array(elements, append)) => {
+            if sh.vars.get(&base).is_some_and(|v| v.has(vars::ASSOC))
+                && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
+            {
+                set_value(sh, &base, Value::Assoc(AssocMap::new()))?;
+            }
+            assign_array(ctx, sh, &base, &elements, append).await?;
         }
+        None => {
+            if set_attrs & vars::ASSOC != 0
+                && sh.vars.get(&base).is_some_and(|v| v.value.is_none())
+            {
+                // Declared, still unset.
+            }
+        }
+    }
+    if set_attrs & vars::READONLY != 0
+        && let Some(var) = sh.vars.get_mut(&base)
+    {
+        var.attrs |= vars::READONLY;
     }
     Ok(status)
 }
