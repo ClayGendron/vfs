@@ -31,6 +31,7 @@ The programs of `crates/vfs-shell/src/programs/` answer the option forms below a
 | `ls -i f`; `ls --inode f` | the inode and the name, both | `invalid option -- 'i'` with `Try`; `option '--inode' is not supported` | `programs/files.rs:85`, `:121`: the long name is declared unserved, its letter is not |
 | `echo a \| grep -T a`; `grep --initial-tab` | `a` both | `invalid option -- 'T'`; `option '--initial-tab' is not supported` | the same shape in `programs/grep.rs` |
 | `mkdir "it's"; touch "it's/f"; rmdir "it's"` | the name printed as `"it's"` | the name printed as `'it's'` | every program's message quotes a name in one fixed form |
+| `grep -1 -2 m f`; `grep -A1 -C3 m f`; `grep -A0 m f` over groups that do not touch | context 2; after 1 and before 3; a `--` between the groups | context 12; 3 on both sides; no `--` | `programs/grep.rs`: digits typed in separate words are joined, a later `-C` overrides an earlier `-A`, and no separator prints at context 0; the served `grep` of `src/vfs/shell/served.py` copies each so that it prints what the library prints |
 | `timeout -k bad 1 true` | `invalid time interval ‘bad’`, 125 | runs, 0 | `programs/run.rs:398-405`: the value of `-k` is skipped unread |
 | `stat -c '%x\|%X'`, `%z`, `%w`, `%U %G` | a time, a time, a time or `-`, `UNKNOWN UNKNOWN` | `the format sequence %x is not supported: the host's stat carries no times or owners` | `programs/inspect.rs:82`, `:124-133` |
 | `grep -r --include=*.py a d` | `d/x.py:a` | `option '--include=*.py' is not supported`, 2 | `programs/grep.rs:84`; listed in `tests/shell/known_failures.txt:27` |
@@ -61,6 +62,7 @@ Each form above is typed from habit. A difference costs a turn: the caller reads
 12. **`touch -d`, `-t` and `-r` set the modified time where the host can; `find -mtime`, `-mmin` and `-newer` read it.** A host with no time to set refuses in words, as today. Reason: the time is sent on every `stat`; setting it needs a host request the shell does not have.
 13. **`grep --include` and `--exclude` filter the names a recursive walk visits, by GNU's glob on the base name.** Reason: GNU's answer; the known failure `programs/grep/include-glob-with-recursive` passes.
 14. **A name in a message is quoted as GNU quotes it: a name holding a single quote is printed between double quotes.** One helper owns it for every program. Reason: GNU's answer; found on `rmdir` and true of each program that names a file in a message.
+15. **`grep` reads `-NUM` afresh at each word, keeps `-A` and `-B` against a later `-C` as GNU does, and prints `--` between groups that do not touch at context 0; the served `grep` changes with it in the same commit.** Reason: GNU's answers, found by the code review of the served `grep`; the two readers must stay equal.
 
 ## Cost
 
