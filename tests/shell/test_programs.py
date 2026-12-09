@@ -24,7 +24,7 @@ from vfs.shell.host import ENVIRONMENT
 from .test_host import AGENT, _cases, _known_failures, _seeded, _stream, ok
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from vfs.models import EntryRow
     from vfs.results import Ranking, ResultError
@@ -66,8 +66,28 @@ def _spy(monkeypatch: pytest.MonkeyPatch, fs: AsyncVirtualFileSystem, verbs: tup
     return calls
 
 
-async def _library(monkeypatch: pytest.MonkeyPatch, line: str, name: str) -> tuple[str, str, int]:
-    fs = await _world()
+async def _lines_world() -> AsyncVirtualFileSystem:
+    """A tree whose files test context, ``-m``, ``-v`` and ``-x``: a match on the first and the last
+    line, groups that touch and groups that do not, an empty file and a body with no final newline."""
+    fs = await _seeded(seed=False)
+    for path, body in (
+        ("/work/ctx/one.txt", "m1\nx\nx\nm2\nm3\nx\nx\nx\nx\nm4"),
+        ("/work/ctx/two.txt", "x\nm\nx\n"),
+        ("/work/ctx/empty.txt", ""),
+        ("/work/ctx/sub/all.txt", "m\nm\n"),
+        ("/work/ctx/sub/uni.txt", "é m\nx\n\nm\n"),
+    ):
+        ok(await fs.write(path=path, content=body, parents=True, authority=SYSTEM))
+    return fs
+
+
+async def _library(
+    monkeypatch: pytest.MonkeyPatch,
+    line: str,
+    name: str,
+    world: Callable[[], Awaitable[AsyncVirtualFileSystem]] = _world,
+) -> tuple[str, str, int]:
+    fs = await world()
     with monkeypatch.context() as patched:
         patched.setitem(programs_module.PROGRAMS, name, _hand_back)
         result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
@@ -139,13 +159,137 @@ async def test_a_served_grep_prints_what_the_library_prints_at_one_grep_call(
     assert calls.count("glob") == (1 if " -rc " in line or " -rL " in line else 0)
 
 
+SERVED_LINES = (
+    ("grep -rn -C1 m ctx", False),
+    ("grep -r -A1 m ctx", False),
+    ("grep -rn -B2 m ctx", False),
+    ("grep -rnA2 m ctx", False),
+    ("grep -r -C0 m ctx", False),
+    ("grep -r -A0 m ctx", False),
+    ("grep -rh -C1 m ctx", False),
+    ("grep -rH -B1 m ctx/two.txt", False),
+    ("grep -rn -C1 m ctx/two.txt ctx/sub", False),
+    ("grep -rn -C1 m ctx/sub ctx/one.txt", False),
+    ("grep -rc -C1 m ctx", True),
+    ("grep -rl -C2 m ctx", False),
+    ("grep -rL -A1 m ctx", True),
+    ("grep -rq -C1 m ctx; echo $?", False),
+    ("grep -rn3 m ctx", False),
+    ("grep -rn -2 m ctx", False),
+    ("grep -r -1 -2 m ctx", False),
+    ("grep -r -1n2 m ctx", False),
+    ("grep -r -1 --color=never -2 m ctx", False),
+    ("grep -r -A1 -C2 m ctx", False),
+    ("grep -r -C2 -A1 m ctx", False),
+    ("grep -r --context=1 m ctx", False),
+    ("grep -r --context 1 m ctx", False),
+    ("grep -r --after-context=1 --before-context 2 m ctx", False),
+    ("grep -r -C 1 m ctx", False),
+    ("grep -rv m ctx", False),
+    ("grep -rvn -C1 m ctx", False),
+    ("grep -rvc m ctx", True),
+    ("grep -rvl m ctx", False),
+    ("grep -rvL m ctx", True),
+    ("grep -rvq m ctx/sub/all.txt; echo $?", False),
+    ("grep -r --invert-match x ctx", False),
+    ("grep -rm1 m ctx", False),
+    ("grep -rm 2 -n m ctx", False),
+    ("grep -r --max-count=1 m ctx", False),
+    ("grep -r --max-count 2 m ctx", False),
+    ("grep -rm1 -c m ctx", True),
+    ("grep -rm2 -c m ctx", True),
+    ("grep -rvm1 m ctx", False),
+    ("grep -rvm2 -c m ctx", True),
+    ("grep -rm1 -A3 m ctx", False),
+    ("grep -rnm2 -B1 -A2 m ctx", False),
+    ("grep -rm1 -l m ctx", False),
+    ("grep -rm1 -L m ctx", True),
+    ("grep -rx m ctx", False),
+    ("grep -rxn 'm[0-9]' ctx", False),
+    ("grep -rxv m ctx", False),
+    ("grep -rxc m ctx", True),
+    ("grep -rx -e m -e x ctx", False),
+    ("grep -rxF m ctx", False),
+    ("grep -rx '' ctx", False),
+    ("grep -r --line-regexp -C1 m2 ctx", False),
+    ("grep -rni -C1 M ctx", False),
+)
+
+
+async def test_a_served_grep_with_invert_and_include_prints_what_the_library_prints_for_every_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every file of the tree ends in ``.txt``, and the library knows no ``--include``."""
+    want = await _library(monkeypatch, "grep -rvn -C1 m ctx", "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    result = await run_line(fs, "grep -rvn -C1 --include='*.txt' m ctx", AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == ["grep"]
+
+
+async def test_a_served_grep_with_context_over_a_list_prints_what_the_library_prints_for_its_operands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    want = await _library(monkeypatch, "grep -rvn -C1 m ctx/two.txt ctx/sub", "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    line = "printf 'ctx/two.txt\\nctx/sub\\n' | grep -vn -C1 m --files-from=-"
+    result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == ["grep"]
+
+
+@pytest.mark.parametrize(("line", "beneath"), SERVED_LINES)
+async def test_a_served_grep_with_context_count_invert_or_line_prints_what_the_library_prints(
+    monkeypatch: pytest.MonkeyPatch, line: str, beneath: bool
+) -> None:
+    want = await _library(monkeypatch, line, "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob", "read", "ls"))
+    result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == ["grep", *(["glob"] if beneath else [])]
+
+
+LIBRARY_LINES = (
+    "grep -rw m ctx",
+    "grep -r --word-regexp m ctx",
+    "grep -rxw m ctx",
+    "grep -rm0 m ctx",
+    "grep -rm0 -c m ctx",
+    "grep -rm x m ctx",
+    "grep -rm +1 m ctx",
+    "grep -rm 99999999999 m ctx",
+    "grep -rA x m ctx",
+    "grep -rC +1 m ctx",
+    "grep -rB 99999999999 m ctx",
+    "grep -r -A m",
+    "grep -r --context m ctx",
+    "grep -r --max-count",
+    "grep -ro -C1 m ctx",
+)
+
+
+@pytest.mark.parametrize("line", LIBRARY_LINES)
+async def test_a_context_count_or_word_form_the_verb_cannot_serve_is_the_librarys(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    want = await _library(monkeypatch, line, "grep", _lines_world)
+    fs = await _lines_world()
+    calls = _spy(monkeypatch, fs, ("grep", "glob"))
+    result = await run_line(fs, line, AGENT, cwd="/work", env=ENVIRONMENT)
+    await fs.close()
+    assert (result.stdout, result.stderr, result.exit_code) == want
+    assert calls == []
+
+
 LIBRARY_GREP = (
     "grep alpha docs/a.md",
-    "grep -rv alpha docs",
-    "grep -rx alpha docs",
     "grep -ro alpha docs",
-    "grep -rm1 alpha docs",
-    "grep -rC1 alpha docs",
     "grep -r '\\<alpha' docs",
     "grep -r '[[:digit:]]' data",
     "grep -rw add src",
@@ -526,7 +670,7 @@ async def test_grep_on_vfs_serves_the_forms_its_manual_marks() -> None:
         "grep -r --include '*.md' refund /d",
         "grep -r --exclude='*.txt' --include='*.md' refund /d",
         "grep -r --include='*.md' refund /d/a.md",
-        "grep -rv --include='*.md' zzz /d",
+        "grep -ro --include='*.md' zzz /d",
         "grep -rw --include='*.md' refund /d",
         "grep -r --include='a{b,c}' refund /d",
     ):
@@ -1033,7 +1177,7 @@ async def test_grep_with_capital_l_over_a_list_prints_the_listed_files_that_do_n
     await fs.close()
 
 
-@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -v refund --files-from=/d/list /d"])
+@pytest.mark.parametrize("line", ["grep -w refund --files-from=-", "grep -o refund --files-from=/d/list /d"])
 async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
@@ -1044,7 +1188,7 @@ async def test_a_form_grep_does_not_serve_names_the_forms_that_take_a_list(
     assert (out, status) == ("/d\n", 0)
     assert err == (
         "grep: --files-from is read only by the forms the index serves "
-        "(-E -F -G -n -l -L -c -h -H -s -q -e -i --include --exclude); "
+        "(-E -F -G -n -l -L -c -h -H -s -q -e -i -v -x -m -A -B -C -NUM --include --exclude); "
         "write it as --files-from=FILE, and give other forms their files as operands\n"
     )
     assert calls == []
