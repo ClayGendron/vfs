@@ -2,6 +2,6 @@
   "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
   "bash": "5.3.15(1)-release",
   "status": 0,
-  "stdout": "0077\nu=rwx,g=,o=\numask 0077\n0027\nu=rwx,g=rx,o=rx\n",
+  "stdout": "0077\nu=rwx,g=,o=\numask 0077\n0027\nu=rwx,g=rx,o=rx\numask -S u=rwx,g=rx,o=rx\nu=rwx,g=rx,o=\n0027\n",
   "stderr": ""
 }
