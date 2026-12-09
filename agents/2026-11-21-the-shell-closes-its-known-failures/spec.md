@@ -1,6 +1,6 @@
 # The shell closes its known failures and counts depth by construct
 
-A draft, written on 2026-11-21 from the shell's `progress.md` and its structural review. It is not reviewed. Built on 2026-12-09, within the bound the scope spec's decision 5 sets: the failures that share a cause are closed, 73 of the 120 listed that day, and the 47 left stay listed by name, each with its cause in the table below. The parse depth, spans on compound commands, the Oils rate, the 80-bit `printf` floats and `break 0` are not built.
+A draft, written on 2026-11-21 from the shell's `progress.md` and its structural review. It is not reviewed. Built on 2026-12-09, within the bound the scope spec's decision 5 sets: the failures that share a cause are closed, 77 of the 120 listed that day, and the 43 left stay listed by name, each with its cause in the table below. The parse depth, spans on compound commands, the Oils rate, the 80-bit `printf` floats and `break 0` are not built.
 
 Ruled on 2026-11-22: this lands before `0.1.0b1`, when the public surface is frozen, not in the `0.1.0` gate after it.
 
@@ -64,6 +64,8 @@ On 2026-12-09 the tree held 3,381 cases, 3,261 passing and 120 listed. Each list
 | globstar listed `/` for `**/` and left `dir/` out of `dir/**` | 2: `filename-expansion/globstar-*` | S | closed |
 | A glob through `.` or `..` asked the host for a path it does not name | 1: `filename-expansion/glob-after-a-dot-slash-prefix` | S | closed |
 | IFS whitespace left out vertical tab, and an empty IFS kept an empty unquoted field | 2: `word-splitting/*` | S | closed |
+| A simple command applied its temporary assignments before its redirections, set no `$_`, and in posix mode dropped a special builtin's assignments | 3: `here-documents/here-string-of-an-array-joins-with-spaces`, `parameters/underscore-is-the-last-argument`, `parameters/temporary-assignment-persists-in-posix-mode` | M | closed |
+| `local -` did not restore the set options when the function returned | 1: `functions/local-dash-restores-shell-options` | S | closed |
 | Program option readers and missing program forms | 7: `programs/*` | M | left: the programs are ported by other work |
 | An output process substitution `>(...)` and `$(< <(...))` | 4: `process-substitution/*` | L | left: the writer side of a process substitution and its `wait` are descriptor work |
 | Descriptor forms: `<>` without truncation, the order two redirections to one file clobber in, `{fd}` closing and `varredir_close`, a brace word that is not a name, the ambiguous-redirect message naming the word | 7: `redirections/*` but the posix-mode one | M to L | left: descriptor work beyond a local fix |
@@ -74,7 +76,7 @@ On 2026-12-09 the tree held 3,381 cases, 3,261 passing and 120 listed. Each list
 | `extglob` read at parse time: a pattern is a syntax error when it is off, `[[ ]]` always takes one, an arm expands a variable | 4: `case/extglob-pattern-is-an-error-when-off`, `filename-expansion/extglob-not-enabled-is-a-syntax-error`, `conditionals/extended-patterns-work-inside-double-brackets`, `found/extglob-arm-expands-a-variable` | M to L | left: the parser parses the whole line before `shopt -s extglob` runs |
 | Brace expansion before parameters are parsed: `$x{1,2}`, a `declare` argument, the backslash in `{X..b}` | 3: `brace-expansion/*` | M | left: brace expansion runs on parsed parts, not on text |
 | `set -x` traces of `for`, `[[ ]]`, `(( ))` and a quoted `=` | 2: `options/xtrace-*` | M | left |
-| Single forms: `$_`, a posix-mode temporary assignment, `local -`, `$[ ]`, a here-string under `IFS=`, `compgen -G`, a backslash in an unquoted variable pattern, a backslash in a quoted default word, a here-document delimiter spelled as an expansion | 9 | S to M each | left: one cause each |
+| Single forms: `$[ ]`, `compgen -G`, a backslash in an unquoted variable pattern, a backslash in a quoted default word, a here-document delimiter spelled as an expansion | 5 | S to M each | left: one cause each |
 
 Each closed cause added a recorded case for a neighbouring form no case held, so the forms the fix reaches are pinned too.
 

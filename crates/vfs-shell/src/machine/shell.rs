@@ -279,6 +279,8 @@ pub struct Shell {
     pub readonly_functions: BTreeSet<String>,
     /// The here-documents whose missing delimiter has been warned of, by index.
     pub warned_heredocs: BTreeSet<usize>,
+    /// `local -`: the set options a function call saved, by its depth, restored when it returns.
+    pub local_options: Vec<(u32, Vec<(&'static str, bool)>)>,
     pub positional: Vec<String>,
     pub arg0: String,
     pub options: Options,

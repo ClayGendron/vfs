@@ -16,7 +16,6 @@ filename-expansion/extglob-not-enabled-is-a-syntax-error
 found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
 found/here-document-delimiter-from-an-expansion-is-literal
-functions/local-dash-restores-shell-options
 options/xtrace-arithmetic-and-conditional
 options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails

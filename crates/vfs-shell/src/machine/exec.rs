@@ -121,6 +121,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         functions: BTreeMap::new(),
         readonly_functions: BTreeSet::new(),
         warned_heredocs: BTreeSet::new(),
+        local_options: Vec::new(),
         positional: config.args.clone(),
         arg0: config.name.clone(),
         options: Options::new(),
@@ -1235,6 +1236,16 @@ pub async fn call_function(
     sh.function_depth = sh.function_depth.saturating_add(1);
     let saved_loop = std::mem::replace(&mut sh.loop_depth, 0);
     let result = exec_command(ctx, sh, &def.body).await;
+    while let Some((_, saved)) = sh
+        .local_options
+        .pop_if(|(depth, _)| *depth == sh.function_depth)
+    {
+        for (name, on) in saved {
+            if let Some(flag) = sh.options.set_option(name) {
+                *flag = on;
+            }
+        }
+    }
     sh.loop_depth = saved_loop;
     sh.function_depth = sh.function_depth.saturating_sub(1);
     sh.vars.scopes.pop();

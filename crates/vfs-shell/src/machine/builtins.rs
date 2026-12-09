@@ -1307,6 +1307,25 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
         err(sh, "local", "can only be used in a function").await?;
         return Ok(1);
     }
+    // `local -` saves the set options, and the function's return restores them.
+    if name == "local"
+        && operands
+            .iter()
+            .any(|op| matches!(op, Expanded::Field(t) if t == "-"))
+    {
+        operands.retain(|op| !matches!(op, Expanded::Field(t) if t == "-"));
+        let depth = sh.function_depth;
+        if !sh.local_options.iter().any(|(d, _)| *d == depth) {
+            let saved = Options::set_names()
+                .iter()
+                .filter_map(|name| Some((*name, sh.options.get_set_option(name)?)))
+                .collect();
+            sh.local_options.push((depth, saved));
+        }
+        if operands.is_empty() {
+            return Ok(0);
+        }
+    }
     // With names, `export -p` and `readonly -p` act on them and print nothing.
     if print && matches!(name, "export" | "readonly") && !operands.is_empty() {
         print = false;
