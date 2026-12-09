@@ -843,7 +843,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
         };
         let refused = match refused {
             Some(message) => Some(message),
-            None => refused_target(prog, &source, kind, &target, moving).await?,
+            None => refused_target(prog, &source, kind, &target, moving),
         };
         if let Some(message) = refused {
             prog.err(&message).await?;
@@ -912,34 +912,34 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
 
 /// GNU's words for a target no transfer may reach whatever stands there: an empty name, which
 /// would resolve to the working directory, and a directory's own subtree.
-async fn refused_target(
-    prog: &mut Prog<'_>,
+fn refused_target(
+    prog: &Prog<'_>,
     source: &str,
     kind: EntryKind,
     target: &str,
     moving: bool,
-) -> Result<Option<String>, Flow> {
+) -> Option<String> {
     let directory = kind == EntryKind::Directory;
     if target.is_empty() {
         let busy = describe(HostError::Busy);
         let missing = describe(HostError::NotFound);
-        return Ok(Some(match (moving, directory) {
+        return Some(match (moving, directory) {
             (true, true) => format!("cannot move '{source}' to '': {busy}"),
             (true, false) => format!("cannot overwrite directory '' with non-directory '{source}'"),
             (false, true) => format!("cannot create directory '': {missing}"),
             (false, false) => format!("cannot create regular file '': {missing}"),
-        }));
+        });
     }
     let (from, to) = (prog.abs(source), prog.abs(target));
     let inside = format!("{}/", from.trim_end_matches('/'));
     if !directory || from == to || !to.starts_with(&inside) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(if moving {
+    Some(if moving {
         format!("cannot move '{source}' to a subdirectory of itself, '{target}'")
     } else {
         format!("cannot copy a directory, '{source}', into itself, '{target}'")
-    }))
+    })
 }
 
 /// GNU's words for a target whose occupant this transfer may not replace: a directory and a
