@@ -6,6 +6,13 @@ The box was 30 minutes, from 10:57 EST; the review finished inside it, at about 
 
 What was run, each with a deadline: `uv run pytest tests/lint -q -n 2`, 58 passed; `uv run pytest tests/shell/test_caller_rights.py tests/storage/database/test_caller_rights.py tests/base/test_caller_rights.py -n 2`, 21 passed (SQLite legs only); `ruff check src tests`, clean; `ruff format --check` over the six touched Python files, clean; `ty check` over the three new or moved modules, clean; `cargo test --release -p vfs-shell --test rights`, 11 passed; seven mutations of `src/vfs/storage/backends/database/caller_rights.py`, each restored from a backup copy outside the tree and confirmed byte-equal; a probe of 31 paths for a named caller and for anonymous through `AsyncVirtualFileSystem.cli`, showing each letter with `stat -c '%A %a'`, `test -r`, `[ -w ]` and `ls -ld` and then attempting the act; a probe of `.` and `..` under `ls -la` in five directories; a probe of two deletions of one name by two owners; GNU `stat -c '%A %a'` in `debian:pinned` on modes 000, 444, 555, 666 and 777.
 
+## Disposition
+
+- M1, accepted and fixed: the shell page's `%a` example for a file the caller may read and write reads `666`, what the program prints.
+- L1, accepted and fixed on the work branch before this disposition: after merging `claude/amazing-ramanujan-op9z63` at `fc13a46a`, `octal` and `letters` in `crates/vfs-shell/src/programs/modes.rs` each sit under their own doc comment, and `octal` multiplies with `saturating_mul`, which `clippy::arithmetic_side_effects` accepts.
+- L2, accepted and fixed: `test_a_row_the_stamping_view_never_judged_shows_no_w` stamps a file and a directory no read judged and asserts `(False, False)` and `(True, False)`; with the file default set to `(True, True)` it fails, and passes once the backup copy is restored.
+- L3, accepted and fixed: `_judged_row` in `src/vfs/caller_rights.py` takes the holding mount from `listing.holder(row.path)`, as the rest of the router does, narrowed with an `assert` since a routed row always lies under a mount.
+
 ## Verdict
 
 Lands: the restructure keeps every letter in agreement with the gate in every probe, `reads.py` and `rights.py` are byte-for-byte their text before the landing, `tests/lint` is green with two entries lowered and none raised, and each new rule but one is pinned by a test that fails when it breaks. M1, one wrong number on the shell reference page, is a one-word fix to make on the branch before the pull request is marked ready; the three Low findings may follow or be dropped.
