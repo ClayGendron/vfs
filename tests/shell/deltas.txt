@@ -2,6 +2,7 @@
 # One case to a line: the case, then the reason.
 arrays/mapfile-from-a-file-descriptor refused construct: exec, so the shell refuses the line before anything runs
 builtin-mapfile/u-reads-from-file-descriptor refused construct: exec, so the shell refuses the line before anything runs
+builtin-printf/hex-float-is-not-served printf refuses %a and %A as invalid format characters, since it prints no hex float
 builtin-printf/q-output-round-trips-through-eval refused construct: eval, so the shell refuses the line before anything runs
 builtin-read/read-from-file-descriptor refused construct: exec, so the shell refuses the line before anything runs
 groups/exec-redirection-in-brace-group-persists refused construct: exec, so the shell refuses the line before anything runs

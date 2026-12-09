@@ -92,7 +92,13 @@ Method: `.claude/skills/security-audit/SKILL.md` in guidance mode, no run folder
 
 ## Disposition
 
-Awaits the author.
+- M1: fixed. In `crates/vfs-shell/src/manuals/files.rs`, `ls`'s description line now reads "Names print one a line, in byte order; -l adds no size, owner or time.", its `-l` line reads "print the mode and the kind before each name", and `stat`'s FORMAT paragraph names `%A` and `%a` as served and keeps `%y` alone as the refused example. `test`'s manual in `bash.rs` adds that `-r`, `-w` and `-x` answer from what the caller may do; `[` points to `help test`. `manuals.rs::the_manuals_of_stat_and_ls_name_what_the_programs_serve` runs `stat -c` for nine sequences against the ones the FORMAT sentence lists, and `ls -l` against its `-l` line.
+- L1: fixed in the spec. Decision 11 records the second sentence of the no-topics line as the shell's own words, since bash's names `man -k`, which this shell refuses, and `info`, which answers 127.
+- L2: fixed. `manual_of` resolves a mounted spelling through `manuals::SPELLINGS`; `manuals.rs::a_spelling_prints_its_programs_manual_three_ways` holds `help trav` and `man trav` to `traverse`'s manual.
+- L3: fixed in part. Test 10 asserts `env sort --help` unconditionally; `manuals.rs::every_listed_form_of_xargs_and_timeout_runs` runs every option line of the two manuals and requires that none is refused. Accepted: the tests compare form names and value-taking, not what a line's sentence says, since a sentence cannot be compared mechanically; the stat and ls test above pins the one sentence found false.
+- L4: fixed. The reference page says that `xargs` and `timeout` answer `--help` and `--version` only as their first word, whole, and the verbs with no Unix name only whole.
+- L5: fixed in the spec. Scope names the two deltas, `programs/sed/options-through-one-reader` and `builtin-printf/hex-float-is-not-served`, each with its reason.
+- L6: fixed by refusal. `printf` reads `%a` and `%A` as invalid format characters, status 1, in bash's words for a conversion it does not know; the manual says they are not served; the case `builtin-printf/hex-float-is-not-served` records bash's answer for 0, 1, -1.5, 0.1, 1e300, 1e-300, inf and nan and is listed in `deltas.txt` with the shell's answer.
 
 ## Verdict
 

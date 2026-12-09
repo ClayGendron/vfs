@@ -110,7 +110,7 @@ Example:
         text: r"Usage: ls [OPTION]... [FILE]...
 List each FILE, or the entries of each directory FILE.
 
-Names print one a line, in byte order. -l shows no mode, size or time.
+Names print one a line, in byte order; -l adds no size, owner or time.
 
 Options:
   -a, --all              list names that begin with ., and . and ..
@@ -118,7 +118,7 @@ Options:
   -d, --directory        list a directory itself, not its entries
   -F                     mark directories with / and executable files with *
       --classify[=WHEN]  -F when WHEN is always; never and auto mark none
-  -l                     print the kind of each entry before its name
+  -l                     print the mode and the kind before each name
   -p                     mark directories with /
   -r, --reverse          reverse the order
   -R, --recursive        list each directory below, too
@@ -238,9 +238,9 @@ Example:
 Print the name, size and kind of each FILE.
 
 FORMAT takes %n, the name; %N, the name quoted; %s, the size in bytes;
-%F, the kind; and %%. The host keeps no times, owners or modes, so any
-other sequence, such as %y or %a, is refused. A directory's size is the
-one the host gives.
+%F, the kind; %A, the mode ls -l prints; %a, its octal digits; and %%.
+The host keeps no times or owners, so any other sequence, such as %y,
+is refused. A directory's size is the one the host gives.
 
 Options:
   -c, --format=FORMAT  print FORMAT and a newline for each FILE
