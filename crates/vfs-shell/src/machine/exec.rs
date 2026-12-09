@@ -120,6 +120,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         vars: vars::Vars::default(),
         functions: BTreeMap::new(),
         readonly_functions: BTreeSet::new(),
+        warned_heredocs: BTreeSet::new(),
         positional: config.args.clone(),
         arg0: config.name.clone(),
         options: Options::new(),
@@ -2261,6 +2262,11 @@ async fn apply_one(
             let Some(doc) = ctx.script.heredocs.get(*index) else {
                 return Ok(Err("bad here-document".to_owned()));
             };
+            if let Some(warning) = &doc.missing_delimiter
+                && sh.warned_heredocs.insert(*index)
+            {
+                sh.error_text(&format!("bash: {warning}\n")).await?;
+            }
             let text = if doc.quoted {
                 doc.body.static_text().unwrap_or_default()
             } else {

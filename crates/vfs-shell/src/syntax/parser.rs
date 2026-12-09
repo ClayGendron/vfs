@@ -113,6 +113,8 @@ struct PendingDoc {
     strip_tabs: bool,
     quoted: bool,
     index: usize,
+    /// The line of its `<<`.
+    line: u32,
 }
 
 struct DocSlot {
@@ -360,7 +362,10 @@ impl<'a> Parser<'a> {
     fn read_heredoc(&mut self, doc: &PendingDoc) -> Parsed<()> {
         let body_start = self.offset();
         let mut body = String::new();
+        let mut last_line = doc.line;
+        let mut delimited = false;
         while !self.at_end() {
+            last_line = self.position().line;
             let line_start = self.pos;
             let mut line_end = line_start;
             while let Some(byte) = self.bytes.get(line_end) {
@@ -378,6 +383,7 @@ impl<'a> Parser<'a> {
                 self.bump(1);
             }
             if line == doc.delimiter {
+                delimited = true;
                 break;
             }
             body.push_str(&line);
@@ -407,6 +413,12 @@ impl<'a> Parser<'a> {
         };
         if let Some(slot) = self.heredocs.get_mut(doc.index) {
             slot.doc.body = word;
+            if !delimited {
+                slot.doc.missing_delimiter = Some(format!(
+                    "line {last_line}: warning: here-document at line {} delimited by end-of-file (wanted `{}')",
+                    doc.line, doc.delimiter
+                ));
+            }
         }
         Ok(())
     }
@@ -1325,13 +1337,16 @@ impl<'a> Parser<'a> {
                 body: Word::default(),
                 quoted,
                 strip_tabs,
+                missing_delimiter: None,
             },
         });
+        let line = self.position().line;
         self.pending.push(PendingDoc {
             delimiter,
             strip_tabs,
             quoted,
             index,
+            line,
         });
         Ok(Redirect {
             fd,

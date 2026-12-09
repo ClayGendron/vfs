@@ -277,6 +277,8 @@ pub struct Shell {
     pub functions: BTreeMap<String, Rc<FunctionDef>>,
     /// The functions `readonly -f` froze: never redefined or unset.
     pub readonly_functions: BTreeSet<String>,
+    /// The here-documents whose missing delimiter has been warned of, by index.
+    pub warned_heredocs: BTreeSet<usize>,
     pub positional: Vec<String>,
     pub arg0: String,
     pub options: Options,

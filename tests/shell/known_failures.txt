@@ -39,12 +39,9 @@ filename-expansion/globstar-alone-lists-everything
 filename-expansion/globstar-with-a-trailing-slash-lists-directories
 found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
-found/here-document-delimited-by-end-of-input
 found/here-document-delimiter-from-an-expansion-is-literal
 functions/local-dash-restores-shell-options
 here-documents/here-string-of-an-array-joins-with-spaces
-here-documents/heredoc-missing-its-delimiter-runs-to-end-of-input
-here-documents/heredoc-missing-its-delimiter-warns
 options/xtrace-arithmetic-and-conditional
 options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails

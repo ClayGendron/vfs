@@ -236,6 +236,8 @@ pub struct HereDoc {
     pub body: Word,
     pub quoted: bool,
     pub strip_tabs: bool,
+    /// Bash's warning, without its `bash: `, when the input ended before the delimiter.
+    pub missing_delimiter: Option<String>,
 }
 
 /// A word before expansion: a sequence of parts.
