@@ -1,6 +1,6 @@
 # A builtin of bash refuses an option it does not know, reads its flags as bash does, and does what its served options say
 
-A spec written on 2026-12-09; nothing is built. It was checked against branch `wt/manuals-c1` at `f9d37f2d`, whose `crates/vfs-shell/src/machine/builtins.rs` equals the skeleton commit `1b6ad306`, and against bash 5.3.15 in the pinned corpus image `debian:pinned`. The differences were found while the manuals of bash's builtins (`crates/vfs-shell/src/manuals/bash.rs`) were written, by running each form in both shells. Each manual states what this shell does today; this spec records where that differs from bash, so the differences are not lost. Every `path:line` is at `f9d37f2d`.
+A spec written on 2026-12-09. Built on 2026-12-09: groups A and B through one option reader, the eight rows of group C, and group D but `kill`, which stays refused by decision 3; each row is pinned by a recorded case under `tests/shell/cases/builtins/`. Not built: the fixed manual line of `break` and `continue`, for the reason under Decisions. It was first checked against branch `wt/manuals-c1` at `f9d37f2d`, whose `crates/vfs-shell/src/machine/builtins.rs` equals the skeleton commit `1b6ad306`, and against bash 5.3.15 in the pinned corpus image `debian:pinned`. The differences were found while the manuals of bash's builtins (`crates/vfs-shell/src/manuals/bash.rs`) were written, by running each form in both shells. Each manual states what this shell does today; this spec records where that differs from bash, so the differences are not lost. Every `path:line` is at `f9d37f2d`.
 
 ## The outcome wanted
 
@@ -66,6 +66,23 @@ Every row was run on 2026-12-09 in both shells: this shell through the reference
 An agent that types a bash form this shell does not serve is told nothing in nine builtins out of ten: the word is taken as a directory, a variable, a job or an array name, and the line goes on with a wrong result and often status 0. The manuals cannot carry the line that any other option is refused, since for these builtins it would be false. Two served forms (`export -n`, `type -f`) and a readonly assignment do something other than what a bash script expects, silently.
 
 ## Decisions
+
+### Decided 2026-12-09 at build time
+
+- Decided 2026-12-09: the usage line a refusal prints is bash's own usage line for the builtin, such as `cd: usage: cd [-L|[-P [-e]]] [-@] [dir]`, not the synopsis of the manual. Reason: the recorded cases hold bash's standard error exactly, and bash prints its own line.
+- Decided 2026-12-09: every builtin reads a cluster letter by letter, so the table has no field saying whether it does. Reason: bash's one option reader reads clusters for every builtin that reads options, as `pwd -LP`, `hash -dZ` and `wait -nZ` show.
+- Decided 2026-12-09: the reader drops `--` and hands the builtin its options one to a word, each value its own word, then the operands. Reason: the builtins that already read their own words keep their reading, which keeps the change local.
+- Decided 2026-12-09: `break` and `continue` read no option and carry no fixed manual line. Outside a loop bash prints the loop message and exits 0 whatever the word, so `break -Z` there is no refusal; inside a loop a word that is not a number ends the shell with status 2, as bash's.
+- Decided 2026-12-09: `dirs`, `pushd` and `popd` refuse a word that begins with `-` or `+` and is neither `+N`, `-N` nor a served option, with `NAME: WORD: invalid number`, bash's usage and status 2. The manual test counts `invalid number` as a refusal, so their manuals carry the fixed line.
+- Decided 2026-12-09: `pushd -n` with `+N` or `-N` rotates and changes directory as without `-n`. Reason: the shell's stack always has the working directory first, so a rotation that keeps the directory has no state to land in; bash's form is rare in a script.
+- Decided 2026-12-09: `pushd` with no word swaps the first two entries and changes to the new first, as bash's; with one entry it prints `no other directory` and exits 1, as before.
+- Decided 2026-12-09: `export` serves `f`, `n`, `p`; `readonly` serves `a`, `A`, `f`, `p`; any other letter of declare is refused with bash's message and usage. `export -n` already took the export off at this commit; the case pins it.
+- Decided 2026-12-09: an assignment to a read-only variable abandons the rest of its input line with status 1, and the next line runs. The row's claim that bash ends the shell was wrong: in `debian:pinned`, `readonly r=1; r=2; echo same` prints the error and nothing more, and a following line runs with `$?` 1. The same holds inside a function, a group and a loop.
+- Decided 2026-12-09: `unset NAME` with an invalid NAME prints nothing and exits 0, since bash then tries NAME as a function; with `-v` it prints `not a valid identifier` and exits 1, as bash's.
+- Decided 2026-12-09: `caller` with no N prints `LINE bash` when the running function was called from a function and `LINE NULL` when called from the top level; `caller N` whose frame was called from the top level prints nothing and exits 1. Reason: bash's `-c` gives the top level no file name, as the pinned image shows.
+- Found 2026-12-09: at `fc13a46a`, the base of the build, `command -v cd nosuch`, `type -f f` and `export -n v` already answered as bash's; their cases pass on that commit and pin the behaviour, and their manual lines are corrected to say so.
+- Decided 2026-12-09: `read -E` is accepted with no effect, as `-e` is, per decision 3; the rest of decision 3 is not built.
+- Decided 2026-12-09: `umask` keeps the mask in the shell's state, 0022 at start; it reads an octal MODE up to 07777 and a symbolic MODE of `u`, `g`, `o`, `a` with `+`, `-`, `=` and `r`, `w`, `x`, with bash's messages for a bad digit, operator or character. `-p` and `-S` print as bash's.
 
 ### 1. One option table per builtin, read through one helper (groups A, B, and D's `-Z` row)
 

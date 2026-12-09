@@ -156,6 +156,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         programs: Rc::new(programs),
         hub,
         dir_stack: Vec::new(),
+        umask: 0o022,
         next_fd: 10,
         source,
         hashed: BTreeMap::new(),
@@ -1297,8 +1298,14 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
         if sh.options.xtrace {
             // Traced after the value is known.
         }
+        let target = resolve_nameref(sh, &assignment.name);
+        let readonly = sh.vars.get(&target).is_some_and(|v| v.has(vars::READONLY));
         match perform_assignment(ctx, sh, assignment, false).await {
             Ok(()) => {}
+            // Bash abandons the rest of the line after an assignment to a read-only variable.
+            Err(Flow::CommandFailed(_) | Flow::Return(_)) if readonly => {
+                return Err(Flow::Discard(1));
+            }
             Err(Flow::CommandFailed(code)) => {
                 failed = Some(code);
                 break;

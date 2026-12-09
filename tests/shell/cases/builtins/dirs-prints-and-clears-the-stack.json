@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "/home /tmp /work /\n 0  /home\n 1  /tmp\n 2  /work\n 3  /\n/home\n/tmp\n/work\n/\n/home /tmp /work /\n/tmp\n/\nrange 1\n/home\n 0  /home\n",
+  "stderr": "bash: line 7: dirs: 9: directory stack index out of range\n"
+}

@@ -330,6 +330,8 @@ pub struct Shell {
     pub programs: Rc<BTreeMap<String, ProgramKind>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
+    /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.
+    pub umask: u32,
     /// Descriptors a redirection saved, to restore when its command ends.
     pub next_fd: u32,
     pub source: Rc<str>,

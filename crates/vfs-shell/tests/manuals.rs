@@ -504,6 +504,7 @@ fn value_of(manual: &str, form: &str) -> String {
 /// Whether standard error says the line refused `form`.
 fn refused(stderr: &str, form: &str) -> bool {
     stderr.contains(&format!("{form}: invalid option"))
+        || stderr.contains(&format!("{form}: invalid number"))
         || (stderr.contains("not supported") && stderr.contains(form))
         || stderr.contains(&format!("unknown predicate `{form}'"))
         || stderr.contains(&format!(

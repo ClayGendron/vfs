@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "dirs 2\npushd 2\npopd 2\n",
+  "stderr": "bash: line 4: dirs: -Z: invalid number\ndirs: usage: dirs [-clpv] [+N] [-N]\nbash: line 5: pushd: -Z: invalid number\npushd: usage: pushd [-n] [+N | -N | dir]\nbash: line 6: popd: -Z: invalid number\npopd: usage: popd [-n] [+N | -N]\n"
+}
