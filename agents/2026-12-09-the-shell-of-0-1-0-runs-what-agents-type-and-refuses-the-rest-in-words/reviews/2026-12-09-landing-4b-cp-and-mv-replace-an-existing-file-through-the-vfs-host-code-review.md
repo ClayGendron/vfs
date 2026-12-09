@@ -4,6 +4,18 @@ Scope: `8ca78ef7..9b1752f9` on `wt/file-ops`, two commits: `bf9fc3ff` (failing t
 
 Time box: 30 minutes, started 10:55 EST; the review closed at about 11:10 with every lens run. Not reached: a deadline firing inside the fallback (judged by reading `_within` only), a mount with `deny_ops`, a mount point or `/dev/null` as the target, and the Postgres leg.
 
+## Disposition
+
+1, fixed in `781d995c`. `_replace` writes the row as it was read, `data` when set, else `content`, with no decode. `test_a_bytes_row_lands_byte_for_byte_and_stays_bytes` covers every byte value, a NUL body and a bytes row that is valid UTF-8, for `cp` and `mv` on both storages, and asserts the target is a bytes row; `test_a_text_row_stays_text` holds the text side. The NUL and UTF-8-bytes cases failed before the fix.
+
+2, fixed in `781d995c`. `test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_the_target` runs under posture `none` with `add` on the target's directory and the target written by the system actor: `cp` with read on the source, and `mv` with `read_write` on the source, the one shape found where `move` answers `exists` first (shapes tried for the source: read, add, contribute, read_write; for the target's directory: read, add, contribute). Both expect `Permission denied` and both files kept. Under the mutation that runs `_replace` as the system actor, applied from a backup copy and restored from it, all four cases failed; restored, they pass.
+
+3, fixed in `fc24710f` and `781d995c`, reversing the decision that the machine sends nothing new. The machine marks a `copy` or `move` with `replace` only onto a file it saw and accepted; the mark crosses the wire, where a request without it reads as unmarked, and the binding; the host replaces only on a marked request, and the reference host refuses an unmarked one onto a file with `Exists`. No recorded case changed. Pinned by `test_a_target_that_appears_after_the_look_is_kept` (`cp -n`, `mv -n`, `cp -i` answered `n`, `cp`, `mv`, each `File exists`, status 1, the appeared target and the source kept), `a_transfer_onto_a_file_it_saw_is_marked_and_no_other_is`, `cp_ri_marks_only_the_files_it_replaces`, `the_reference_host_replaces_a_file_only_on_a_marked_transfer`, and the wire tests `every_request_reads_back_as_itself` and `a_transfer_without_the_replace_mark_reads_as_unmarked`. The Python race tests failed before the host change; the Rust tests did not compile before the field existed.
+
+4, accepted. The spec and the reference page say a spent budget between the write and the delete ends the line first, with both files standing.
+
+5, accepted. `_replace`'s docstring states that the whole body is held once, as a `cat` of the file holds it, uncounted against the reading bound, and names a replacing transfer in the storage as the direction. No cap is added.
+
 ## Verdict
 
 Does not land yet. The rights hold: every probe of a grant shape found the fallback judged as the caller, and no caller read, changed or deleted through `cp` or `mv` what the `read`, `write` and `delete` verbs refuse it. Three things stop the landing. A binary file whose bytes decode as UTF-8 and hold a NUL cannot be copied or moved onto an existing file, though it copies to a fresh name. The spec's rights decision has no test that would fail if it were broken: the fallback made with the system actor's authority passes all 50 tests. And `cp -n`, `mv -n` and `cp -i` now overwrite a target that appears between the machine's look and the verb, where before this change the verb's `exists` refusal kept it; closing that needs the machine to say that a replacement was accepted, which goes against the decision that the machine's requests do not change, so it is a decision to make, not a fix to apply.
