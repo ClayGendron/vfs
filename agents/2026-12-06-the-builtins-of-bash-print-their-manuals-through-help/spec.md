@@ -1,5 +1,7 @@
 # The builtins of bash print their manuals through `help` and `--help`
 
+Folded on 2026-12-09 into [the spec for a builtin's own manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), whose decisions 13 to 15 and part C carry this work: a manual for each builtin of bash, its keywords and the refused words, and `--help` with status 2. Its three choices are decided there: a refused word gets a short manual that says why and what to type instead (choice 1, widened); the keywords that open a construct get manuals (choice 2); `help -d` and `-s` are served, and `-m` with them (choice 3). This directory is kept for its history and is not built on its own. The draft follows unchanged.
+
 A draft, written on 2026-12-06 when [the spec for the shell's builtins](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/spec.md) was cut to one pull request. That spec was cut again the same day into a spec that names a command word a builtin and [a spec that prints a builtin's manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md); "the first spec" below is the second of those, and its decision numbers are cited. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the work that spec leaves, the facts that show it, and the choices it leaves.
 
 ## The outcome wanted
