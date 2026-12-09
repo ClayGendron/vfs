@@ -269,7 +269,7 @@ The glossary gains no term.
 
 | Finding | Answer |
 |---|---|
-| H1: the verdict read 81 long-form refusals as acceptances | Gone. The one option reader refuses an unknown long form as `unrecognized option 'WORD'` (decision 7), and a library manual is held to the reader's declared table, not to its messages (test 4). Test 9 pins `sort --stable`, `cat --number`, `ls --size`. Test 5 runs forms only where the message names the form: bash's builtins and `find`. |
+| H1: the verdict read 81 long-form refusals as acceptances | Gone. The one option reader refuses an unknown long form as `unrecognized option 'WORD'` (decision 7), and a library manual is held to the reader's declared table, not to its messages (test 4). Test 9 pins `sort --nosuch`, `cat --nosuch`, `ls --nosuch` as `unrecognized option`, and two declared forms as `not supported`. Test 5 runs forms only where the message names the form: bash's builtins and `find`. |
 | M1: `grep`'s paragraph named a wider shape than the host serves | Decision 4's paragraph, rewritten from `served.py` at `0f5a92e2`: the other options listed, `-L` among them; `-c` excluded beside `--include` or `--exclude`; `--files-from` named; a PATTERN the host hands back is refused by the last sentence. Test 15 runs the review's three lines and four more. |
 | M2: `--regexp` and `--max-count` took a two-word value as an operand | The one reader takes a long form's value from the next word (decision 7); test 9 pins both lines. |
 | L1: clusters in `touch`, `mkdir`, `tee` | The one reader reads clusters (decision 7); test 9 pins `touch -cd`, `touch -am`, `mkdir -pm`, `tee -ai`. |
