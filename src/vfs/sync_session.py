@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import Grants, Graph, Ranking, Rows
+from vfs.results import Grants, Graph, Ranking, Rows, Versions
 from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
@@ -83,6 +83,16 @@ class Session:
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._session.stat, path, paths, columns=columns)
+
+    def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> Versions:
+        return self._result("versions", Versions, self._session.versions, path, paths, after=after, limit=limit)
 
     def ls(
         self,

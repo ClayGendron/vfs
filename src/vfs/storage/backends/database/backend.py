@@ -31,22 +31,31 @@ from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.models.entry import APPEND_STATES_NO_BIT
-from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
 from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
-from vfs.results import A, ErrorKind, Grants, Graph, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
+from vfs.results import (
+    A,
+    ErrorKind,
+    Grants,
+    Graph,
+    Outcome,
+    Ranking,
+    ResultError,
+    Rows,
+    Versions,
+    classified,
+    refused,
+)
 from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
-    PGVECTOR_ANN_VERSION,
-    PGVECTOR_ITERATIVE_SCAN,
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
@@ -54,10 +63,17 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.drivers import record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
-from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
+from vfs.storage.backends.database.embed import (
+    EMBED_CONCURRENCY,
+    EMBED_TIMEOUT_SECONDS,
+    ann_indexed,
+    unit_vector,
+    vector_leg_for,
+)
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
+from vfs.storage.backends.database.history import version_rows
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
@@ -320,15 +336,15 @@ class DatabaseStorage:
         return await self._viewed(
             "read",
             authority,
-            [str(target) for target in targets],
-            lambda session, view: read_rows(
-                session,
+            [str(t) for t in targets],
+            lambda s, v: read_rows(
+                s,
                 host.tables,
                 host.profile,
                 host.membership_budget,
                 targets,
                 columns,
-                view,
+                v,
                 mint=host.mint,
                 check=check,
                 span=range,
@@ -344,16 +360,45 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
-        targets = targets_of(path, paths)
-        host = self._host
+        targets, host = targets_of(path, paths), self._host
         return await self._viewed(
             "stat",
             authority,
-            [str(target) for target in targets],
-            lambda session, view: stat_rows(
-                session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
+            [str(t) for t in targets],
+            lambda s, v: stat_rows(
+                s, host.tables, host.profile, host.membership_budget, targets, columns, v, mint=host.mint
             ),
             Rows[EntryRow],
+        )
+
+    async def versions(
+        self,
+        *,
+        path: Path | None = None,
+        paths: Sequence[Path] | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        targets, host, is_batch = targets_of(path, paths), self._host, paths is not None
+        return await self._viewed(
+            "versions",
+            authority,
+            [str(t) for t in targets],
+            lambda s, v: version_rows(
+                s,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                targets,
+                is_batch=is_batch,
+                after=after,
+                limit=limit,
+                view=v,
+                mint=host.mint,
+            ),
+            Versions,
         )
 
     async def ls(
@@ -373,15 +418,15 @@ class DatabaseStorage:
         return await self._viewed(
             "ls",
             authority,
-            [str(target) for target in targets],
-            lambda session, view: ls_rows(
-                session,
+            [str(t) for t in targets],
+            lambda s, v: ls_rows(
+                s,
                 host.tables,
                 host.profile,
                 host.membership_budget,
                 targets,
                 columns,
-                view,
+                v,
                 after=after,
                 limit=limit,
                 mint=host.mint,
@@ -657,68 +702,10 @@ class DatabaseStorage:
         )
 
     async def _vector_leg_for(self, query: str, *, scoped: bool) -> tuple[VectorLeg | None, list[ResultError]]:
-        """Embed *query* in the mount's space and name the tier that will serve it.
-
-        No provider, a stale stored space, or a provider that fails to
-        embed the query each answer ``None`` with a record — the lexical
-        leg alone serves, and the envelope says why. The tier is inferred
-        from configuration: ``native_ann`` where the profile declares an
-        index the planner may use, one is provisioned, the scope does not
-        defeat it and pgvector is 0.8 or later, whose iterative scan fills
-        the window past ``ef_search``; ``native_exact`` otherwise.
-        """
-        provider = self._host.embedder
-        if provider is None:
-            note = classified(
-                ErrorKind.unavailable,
-                severity=Severity.info,
-                detail="no embedding provider is configured; the lexical leg alone answered",
-                data={"leg": "vector", "reason": "no_provider"},
-            )
-            return None, [note]
-        stored = self._host.embedding_identity
-        if self._host.embedding_stale and stored is not None:
-            note = classified(
-                ErrorKind.conflict,
-                severity=Severity.warning,
-                detail=(
-                    f"the stored embeddings belong to {stored[0]!r} at {stored[1]} but the mount is configured for "
-                    f"{provider.model_id!r}; the lexical leg alone answered; run rebuild to migrate"
-                ),
-                data={
-                    "leg": "vector",
-                    "reason": "stale_identity",
-                    "stored": stored[0],
-                    "configured": provider.model_id,
-                },
-            )
-            return None, [note]
-        try:
-            embedded = await self._embed_query(provider, query)
-        except Exception as exc:  # the provider's failure is an operating condition, never a raise
-            note = classified(
-                ErrorKind.unavailable,
-                severity=Severity.warning,
-                detail=f"embedding the query failed ({type(exc).__name__}: {exc}); the lexical leg alone answered",
-                retryable=True,
-                data={"leg": "vector", "reason": "embed_failed", "provider": provider.model_id},
-            )
-            return None, [note]
-        profile = self._host.profile
-        indexed = self._host.native_embedding is not None and self._ann_indexed()
-        filled = (self._host.vector_version or ()) >= PGVECTOR_ANN_VERSION
-        ann = profile.vector_distance == "ann" and indexed and filled and (not scoped or profile.ann_honours_scope)
-        prelude = PGVECTOR_ITERATIVE_SCAN if ann else None
-        return VectorLeg(embedded, provider.model_id, "native_ann" if ann else "native_exact", prelude), []
+        return await vector_leg_for(self._host, self._embed_query, query, scoped=scoped)
 
     def _ann_indexed(self) -> bool:
-        """Whether the mount provisions an ANN index — pgvector's, within its width cap, today."""
-        native = self._host.native_embedding
-        return (
-            self._host.profile.name == "postgresql"
-            and native is not None
-            and native.dimension <= PGVECTOR_INDEX_MAX_DIMENSION
-        )
+        return ann_indexed(self._host)
 
     async def _embed_query(self, provider: EmbeddingProvider, query: str) -> list[float]:
         """The query's unit vector, memoised per space under the search wall budget."""
@@ -1588,20 +1575,21 @@ class DatabaseStorage:
             refusals = refusals or await checks.subtrees(session, sources, passing)
             return refusals or await admit_destinations(session, self._host, checks, op, operations)
 
+        host = self._host
         return await self._execute_topology(
             op,
             lambda session: transfer_rows(
                 session,
-                self._host.tables,
-                self._host.profile,
-                self._host.parameter_budget,
-                self._host.membership_budget,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
                 op=op,
                 operations=operations,
                 authority=authority,
                 gate=gate,
                 if_vids=if_vids,
-                mint=self._host.mint,
+                mint=host.mint,
             ),
             keyed,
         )

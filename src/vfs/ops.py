@@ -43,6 +43,7 @@ Op = Literal[
     "restore",
     "destroy",
     "stat",
+    "versions",
     "mkdir",
     "mkedge",
     "rmedge",
@@ -97,7 +98,7 @@ class ByteRange(NamedTuple):
 
 
 READ_OPS: Final[frozenset[Op]] = frozenset(
-    {"read", "stat", "ls", "tree", "glob", "grep", "search", "traverse"},
+    {"read", "stat", "versions", "ls", "tree", "glob", "grep", "search", "traverse"},
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
@@ -173,6 +174,7 @@ class Needs(NamedTuple):
 VERB_RUNGS: Final[dict[Op, Needs]] = {
     "read": Needs("read"),
     "stat": Needs("list"),
+    "versions": Needs("read"),
     "ls": Needs("list"),
     "tree": Needs("list"),
     "glob": Needs("list"),

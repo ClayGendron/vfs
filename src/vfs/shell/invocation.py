@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows
+    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -99,6 +99,16 @@ class Router(Protocol):
     async def stat(
         self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
     ) -> Rows[EntryRow]: ...
+
+    async def versions(
+        self,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
+        *,
+        after: str | None = ...,
+        limit: int | None = ...,
+        authority: Authority | None,
+    ) -> Versions: ...
 
     async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[EntryRow]: ...
 

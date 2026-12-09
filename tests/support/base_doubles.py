@@ -154,6 +154,9 @@ class RecorderStorage:
     async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("stat", kwargs, authority)
 
+    async def versions(self, *, authority: Authority | None = None, **kwargs: Any) -> Any:
+        return self._answer("versions", kwargs, authority)
+
     async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("ls", kwargs, authority)
 

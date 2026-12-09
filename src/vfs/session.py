@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Grants, Graph, Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -110,6 +110,16 @@ class AsyncSession:
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.stat(path, paths, columns=columns, authority=self._authority)
+
+    async def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> Versions:
+        return await self._fs.versions(path, paths, after=after, limit=limit, authority=self._authority)
 
     async def ls(
         self,

@@ -26,7 +26,7 @@ from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.storage.request_keys import request_key_violation
 from vfs.storage.slicing import one_body_violation, range_violation
-from vfs.vid import ABSENT, is_vid
+from vfs.vid import ABSENT, is_vid, version_key_violation
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -57,6 +57,7 @@ ParamKind = Literal[
     "authority",  # the verified Authority value; never on the wire
     "range",  # a pair of integers (offset, length), each inside the int domain
     "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
+    "version_key",  # canonical "<version>.<vid>" continuation key from next_versions
 ]
 
 _MODEL_KINDS: Final[frozenset[str]] = frozenset({"entries", "edits", "pairs", "edges"})
@@ -217,6 +218,13 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ParamSpec("path", "path", doc="the entry to stat"),
         _PATHS,
         _COLUMNS,
+        _AUTHORITY,
+    ),
+    "versions": (
+        ParamSpec("path", "path", doc="the file whose versions to list"),
+        _PATHS,
+        ParamSpec("after", "version_key", doc="resume after this version key: the previous page's next_versions[path]"),
+        _LIMIT,
         _AUTHORITY,
     ),
     "ls": (
@@ -534,6 +542,10 @@ _MOVE_VID_FORMS: Final = "move takes if_vid with src and dest, and if_vids with 
 RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     "read": (_ONE_TARGET,),
     "stat": (_ONE_TARGET,),
+    "versions": (
+        _ONE_TARGET,
+        ShapeRule((("after",), ("paths",)), exactly_one=False, msg_both="after pages one file; it takes no paths"),
+    ),
     "ls": (_ONE_TARGET, _ONE_LISTING),
     "delete": (
         _ONE_TARGET,
@@ -726,6 +738,9 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
         return None if problem is None else f"{op} {spec.name} {problem}"
     if kind == "request_key":
         problem = request_key_violation(value)
+        return None if problem is None else f"{op} {spec.name} {problem}"
+    if kind == "version_key":
+        problem = version_key_violation(value)
         return None if problem is None else f"{op} {spec.name} {problem}"
     if kind == "bool":
         if not isinstance(value, bool):

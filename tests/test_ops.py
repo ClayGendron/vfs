@@ -98,6 +98,7 @@ def test_expected_vocabulary() -> None:
                 "restore",
                 "destroy",
                 "stat",
+                "versions",
                 "mkdir",
                 "mkedge",
                 "rmedge",
@@ -181,7 +182,13 @@ def test_creating_is_never_harder_than_modifying() -> None:
 
 def test_the_listing_verbs_name_at_list_and_the_find_verbs_read() -> None:
     assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "list"} == {"stat", "ls", "tree", "glob"}
-    assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "read"} == {"read", "grep", "search", "traverse"}
+    assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "read"} == {
+        "read",
+        "versions",
+        "grep",
+        "search",
+        "traverse",
+    }
     assert VERB_RUNGS["traverse"].passing == "list"
     assert VERB_RUNGS["mkedge"].passing == VERB_RUNGS["rmedge"].passing == "list"
     assert VERB_RUNGS["copy"].passing == "read"
@@ -296,6 +303,7 @@ async def test_no_agent_surface_op_ever_dispatches_destroy() -> None:
     calls = {
         "read": lambda: fs.read("/f.txt"),
         "stat": lambda: fs.stat("/f.txt"),
+        "versions": lambda: fs.versions("/f.txt"),
         "ls": lambda: fs.ls("/d"),
         "tree": lambda: fs.tree("/"),
         "glob": lambda: fs.glob("*.py"),

@@ -18,6 +18,7 @@ from vfs.models.entry import (
     ENTRY_ROW_MIRROR_OWNERS,
     ENTRY_ROW_QUERY_FIELDS,
     MEASURED_BODY,
+    VERSION_ROW_MIRROR_OWNERS,
     Change,
     ChangeStatus,
     ContentHash,
@@ -31,6 +32,7 @@ from vfs.models.entry import (
     Row,
     SearchHit,
     SearchRegion,
+    VersionRow,
     encoded_at_creation,
 )
 from vfs.models.media import RENDER_STATUSES, RENDERED_STATUSES, SOURCES, RenderStatus, Source, sniff_mime
@@ -56,6 +58,7 @@ __all__ = [
     "RENDERED_STATUSES",
     "RENDER_STATUSES",
     "SOURCES",
+    "VERSION_ROW_MIRROR_OWNERS",
     "BodyMetrics",
     "Change",
     "ChangeStatus",
@@ -75,6 +78,7 @@ __all__ = [
     "SearchRegion",
     "Source",
     "Version",
+    "VersionRow",
     "content_digest",
     "encoded_at_creation",
     "line_count",

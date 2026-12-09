@@ -36,7 +36,7 @@ from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
-from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, classified, refused
+from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, Versions, classified, refused
 from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
@@ -308,6 +308,19 @@ class VirtualFileSystem(Kernel):
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._fs.stat, path, paths, columns=columns, authority=authority)
+
+    def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        return self._result(
+            "versions", Versions, self._fs.versions, path, paths, after=after, limit=limit, authority=authority
+        )
 
     def ls(
         self,

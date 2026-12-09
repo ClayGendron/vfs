@@ -36,6 +36,7 @@ ANON = Authority.anonymous()
 CALLS: dict[Op, dict[str, Any]] = {
     "read": {"path": "/f.txt"},
     "stat": {"path": "/f.txt"},
+    "versions": {"path": "/f.txt"},
     "ls": {"path": "/"},
     "tree": {"path": "/"},
     "write": {"path": "/f.txt", "content": "x"},

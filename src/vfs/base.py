@@ -50,7 +50,7 @@ from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, assert_never
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple
 
 from pydantic import ValidationError
 
@@ -126,6 +126,7 @@ from vfs.results import (
     ResultError,
     Rows,
     Run,
+    Versions,
     as_answer,
     classified,
     refused,
@@ -136,23 +137,10 @@ from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
 from vfs.shell.host import host_budgets, run_cli
-from vfs.storage import (
-    ResolvedPair,
-    StorageBackend,
-    SupportsClose,
-    SupportsExec,
-    SupportsGrants,
-    SupportsInstallExtensions,
-    SupportsModes,
-    SupportsMutation,
-    SupportsPatternSearch,
-    SupportsRankedSearch,
-    SupportsTraversal,
-    TransportError,
-)
+from vfs.storage import ResolvedPair, StorageBackend, SupportsClose, SupportsInstallExtensions
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
-from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
@@ -924,6 +912,28 @@ class AsyncVirtualFileSystem(Kernel):
         if wrong is not None:
             return refused("stat", wrong)
         return await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+
+    async def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        """List body-start versions newest first for one file or each file in ``paths``."""
+        if (
+            wrong := self._gate_params(
+                "versions", path=path, paths=paths, after=after, limit=limit, authority=authority
+            )
+        ) is not None:
+            return refused("versions", wrong, answer=Versions)
+        ans = await self._route_single("versions", Versions, path, paths, after=after, limit=limit, authority=authority)
+        if paths is not None and ans.rows:
+            ordered = [r.path for p in paths if (r := resolve_path(p)).path is not None]
+            return ans.reorder_by_paths(ordered)
+        return ans
 
     async def ls(
         self,
@@ -3172,128 +3182,9 @@ class AsyncVirtualFileSystem(Kernel):
         if not self._mounts:
             return refused(op, _closed(), answer=answer)
         who = caller_for(authority, self._default_authority, op=op)
-        found = await self._storage_answer(mount.storage, op, who, kwargs)
+        found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
         return result if result.success or self._mounts else refused(op, _closed(), answer=answer)
-
-    async def _storage_answer(
-        self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]
-    ) -> Outcome | ResultError:
-        """Await the method of ``storage`` that carries out ``op``, and return its answer.
-
-        The error is returned alone where no method answered: the storage lacks it, or the transport failed.
-        """
-        try:
-            match op:
-                case "read":
-                    return await read_through(storage, authority, kwargs)
-                case "stat":
-                    return await storage.stat(authority=authority, **kwargs)
-                case "ls":
-                    return await storage.ls(authority=authority, **kwargs)
-                case "tree":
-                    return await storage.tree(authority=authority, **kwargs)
-                case "glob":
-                    if not isinstance(storage, SupportsPatternSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.glob(authority=authority, **kwargs)
-                case "grep":
-                    if not isinstance(storage, SupportsPatternSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.grep(authority=authority, **kwargs)
-                case "search":
-                    if not isinstance(storage, SupportsRankedSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.search(authority=authority, **kwargs)
-                case "write":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.write(authority=authority, **kwargs)
-                case "edit":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.edit(authority=authority, **kwargs)
-                case "delete":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.delete(authority=authority, **kwargs)
-                case "restore":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.restore(authority=authority, **kwargs)
-                case "destroy":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.destroy(authority=authority, **kwargs)
-                case "mkdir":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.mkdir(authority=authority, **kwargs)
-                case "move":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.move(authority=authority, **kwargs)
-                case "copy":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.copy(authority=authority, **kwargs)
-                case "chmod":
-                    if not isinstance(storage, SupportsModes):
-                        return self._backend_unsupported(op)
-                    return await storage.chmod(authority=authority, **kwargs)
-                case "traverse":
-                    if not isinstance(storage, SupportsTraversal):
-                        return self._backend_unsupported(op)
-                    return await storage.traverse(authority=authority, **kwargs)
-                case "mkedge":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.mkedge(authority=authority, **kwargs)
-                case "rmedge":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.rmedge(authority=authority, **kwargs)
-                case "exec":
-                    if not isinstance(storage, SupportsExec):
-                        return self._backend_unsupported(op)
-                    return await storage.exec(authority=authority, **kwargs)
-                case "grant":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.grant(authority=authority, **kwargs)
-                case "revoke":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.revoke(authority=authority, **kwargs)
-                case "grants":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.grants(authority=authority, **kwargs)
-                case "set_posture":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.set_posture(authority=authority, **kwargs)
-                case "add_member":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.add_member(authority=authority, **kwargs)
-                case "remove_member":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.remove_member(authority=authority, **kwargs)
-                case _:
-                    assert_never(op)
-        except TransportError as exc:
-            return classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
-
-    @staticmethod
-    def _backend_unsupported(op: Op) -> ResultError:
-        """Return the ``unsupported`` error for a storage that lacks the methods ``op`` needs.
-
-        The error names the root of the mount as the storage sees it, as :meth:`_call_storage`
-        says, and the mount's path is put in front of it on the way out.
-        """
-        return classified(ErrorKind.unsupported, ROOT, detail=f"the storage does not implement {op!r}")
 
     # -------------------------------------------------------------------
     # merging

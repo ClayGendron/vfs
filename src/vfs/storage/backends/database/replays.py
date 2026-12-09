@@ -623,6 +623,8 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
         raise _NoRuleError
     if origin is dict and args == (str, Any):
         return "free-form", None
+    if origin is dict and len(args) == 2 and isinstance(args[0], type) and issubclass(args[0], str) and args[1] is str:
+        return "text map", None
     if annotation is bool:
         return "boolean", None
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):

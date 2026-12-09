@@ -1,6 +1,6 @@
 # `versions` lists every body version of a file newest first, with writer, timestamp and diff size
 
-A draft, written on 2026-12-09 and checked against `dev` at `c6a16bb41`. It is not reviewed, and nothing of this spec is built. It is the second small spec of piece 1 in [this work directory](overview.md), serving [roadmap story K8](../../context/standards/roadmap.md) and updating [the 2026-11-25 draft](../2026-11-25-a-files-replaced-versions-are-listed-newest-first-in-pages-with-who-wrote-each/spec.md) to today's typed-answer architecture (`#122`: `Outcome`, `Rows[T]`, `paths=` in) and to the 2026-12-09 rulings. It builds on [01-body-start-attribution-and-diff-stats.md](01-body-start-attribution-and-diff-stats.md).
+Built on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe`. It is the second small spec of piece 1 in [this work directory](overview.md), serving [roadmap story K8](../../context/standards/roadmap.md) and updating [the 2026-11-25 draft](../2026-11-25-a-files-replaced-versions-are-listed-newest-first-in-pages-with-who-wrote-each/spec.md) to today's typed-answer architecture (`#122`: `Outcome`, `Rows[T]`, `paths=` in) and to the 2026-12-09 rulings. It builds on [01-body-start-attribution-and-diff-stats.md](01-body-start-attribution-and-diff-stats.md).
 
 ## The outcome wanted
 
@@ -10,7 +10,14 @@ A caller holding `read` on a file calls `versions("/notes.md", limit=2)` and rec
 page = await fs.versions("/notes.md", limit=2, authority=who)
 # page.rows -> (VersionRow(version=4, actor="bob", lines_added=3, lines_removed=1, ...),
 #               VersionRow(version=1, actor="alice", lines_added=10, lines_removed=0, ...))
-# str(page) prints version, edit timestamp, actor, +added/-removed, size, hash
+
+run = await fs.cli("versions -n 2 /notes.md", authority=who)
+# run.stdout (headerless TSV, matching Plan 9 history(1) and vfs grants):
+# v4	2026-12-09T11:55:00Z	bob	+3 -1	148B
+# v1	2026-12-09T11:50:00Z	alice	+10 -0	112B
+# (binary rows print "-" in the diff column)
+# run.stderr (only when another page remains, keeping stdout pipe-clean):
+# versions: more: after=1.a9f0c1e2b3d4e5f6a7b8
 ```
 
 ## Builds on
@@ -52,12 +59,13 @@ At the reference deployment of `AGENTS.md`, 150,000 verb calls a day and 10,000-
 
 2. **Register `"versions"` as an optional read-only op across all four faces.**
    - Add `"versions"` to `Op`, `READ_OPS`, `VERB_RUNGS` (`Needs("read")`), `ANSWERS` (`"versions": Versions`), `PARAMS` and `_DEFAULT_PROJECTION`.
-   - Add optional `@runtime_checkable class SupportsHistory(Protocol)` in `src/vfs/storage/protocol.py` with:
+   - Add optional `@runtime_checkable class SupportsHistory(Protocol)` in `src/vfs/storage/protocol.py` matching `SupportsRead.read` / `stat`:
      ```python
      async def versions(
          self,
          *,
-         paths: Sequence[Path],
+         path: Path | None = None,
+         paths: Sequence[Path] | None = None,
          after: str | None = None,
          limit: int | None = None,
          authority: Authority | None = None,
@@ -96,12 +104,18 @@ At the reference deployment of `AGENTS.md`, 150,000 verb calls a day and 10,000-
    - Subjects: load `vfs_version_subjects` only for emitted `(entry_id, version_number)` pairs, ordered by `(entry_id, version_number, principal_id)`, sliced by `tuple_in` / `arm_budget`.
    - Group emitted rows in the caller's input path order, newest first within each path.
 
-7. **Render edit timestamp, actor, diff size, size and hash by default.**
+7. **Render edit timestamp, actor, diff size and size by default (no hash noise).**
    - Add `VersionRow` to `ROW_TYPES` (`src/vfs/results/projection.py:33`).
-   - Register `_DEFAULT_PROJECTION["versions"] = ("path", "version", "created_at", "actor", "lines_added", "lines_removed", "size_bytes", "content_hash")`.
-   - Render text output in a compact helper module (`src/vfs/results/versions.py` called from `render.py` so `render.py` stays at or below its `MODULE_LINE_BASELINE` of 1,119 lines): format `lines_added`/`lines_removed` as `+{added} -{removed}` when present (omitted/`-` for binary), format `created_at` in ISO-8601 UTC, and append one continuation line per key in `next_versions` (`next: <path> after=<token>`).
+   - Register `_DEFAULT_PROJECTION["versions"] = ("path", "version", "created_at", "actor", "lines_added", "lines_removed", "size_bytes")`. `content_hash` stays populated on every `VersionRow` and selectable via `projection=`, omitted from default text to avoid 64-character token noise.
+   - Render Python text output as a Markdown table with column headers via a helper in `src/vfs/results/versions.py` (keeping `render.py` at or below its `MODULE_LINE_BASELINE` of 1,119 lines): format `lines_added`/`lines_removed` cleanly, format `created_at` in ISO-8601 UTC, and append one continuation line per key in `next_versions` (`more: <path> after=<token>`).
 
-8. **Respect `MODULE_LINE_BASELINE`.** Keep `base.py`, `backend.py`, `reads.py` and `render.py` at or below their committed baselines in `tests/lint/allowlist.py` by putting history queries in `src/vfs/storage/backends/database/history.py`, result/render helpers in `src/vfs/results/versions.py`, and trimming/delegating any thin wrapper code.
+8. **Expose a `versions` shell builtin in `src/vfs/shell/programs.py`.** Register `"versions"` in `USAGE`, `_HELP` and `PROGRAMS` beside `grants`, following Plan 9 `history(1)` (`../plan9/sys/man/1/history`) and Unix `grants`:
+   - Usage: `Usage: versions [-n LIMIT] [--after=KEY] PATH`
+   - Options: `-n` / `--limit=LIMIT` (positive integer), `--after=KEY` (continuation token), `--help` (prints usage and column descriptions `VERSION DATE ACTOR DIFF SIZE`, exits 0).
+   - Output: headerless tab-separated lines on `stdout` (one line per version, so `wc -l`, `head -1` and `cut` work natively): `v<version>\t<created_at_iso_utc>\t<actor>\t<+added -removed or ->\t<size_bytes>B` (omitting `content_hash` from default output). When `result.next_versions` holds a key for the path, print `versions: more: after=<token>\n` to `stderr` so an agent sees how to resume without polluting `stdout`.
+   - Errors follow the `grants` builtin: misuse exits 2 with usage; refusals print `versions: <path>: <reason>` on `stderr` and exit 1.
+
+9. **Respect `MODULE_LINE_BASELINE`.** Keep `base.py`, `backend.py`, `reads.py` and `render.py` at or below their committed baselines in `tests/lint/allowlist.py` by putting history queries in `src/vfs/storage/backends/database/history.py`, result/render helpers in `src/vfs/results/versions.py`, and trimming/delegating any thin wrapper code.
 
 ## Cost
 
@@ -113,7 +127,7 @@ At the reference deployment of `AGENTS.md`, 150,000 verb calls a day and 10,000-
 
 - Reading a prior version's body (`read(path, *, version=N)`) lives in [03-prior-version-read.md](03-prior-version-read.md).
 - MCP tool registration for `versions` joins when Spec 1's tool registry lands.
-- Actor/time filters and shell `versions` builtin are out of scope for 0.1.0.
+- Actor/time filters are out of scope for 0.1.0.
 
 ## Tests
 
@@ -126,10 +140,11 @@ Write these tests before implementation, running the contract across memory, SQL
 - `tests/support/history_contract.py::HistoryContract::test_versions_batch_slices_and_statement_counts` — multi-file batch with duplicates, default `limit=1`, explicit `limit=3`, lowered budgets forcing multiple slices, statement count pins on SQLite and Postgres.
 - `tests/support/history_contract.py::HistoryContract::test_versions_rights_isolation_and_key_binding` — hidden vs absent identical `not_found`, list-only `permission_denied`, anonymous `unauthenticated`, directory `wrong_kind`, deleted path + trash address `not_found`, foreign-file `after` token refused with `"version key belongs to another file; start again"`, token survives `move` of same entry, zero version/subject queries for denied paths.
 - `tests/base/test_history.py::test_versions_routes_across_mounts_and_refuses_incapable_mount` — all four faces (`AsyncVirtualFileSystem`, `VirtualFileSystem`, `AsyncSession`, `Session`), two mounts in interleaved order, path rebasing on rows and `next_versions`, incapable mount returns `vfs.unsupported`.
+- `tests/shell/test_programs.py::test_versions_builtin_prints_tab_rows_and_pages_with_after` — `versions /notes.md`, `versions -n 2 /notes.md`, resuming with `--after=...`, binary `-` diff column, piping through `cut`, `--help`, misuse exit 2, and rights refusal exit 1.
 
 ## Scope
 
-In: `src/vfs/{ops,params,base,session,sync,sync_session,__init__}.py`, `src/vfs/models/{entry,__init__}.py`, `src/vfs/results/{__init__,versions,projection,render}.py`, `src/vfs/storage/protocol.py`, `src/vfs/storage/backends/database/{backend,history}.py`, and tests above.
+In: `src/vfs/{ops,params,base,session,sync,sync_session,__init__}.py`, `src/vfs/models/{entry,__init__}.py`, `src/vfs/results/{__init__,versions,projection,render}.py`, `src/vfs/shell/programs.py`, `src/vfs/storage/protocol.py`, `src/vfs/storage/backends/database/{backend,history}.py`, and tests above.
 
 Out: `read_versions` and `read(path, *, version=N)` ([03-prior-version-read.md](03-prior-version-read.md)), MCP server registration (Spec 1).
 

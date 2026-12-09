@@ -41,9 +41,12 @@ from vfs.results.kinds import (
 )
 from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport
 from vfs.results.ranking import Ranking
+from vfs.results.versions import HISTORY_BATCH_PAGE_ROWS, HISTORY_PAGE_ROWS, Versions
 
 __all__ = [
     "ANSWERS",
+    "HISTORY_BATCH_PAGE_ROWS",
+    "HISTORY_PAGE_ROWS",
     "KIND_CONTRACTS",
     "EmbeddingReport",
     "ErrorKind",
@@ -62,6 +65,7 @@ __all__ = [
     "Rows",
     "Run",
     "Severity",
+    "Versions",
     "already_exists",
     "classified",
     "kind_family",
@@ -81,6 +85,7 @@ A = TypeVar("A", bound=Outcome)
 ANSWERS: Final[dict[str, type[Outcome]]] = {
     "read": Rows[EntryRow],
     "stat": Rows[EntryRow],
+    "versions": Versions,
     "ls": Rows[EntryRow],
     "tree": Rows[EntryRow],
     "glob": Rows[EntryRow],

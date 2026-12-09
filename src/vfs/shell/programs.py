@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
+from vfs.results.versions import format_diff_stats, format_iso_utc
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
 
@@ -49,6 +50,7 @@ USAGE: Final[dict[str, str]] = {
     "grant": "Usage: grant PATH PRINCIPAL LEVEL\n",
     "revoke": "Usage: revoke PATH PRINCIPAL\n",
     "grants": "Usage: grants PATH\n",
+    "versions": "Usage: versions [-n LIMIT] [--after=KEY] PATH\n",
     "edit": "Usage: edit [-a] PATH OLD NEW\n",
     "mkedge": "Usage: mkedge -t TYPE SOURCE TARGET\n",
     "rmedge": "Usage: rmedge -t TYPE SOURCE TARGET\n",
@@ -74,6 +76,9 @@ _HELP: Final[dict[str, str]] = {
     "grant": "Give PRINCIPAL the level LEVEL at PATH and beneath: list, read, add, contribute or read_write.\n",
     "revoke": "Remove the grant of PRINCIPAL at exactly PATH.\n",
     "grants": "Print PATH PRINCIPAL LEVEL for each grant that decides access at PATH.\n",
+    "versions": "Print version history for PATH newest first: VERSION DATE ACTOR DIFF SIZE.\n"
+    "  -n, --limit=LIMIT  print at most LIMIT versions (100)\n"
+    "      --after=KEY    resume after the continuation key from a previous page\n",
     "edit": "Replace the first OLD in PATH with NEW.\n  -a, --all            replace every OLD\n",
     "mkedge": "Make an edge of TYPE from SOURCE to TARGET, or refresh it.\n  -t, --type=TYPE      the edge's type\n",
     "rmedge": "Remove the edge of TYPE from SOURCE to TARGET.\n  -t, --type=TYPE      the edge's type\n",
@@ -263,6 +268,36 @@ async def grants(caller: Caller, asked: Invocation) -> Ran:
     return out.done(0)
 
 
+async def versions(caller: Caller, asked: Invocation) -> Ran:
+    """``versions [-n LIMIT] [--after=KEY] PATH``: headerless Plan 9 TSV newest first."""
+    parsed = _getopt("versions", asked.words, values="n", longs={"limit": "n"}, named=("after",))
+    if isinstance(parsed, Ran):
+        return parsed
+    options, operands = parsed
+    named = _exactly("versions", operands, ("path",))
+    if isinstance(named, Ran):
+        return named
+    limit = _count(_last(options, "n"))
+    if limit is False:
+        return _misuse("versions", f"invalid limit: {quoted(_last(options, 'n') or '')}")
+    after = _last(options, "after") if "after" in options else None
+    (path,) = named
+    target = absolute(asked.cwd, path)
+    result = await caller.fs.versions(target, after=after, limit=limit, authority=caller.authority)
+    out = Out("versions")
+    if report(caller, out, "versions", result, {target: path}):
+        return out.done(1)
+    for row in result.rows:
+        date = format_iso_utc(row.created_at)
+        actor = row.actor or "-"
+        diff = format_diff_stats(row.lines_added, row.lines_removed)
+        size = f"{row.size_bytes}B" if row.size_bytes is not None else "-"
+        out.out(f"v{row.version}\t{date}\t{actor}\t{diff}\t{size}\n")
+    if next_key := result.next_versions.get(target):
+        out.err(f"versions: more: after={next_key}\n")
+    return out.done(0)
+
+
 async def edit(caller: Caller, asked: Invocation) -> Ran:
     """``edit [-a] PATH OLD NEW``: one call of the ``edit`` verb, silent when it applies."""
     parsed = _getopt("edit", asked.words, flags="a", longs={"all": "a"})
@@ -301,6 +336,7 @@ PROGRAMS: Final[dict[str, Callable[[Caller, Invocation], Awaitable[Ran | Reads |
     "grant": grant,
     "revoke": revoke,
     "grants": grants,
+    "versions": versions,
     "edit": edit,
     "mkedge": mkedge,
     "rmedge": rmedge,

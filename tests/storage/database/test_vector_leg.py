@@ -21,7 +21,7 @@ from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import search as search_module
-from vfs.storage.backends.database.dialects import POSTGRESQL
+from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN, POSTGRESQL
 from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.ranking import RRF, Convex, Ranker
 
@@ -309,7 +309,7 @@ class TestTiers:
         monkeypatch.setattr(storage._host, "_profile", POSTGRESQL)
         storage._host.vector_version = (0, 8, 1)
         leg, _ = await storage._vector_leg_for("alpha", scoped=False)
-        assert leg is not None and (leg.tier, leg.prelude) == ("native_ann", backend_module.PGVECTOR_ITERATIVE_SCAN)
+        assert leg is not None and (leg.tier, leg.prelude) == ("native_ann", PGVECTOR_ITERATIVE_SCAN)
         scoped, _ = await storage._vector_leg_for("alpha", scoped=True)
         assert scoped is not None and scoped.tier == "native_ann"  # pgvector filters inside the index scan
         storage._host.vector_version = (0, 7, 4)

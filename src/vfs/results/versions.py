@@ -1,0 +1,341 @@
+"""What ``versions`` answers with: body-start version rows newest first, with per-file continuation keys.
+
+A :class:`Versions` answer holds :class:`~vfs.models.VersionRow` rows and
+``next_versions``, a mapping from each file path that has another page to
+its opaque ``"<version>.<vid>"`` continuation token.
+
+Because one file has many versions at the same path, ``Versions`` keys set
+algebra (``|``, ``&``, ``-``) and merges by ``(path, vid)`` rather than by
+``path`` alone, so two pages of the same file keep every distinct version.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final, Self
+
+from pydantic import Field
+
+from vfs.models import VersionRow
+from vfs.paths import Path, rebase_overflows
+from vfs.results.cut import Block, Body, checked_budget, cut_body
+from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
+from vfs.results.projection import resolve_projection, validate_projection
+from vfs.results.render import render_errors
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
+    from vfs.results.envelope import ResultError
+
+HISTORY_PAGE_ROWS: Final = 100
+"""Default per-file page width for a single-path ``versions(path)`` call."""
+
+HISTORY_BATCH_PAGE_ROWS: Final = 1
+"""Default per-file page width for a batch ``versions(paths=[...])`` call."""
+
+_HISTORY_HINT: Final = "set limit"
+_NO_VERSIONS: Final = "(no versions)"
+
+
+def format_diff_stats(added: int | None, removed: int | None) -> str:
+    """Format text diff stats as ``+<added> -<removed>``, or ``-`` when unavailable."""
+    if added is None or removed is None:
+        return "-"
+    return f"+{added} -{removed}"
+
+
+def format_iso_utc(when: datetime | None) -> str:
+    """Format a version timestamp in compact UTC ISO-8601 (``YYYY-MM-DDTHH:MM:SSZ``)."""
+    if when is None:
+        return "-"
+    utc = when.astimezone(UTC) if when.tzinfo is not None else when.replace(tzinfo=UTC)
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _version_key(row: VersionRow) -> tuple[str, str | None]:
+    """Composite identity for a history row: path plus its version-bound vid."""
+    return (str(row.path), row.vid)
+
+
+# ---------------------------------------------------------------------------
+# The answer of versions
+# ---------------------------------------------------------------------------
+
+
+class Versions(Rows[VersionRow]):
+    """The answer of ``versions``: version rows newest first, plus per-file continuation keys."""
+
+    next_versions: dict[Path, str] = Field(default_factory=dict)
+
+    # -------------------------------------------------------------------
+    # Set algebra — keyed by (path, vid) so one file keeps many versions
+    # -------------------------------------------------------------------
+
+    def _as_version_dict(self) -> dict[tuple[str, str | None], VersionRow]:
+        out: dict[tuple[str, str | None], VersionRow] = {}
+        for row in self.rows:
+            out.setdefault(_version_key(row), row)
+        return out
+
+    def __and__(self, other: Rows[VersionRow]) -> Versions:
+        self._one_row_type(other, "&")
+        right = other._as_version_dict() if isinstance(other, Versions) else {_version_key(r): r for r in other.rows}
+        merged = tuple(row.fused_with(right[_version_key(row)]) for row in self.rows if _version_key(row) in right)
+        return Versions(ops=self._merged_ops(other), rows=merged, errors=self._combined_errors(other))
+
+    def __or__(self, other: Rows[VersionRow]) -> Versions:
+        self._one_row_type(other, "|")
+        right = other._as_version_dict() if isinstance(other, Versions) else {_version_key(r): r for r in other.rows}
+        left_keys = {_version_key(row) for row in self.rows}
+        merged = [row.fused_with(right[_version_key(row)]) if _version_key(row) in right else row for row in self.rows]
+        merged += [row for row in other.rows if _version_key(row) not in left_keys]
+        return Versions(ops=self._merged_ops(other), rows=tuple(merged), errors=self._combined_errors(other))
+
+    def __sub__(self, other: Rows[S]) -> Versions:
+        if isinstance(other, Versions):
+            right_keys = {_version_key(row) for row in other.rows}
+            remaining = tuple(row for row in self.rows if _version_key(row) not in right_keys)
+        else:
+            right_paths = set(other.paths)
+            remaining = tuple(row for row in self.rows if row.path not in right_paths)
+        return Versions(ops=self.ops, rows=remaining, errors=self.errors)
+
+    def filter(self, fn: Callable[[VersionRow], bool]) -> Versions:
+        """Keep the rows *fn* accepts, preserving the envelope and ``next_versions``."""
+        return Versions(
+            ops=self.ops,
+            rows=tuple(row for row in self.rows if fn(row)),
+            errors=self.errors,
+            next_versions=dict(self.next_versions),
+        )
+
+    # -------------------------------------------------------------------
+    # Merge policy — disjoint mounts preserve next_versions
+    # -------------------------------------------------------------------
+
+    @classmethod
+    def merge(  # ty: ignore[invalid-method-override]
+        cls,
+        results: Iterable[Self],
+        *,
+        op: str | None = None,
+    ) -> Self:
+        branches = list(results)
+        merged_ops, errors = _merged_envelope(branches, op)
+        rows: list[VersionRow] = []
+        at: dict[tuple[str, str | None], list[int]] = {}
+        keys: dict[Path, str] = {}
+        collided: set[Path] = set()
+        for branch in branches:
+            branch_dict = branch._as_version_dict()
+            fresh = [row for row in branch.rows if _version_key(row) not in at]
+            for key, row in branch_dict.items():
+                for index in at.get(key, ()):
+                    rows[index] = rows[index].fused_with(row)
+            for row in fresh:
+                at.setdefault(_version_key(row), []).append(len(rows))
+                rows.append(row)
+            for path, token in branch.next_versions.items():
+                if path in keys:
+                    collided.add(path)
+                else:
+                    keys[path] = token
+        for path in collided:
+            keys.pop(path, None)
+        return cls(ops=merged_ops, rows=tuple(rows), errors=errors, next_versions=keys)
+
+    def reorder_by_paths(self, requested: Sequence[Path]) -> Self:
+        """Order rows by first-occurrence position in *requested*, preserving order within each path."""
+        order = {path: idx for idx, path in enumerate(dict.fromkeys(requested))}
+        fallback = len(order)
+        grouped: dict[Path, list[VersionRow]] = {}
+        for row in self.rows:
+            grouped.setdefault(row.path, []).append(row)
+        ordered_paths = sorted(grouped, key=lambda p: order.get(p, fallback))
+        ordered_rows = tuple(row for path in ordered_paths for row in grouped[path])
+        ordered_keys = {path: self.next_versions[path] for path in ordered_paths if path in self.next_versions}
+        return self.model_copy(update={"rows": ordered_rows, "next_versions": ordered_keys})
+
+    # -------------------------------------------------------------------
+    # Mount rebasing
+    # -------------------------------------------------------------------
+
+    def with_mount(self, mount: str) -> Self:
+        if not mount:
+            return self
+        mount_path = Path(mount)
+        errors: list[ResultError] = [e.with_mount(mount_path) for e in self.errors]
+        if mount_path == "/":
+            return self.model_copy(update={"errors": errors})
+        rows: list[VersionRow] = []
+        overflowed: set[Path] = set()
+        for row in self.rows:
+            if rebase_overflows(mount_path, row.path):
+                if row.path not in overflowed:
+                    overflowed.add(row.path)
+                    errors.append(_unaddressable(mount_path, {"local_path": str(row.path)}))
+                continue
+            rows.append(row.with_mount(mount_path))
+        next_versions: dict[Path, str] = {}
+        for local_path, token in self.next_versions.items():
+            if rebase_overflows(mount_path, local_path):
+                if local_path not in overflowed:
+                    errors.append(_unaddressable(mount_path, {"next_versions": str(local_path)}))
+                continue
+            next_versions[local_path.with_mount(mount_path)] = token
+        return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_versions": next_versions})
+
+    def without_mount(self, mount: str) -> Self:
+        if not mount:
+            return self
+        mount_path = Path(mount)
+        errors = [e.without_mount(mount_path) for e in self.errors]
+        if mount_path == "/":
+            return self.model_copy(update={"errors": errors})
+        rows = tuple(row.without_mount(mount_path) for row in self.rows)
+        next_versions = {path.without_mount(mount_path): token for path, token in self.next_versions.items()}
+        return self.model_copy(update={"rows": rows, "errors": errors, "next_versions": next_versions})
+
+    # -------------------------------------------------------------------
+    # Text rendering with budget-safe continuation keys
+    # -------------------------------------------------------------------
+
+    def to_str(
+        self,
+        *,
+        projection: tuple[str, ...] | list[str] | None = None,
+        budget: int | None = None,
+        max_errors: int | None = None,
+    ) -> str:
+        """Render version rows as a Markdown table with continuation keys and errors."""
+        proj = validate_projection(projection)
+        limit = checked_budget(budget)
+        rolled = self._errors_rolled_beyond(max_errors)
+        err_text = render_errors(rolled.errors)
+        if not self.success and not self.rows:
+            return err_text
+        if not self.rows:
+            parts = [_NO_VERSIONS, *([err_text] if err_text else [])]
+            return "\n\n".join(parts)
+
+        resolved = resolve_projection(proj, self.op or "versions", self.rows)
+        columns = _display_columns(resolved)
+        header = "| " + " | ".join(columns) + " |"
+        sep = "| " + " | ".join("---" for _ in columns) + " |"
+        blocks = [Block(f"{header}\n{sep}", 0, ())]
+        blocks.extend(Block(_render_row_line(row, columns), 1, (str(row.path),)) for row in self.rows)
+        body = Body(blocks, "\n")
+
+        if limit is None:
+            text = body.text
+            more = _more_lines(self.next_versions)
+        else:
+            more_full = _more_lines(self.next_versions)
+            fixed_tail = _join_tail(more_full, err_text)
+            if len(body.text) + (len(fixed_tail) + 2 if fixed_tail else 0) <= limit:
+                text = body.text
+                more = more_full
+            else:
+                text, more = _cut_versions_body(body, self.rows, self.next_versions, err_text, limit)
+
+        parts = [p for p in (text, more, err_text) if p]
+        return "\n\n".join(parts)
+
+
+def _cut_versions_body(
+    body: Body,
+    rows: Sequence[VersionRow],
+    existing_keys: dict[Path, str],
+    err_text: str,
+    limit: int,
+) -> tuple[str, str]:
+    """Fit the table body, marker and recomputed continuation keys inside *limit* characters."""
+    # Fixed-point in at most two passes: marker length + recomputed more-lines determine allowance.
+    more = _more_lines(existing_keys)
+    marker = _truncation_marker(len(body.text), len(rows))
+    for _ in range(3):
+        tail = _join_tail(more, err_text)
+        overhead = len(marker) + 1 + (len(tail) + 2 if tail else 0)
+        allowance = max(0, limit - overhead)
+        cut = cut_body(body, allowance)
+        shown_count = max(0, len(rows) - cut.rows_remaining)
+        more = _more_lines(_continuation_after_cut(rows, shown_count, existing_keys))
+        marker = _truncation_marker(cut.characters_removed, cut.rows_remaining)
+    text = f"{cut.text}\n{marker}" if cut.text else marker
+    return text, more
+
+
+def _truncation_marker(removed: int, remaining: int) -> str:
+    row_word = "row" if remaining == 1 else "rows"
+    return f"[output truncated: {removed} characters removed, {remaining} {row_word} remaining; {_HISTORY_HINT}]"
+
+
+# ---------------------------------------------------------------------------
+# Internal rendering helpers
+# ---------------------------------------------------------------------------
+
+
+def _display_columns(resolved: Sequence[str]) -> tuple[str, ...]:
+    """Collapse adjacent ``lines_added`` + ``lines_removed`` into one readable ``diff`` column."""
+    out: list[str] = []
+    i = 0
+    while i < len(resolved):
+        if resolved[i] == "lines_added" and i + 1 < len(resolved) and resolved[i + 1] == "lines_removed":
+            out.append("diff")
+            i += 2
+        else:
+            out.append(resolved[i])
+            i += 1
+    return tuple(out)
+
+
+def _render_row_line(row: VersionRow, columns: Sequence[str]) -> str:
+    cells: list[str] = []
+    for col in columns:
+        if col == "diff":
+            cells.append(format_diff_stats(row.lines_added, row.lines_removed))
+        elif col == "created_at":
+            cells.append(format_iso_utc(row.created_at))
+        elif col == "version":
+            cells.append(f"v{row.version}" if row.version is not None else "-")
+        elif col == "size_bytes":
+            cells.append(f"{row.size_bytes}B" if row.size_bytes is not None else "-")
+        elif col == "subjects":
+            cells.append(", ".join(row.subjects) if row.subjects else "-")
+        else:
+            val = getattr(row, col, None)
+            cells.append("-" if val is None else str(val))
+    return "| " + " | ".join(cells) + " |"
+
+
+def _more_lines(next_versions: dict[Path, str]) -> str:
+    if not next_versions:
+        return ""
+    return "\n".join(f"more: {path} after={token}" for path, token in next_versions.items())
+
+
+def _join_tail(more: str, err_text: str) -> str:
+    return "\n\n".join(p for p in (more, err_text) if p)
+
+
+def _continuation_after_cut(
+    rows: Sequence[VersionRow],
+    shown_count: int,
+    existing: dict[Path, str],
+) -> dict[Path, str]:
+    """Build per-path continuation keys after a budget cut leaves only the first *shown_count* rows."""
+    shown = rows[:shown_count]
+    hidden = rows[shown_count:]
+    hidden_paths = {row.path for row in hidden}
+    last_shown: dict[Path, VersionRow] = {}
+    for row in shown:
+        last_shown[row.path] = row
+    out: dict[Path, str] = {}
+    for path, row in last_shown.items():
+        if path in hidden_paths:
+            if row.version is not None and row.vid is not None:
+                out[path] = f"{row.version}.{row.vid}"
+        elif path in existing:
+            out[path] = existing[path]
+    return out

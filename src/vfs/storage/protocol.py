@@ -88,7 +88,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -194,6 +194,21 @@ class ResolvedPair(NamedTuple):
 # ---------------------------------------------------------------------------
 # Op-family protocols
 # ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class SupportsHistory(Protocol):
+    """The history family: paged body-start version listings for live files."""
+
+    async def versions(
+        self,
+        *,
+        path: Path | None = None,
+        paths: Sequence[Path] | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions: ...
 
 
 @runtime_checkable
@@ -869,6 +884,7 @@ def targets_of(
 
 _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsRead, frozenset({"read", "stat", "ls", "tree"})),
+    (SupportsHistory, frozenset({"versions"})),
     (SupportsPatternSearch, frozenset({"glob", "grep"})),
     (SupportsRankedSearch, frozenset({"search"})),
     (SupportsMutation, MUTATING_OPS - MODE_OPS),

@@ -93,7 +93,7 @@ def test_request_key_matches_the_keyed_set_on_every_face() -> None:
             at = names.index("request_key")
             assert (names[at + 1] if at + 1 < len(names) else None) == follower, (face.__name__, op)
     assert with_key == 44
-    assert without_key == 4 * len(ALL_OPS) - 44 == 60
+    assert without_key == 4 * len(ALL_OPS) - 44 == 64
     for op, specs in PARAMS.items():
         names = [spec.name for spec in specs]
         if op not in KEYED_OPS:
@@ -141,7 +141,7 @@ def test_every_int_channel_enforces_the_shared_ceiling() -> None:
             assert at_max is None or spec.name not in at_max, (op, spec.name, at_max)
             over = param_violation(op, {spec.name: INT_CEILING + 1})
             assert over is not None and spec.name in over and str(INT_CEILING) in over
-    assert swept == 11
+    assert swept == 12
 
 
 def test_violation_messages_name_the_parameter() -> None:

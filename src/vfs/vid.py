@@ -59,6 +59,45 @@ def is_vid(value: object) -> bool:
     return isinstance(value, str) and len(value) == VID_LENGTH and _HEX.issuperset(value)
 
 
+_VERSION_CEILING: Final = 2**31 - 1
+_MAX_VERSION_DIGITS: Final = len(str(_VERSION_CEILING))
+_VERSION_KEY_MAX_LENGTH: Final = _MAX_VERSION_DIGITS + 1 + VID_LENGTH
+
+
+def parse_version_key(value: object) -> tuple[int, str] | None:
+    """Parse a canonical version continuation key ``"<version>.<vid>"``, or return ``None`` if malformed.
+
+    Rejects overlong strings, non-canonical integers (leading zeros, signs,
+    zero, values above ``2**31 - 1``) and malformed vids before integer
+    conversion.
+    """
+    if not isinstance(value, str) or len(value) > _VERSION_KEY_MAX_LENGTH:
+        return None
+    head, dot, tail = value.partition(".")
+    if (
+        not dot
+        or not head
+        or len(head) > _MAX_VERSION_DIGITS
+        or head[0] == "0"
+        or not head.isascii()
+        or not head.isdigit()
+    ):
+        return None
+    if not is_vid(tail):
+        return None
+    version = int(head)
+    if version < 1 or version > _VERSION_CEILING:
+        return None
+    return (version, tail)
+
+
+def version_key_violation(value: object) -> str | None:
+    """Return a refusal message unless *value* is a valid ``"<version>.<vid>"`` continuation key."""
+    if parse_version_key(value) is not None:
+        return None
+    return "must be a version key '<version>.<vid>' from next_versions"
+
+
 # ---------------------------------------------------------------------------
 # The mint
 # ---------------------------------------------------------------------------

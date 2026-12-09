@@ -38,6 +38,7 @@ from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, field_validator, model_validator
 
+from vfs.authority import Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
 from vfs.models.version import BodyMetrics, Version, measure_bytes, measure_text
 from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory
@@ -640,6 +641,26 @@ class Change(EntryRow):
     status: ChangeStatus | None = None
 
 
+class VersionRow(EntryRow):
+    """One body version of a file: its identity, writer attribution, edit timestamp and text diff size.
+
+    The row ``versions`` answers with. ``version`` is the body-start
+    revision label, ``created_at`` is when that version was written,
+    ``actor`` / ``subjects`` / ``provenance`` / ``source_identity`` /
+    ``grant_revision`` record who wrote it, and ``lines_added`` /
+    ``lines_removed`` carry text diff counts (``None`` for binary files,
+    source switches, or text replacements above the diff ceiling).
+    """
+
+    actor: str | None = None
+    subjects: tuple[str, ...] = ()
+    provenance: Provenance | None = None
+    source_identity: str | None = None
+    grant_revision: int | None = None
+    lines_added: int | None = None
+    lines_removed: int | None = None
+
+
 class GrepHit(EntryRow):
     """One entry ``grep`` matched: an entry row with the lines it found, or their count.
 
@@ -758,6 +779,17 @@ ENTRY_ROW_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {
 ENTRY_OWNED_MIRRORS: Final[frozenset[str]] = frozenset(
     field for field, (owner, _) in ENTRY_ROW_MIRROR_OWNERS.items() if owner is Entry
 )
+
+# The field of ``Version`` each version-only field of ``VersionRow`` mirrors.
+VERSION_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
+    "actor": "actor",
+    "subjects": "subjects",
+    "provenance": "provenance",
+    "source_identity": "source_identity",
+    "grant_revision": "grant_revision",
+    "lines_added": "lines_added",
+    "lines_removed": "lines_removed",
+}
 
 # The field of ``Edge`` each field of an edge row mirrors; ``path`` is the source again and mirrors none.
 EDGE_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {

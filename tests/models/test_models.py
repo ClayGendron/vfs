@@ -19,6 +19,7 @@ from vfs.models import (
     ENTRY_ROW_MIRROR_OWNERS,
     ENTRY_ROW_QUERY_FIELDS,
     MEASURED_BODY,
+    VERSION_ROW_MIRROR_OWNERS,
     BodyMetrics,
     Chunk,
     Edge,
@@ -31,6 +32,7 @@ from vfs.models import (
     SearchHit,
     SearchRegion,
     Version,
+    VersionRow,
     content_digest,
     measure_bytes,
     measure_text,
@@ -330,6 +332,13 @@ class TestRowMirrors:
             row = _inner_types(EdgeRow.model_fields[name].annotation)
             owned = _inner_types(Edge.model_fields[owner_field].annotation)
             assert row == owned, f"type drift on {name!r}: EdgeRow {row} != Edge.{owner_field} {owned}"
+        version_extra = set(VersionRow.model_fields) - set(EntryRow.model_fields)
+        assert version_extra == set(VERSION_ROW_MIRROR_OWNERS)
+        for name, owner_field in sorted(VERSION_ROW_MIRROR_OWNERS.items()):
+            assert owner_field in Version.model_fields, f"VersionRow.{name} mirrors no Version field"
+            row = _inner_types(VersionRow.model_fields[name].annotation)
+            owned = _inner_types(Version.model_fields[owner_field].annotation)
+            assert row == owned, f"type drift on {name!r}: VersionRow {row} != Version.{owner_field} {owned}"
 
     def test_non_entry_mirrors_resolve_to_version_and_edge(self) -> None:
         assert ENTRY_ROW_MIRROR_OWNERS["version"] == (Version, "number")

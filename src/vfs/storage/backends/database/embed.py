@@ -48,13 +48,15 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import bindparam, cast, delete, exists, func, insert, literal, select, update
 
-from vfs.results import EmbeddingReport, Maintenance
-from vfs.storage.backends.database.dialects import chunked
+from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
+from vfs.results import EmbeddingReport, ErrorKind, Maintenance, ResultError, Severity, classified
+from vfs.storage.backends.database.dialects import PGVECTOR_ANN_VERSION, PGVECTOR_ITERATIVE_SCAN, chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pages import covered_chunk_page
+from vfs.storage.backends.database.search import VectorLeg
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Awaitable, Callable, Iterator, Sequence
 
     from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
     from vfs.embedding import EmbeddingProvider
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.engine import EngineHost
 
 EMBED_CONCURRENCY: Final = 4
 """Provider requests in flight per rebuild; TPM binds long before latency, so more buys only 429s."""
@@ -602,3 +605,66 @@ def _retry_after_seconds(exc: BaseException) -> float | None:
     except (TypeError, ValueError):
         return None
     return value / 1000.0 if headers.get("retry-after-ms") else value
+
+
+def ann_indexed(host: EngineHost) -> bool:
+    """Whether *host* provisions an ANN index — pgvector's, within its width cap, today."""
+    native = host.native_embedding
+    return host.profile.name == "postgresql" and native is not None and native.dimension <= PGVECTOR_INDEX_MAX_DIMENSION
+
+
+async def vector_leg_for(
+    host: EngineHost,
+    embed_query: Callable[[EmbeddingProvider, str], Awaitable[list[float]]],
+    query: str,
+    *,
+    scoped: bool,
+) -> tuple[VectorLeg | None, list[ResultError]]:
+    """Embed *query* in *host*'s space and name the tier that will serve it.
+
+    No provider, a stale stored space, or a provider that fails to embed the query each answer ``None`` with a
+    record — the lexical leg alone serves, and the envelope says why.
+    """
+    provider = host.embedder
+    if provider is None:
+        note = classified(
+            ErrorKind.unavailable,
+            severity=Severity.info,
+            detail="no embedding provider is configured; the lexical leg alone answered",
+            data={"leg": "vector", "reason": "no_provider"},
+        )
+        return None, [note]
+    stored = host.embedding_identity
+    if host.embedding_stale and stored is not None:
+        note = classified(
+            ErrorKind.conflict,
+            severity=Severity.warning,
+            detail=(
+                f"the stored embeddings belong to {stored[0]!r} at {stored[1]} but the mount is configured for "
+                f"{provider.model_id!r}; the lexical leg alone answered; run rebuild to migrate"
+            ),
+            data={
+                "leg": "vector",
+                "reason": "stale_identity",
+                "stored": stored[0],
+                "configured": provider.model_id,
+            },
+        )
+        return None, [note]
+    try:
+        embedded = await embed_query(provider, query)
+    except Exception as exc:  # the provider's failure is an operating condition, never a raise
+        note = classified(
+            ErrorKind.unavailable,
+            severity=Severity.warning,
+            detail=f"embedding the query failed ({type(exc).__name__}: {exc}); the lexical leg alone answered",
+            retryable=True,
+            data={"leg": "vector", "reason": "embed_failed", "provider": provider.model_id},
+        )
+        return None, [note]
+    profile = host.profile
+    indexed = host.native_embedding is not None and ann_indexed(host)
+    filled = (host.vector_version or ()) >= PGVECTOR_ANN_VERSION
+    ann = profile.vector_distance == "ann" and indexed and filled and (not scoped or profile.ann_honours_scope)
+    prelude = PGVECTOR_ITERATIVE_SCAN if ann else None
+    return VectorLeg(embedded, provider.model_id, "native_ann" if ann else "native_exact", prelude), []

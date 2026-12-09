@@ -10,7 +10,7 @@ import pytest
 from tests.base.test_authority import CALLS
 from vfs import AsyncSession, AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage, Session, VirtualFileSystem
 from vfs.authority import Authority
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, SearchHit
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, SearchHit, VersionRow
 from vfs.ops import ALL_OPS, FRONT_METHODS, GRANT_OPS
 from vfs.results import (
     ANSWERS,
@@ -22,6 +22,7 @@ from vfs.results import (
     Ranking,
     Rows,
     Run,
+    Versions,
     as_answer,
     classified,
     refused,
@@ -43,7 +44,9 @@ _NAMES: dict[str, Any] = {
     "Graph": Graph,
     "Grants": Grants,
     "Maintenance": Maintenance,
+    "Versions": Versions,
     "EntryRow": EntryRow,
+    "VersionRow": VersionRow,
     "Change": Change,
     "EdgeChange": EdgeChange,
     "GrepHit": GrepHit,
@@ -61,6 +64,7 @@ def test_every_verb_has_one_answer_type() -> None:
     assert all(issubclass(answer, Outcome) for answer in ANSWERS.values())
     by_answer = {
         Rows[EntryRow]: {"read", "stat", "ls", "tree", "glob"},
+        Versions: {"versions"},
         Rows[Change]: {"write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"},
         Rows[EdgeChange]: {"mkedge", "rmedge"},
         Rows[GrepHit]: {"grep"},
