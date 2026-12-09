@@ -555,6 +555,7 @@ async fn read_record(
     };
     let mut bytes = Vec::new();
     let mut chars = 0usize;
+    let mut pending = 0usize;
     let reached = |bytes: &Vec<u8>, chars: usize| {
         count.is_some_and(|n| chars >= n) && !bytes.is_empty() || count == Some(0)
     };
@@ -562,7 +563,7 @@ async fn read_record(
         Fd::Buffer(buffer) => {
             let mut buffer = buffer.borrow_mut();
             loop {
-                if reached(&bytes, chars) {
+                if reached(&bytes, chars) && !continues_utf8(buffer.rest()) {
                     return Ok(Some(Record {
                         bytes,
                         delimited: false,
@@ -666,9 +667,10 @@ async fn read_record(
                 if byte & 0xc0 != 0x80 {
                     chars = chars.saturating_add(1);
                 }
+                pending = utf8_pending(byte, pending);
                 bytes.push(byte);
             }
-            if count.is_some_and(|n| chars >= n) {
+            if count.is_some_and(|n| chars >= n) && pending == 0 {
                 return Ok(Some(Record {
                     bytes,
                     delimited: false,
@@ -687,6 +689,21 @@ async fn read_record(
 
 fn continues_utf8(rest: &[u8]) -> bool {
     rest.first().is_some_and(|b| b & 0xc0 == 0x80)
+}
+
+fn char_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|b| **b & 0xc0 != 0x80).count()
+}
+
+/// The continuation bytes still owed after `byte`, given those owed before it.
+fn utf8_pending(byte: u8, pending: usize) -> usize {
+    match byte {
+        0xc0..=0xdf => 1,
+        0xe0..=0xef => 2,
+        0xf0..=0xf7 => 3,
+        0x80..=0xbf => pending.saturating_sub(1),
+        _ => 0,
+    }
 }
 
 async fn read(sh: &mut Shell, args: &[String]) -> Status {
@@ -792,12 +809,13 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
     let mut text: Vec<u8> = Vec::new();
     let mut eof;
     let mut escaped_positions: Vec<usize> = Vec::new();
+    let mut escape_next = false;
     loop {
         let Some(record) = read_record(
             sh,
             fd,
             delimiter,
-            count.map(|n| n.saturating_sub(text.len())),
+            count.map(|n| n.saturating_sub(char_count(&text))),
         )
         .await?
         else {
@@ -817,6 +835,11 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
         // Process backslashes: a backslash escapes the next byte and is removed.
         let mut bytes = record.bytes.iter().copied().peekable();
         let mut continued = false;
+        if escape_next && let Some(next) = bytes.next() {
+            escaped_positions.push(text.len());
+            text.push(next);
+        }
+        escape_next = false;
         while let Some(byte) = bytes.next() {
             if byte == b'\\' {
                 match bytes.next() {
@@ -827,12 +850,20 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
                     None => {
                         if record.delimited && delimiter == Some(b'\n') {
                             continued = true;
+                        } else if !record.delimited && !record.eof {
+                            escape_next = true;
+                            continued = true;
                         }
                     }
                 }
             } else {
                 text.push(byte);
             }
+        }
+        // A count is of characters after escapes, so a pair read short reads on.
+        let cut = !record.delimited && !record.eof;
+        if cut && count.is_some_and(|n| char_count(&text) < n) {
+            continued = true;
         }
         if continued {
             continue;
