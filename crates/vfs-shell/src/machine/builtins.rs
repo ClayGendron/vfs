@@ -1493,11 +1493,10 @@ async fn refuse_usage(sh: &mut Shell, name: &str, table: &OptionTable) -> Result
 }
 
 async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> Status {
-    let Some((mut args, operands)) = options(sh, name, &MAPFILE_OPTIONS, args).await? else {
+    let Some((flags, operands)) = options(sh, name, &MAPFILE_OPTIONS, args).await? else {
         return Ok(2);
     };
-    args.extend(operands);
-    let args = args.as_slice();
+    let args = flags.as_slice();
     let mut trim = false;
     let mut count: Option<usize> = None;
     let mut skip = 0usize;
@@ -1533,8 +1532,11 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
             "-u" => fd = value().parse().unwrap_or(0),
             "-C" => callback = Some(value()),
             "-c" => quantum = value().parse().unwrap_or(5000).max(1),
-            other => target = other.to_owned(),
+            _ => {}
         }
+    }
+    if let Some(first) = operands.first() {
+        target.clone_from(first);
     }
     if !is_name(&target) {
         err(sh, name, &format!("`{target}': not a valid identifier")).await?;
@@ -2204,31 +2206,14 @@ async fn print_functions(
 }
 
 async fn unset(sh: &mut Shell, args: &[String]) -> Status {
-    let Some((mut args, operands)) = options(sh, "unset", &UNSET_OPTIONS, args).await? else {
+    let Some((flags, operands)) = options(sh, "unset", &UNSET_OPTIONS, args).await? else {
         return Ok(2);
     };
-    args.extend(operands);
-    let args = args.as_slice();
-    let mut functions = false;
-    let mut variables = false;
-    let mut nameref = false;
+    let functions = flags.iter().any(|f| f == "-f");
+    let variables = flags.iter().any(|f| f == "-v");
+    let nameref = flags.iter().any(|f| f == "-n");
     let mut status = 0;
-    for arg in args {
-        match arg.as_str() {
-            "-f" => {
-                functions = true;
-                continue;
-            }
-            "-v" => {
-                variables = true;
-                continue;
-            }
-            "-n" => {
-                nameref = true;
-                continue;
-            }
-            _ => {}
-        }
+    for arg in &operands {
         if functions && !variables {
             if sh.readonly_functions.contains(arg) {
                 err(
@@ -2590,24 +2575,21 @@ async fn list_set_options(sh: &mut Shell, verbose: bool) -> Result<(), Flow> {
 }
 
 async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
-    let Some((mut args, operands)) = options(sh, "shopt", &SHOPT_OPTIONS, args).await? else {
+    let Some((flags, names)) = options(sh, "shopt", &SHOPT_OPTIONS, args).await? else {
         return Ok(2);
     };
-    args.extend(operands);
-    let args = args.as_slice();
     let mut set_on = None;
     let mut quiet = false;
     let mut print = false;
     let mut set_style = false;
-    let mut names = Vec::new();
-    for arg in args {
-        match arg.as_str() {
+    for flag in &flags {
+        match flag.as_str() {
             "-s" => set_on = Some(true),
             "-u" => set_on = Some(false),
             "-q" => quiet = true,
             "-p" => print = true,
             "-o" => set_style = true,
-            other => names.push(other.to_owned()),
+            _ => {}
         }
     }
     let mut status = 0;
@@ -2817,27 +2799,17 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
 }
 
 async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
-    let Some((mut args, operands)) = options(sh, "command", &COMMAND_OPTIONS, args).await? else {
+    let Some((flags, rest)) = options(sh, "command", &COMMAND_OPTIONS, args).await? else {
         return Ok(2);
     };
-    args.extend(operands);
-    let args = args.as_slice();
     let mut describe = None;
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        match arg.as_str() {
+    for flag in &flags {
+        match flag.as_str() {
             "-v" => describe = Some(false),
             "-V" => describe = Some(true),
-            "-p" => {}
-            "--" => {
-                index = index.saturating_add(1);
-                break;
-            }
-            _ => break,
+            _ => {}
         }
-        index = index.saturating_add(1);
     }
-    let rest: Vec<String> = args.get(index..).unwrap_or_default().to_vec();
     if let Some(verbose) = describe {
         let source = sh.source.clone();
         let mut found = rest.is_empty();
@@ -2889,12 +2861,10 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
 }
 
 async fn wait(sh: &mut Shell, args: &[String]) -> Status {
-    let Some((mut args, operands)) = options(sh, "wait", &WAIT_OPTIONS, args).await? else {
+    let Some((flags, targets)) = options(sh, "wait", &WAIT_OPTIONS, args).await? else {
         return Ok(2);
     };
-    args.extend(operands);
-    let args = args.as_slice();
-    let mut targets = Vec::new();
+    let args = flags.as_slice();
     let mut any = false;
     let mut store: Option<String> = None;
     let mut index = 0;
@@ -2907,7 +2877,7 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
                 store = args.get(index).cloned();
                 index = index.saturating_add(1);
             }
-            other => targets.push(other.to_owned()),
+            _ => {}
         }
     }
     let jobs = sh.jobs.clone();
@@ -2922,8 +2892,16 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
                     .ok()
                     .and_then(|n| jobs.iter().find(|j| j.id == n))
                     .map(|j| j.pid)
+            } else if let Ok(pid) = target.parse::<u32>() {
+                Some(pid)
             } else {
-                target.parse::<u32>().ok()
+                err(
+                    sh,
+                    "wait",
+                    &format!("`{target}': not a pid or valid job spec"),
+                )
+                .await?;
+                return Ok(1);
             };
             match pid {
                 Some(pid) if sh.hub.borrow().job_status.contains_key(&pid) => pids.push(pid),
