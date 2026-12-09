@@ -284,6 +284,27 @@ pub enum HostError {
     Busy,
 }
 
+impl Request {
+    /// Whether the request names an empty path: a program's empty operand, which no host is
+    /// asked about, since the kernel answers it `ENOENT` before any lookup.
+    pub fn names_empty_path(&self) -> bool {
+        match self {
+            Request::Read { path, .. }
+            | Request::Write { path, .. }
+            | Request::Touch { path, .. }
+            | Request::Stat { path }
+            | Request::List { path, .. }
+            | Request::Mkdir { path, .. }
+            | Request::Remove { path, .. }
+            | Request::Chmod { path, .. } => path.is_empty(),
+            Request::Copy { from, to, .. } | Request::Move { from, to, .. } => {
+                from.is_empty() || to.is_empty()
+            }
+            _ => false,
+        }
+    }
+}
+
 impl HostError {
     /// The text a Unix tool prints for it.
     pub fn message(self) -> &'static str {

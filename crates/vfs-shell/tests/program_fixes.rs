@@ -308,3 +308,27 @@ fn rg_refuses_its_byte_offset_and_null_in_words() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// An empty operand
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_empty_operand_never_names_the_working_directory() {
+    let mut host = host();
+    host.add_dir("/work/e");
+    let mut config = host.config();
+    config.cwd = "/work/e".to_owned();
+    let outcome = host.run(
+        "rmdir ''; echo $?; mkdir -p ''; echo $?; touch ''; echo $?; chmod +x ''; echo $?",
+        config,
+    );
+    assert_eq!(String::from_utf8(outcome.stdout).unwrap(), "1\n1\n1\n1\n");
+    assert!(
+        !outcome.requests.iter().any(|r| r.contains("path: \"\"")),
+        "{:?}",
+        outcome.requests
+    );
+    let after = run_on(&mut host, "ls -d e");
+    assert_eq!(String::from_utf8(after.stdout).unwrap(), "e\n");
+}

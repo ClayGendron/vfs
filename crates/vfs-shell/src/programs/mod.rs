@@ -188,7 +188,12 @@ impl Prog<'_> {
         Ok(())
     }
 
+    /// The absolute path of an operand; an empty operand stays empty, and every request that
+    /// names it answers `NotFound`, never the working directory.
     pub fn abs(&self, path: &str) -> String {
+        if path.is_empty() {
+            return String::new();
+        }
         absolute(self.sh, path)
     }
 

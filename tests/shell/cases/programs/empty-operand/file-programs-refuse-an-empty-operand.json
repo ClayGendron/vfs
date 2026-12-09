@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "rm=1\nrm-rf=0\nrm-r=1\nmkdir=1\nmkdir-p=1\ntouch=1\nrmdir=1\nchmod=1\ncp-from=1\ncp-to=1\nmv-from=1\na\n",
+  "stderr": "rm: cannot remove '': No such file or directory\nrm: cannot remove '': No such file or directory\nmkdir: cannot create directory ‘’: No such file or directory\nmkdir: cannot create directory ‘’: No such file or directory\ntouch: cannot touch '': No such file or directory\nrmdir: failed to remove '': No such file or directory\nchmod: cannot access '': No such file or directory\ncp: cannot stat '': No such file or directory\ncp: cannot create regular file '': No such file or directory\nmv: cannot stat '': No such file or directory\n"
+}
