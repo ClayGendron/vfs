@@ -156,6 +156,12 @@ Out:
 - Whether clippy's `result_large_err` lint fires on the larger `ParseError`; if it does, `SyntaxError` is boxed.
 - How the docs export renders a new `ErrorKind` member.
 
+## Known after the build
+
+- A word bash reads only from its own line (a redirection, here-string or here-document target, the name after `for`, `select`, `case` or `function`) at the end of the text is bash's `newline` token: the error is `syntax error near unexpected token `newline'` and `incomplete` is false, as bash 5.3.15 answers `echo >`, `cat <`, `cat <<<`, `cat <<`, `for`, `select`, `case` and `function`.
+- The caret block escapes a format character (category `Cf`, such as U+202E) as `\uNNNN`, beside the control characters of decision 11.
+- A double-width character before the place counts as one column, so a terminal shows the `^` left of the place on such a line. Known, not fixed.
+
 ## Choices
 
 Decided 2026-12-09, each on the side the spec took: 1, the structured fact is built; 2, a refusal names its construct in two `data` keys of `vfs.unsupported`; 3, `expected` is the failing rule's wants; 4, a budget keeps the caret block; 5, the wire's text draws no caret.

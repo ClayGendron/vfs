@@ -8,10 +8,15 @@
 //! `NAME`, and `which NAME` prints nothing and exits 1. The names keep the word
 //! "program" in the code; a program, in the documentation, is what `exec` runs.
 
+mod clock;
 mod files;
 mod grep;
+mod identity;
+mod inspect;
 mod modes;
 mod pure;
+mod rg;
+mod run;
 pub mod sed;
 mod text;
 
@@ -25,9 +30,10 @@ use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls",
-    "mkdir", "mv", "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr",
-    "uniq", "wc", "which",
+    "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
+    "head", "hostname", "ls", "mkdir", "mv", "nl", "printenv", "rg", "rm", "sed", "seq", "sleep",
+    "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq", "wc",
+    "which", "whoami", "xargs",
 ];
 
 /// Run a library program, or `None` when the library has no such name.
@@ -37,7 +43,6 @@ pub async fn run(
     name: &str,
     words: Vec<String>,
 ) -> Result<Option<i32>, Flow> {
-    let _ = ctx;
     let args: Vec<String> = words.into_iter().skip(1).collect();
     let mut prog = Prog {
         sh,
@@ -68,8 +73,19 @@ pub async fn run(
         "seq" => pure::seq(&mut prog, &args).await?,
         "nl" => pure::nl(&mut prog, &args).await?,
         "printenv" => pure::printenv(&mut prog, &args).await?,
-        "env" => pure::env(&mut prog, &args).await?,
+        "env" => run::env(ctx, &mut prog, &args).await?,
         "which" => pure::which(&mut prog, &args).await?,
+        "rg" => rg::rg(&mut prog, &args).await?,
+        "date" => clock::date(&mut prog, &args).await?,
+        "sleep" => clock::sleep(&mut prog, &args).await?,
+        "whoami" => identity::whoami(&mut prog, &args).await?,
+        "hostname" => identity::hostname(&mut prog, &args).await?,
+        "uname" => identity::uname(&mut prog, &args).await?,
+        "xargs" => run::xargs(ctx, &mut prog, &args).await?,
+        "timeout" => run::timeout(ctx, &mut prog, &args).await?,
+        "stat" => inspect::stat(&mut prog, &args).await?,
+        "file" => inspect::file(&mut prog, &args).await?,
+        "tree" => inspect::tree(&mut prog, &args).await?,
         _ => return Ok(None),
     };
     Ok(Some(status))

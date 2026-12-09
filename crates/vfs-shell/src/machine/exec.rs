@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use super::bounds::Bounds;
 use super::expand::{self, Mode, eval_arith, expand_fields, expand_single};
 use super::files::{self, FileReader, FileWriter, ReadBuffer};
 use super::io::{self, HubRef, Stream, Task, join_all};
@@ -162,6 +163,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         literal_splits: false,
         single_word: false,
         pending_outputs: Vec::new(),
+        bounds: Bounds::default(),
     };
     for (name, value) in &config.env {
         if is_name(name) {
@@ -1317,6 +1319,10 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
             .await?;
         }
     }
+    // A command of assignments alone has no last argument, so bash leaves `$_` empty.
+    if !simple.assignments.is_empty() {
+        set_value(sh, "_", Value::Scalar(String::new()))?;
+    }
     let saved = match apply_redirects(ctx, sh, &simple.redirects).await? {
         Ok(saved) => saved,
         Err(status) => return Ok(status),
@@ -2210,9 +2216,19 @@ pub fn normalize(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// Write out every file this shell holds bytes for.
+/// Write out the files this shell owns or holds open: those it or its children opened, and
+/// those its descriptors write to. The line's own shell owns every writer.
 pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, None) {
+    let mut writers = files::owned_dirty_writers(&sh.hub, &sh.task);
+    for fd in sh.fds.values() {
+        if let Fd::FileOut(writer) = fd
+            && writer.try_borrow().is_ok_and(|this| this.is_dirty())
+            && !writers.iter().any(|held| Rc::ptr_eq(held, writer))
+        {
+            writers.push(Rc::clone(writer));
+        }
+    }
+    for writer in writers {
         let key = sh.key();
         FileWriter::flush(&writer, &sh.hub, key).await?;
     }
@@ -2221,7 +2237,7 @@ pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
 
 /// Write out bytes held for `path` before it is read.
 pub async fn sync_path(sh: &mut Shell, path: &str) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, Some(path)) {
+    for writer in files::dirty_writers(&sh.hub, path) {
         let key = sh.key();
         FileWriter::flush(&writer, &sh.hub, key).await?;
     }
@@ -2327,11 +2343,13 @@ pub async fn open_write(
         if let Err(error) = openable(sh, &absolute).await? {
             return Ok(Err(error));
         }
-        return Ok(Ok(Fd::FileOut(FileWriter::open(&sh.hub, absolute, mode))));
+        return Ok(Ok(Fd::FileOut(FileWriter::open(
+            &sh.hub, absolute, mode, &sh.task,
+        ))));
     }
     // The command may act before it ends, so the file is created, truncated or judged now, as bash
     // opens it, and a refusal stops the command before it runs.
-    let writer = FileWriter::open(&sh.hub, absolute, mode);
+    let writer = FileWriter::open(&sh.hub, absolute, mode, &sh.task);
     let key = sh.key();
     FileWriter::flush(&writer, &sh.hub, key).await?;
     let refused = writer.borrow_mut().error.take();

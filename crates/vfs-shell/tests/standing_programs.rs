@@ -230,11 +230,7 @@ fn printenv_prints_exported_variables_only() {
     assert_eq!(stdout("printenv"), "HOME=/home/agent\nPWD=/work\nTZ=UTC\n");
     assert_eq!(stdout("env"), "HOME=/home/agent\nPWD=/work\nTZ=UTC\n");
     let (_, stderr, status) = out("env X=1 true");
-    assert_eq!(status, 125);
-    assert_eq!(
-        stderr,
-        "env: an argument is not supported; env prints the exported variables\n"
-    );
+    assert_eq!((stderr.as_str(), status), ("", 0));
 }
 
 #[test]

@@ -95,3 +95,36 @@ fn a_here_document_inside_backquotes_is_a_refusal() {
         parse(source, &ParseLimits::default())
     );
 }
+
+#[test]
+fn a_word_bash_takes_only_from_the_same_line_ends_at_the_newline_token() {
+    let table: &[(&str, &[&str])] = &[
+        ("echo >", &["<word>"]),
+        ("cat <", &["<word>"]),
+        ("cat <<<", &["<word>"]),
+        ("cat <<", &["<word>"]),
+        ("for", &["<name>"]),
+        ("select", &["<name>"]),
+        ("case", &["<word>"]),
+        ("function", &["<name>"]),
+    ];
+    for (source, expected) in table {
+        let error = syntax_error(source);
+        let end = u32::try_from(source.len()).unwrap();
+        assert_eq!(
+            (
+                error.message.as_str(),
+                error.at.offset,
+                error.expected,
+                error.incomplete
+            ),
+            (
+                "syntax error near unexpected token `newline'",
+                end,
+                *expected,
+                false
+            ),
+            "{source:?}"
+        );
+    }
+}

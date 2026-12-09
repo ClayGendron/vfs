@@ -121,6 +121,8 @@ SAMPLE: int = 10
 def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
     known = _known_failures()
     chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
+    # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
+    chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
     return chosen[::SAMPLE]
 
 
@@ -834,6 +836,39 @@ def test_a_child_forked_while_the_runtime_starts_makes_its_own() -> None:
         [sys.executable, "-c", _FORK_DURING_START, "60"], capture_output=True, timeout=180, check=False
     )
     assert done.returncode == 0, done.stderr.decode()
+
+
+_TIGHT_FIRST_LINE = """
+import asyncio, os
+from vfs import AsyncVirtualFileSystem
+from vfs.authority import Authority, Principal
+from vfs.deadline import Deadline
+from vfs.shell import run_line
+
+ADA = Authority.of(Principal("ada"))
+
+async def main():
+    fs = AsyncVirtualFileSystem()
+    first = await run_line(fs, "echo first", ADA, deadline=Deadline.after(0.001))
+    later = [await run_line(fs, f"echo {i}", ADA) for i in range(10)]
+    tickers = 0
+    for task in os.listdir("/proc/self/task"):
+        with open(f"/proc/self/task/{task}/comm") as comm:
+            tickers += comm.read().strip() == "vfs-shell-epoch"
+    print(first.exit_code, [line.stdout for line in later] == [f"{i}\\n" for i in range(10)], tickers)
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="threads are counted through /proc")
+@pytest.mark.slow
+def test_a_first_line_ended_by_its_deadline_leaves_one_runtime_for_the_process() -> None:
+    # A fresh interpreter, so the 1 ms line lands on the cold compile; each made runtime starts one epoch thread.
+    done = subprocess.run([sys.executable, "-c", _TIGHT_FIRST_LINE], capture_output=True, timeout=180, check=False)
+    assert done.returncode == 0, done.stderr.decode()
+    first_status, later_ran, runtimes = done.stdout.decode().split()
+    assert (first_status, later_ran, runtimes) == ("124", "True", "1")
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the process forks")

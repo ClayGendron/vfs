@@ -8,8 +8,13 @@ use crate::machine::{
 };
 use crate::programs;
 
-/// The epoch second `time` answers with, so a run is a function of its line.
+/// The epoch second `time` answers with before any wait, so a run is a function of its line.
 pub const FIXED_TIME: i64 = 1_700_000_000;
+/// The principal `user` answers with.
+pub const USER: &str = "agent";
+/// The names `hostname` and `system` answer with: this host's, never the machine's it runs on.
+pub const HOST_NAME: &str = "reference";
+pub const SYSTEM: &str = "reference";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
@@ -80,6 +85,12 @@ pub struct MemoryHost {
     /// What the caller may do at each path, readable then writable, where a test set it; any
     /// other path may be read and written.
     access: BTreeMap<String, (bool, bool)>,
+    /// The principal `user` answers with; `None` refuses the value.
+    pub user: Option<String>,
+    /// Milliseconds the host's clock has moved past [`FIXED_TIME`]: each `Wait` moves it, at once.
+    waited: u64,
+    /// Each wait asked for, in the order the line asked.
+    waits: Vec<u64>,
 }
 
 impl Default for MemoryHost {
@@ -107,6 +118,9 @@ impl MemoryHost {
             writes: BTreeMap::new(),
             modified: BTreeMap::new(),
             access: BTreeMap::new(),
+            user: Some(USER.to_owned()),
+            waited: 0,
+            waits: Vec::new(),
         }
     }
 
@@ -171,6 +185,16 @@ impl MemoryHost {
         if let Some(Node::File { executable, .. }) = self.nodes.get_mut(path) {
             *executable = true;
         }
+    }
+
+    /// Milliseconds the line has asked this host to wait, which its clock has moved by.
+    pub fn waited_millis(&self) -> u64 {
+        self.waited
+    }
+
+    /// Each wait the line asked for, in milliseconds, in the order it asked.
+    pub fn waits(&self) -> &[u64] {
+        &self.waits
     }
 
     /// Whether anything, a file or a directory, stands at `path`.
@@ -493,6 +517,13 @@ impl MemoryHost {
                     };
                 }
                 if *parents {
+                    let mut ancestor = path.as_str();
+                    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                        if matches!(self.nodes.get(parent), Some(Node::File { .. })) {
+                            return Err(HostError::NotADirectory);
+                        }
+                        ancestor = parent;
+                    }
                     self.add_dir(path);
                     return Ok(Reply::Done);
                 }
@@ -542,6 +573,18 @@ impl MemoryHost {
                         if to.starts_with(&format!("{from}/")) || to == from {
                             return Err(HostError::Invalid);
                         }
+                        // A file never lands on a directory nor a directory on a file, anywhere in the tree.
+                        let clash = self.subtree(from).into_iter().any(|key| {
+                            let target =
+                                format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
+                            let file =
+                                |node: Option<&Node>| matches!(node, Some(Node::File { .. }));
+                            let found = self.nodes.get(&target);
+                            found.is_some() && file(self.nodes.get(&key)) != file(found)
+                        });
+                        if clash {
+                            return Err(HostError::Exists);
+                        }
                         for key in self.subtree(from) {
                             let target =
                                 format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
@@ -581,7 +624,17 @@ impl MemoryHost {
                 Ok(Reply::Done)
             }
             Request::Value { name } => match name.as_str() {
-                "time" => Ok(Reply::Text(FIXED_TIME.to_string())),
+                "time" => {
+                    let moved = i64::try_from(self.waited / 1000).unwrap_or(i64::MAX);
+                    Ok(Reply::Text(FIXED_TIME.saturating_add(moved).to_string()))
+                }
+                "user" => self
+                    .user
+                    .clone()
+                    .map(Reply::Text)
+                    .ok_or(HostError::Unsupported),
+                "hostname" => Ok(Reply::Text(HOST_NAME.to_owned())),
+                "system" => Ok(Reply::Text(SYSTEM.to_owned())),
                 "random" => {
                     self.random = self
                         .random
@@ -591,6 +644,11 @@ impl MemoryHost {
                 }
                 _ => Err(HostError::Unsupported),
             },
+            Request::Wait { millis } => {
+                self.waited = self.waited.saturating_add(*millis);
+                self.waits.push(*millis);
+                Ok(Reply::Done)
+            }
         }
     }
 }

@@ -36,14 +36,16 @@ import asyncio
 import random
 import re
 import time
+from asyncio import sleep
 from collections.abc import Mapping
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar, cast
 
 from vfs.deadline import Deadline
 from vfs.native import extension
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import SHELL_WORKERS, call_offloaded, shell_pool
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Run, Severity, classified, kind_family
 from vfs.shell import invocation
@@ -97,6 +99,17 @@ unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``ver
 request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
 runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
 
+RUNNING_LINES: Final = 4 * SHELL_WORKERS
+"""How many lines one router runs at once unless its host says otherwise: four a core. A line spends most of
+its life awaiting verbs on the loop, not holding a worker, so more lines than workers is right; the figure is a
+starting point, which a counted measurement at the reference deployment replaces."""
+
+HOST_BUDGETS: Final = BUDGETS | {"lines"}
+"""The budgets a host sets on its router by name: :data:`BUDGETS`, and ``lines``, how many lines the router
+runs at once, :data:`RUNNING_LINES` by default and a count from 1. A line past it waits for its turn, in
+arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's line does not choose
+how many others run."""
+
 LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
 """The budgets a ``cli`` call may lower: a module too small to start fails as a fault, not as a budget."""
 
@@ -111,6 +124,9 @@ RAISED: Final = "a line may lower a budget, never raise it: "
 
 DEADLINE_SECONDS: Final = 30.0
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
+
+HOST_NAME: Final = "vfs"
+"""What ``hostname`` and ``uname`` print for the host and the system: vfs, never the server's own name."""
 
 PID: Final = 1000
 """``$$`` of every line: the machine is no process, and a fixed value keeps a line a function of its input."""
@@ -202,6 +218,9 @@ _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
 LINE_OPS: Final = ("cli",)
 """The ``ops`` of a line's answer: the call that made it, which is no routed op."""
 
+# The turns the running task's lines hold, so a line run from inside one of them takes no second turn.
+_HELD: ContextVar[tuple[asyncio.Semaphore, ...]] = ContextVar("vfs.shell.held_turns", default=())
+
 
 def library_programs() -> list[str]:
     """The library's programs the machine runs itself: every one the host does not resolve."""
@@ -224,6 +243,7 @@ async def run_line(
     limits: Mapping[str, int] | None = None,
     fuel: int | None = None,
     deadline: Deadline | None = None,
+    turns: asyncio.Semaphore | None = None,
 ) -> Run:
     """Run ``line`` as ``authority`` and return its output, its exit status and its evidence.
 
@@ -236,14 +256,20 @@ async def run_line(
     instructions the line may execute, a count as ``limits`` takes one, and ``deadline`` the
     instant it must end by, ``DEADLINE_SECONDS`` from the call when not given.
 
-    The deadline bounds the whole call: the wait for a worker, each slice and each verb. A line
-    whose deadline passed before it started runs nothing; past it, no request is dispatched, and
+    ``turns`` bounds how many lines run at once, as a router's ``lines`` budget does: the line takes
+    one before its machine is made and gives it back however it ends. While it waits it holds no
+    worker and no machine and sends nothing, and the wait spends its deadline, never its fuel or its
+    verb calls. A line run from inside a line that holds the same ``turns`` takes no second one.
+
+    The deadline bounds the whole call: the wait for a turn, the wait for a worker, each slice and
+    each verb. A line whose deadline passed before it started runs nothing; past it, no request is dispatched, and
     a verb still awaited is cancelled and settles as its storage settles a cancel. Each ends the
     line ``timeout``, status 124, with what it printed so far. A write that committed before the
     stop stays committed.
 
-    The machine runs inside its WebAssembly module, one slice at a time on the process pool, so
-    the event loop never waits on it. A cancelled call cancels the line: the slice running then
+    The machine runs inside its WebAssembly module, one slice at a time on the shell's pool
+    (:func:`vfs.offload.shell_pool`), so the event loop never waits on it and no verb's hop waits
+    behind it. A cancelled call cancels the line: the slice running then
     ends within one tick of the runtime's clock.
     """
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
@@ -270,60 +296,19 @@ async def run_line(
         limits=dict(limits),
         fuel=fuel,
     )
+    held = _HELD.get()
+    if turns is None or turns in held:
+        return await _driven(fs, line, authority, start, limits, deadline)
     try:
-        machine = await _within(deadline, partial(call_offloaded, offload_pool(), partial(_started, start, deadline)))
+        await _within(deadline, turns.acquire)
     except _DeadlinePassedError:
         return _timed_out()
-    except ValueError as error:
-        kind, message, fields = error.args
-        if kind == "timeout":
-            return _timed_out()
-        data = _with_caret(line, dict(fields))
-        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
-        where = f"line {data['line']}: " if "line" in data else ""
-        printed = f"{SHELL_NAME}: {where}{message}\n"
-        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
-    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-    host = _Host(fs, authority, verb_calls, deadline)
-    stdout = bytearray()
-    stderr = bytearray()
-    statuses: list[tuple[int, ...]] = []
-    replies: list[tuple[str, str, object]] = []
+    token = _HELD.set((*held, turns))
     try:
-        while True:
-            stepped = partial(call_offloaded, offload_pool(), partial(machine.step, replies))
-            output, requests, (state, status, reason), ended = await _within(deadline, stepped)
-            statuses.extend(tuple(pipeline) for pipeline in ended)
-            for stream, chunk in output:
-                (stdout if stream == 1 else stderr).extend(chunk)
-            replies = [
-                (key, *await _within(deadline, partial(host.answer, op, {**args, "key": key})))
-                for key, op, args in requests
-            ]
-            if state != "running":
-                break
-    except asyncio.CancelledError:
-        machine.cancel()
-        raise
-    except _BudgetSpentError:
-        machine.cancel()
-        state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
-    except _DeadlinePassedError:
-        machine.cancel()
-        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
-    errors = list(host.evidence)
-    if state == "ended":
-        errors.append(_ended(reason or ""))
-        stderr.extend(budget_sentence(reason or "").encode())
-    return Run(
-        ops=LINE_OPS,
-        errors=errors,
-        stdout=stdout.decode(errors="replace"),
-        stderr=stderr.decode(errors="replace"),
-        exit_code=status,
-        statuses=tuple(statuses),
-        fuel_used=machine.fuel_used,
-    )
+        return await _driven(fs, line, authority, start, limits, deadline)
+    finally:
+        _HELD.reset(token)
+        turns.release()
 
 
 # ---------------------------------------------------------------------------
@@ -332,16 +317,31 @@ async def run_line(
 
 
 def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
-    """Every budget of :data:`BUDGETS` for the lines of one router: ``given`` where it names one, else its default.
+    """Every budget of :data:`HOST_BUDGETS` for one router: ``given`` where it names one, else its default.
 
-    A host may set a budget above or below its default. A name outside :data:`BUDGETS`, or a value that
-    is no integer from 0 to 2**64 (a bool is none), raises ``ValueError`` naming it.
+    A host may set a budget above or below its default. A name outside :data:`HOST_BUDGETS`, a value that
+    is no integer from 0 to 2**64 (a bool is none), or ``lines`` of 0 raises ``ValueError`` naming it.
     """
     given = {} if given is None else given
-    detail = _unbudgeted(given, BUDGETS)
+    detail = _unbudgeted(given, HOST_BUDGETS)
     if detail is not None:
         raise ValueError(detail)
-    return {**dict(extension().SHELL_BUDGETS), **given}
+    if given.get("lines") == 0:
+        raise ValueError("lines is a count from 1: a router that runs no line would answer every cli call 124")
+    return {**dict(extension().SHELL_BUDGETS), "lines": RUNNING_LINES, **given}
+
+
+class RouterLines(NamedTuple):
+    """A router's shell side: every budget by name, and the turns of the lines it runs at once."""
+
+    budgets: dict[str, int]
+    turns: asyncio.Semaphore
+
+
+def router_lines(given: Mapping[str, int] | None = None) -> RouterLines:
+    """The budgets :func:`host_budgets` gives for ``given``, and a turn for each of its ``lines``."""
+    budgets = host_budgets(given)
+    return RouterLines(budgets, asyncio.Semaphore(budgets["lines"]))
 
 
 async def run_cli(
@@ -349,6 +349,7 @@ async def run_cli(
     line: str,
     authority: Authority,
     budgets: Mapping[str, int],
+    turns: asyncio.Semaphore | None = None,
     *,
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
@@ -356,9 +357,10 @@ async def run_cli(
 ) -> Run:
     """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
 
-    ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, a value
-    that is no count, a ``limits`` that is no mapping, or a value above the host's fails the call as
-    ``invalid`` with exit status 2, before the line starts or asks anything.
+    ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, ``lines``
+    included, a value that is no count, a ``limits`` that is no mapping, or a value above the host's fails
+    the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``turns`` is the
+    router's bound on its running lines, as :func:`run_line` takes it.
     """
     limits = {} if limits is None else limits
     detail = _unbudgeted(limits, LOWERABLE)
@@ -369,9 +371,9 @@ async def run_cli(
     if raised:
         detail = RAISED + ", ".join(f"{name} {asked[name]} is above {budgets[name]}" for name in raised)
         return refused_line(classified(ErrorKind.invalid, detail=detail))
-    chosen = {**budgets, **asked}
+    chosen = {name: value for name, value in {**budgets, **asked}.items() if name != "lines"}
     fuel = chosen.pop("fuel")
-    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel)
+    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel, turns=turns)
 
 
 # ---------------------------------------------------------------------------
@@ -403,20 +405,40 @@ def budget_sentence(reason: str) -> str:
 
 
 class _Spent(NamedTuple):
-    """The budget a line's terminal reason names, ``Budget("verb_calls", 1)``, and its size."""
+    """The budget a line's terminal reason names, ``Budget("output", 100)``, by the key a caller passes in
+    ``limits``, and its size, ``None`` for a budget no key sets."""
 
     budget: str
-    limit: int
+    limit: int | None
 
     @classmethod
     def of(cls, reason: str) -> _Spent | None:
         matched = _BUDGET_REASON.fullmatch(reason)
-        return None if matched is None else cls(matched[1], int(matched[2]))
+        if matched is None:
+            return None
+        name = _BUDGET_KEYS.get(matched[1], matched[1])
+        return cls(name, int(matched[2]) if name in BUDGETS else None)
 
     @property
     def sentence(self) -> str:
-        return f"the line stopped at its {self.budget} budget of {self.limit}"
+        size = "" if self.limit is None else f" of {self.limit}"
+        return f"the line stopped at its {self.budget} budget{size}"
 
+    @property
+    def data(self) -> dict[str, object]:
+        return {"budget": self.budget} if self.limit is None else self._asdict()
+
+
+_BUDGET_KEYS: Final[dict[str, str]] = {
+    "output": "output_bytes",
+    "memory": "memory_bytes",
+    "module_memory": "module_memory_bytes",
+    "source": "source_bytes",
+}
+"""The ``limits`` key of each budget the machine names otherwise."""
+
+UNKEYED_BUDGETS: Final = frozenset({"stack", "brace_words", "glob_visits"})
+"""Budgets that can end a line and that no ``limits`` key sets: a line they end names them with no size."""
 
 _BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
 
@@ -424,6 +446,91 @@ _BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
 def _timed_out() -> Run:
     """The answer of a line its deadline stopped before the machine was made."""
     return Run(ops=LINE_OPS, errors=[_ended("Deadline")], exit_code=DEADLINE_STATUS)
+
+
+async def _driven(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    start: Callable[..., Any],
+    limits: Mapping[str, int],
+    deadline: Deadline,
+) -> Run:
+    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
+    try:
+        machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
+    except _DeadlinePassedError:
+        return _timed_out()
+    except ValueError as error:
+        kind, message, fields = error.args
+        if kind == "timeout":
+            return _timed_out()
+        data = _with_caret(line, dict(fields))
+        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
+        where = f"line {data['line']}: " if "line" in data else ""
+        printed = f"{SHELL_NAME}: {where}{message}\n"
+        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
+    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
+    host = _Host(fs, authority, verb_calls, deadline)
+    stdout = bytearray()
+    stderr = bytearray()
+    statuses: list[tuple[int, ...]] = []
+    replies: list[tuple[str, str, object]] = []
+    try:
+        while True:
+            stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
+            output, requests, (state, status, reason), ended = await _within(deadline, stepped)
+            statuses.extend(tuple(pipeline) for pipeline in ended)
+            for stream, chunk in output:
+                (stdout if stream == 1 else stderr).extend(chunk)
+            replies = await _answered(host, requests, deadline)
+            if state != "running":
+                break
+    except asyncio.CancelledError:
+        machine.cancel()
+        raise
+    except _BudgetSpentError:
+        machine.cancel()
+        state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
+    except _DeadlinePassedError:
+        machine.cancel()
+        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
+    errors = list(host.evidence)
+    if state == "ended":
+        errors.append(_ended(reason or ""))
+        stderr.extend(budget_sentence(reason or "").encode())
+    return Run(
+        ops=LINE_OPS,
+        errors=errors,
+        stdout=stdout.decode(errors="replace"),
+        stderr=stderr.decode(errors="replace"),
+        exit_code=status,
+        statuses=tuple(statuses),
+        fuel_used=machine.fuel_used,
+    )
+
+
+async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:
+    """The replies to one step's requests, in request order. The step's waits run together, as the
+    stages of a pipeline sleep at once; every other request is answered one after another, in order.
+    However the step ends, no wait is left running."""
+    answers: dict[int, tuple[str, object]] = {}
+    waits = {
+        at: asyncio.ensure_future(_within(deadline, partial(host.answer, op, {**args, "key": key})))
+        for at, (key, op, args) in enumerate(requests)
+        if op == "wait"
+    }
+    try:
+        for at, (key, op, args) in enumerate(requests):
+            if at not in waits:
+                answers[at] = await _within(deadline, partial(host.answer, op, {**args, "key": key}))
+        for at, wait in waits.items():
+            answers[at] = await wait
+    finally:
+        for wait in waits.values():
+            wait.cancel()
+        await asyncio.gather(*waits.values(), return_exceptions=True)
+    return [(key, *answers[at]) for at, (key, _, _) in enumerate(requests)]
 
 
 def _started(start: Callable[..., T], deadline: Deadline) -> T:
@@ -453,7 +560,7 @@ def _ended(reason: str) -> ResultError:
     """The fact for a line a budget, a cancel or a fault ended."""
     spent = _Spent.of(reason)
     if spent is not None:
-        return classified(ErrorKind.budget_exhausted, detail=spent.sentence, data=spent._asdict())
+        return classified(ErrorKind.budget_exhausted, detail=spent.sentence, data=spent.data)
     if reason.startswith("Budget"):
         return classified(ErrorKind.budget_exhausted, detail=reason)
     if reason.startswith("Cancelled"):
@@ -463,7 +570,7 @@ def _ended(reason: str) -> ResultError:
     return classified(ErrorKind.internal, detail=reason)
 
 
-_UNCOUNTED: Final = frozenset({"value", "feed"})
+_UNCOUNTED: Final = frozenset({"value", "feed", "wait"})
 """The requests the machine does not count as verb calls, so neither does the host."""
 
 
@@ -577,12 +684,25 @@ class _Host:
         if op == "list":
             return await self._list(args["path"], args.get("after"))
         if op == "value":
-            return _value(args["name"])
+            return _value(args["name"], self._authority.actor.sub)
+        if op == "wait":
+            return await self._wait(args["millis"])
         if op == "start":
             return await self._start(args)
         if op == "feed":
             return await self._feed(args)
         return await self._mutate(op, args)
+
+    async def _wait(self, millis: int) -> tuple[str, object]:
+        """Wait ``millis`` on the event loop, holding no worker and no machine; a wait that reaches the
+        line's deadline stops there and ends the line, so no ``sleep`` outlives its call."""
+        seconds = millis / 1000
+        left = self._deadline.remaining()
+        if left is not None and left <= seconds:
+            await sleep(left)
+            raise _DeadlinePassedError
+        await sleep(seconds)
+        return "done", None
 
     async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
         """A slice of the body the open named ``opened`` saw. Its first read is a ``read`` of the
@@ -812,8 +932,14 @@ def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
     return replies
 
 
-def _value(name: str) -> tuple[str, object]:
-    """A value that is not a function of the line."""
+def _value(name: str, user: str = "") -> tuple[str, object]:
+    """A value that is not a function of the line: the clock, a random number, or ``user``, the
+    principal the line runs as, or ``hostname`` and ``system``, which name vfs. Nothing of the server
+    itself (its user, its name, its kernel) is a value."""
+    if name == "user":
+        return "text", user
+    if name in ("hostname", "system"):
+        return "text", HOST_NAME
     if name == "time":
         return "text", str(int(time.time()))
     if name == "random":

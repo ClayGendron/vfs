@@ -8,7 +8,9 @@
 //! is listed a page at a time, each page after the key the host gave the last.
 
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
+use std::task::{Context, Poll};
 
 use super::exec::{Flow, sync_path};
 use super::io::{self, HubRef};
@@ -159,18 +161,30 @@ pub struct FileWriter {
     pub error: Option<HostError>,
     /// A write was refused: the writer sends nothing again, whoever holds it.
     failed: bool,
+    /// A flush's request is awaiting its reply; another flush waits for it, so each range of
+    /// bytes, and the opening mode, is sent once and in order.
+    in_flight: bool,
+    /// The task path of the shell that opened the writer; that shell and its children own it.
+    owner: Vec<u32>,
     hub: HubRef,
 }
 
 impl FileWriter {
     /// A writer for `path`, already judged openable, that writes nothing until its first flush.
-    pub fn open(hub: &HubRef, path: String, mode: WriteMode) -> Rc<RefCell<FileWriter>> {
+    pub fn open(
+        hub: &HubRef,
+        path: String,
+        mode: WriteMode,
+        owner: &[u32],
+    ) -> Rc<RefCell<FileWriter>> {
         let writer = Rc::new(RefCell::new(FileWriter {
             path,
             buffer: Vec::new(),
             pending: Some(mode),
             error: None,
             failed: false,
+            in_flight: false,
+            owner: owner.to_vec(),
             hub: Rc::clone(hub),
         }));
         let mut hub = hub.borrow_mut();
@@ -194,12 +208,19 @@ impl FileWriter {
         !self.failed && (!self.buffer.is_empty() || self.pending.is_some())
     }
 
+    /// Whether the shell at `task` owns this writer: it or one of its parents opened it.
+    pub fn owned_by(&self, task: &[u32]) -> bool {
+        self.owner.starts_with(task)
+    }
+
     /// Write what is held as one request: the opening mode the first time, appending after.
+    /// A flush already awaiting its reply is waited for first; bytes held meanwhile go next.
     pub async fn flush(
         writer: &Rc<RefCell<FileWriter>>,
         hub: &HubRef,
         key: RequestKey,
     ) -> Result<(), Fatal> {
+        Landed(Rc::clone(writer)).await;
         let (path, data, mode) = {
             let mut this = writer.borrow_mut();
             if !this.is_dirty() {
@@ -209,10 +230,13 @@ impl FileWriter {
             this.hub.borrow_mut().release(data.len());
             // The opening mode holds until a write is accepted: a refused writer never appends.
             let mode = this.pending.unwrap_or(WriteMode::Append);
+            this.in_flight = true;
             (this.path.clone(), data, mode)
         };
-        let reply = super::io::host_call(hub, key, Request::Write { path, data, mode }).await?;
+        let reply = super::io::host_call(hub, key, Request::Write { path, data, mode }).await;
         let mut this = writer.borrow_mut();
+        this.in_flight = false;
+        let reply = reply?;
         match reply {
             Reply::Error(error) => {
                 this.error = Some(error);
@@ -223,6 +247,21 @@ impl FileWriter {
             _ => this.pending = None,
         }
         Ok(())
+    }
+}
+
+/// Ready once no flush of the writer is awaiting its reply.
+struct Landed(Rc<RefCell<FileWriter>>);
+
+impl Future for Landed {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0.borrow().in_flight {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
     }
 }
 
@@ -260,21 +299,30 @@ pub fn refusal_text(lineno: u32, path: &str, error: HostError) -> String {
     format!("bash: line {lineno}: {path}: {}\n", error.message())
 }
 
-/// The writers holding bytes for `path`, or for any path when `path` is `None`.
-pub fn dirty_writers(hub: &HubRef, path: Option<&str>) -> Vec<Rc<RefCell<FileWriter>>> {
+/// The writers the shell at `task` owns that hold bytes: those it or its children opened.
+pub fn owned_dirty_writers(hub: &HubRef, task: &[u32]) -> Vec<Rc<RefCell<FileWriter>>> {
+    hub.borrow()
+        .writers
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|writer| {
+            writer
+                .try_borrow()
+                .is_ok_and(|this| this.is_dirty() && this.owned_by(task))
+        })
+        .collect()
+}
+
+/// The writers holding bytes for `path`, or for a path under it.
+pub fn dirty_writers(hub: &HubRef, path: &str) -> Vec<Rc<RefCell<FileWriter>>> {
+    let under = format!("{}/", path.trim_end_matches('/'));
     hub.borrow()
         .writers
         .iter()
         .filter_map(Weak::upgrade)
         .filter(|writer| {
             writer.try_borrow().is_ok_and(|this| {
-                this.is_dirty()
-                    && path.is_none_or(|path| {
-                        this.path == path
-                            || this
-                                .path
-                                .starts_with(&format!("{}/", path.trim_end_matches('/')))
-                    })
+                this.is_dirty() && (this.path == path || this.path.starts_with(&under))
             })
         })
         .collect()

@@ -187,7 +187,10 @@ impl Future for HostCall {
             return Poll::Ready(Err(fatal));
         }
         if let Some(request) = this.request.take() {
-            if !matches!(request, Request::Value { .. } | Request::Feed { .. }) {
+            if !matches!(
+                request,
+                Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+            ) {
                 if hub.verb_calls >= hub.verb_limit {
                     let spent = Fatal::Budget("verb_calls", hub.verb_limit);
                     hub.fatal = Some(spent.clone());
