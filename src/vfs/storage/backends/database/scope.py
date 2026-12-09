@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from sqlalchemy import and_, or_, select
 
+from vfs.ops import SCAN_TIER_BUDGET as SCAN_TIER_BUDGET
 from vfs.paths import TRASH_ROOT, _under_meta_root
 from vfs.pattern_matching import ROW_GATE_FIELDS, PatternError, compile_filter, escape_glob
 from vfs.storage.backends.database import dialects
@@ -68,14 +69,6 @@ if TYPE_CHECKING:
 # facts, size_bytes (prices the content read), the tombstone, and what a
 # view judges by.
 FETCH_RIDE: Final = ROW_GATE_FIELDS | {"size_bytes", "deleted_at"} | RIGHTS_FIELDS
-
-# The count at which both verbs cut the path-ordered scan tier: grep's
-# pool of index candidates plus scan rows, search's overlay whole. Re-derived
-# from the linux-scale sweep: a candidate costs ~75 µs (fetch-dominated), so
-# 25,000 bounds a saturated call near ~2 s while un-truncating every
-# benchmark row search semantics can justify. A tripped budget truncates
-# with a warning that says what each tier took.
-SCAN_TIER_BUDGET: Final = 25_000
 
 
 class ScanNominees(NamedTuple):

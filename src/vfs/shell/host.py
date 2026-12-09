@@ -39,14 +39,14 @@ from asyncio import sleep
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
-from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Run, Severity, classified, kind_family
-from vfs.shell import invocation
+from vfs.results import ErrorKind, ResultError, Run, classified
+from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
+from vfs.results.execution import with_caret
 from vfs.shell.budgets import (
     BUDGET_STATUS as BUDGET_STATUS,
 )
@@ -97,16 +97,37 @@ from vfs.shell.budgets import (
 from vfs.shell.budgets import (
     router_lines as router_lines,
 )
-from vfs.shell.invocation import Invocation, Ran, Reads
+from vfs.shell.host_components import (
+    LINE_FACTS as LINE_FACTS,
+)
+from vfs.shell.host_components import (
+    READING_BYTES as READING_BYTES,
+)
+from vfs.shell.host_components import (
+    SPELLINGS as SPELLINGS,
+)
+from vfs.shell.host_components import (
+    OpenFileCache,
+    ProgramRunner,
+    RefusalLog,
+)
 from vfs.shell.programs import PROGRAMS
-from vfs.shell.unavailable import UNAVAILABLE_PROGRAMS
+from vfs.shell.unavailable import (
+    NETWORK_REFUSAL as NETWORK_REFUSAL,
+)
+from vfs.shell.unavailable import (
+    REFUSED_PROGRAMS as REFUSED_PROGRAMS,
+)
+from vfs.shell.unavailable import (
+    UNKNOWN_PROGRAMS as UNKNOWN_PROGRAMS,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.results import Outcome
-    from vfs.shell.invocation import Caller, Router
+    from vfs.shell.invocation import Router
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.
 T = TypeVar("T")
@@ -133,11 +154,6 @@ PID: Final = 1000
 
 _KIND_OF: Final[dict[str, str]] = {"directory": "directory"}
 
-READING_BYTES: Final = 128 << 20
-"""Bytes of the bodies open files hold at once. Each open of a file is one ``read`` of its whole body,
-held until the open reads its end; past this, the body read least recently gives way, since a reader
-may stop early, and its open reads it again only at the version it first saw."""
-
 LISTING_PAGE: Final = 1_000
 """Rows one listing request answers with. A directory of more children is listed in pages, each one
 ``ls`` after the key ``next_after`` gave the last, so the host holds one page at a time, a plain
@@ -154,58 +170,8 @@ MICROSECOND: Final = timedelta(microseconds=1)
 
 _EPOCH: Final = datetime.fromtimestamp(0, UTC)
 
-_BODY: Final = frozenset({"content", "data", "content_hash"})
-"""The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash
-tells two files at one version apart."""
-
 _REPLACING: Final = frozenset({"content", "data", "executable"})
 """The columns a replacing ``cp`` or ``mv`` reads its source with: its body and its bit."""
-
-_HOST_ERROR: Final[dict[str, str]] = {
-    ErrorKind.not_found: "not_found",
-    ErrorKind.exists: "exists",
-    ErrorKind.not_empty: "not_empty",
-    ErrorKind.permission_denied: "permission_denied",
-    ErrorKind.unauthenticated: "permission_denied",
-    ErrorKind.read_only: "permission_denied",
-    ErrorKind.unsupported: "unsupported",
-    ErrorKind.busy: "busy",
-    ErrorKind.unavailable: "io",
-}
-"""The host error a router refusal reads as, by its kind or else its nearest parent in this table, so
-every kind of the ``unavailable`` family reads as ``Input/output error``; ``wrong_kind`` reads by
-the kind it names."""
-
-NETWORK_REFUSAL: Final = (
-    "network access is not available inside vfs; read a file with cat, or find one with grep or search"
-)
-"""What a line prints for a network program: vfs knows it and does not run it, so it exits 126."""
-
-REFUSED_PROGRAMS: Final[dict[str, str]] = {"curl": NETWORK_REFUSAL, "wget": NETWORK_REFUSAL}
-"""Programs vfs knows and will not run, each with what the line prints; the command exits 126."""
-
-UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
-    "git": "command not found; vfs keeps versions itself: stat shows a version, /.vfs/trash holds deleted files",
-    "sudo": "command not found; a line runs with its caller's rights and no others",
-    "python3": "command not found; vfs runs no interpreter inside a line",
-    "python": "command not found; vfs runs no interpreter inside a line",
-    "perl": "command not found; sed -i edits a file in place",
-    **UNAVAILABLE_PROGRAMS,
-}
-"""Names vfs never runs, each with a hint at what does the work here; the command exits 127, and the line
-keeps one ``unrecognized`` warning naming the program."""
-
-SPELLINGS: Final[dict[str, str]] = {"trav": "traverse"}
-"""Short names a line may type for a program vfs runs: the program runs as its own name, and no
-verb or operation is named by the short one."""
-
-LINE_FACTS: Final = 100
-"""Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
-the rest are counted in one rollup, so a loop of refusals leaves a bounded result."""
-
-CARET_WINDOW: Final = 80
-"""Characters of the source line a syntax error keeps as ``text`` around its place; a longer line
-is cut to this many, with the place inside them."""
 
 _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
     "syntax": ErrorKind.syntax,
@@ -386,7 +352,7 @@ async def _driven(
         kind, message, fields = error.args
         if kind == "timeout":
             return _timed_out()
-        data = _with_caret(line, dict(fields))
+        data = with_caret(line, dict(fields))
         fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
         where = f"line {data['line']}: " if "line" in data else ""
         printed = f"{SHELL_NAME}: {where}{message}\n"
@@ -501,30 +467,12 @@ class _Metered:
         return drawn
 
 
-class _Seen(NamedTuple):
-    """The body an open saw at its first read: its path, its version and the hash of its bytes.
-    A version alone does not name a file, since a file moved in, copied in or written new can
-    stand at a path at the version another had."""
-
-    path: str
-    version: int | None
-    content_hash: str | None
-
-
 class _BudgetSpentError(Exception):
     """The line's verb calls, its programs' included, have reached its budget."""
 
 
 class _DeadlinePassedError(Exception):
     """The line's deadline passed before a request, a verb or a slice could begin, or while it ran."""
-
-
-class _Reading(NamedTuple):
-    """A program that asked for its standard input: the program, its start, and the bytes fed so far."""
-
-    program: Callable[[Caller, Invocation], Awaitable[Ran | Reads | None]]
-    asked: Invocation
-    gathered: bytearray
 
 
 class _Host:
@@ -536,14 +484,13 @@ class _Host:
         self._deadline = deadline or Deadline.never()
         self._verb_budget = verb_calls
         self._verb_calls = 0
-        self._bodies: dict[_Seen, bytes] = {}
-        self._held = 0
-        self._opens: dict[str, _Seen] = {}
-        self._sharers: dict[_Seen, int] = {}
-        self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
-        self._reading: dict[str, _Reading] = {}
-        self._facts: dict[tuple[str, str | None, str], ResultError] = {}
-        self._unkept = 0
+        self._log = RefusalLog(limit=LINE_FACTS)
+        self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES)
+        self._programs = ProgramRunner(self._log)
+
+    @property
+    def _held(self) -> int:
+        return self._files.held
 
     @property
     def fs(self) -> Router:
@@ -566,22 +513,11 @@ class _Host:
     @property
     def evidence(self) -> list[ResultError]:
         """Each distinct refusal of the line once, as a warning, and a rollup of those past the count."""
-        facts = list(self._facts.values())
-        if self._unkept:
-            message = f"{self._unkept} more refusals inside the line are not kept"
-            rollup = {"vfs.rollup": {"count": self._unkept, "sources": []}}
-            facts.append(classified(ErrorKind.truncated, detail=message, data=rollup, severity=Severity.warning))
-        return facts
+        return self._log.evidence
 
     def keep(self, fact: ResultError) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than ``LINE_FACTS`` are kept."""
-        key = (str(fact.kind), fact.path, fact.message)
-        if key in self._facts:
-            return
-        if len(self._facts) >= LINE_FACTS:
-            self._unkept += 1
-            return
-        self._facts[key] = fact.model_copy(update={"severity": Severity.warning})
+        self._log.keep(fact)
 
     async def answer(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
         """The reply to one request, as the machine reads it."""
@@ -600,8 +536,11 @@ class _Host:
         if op == "start":
             return await self._start(args)
         if op == "feed":
-            return await self._feed(args)
+            return await self._programs.feed(self, args)
         return await self._mutate(op, args)
+
+    async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
+        return await self._programs.start(self, args)
 
     async def _wait(self, millis: int) -> tuple[str, object]:
         """Wait ``millis`` on the event loop, holding no worker and no machine; a wait that reaches the
@@ -615,55 +554,7 @@ class _Host:
         return "done", None
 
     async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
-        """A slice of the body the open named ``opened`` saw. Its first read is a ``read`` of the
-        whole body, judged as the caller; a later one reads it again only if it gave way, and
-        refuses it if the file has moved to another version since. Opens that saw one version of
-        one file share its body."""
-        seen = self._opens.get(opened)
-        body = None if seen is None else self._bodies.pop(seen, None)
-        if body is None:
-            result = await self._fs.read(path, columns=_BODY, authority=self._authority)
-            refusal = self._refusal(result)
-            if refusal is not None:
-                self._close(opened)
-                return refusal
-            row = result.rows[0]
-            if seen is not None and (seen.version, seen.content_hash) != (row.version, row.content_hash):
-                self._close(opened)
-                self.keep(classified(ErrorKind.conflict, Path(path), detail="the file changed while it was open"))
-                return "error", "invalid"
-            if seen is None:
-                seen = _Seen(path, row.version, row.content_hash)
-                self._opens[opened] = seen
-                self._sharers[seen] = self._sharers.get(seen, 0) + 1
-            self._held -= len(self._bodies.pop(seen, b""))
-            body = row.data if row.data is not None else (row.content or "").encode()
-        else:
-            self._held -= len(body)
-        end = offset + length
-        if end >= len(body):
-            self._close(opened)
-        if seen in self._sharers:
-            self._hold(seen, body)
-        return "data", (body[offset:end], end >= len(body))
-
-    def _close(self, opened: str) -> None:
-        """Forget the open named ``opened``, and the body it saw once no other open shares it."""
-        seen = self._opens.pop(opened, None)
-        if seen is None:
-            return
-        self._sharers[seen] -= 1
-        if not self._sharers[seen]:
-            del self._sharers[seen]
-            self._held -= len(self._bodies.pop(seen, b""))
-
-    def _hold(self, seen: _Seen, body: bytes) -> None:
-        """Keep ``body`` for the opens that saw it, last in line. Past ``READING_BYTES`` the bodies
-        read least recently give way, never this one; their opens keep the version they saw."""
-        self._bodies[seen] = body
-        self._held += len(body)
-        while self._held > READING_BYTES and len(self._bodies) > 1:
-            self._held -= len(self._bodies.pop(next(iter(self._bodies))))
+        return await self._files.read(path, opened, offset, length)
 
     async def _stat(self, path: str) -> tuple[str, object]:
         result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)
@@ -695,55 +586,6 @@ class _Host:
             for row in result.rows
         ]
         return "entries", (entries, None if result.next_after is None else str(result.next_after))
-
-    async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
-        """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found."""
-        name = SPELLINGS.get(args["name"], args["name"])
-        if name in REFUSED_PROGRAMS:
-            self.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
-            return "refused", (126, REFUSED_PROGRAMS[name])
-        if name in UNKNOWN_PROGRAMS:
-            self.keep(classified(ErrorKind.unrecognized, detail=f"{name}: {UNKNOWN_PROGRAMS[name]}"))
-            return "refused", (127, UNKNOWN_PROGRAMS[name])
-        program = PROGRAMS.get(name)
-        if program is None:
-            return "error", "not_found"
-        asked = Invocation(list(args["args"]), args["cwd"], bool(args["piped"]), None)
-        ran = await program(self, asked)
-        if ran is None:
-            return "library", None
-        if isinstance(ran, Reads):
-            # The program asked for its input: the machine feeds it, and the feeds are gathered.
-            self._reading[args["key"]] = _Reading(program, asked, bytearray())
-            return "started", True
-        self._running[args["key"]] = _replies(ran)
-        # A program that did not ask reads nothing: its input stays for the line's next reader.
-        return "started", False
-
-    async def _feed(self, args: dict[str, Any]) -> tuple[str, object]:
-        """The next of a program's writes, in the order it made them, its status on the last.
-
-        A program that asked for its input is fed first: each feed's bytes are gathered, up to the
-        bound of a list and one byte, and the program is called again with them at the input's end
-        or past the bound. Its first write then ends the feeding, so the machine reads no more.
-        """
-        key = args["program"]
-        reading = self._reading.get(key)
-        if reading is not None:
-            room = invocation.FILES_FROM_BYTES + 1 - len(reading.gathered)
-            reading.gathered.extend(args["data"][:room])
-            if not args["eof"] and len(reading.gathered) <= invocation.FILES_FROM_BYTES:
-                return "output", (b"", b"", None)
-            del self._reading[key]
-            ran = await reading.program(self, reading.asked._replace(stdin=bytes(reading.gathered)))
-            # A program handed its input has what it asked for, and answers with what it ran.
-            assert isinstance(ran, Ran)
-            self._running[key] = _replies(ran)
-        replies = self._running[key]
-        reply = replies.pop(0)
-        if not replies:
-            del self._running[key]
-        return "output", reply
 
     async def _mutate(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
         fs, who = self._fs, self._authority
@@ -802,39 +644,7 @@ class _Host:
         return self._refusal(await fs.delete(source, cascade=False, authority=who)) or ("done", None)
 
     def _refusal(self, result: Outcome, *, keep: bool = True) -> tuple[str, object] | None:
-        """The host error for a refused verb, kept as evidence; ``None`` when the verb succeeded."""
-        if result.success:
-            return None
-        fact = result.failures[0]
-        if keep:
-            self.keep(fact)
-        if fact.kind == ErrorKind.wrong_kind:
-            named = (fact.data or {}).get("kind")
-            return "error", "is_a_directory" if named == "directory" else "not_a_directory"
-        return "error", _host_error(fact.kind)
-
-
-def _host_error(kind: str) -> str:
-    """The host error for a refusal of ``kind``: its row, else its nearest parent's, else ``invalid``."""
-    value = str(kind_family(kind) or kind)
-    while value not in _HOST_ERROR and "." in value:
-        value = value.rsplit(".", 1)[0]
-    return _HOST_ERROR.get(value, "invalid")
-
-
-def _with_caret(source: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """``fields`` of a start failure, and for one with a place, the ``text`` of its line around the
-    place, at most :data:`CARET_WINDOW` characters, and the ``caret``, the place's index in it."""
-    offset = fields.get("offset")
-    if type(offset) is not int:
-        return fields
-    encoded = source.encode()
-    start = encoded.rfind(b"\n", 0, offset) + 1
-    end = encoded.find(b"\n", offset)
-    line = encoded[start : len(encoded) if end < 0 else end].decode(errors="replace")
-    index = len(encoded[start:offset].decode(errors="replace"))
-    first = max(0, min(index - CARET_WINDOW // 2, len(line) - CARET_WINDOW))
-    return {**fields, "text": line[first : first + CARET_WINDOW], "caret": index - first}
+        return self._log.refusal(result, keep=keep)
 
 
 def _micros(stamp: datetime | None) -> int | None:
@@ -850,18 +660,6 @@ def _body(data: bytes) -> dict[str, Any]:
         return {"content": data.decode()}
     except UnicodeDecodeError:
         return {"data": data}
-
-
-def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
-    """A program's writes as the replies to its feeds, in order, its status on the last."""
-    replies: list[tuple[bytes, bytes, int | None]] = [
-        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
-    ]
-    if replies:
-        replies[-1] = (*replies[-1][:2], ran.status)
-    else:
-        replies.append((b"", b"", ran.status))
-    return replies
 
 
 def _value(name: str, user: str = "") -> tuple[str, object]:

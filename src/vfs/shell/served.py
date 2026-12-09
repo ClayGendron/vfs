@@ -48,6 +48,7 @@ from fnmatch import fnmatchcase
 from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from vfs.ops import SCAN_TIER_BUDGET
 from vfs.params import INT_CEILING
 from vfs.result_errors import ErrorKind
 from vfs.results import classified
@@ -62,9 +63,9 @@ from vfs.shell.invocation import (
     quoted,
     reason,
     report,
+    report_facts,
 )
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
-from vfs.storage.backends import SCAN_TIER_BUDGET
 
 if TYPE_CHECKING:
     from vfs.models import EntryRow, GrepHit
@@ -325,11 +326,8 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     if quiet and selected:
         return out.done(0)
     shown_as = {root.path: root.shown for root in roots}
-    for fact in facts:
-        caller.keep(fact)
-        where = shown_as.get(str(fact.path), str(fact.path)) if fact.path is not None else None
-        out.err(f"grep: {where}: {reason(fact)}\n" if where is not None else f"grep: {reason(fact)}\n")
-    if trouble or facts:
+    trouble = report_facts(caller, out, "grep", facts, shown_as) or trouble
+    if trouble:
         return out.done(2)
     return out.done(0 if selected else 1)
 

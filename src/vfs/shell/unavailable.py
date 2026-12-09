@@ -55,6 +55,14 @@ DEVELOPER_VERBS: Final = (
 """Verbs with no command spelling, kept from the tools a line is given: a command word is a
 spelling of a verb an agent is given, or a builtin, and these are neither."""
 
+NETWORK_REFUSAL: Final = (
+    "network access is not available inside vfs; read a file with cat, or find one with grep or search"
+)
+"""What a line prints for a network program: vfs knows it and does not run it, so it exits 126."""
+
+REFUSED_PROGRAMS: Final[dict[str, str]] = {"curl": NETWORK_REFUSAL, "wget": NETWORK_REFUSAL}
+"""Programs vfs knows and will not run, each with what the line prints; the command exits 126."""
+
 UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
     name: f"command not found; {hint}"
     for name, hint in {
@@ -91,3 +99,13 @@ UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
 }
 """Each name vfs does not run and what the line prints after it; the command exits 127 and the line keeps
 one ``unrecognized`` warning naming the program."""
+
+UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
+    "git": "command not found; vfs keeps versions itself: stat shows a version, /.vfs/trash holds deleted files",
+    "sudo": "command not found; a line runs with its caller's rights and no others",
+    "python3": "command not found; vfs runs no interpreter inside a line",
+    "python": "command not found; vfs runs no interpreter inside a line",
+    "perl": "command not found; sed -i edits a file in place",
+    **UNAVAILABLE_PROGRAMS,
+}
+"""All names vfs refuses as not found (status 127), with their hints."""

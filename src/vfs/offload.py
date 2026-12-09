@@ -188,6 +188,15 @@ def shell_pool() -> ThreadPoolExecutor:
         return _shell_pool
 
 
+def shutdown_shell_pool() -> None:
+    """Shut the shell pool without waiting and clear its slot; the next line makes a new one."""
+    global _shell_pool
+    with _lock:
+        pool, _shell_pool = _shell_pool, None
+    if pool is not None:
+        pool.shutdown(wait=False)
+
+
 # ---------------------------------------------------------------------------
 # The hop
 # ---------------------------------------------------------------------------

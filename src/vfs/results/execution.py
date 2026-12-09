@@ -11,7 +11,7 @@ included, so a caller reads ``exit_code`` without asking what came back:
 from __future__ import annotations
 
 import unicodedata
-from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn
 
 from pydantic import Field
 
@@ -174,6 +174,26 @@ def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRu
     stdout = run.stdout[: fitted.shown]
     stderr = run.stderr[: max(0, fitted.shown - len(run.stdout))]
     return FittedRun(text, stdout, stderr, len(output) - fitted.shown, fitted.rows_remaining, hint)
+
+
+CARET_WINDOW: Final = 80
+"""Characters of a source line kept as ``text`` around a syntax error's place; a longer line is
+cut to this many with the place inside them."""
+
+
+def with_caret(source: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a start failure, and for one with an ``offset``, the ``text`` of its line around
+    the place (at most :data:`CARET_WINDOW` characters) and the ``caret`` index inside it."""
+    offset = fields.get("offset")
+    if type(offset) is not int:
+        return fields
+    encoded = source.encode()
+    start = encoded.rfind(b"\n", 0, offset) + 1
+    end = encoded.find(b"\n", offset)
+    line = encoded[start : len(encoded) if end < 0 else end].decode(errors="replace")
+    index = len(encoded[start:offset].decode(errors="replace"))
+    first = max(0, min(index - CARET_WINDOW // 2, len(line) - CARET_WINDOW))
+    return {**fields, "text": line[first : first + CARET_WINDOW], "caret": index - first}
 
 
 def caret_lines(fact: ResultError) -> str | None:
