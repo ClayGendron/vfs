@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::{
-    Config, Entry, EntryKind, HostError, Machine, ProgramKind, Reply, Request, RequestKey, Status,
-    Stream, WriteMode,
+    Config, Entry, EntryKind, Fatal, HostError, Machine, ProgramKind, Reply, Request, RequestKey,
+    Status, Stream, ValueKind, WriteMode,
 };
 use crate::programs;
 
@@ -44,7 +44,7 @@ pub struct Outcome {
     /// Every request the line asked, in order.
     pub requests: Vec<String>,
     /// When a budget or a fault ended the line: why.
-    pub ended: Option<String>,
+    pub ended: Option<Fatal>,
     /// The `PIPESTATUS` of each pipeline of the line's top level that ran.
     pub statuses: Vec<Vec<i32>>,
 }
@@ -271,7 +271,7 @@ impl MemoryHost {
                 }
                 Status::Ended(fatal, status) => {
                     outcome.status = status;
-                    outcome.ended = Some(format!("{fatal:?}"));
+                    outcome.ended = Some(fatal);
                     return outcome;
                 }
             }
@@ -632,26 +632,25 @@ impl MemoryHost {
                 }
                 Ok(Reply::Done)
             }
-            Request::Value { name } => match name.as_str() {
-                "time" => {
+            Request::Value { kind } => match kind {
+                ValueKind::Time => {
                     let moved = i64::try_from(self.waited / 1000).unwrap_or(i64::MAX);
                     Ok(Reply::Text(FIXED_TIME.saturating_add(moved).to_string()))
                 }
-                "user" => self
+                ValueKind::User => self
                     .user
                     .clone()
                     .map(Reply::Text)
                     .ok_or(HostError::Unsupported),
-                "hostname" => Ok(Reply::Text(HOST_NAME.to_owned())),
-                "system" => Ok(Reply::Text(SYSTEM.to_owned())),
-                "random" => {
+                ValueKind::Hostname => Ok(Reply::Text(HOST_NAME.to_owned())),
+                ValueKind::System => Ok(Reply::Text(SYSTEM.to_owned())),
+                ValueKind::Random => {
                     self.random = self
                         .random
                         .wrapping_mul(6_364_136_223_846_793_005)
                         .wrapping_add(1_442_695_040_888_963_407);
                     Ok(Reply::Text(((self.random >> 33) % 32768).to_string()))
                 }
-                _ => Err(HostError::Unsupported),
             },
             Request::Wait { millis } => {
                 self.waited = self.waited.saturating_add(*millis);

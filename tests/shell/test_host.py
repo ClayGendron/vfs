@@ -750,7 +750,7 @@ def _machine(line: str, **options: Any) -> Any:
 
 
 def test_a_deep_line_ends_on_its_budget_on_a_thread_with_a_small_stack() -> None:
-    ended: list[tuple[str, int, str | None]] = []
+    ended: list[tuple[str, int, dict[str, Any] | None]] = []
 
     def run() -> None:
         machine = _machine("f(){ if :; then { ( f ); }; fi; }; f")
@@ -765,7 +765,7 @@ def test_a_deep_line_ends_on_its_budget_on_a_thread_with_a_small_stack() -> None
         worker.join()
     finally:
         threading.stack_size(previous)
-    assert ended == [("ended", 137, 'Budget("nesting", 1000)')]
+    assert ended == [("ended", 137, {"kind": "budget", "budget": "nesting", "limit": 1000})]
 
 
 @pytest.mark.parametrize("fuel", [0, 1000])
@@ -892,12 +892,12 @@ def test_cancel_ends_a_running_slice_from_another_thread() -> None:
     machine = _machine(
         "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15}, fuel=10**15
     )
-    ended: list[tuple[str, int, str | None]] = []
+    ended: list[tuple[str, int, dict[str, Any] | None]] = []
     worker = threading.Thread(target=lambda: ended.append(machine.step([])[2]))
     worker.start()
     machine.cancel()
     worker.join()
-    assert ended == [("ended", 130, "Cancelled")]
+    assert ended == [("ended", 130, {"kind": "cancelled"})]
     assert machine.step([])[2][0] == "ended"
 
 
@@ -943,16 +943,16 @@ def test_a_step_already_running_refuses_a_second() -> None:
 
 
 @pytest.mark.parametrize(
-    ("reason", "kind"),
+    ("ended", "kind"),
     [
-        ("Deadline", ErrorKind.timeout),
-        ("Cancelled", ErrorKind.cancelled),
-        ('Internal("x")', ErrorKind.internal),
-        ('Budget("memory", 1)', ErrorKind.budget_exhausted),
+        ({"kind": "timeout"}, ErrorKind.timeout),
+        ({"kind": "cancelled"}, ErrorKind.cancelled),
+        ({"kind": "internal", "message": "x"}, ErrorKind.internal),
+        ({"kind": "budget", "budget": "memory_bytes", "limit": 1}, ErrorKind.budget_exhausted),
     ],
 )
-def test_an_ended_line_names_why(reason: str, kind: ErrorKind) -> None:
-    assert host_module._ended(reason).kind == kind
+def test_an_ended_line_names_why(ended: dict[str, Any], kind: ErrorKind) -> None:
+    assert host_module.ended_fact(ended).kind == kind
 
 
 # ---------------------------------------------------------------------------
@@ -1029,7 +1029,7 @@ async def test_a_deadline_that_passes_in_the_queue_is_cut_when_the_worker_starts
 
 
 def test_a_start_past_its_deadline_is_a_timeout_not_a_fault() -> None:
-    with pytest.raises(ValueError, match="Deadline") as raised:
+    with pytest.raises(ValueError, match="deadline") as raised:
         _machine("echo hi", deadline=0.0)
     assert raised.value.args[0] == "timeout"
 
@@ -1299,7 +1299,19 @@ def test_the_module_memory_limit_ends_the_line_and_not_the_process() -> None:
     )
     while (status := machine.step([])[2])[0] == "running":
         pass
-    assert status == ("ended", 137, 'Budget("module_memory", 33554432)')
+    assert status == ("ended", 137, {"kind": "budget", "budget": "module_memory_bytes", "limit": 33554432})
+
+
+def test_shell_machine_rejects_short_or_unknown_reply_shapes() -> None:
+    machine = _machine("test -e /a")
+    _, requests, _, _ = machine.step([])
+    key = requests[0][0]
+    with pytest.raises((TypeError, ValueError)):
+        machine.step([(key, "stat", ("file", 0))])
+    with pytest.raises(ValueError, match="host error"):
+        machine.step([(key, "error", "bogus_error")])
+    with pytest.raises(ValueError, match="entry kind"):
+        machine.step([(key, "stat", ("symlink", 0, False, None, True, True))])
 
 
 def test_values_that_are_not_functions_of_the_line() -> None:

@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use shell::host::{MemoryHost, Outcome};
-use shell::machine::{Config, Machine, Status};
+use shell::machine::{BudgetKey, Config, Fatal, Machine, Status};
 
 fn run(source: &str, loop_iterations: u64) -> (MemoryHost, Outcome) {
     let mut host = MemoryHost::new();
@@ -28,8 +28,13 @@ fn run(source: &str, loop_iterations: u64) -> (MemoryHost, Outcome) {
 
 fn ended_on_loops(outcome: &Outcome) {
     assert_eq!(outcome.status, 137, "{outcome:?}");
-    let reason = outcome.ended.as_deref().unwrap_or_default();
-    assert!(reason.contains("loop_iterations"), "{outcome:?}");
+    assert!(
+        matches!(
+            outcome.ended,
+            Some(Fatal::Budget(BudgetKey::LoopIterations, _))
+        ),
+        "{outcome:?}"
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@
 
 use super::Prog;
 use super::{Forms, getopt, long, misuse, unserved, usage};
-use crate::machine::{Flow, Reply, Request};
+use crate::machine::{Flow, Reply, Request, ValueKind};
 
 const USAGE: i32 = 1;
 /// What `hostname` prints when the host gives no name.
@@ -50,7 +50,7 @@ pub async fn whoami(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     if let Some(extra) = operands.first() {
         return usage(prog, &format!("extra operand ‘{extra}’"), USAGE).await;
     }
-    match host_value(prog, "user").await? {
+    match host_value(prog, ValueKind::User).await? {
         Some(name) => {
             prog.out(format!("{name}\n").as_bytes()).await?;
             Ok(0)
@@ -95,19 +95,15 @@ pub async fn hostname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow>
         prog.err("you must be root to change the host name").await?;
         return Ok(USAGE);
     }
-    let name = host_value(prog, "hostname").await?;
+    let name = host_value(prog, ValueKind::Hostname).await?;
     let name = name.as_deref().unwrap_or(NO_HOST_NAME);
     prog.out(format!("{name}\n").as_bytes()).await?;
     Ok(0)
 }
 
-/// A value the host gives by `name`, or `None` when it gives none.
-async fn host_value(prog: &mut Prog<'_>, name: &str) -> Result<Option<String>, Flow> {
-    let reply = prog
-        .request(Request::Value {
-            name: name.to_owned(),
-        })
-        .await?;
+/// A value the host gives by `kind`, or `None` when it gives none.
+async fn host_value(prog: &mut Prog<'_>, kind: ValueKind) -> Result<Option<String>, Flow> {
+    let reply = prog.request(Request::Value { kind }).await?;
     Ok(match reply {
         Reply::Text(text) if !text.is_empty() => Some(text),
         _ => None,
@@ -148,12 +144,12 @@ pub async fn uname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let wanted = |letter: char| all || letters.contains(&letter);
     let asks = |letter: char| wanted(letter) || (letters.is_empty() && letter == 's');
     let system = if asks('s') || wanted('o') {
-        host_value(prog, "system").await?
+        host_value(prog, ValueKind::System).await?
     } else {
         None
     };
     let host = if wanted('n') {
-        host_value(prog, "hostname").await?
+        host_value(prog, ValueKind::Hostname).await?
     } else {
         None
     };

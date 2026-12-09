@@ -212,7 +212,7 @@ fn iso(wanted: &str) -> Option<&'static str> {
 async fn host_time(prog: &mut Prog<'_>) -> Result<Option<i64>, Flow> {
     let reply = prog
         .request(Request::Value {
-            name: "time".to_owned(),
+            kind: crate::machine::ValueKind::Time,
         })
         .await?;
     Ok(match reply {

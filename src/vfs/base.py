@@ -1931,7 +1931,7 @@ class AsyncVirtualFileSystem(Kernel):
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(self, line, who, *self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
 
     async def exec(
         self,

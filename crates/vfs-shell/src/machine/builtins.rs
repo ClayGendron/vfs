@@ -668,7 +668,7 @@ async fn host_time(sh: &mut Shell) -> Result<i64, Flow> {
         &sh.hub,
         key,
         Request::Value {
-            name: "time".to_owned(),
+            kind: super::ValueKind::Time,
         },
     )
     .await?;

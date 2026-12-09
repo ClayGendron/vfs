@@ -465,7 +465,10 @@ mod tests {
             Poll::Ready(res) => res,
             Poll::Pending => panic!("expected refill to finish"),
         };
-        assert!(matches!(result, Err(Fatal::Budget("memory", 115))));
+        assert!(matches!(
+            result,
+            Err(Fatal::Budget(super::super::BudgetKey::MemoryBytes, 115))
+        ));
         drop(fut);
         drop(reader);
         assert_eq!(hub.borrow().memory_used, 100);

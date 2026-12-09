@@ -2,8 +2,8 @@
 //! string in base64. A host in any language can speak it with its own JSON.
 
 use shell::machine::{
-    Config, Entry, EntryKind, HostError, Limits, ProgramKind, Reply, Request, RequestKey,
-    StartError, Status, Step, Stream, WriteMode,
+    BudgetKey, Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request,
+    RequestKey, StartError, Status, Step, Stream, ValueKind, WriteMode,
 };
 use shell::syntax::{ParseError, Position};
 
@@ -170,29 +170,6 @@ pub fn parse_key(text: &str) -> Option<RequestKey> {
     })
 }
 
-fn error_of(name: &str) -> HostError {
-    match name {
-        "not_found" => HostError::NotFound,
-        "not_a_directory" => HostError::NotADirectory,
-        "is_a_directory" => HostError::IsADirectory,
-        "exists" => HostError::Exists,
-        "not_empty" => HostError::NotEmpty,
-        "permission_denied" => HostError::PermissionDenied,
-        "unsupported" => HostError::Unsupported,
-        "io" => HostError::Io,
-        "busy" => HostError::Busy,
-        _ => HostError::Invalid,
-    }
-}
-
-fn kind_of(name: &str) -> EntryKind {
-    if name == "directory" {
-        EntryKind::Directory
-    } else {
-        EntryKind::File
-    }
-}
-
 /// The replies to what the machine asked.
 pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
     let doc = parse(text)?;
@@ -210,7 +187,11 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             },
             "done" => Reply::Done,
             "stat" => Reply::Stat {
-                kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
+                kind: item
+                    .get("kind")
+                    .and_then(Json::text)
+                    .and_then(EntryKind::from_wire)
+                    .unwrap_or(EntryKind::File),
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
                 readable: matches!(item.get("readable"), Some(Json::Bool(true))),
@@ -226,7 +207,11 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .filter_map(|e| {
                         Some(Entry {
                             name: e.get("name")?.text()?.to_owned(),
-                            kind: kind_of(e.get("kind").and_then(Json::text).unwrap_or_default()),
+                            kind: e
+                                .get("kind")
+                                .and_then(Json::text)
+                                .and_then(EntryKind::from_wire)
+                                .unwrap_or(EntryKind::File),
                             executable: matches!(e.get("executable"), Some(Json::Bool(true))),
                             readable: matches!(e.get("readable"), Some(Json::Bool(true))),
                             writable: matches!(e.get("writable"), Some(Json::Bool(true))),
@@ -261,9 +246,12 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .unwrap_or_default()
                     .to_owned(),
             },
-            _ => Reply::Error(error_of(
-                item.get("error").and_then(Json::text).unwrap_or_default(),
-            )),
+            _ => Reply::Error(
+                item.get("error")
+                    .and_then(Json::text)
+                    .and_then(HostError::from_wire)
+                    .unwrap_or(HostError::Invalid),
+            ),
         };
         replies.push((key, reply));
     }
@@ -294,12 +282,19 @@ pub fn encode_step(step: &Step, memory: usize) -> String {
     match &step.status {
         Status::Running => out.push_str("{\"running\":true}"),
         Status::Done(status) => out.push_str(&format!("{{\"done\":{status}}}")),
-        Status::Ended(fatal, status) => {
-            out.push_str(&format!(
-                "{{\"ended\":{},\"status\":{status}}}",
-                quote(&format!("{fatal:?}"))
-            ));
-        }
+        Status::Ended(fatal, status) => match fatal {
+            Fatal::Budget(budget, limit) => out.push_str(&format!(
+                "{{\"ended\":\"budget\",\"budget\":{},\"limit\":{limit},\"status\":{status}}}",
+                quote(budget.as_str())
+            )),
+            Fatal::Cancelled => {
+                out.push_str(&format!("{{\"ended\":\"cancelled\",\"status\":{status}}}"))
+            }
+            Fatal::Internal(message) => out.push_str(&format!(
+                "{{\"ended\":\"internal\",\"message\":{},\"status\":{status}}}",
+                quote(message)
+            )),
+        },
     }
     out.push_str(",\"statuses\":[");
     for (index, entry) in step.statuses.iter().enumerate() {
@@ -385,9 +380,9 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             "{{\"key\":{key},\"op\":\"chmod\",\"path\":{},\"executable\":{executable}}}",
             quote(path)
         ),
-        Request::Value { name } => format!(
+        Request::Value { kind } => format!(
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
-            quote(name)
+            quote(kind.as_wire())
         ),
         Request::Wait { millis } => {
             format!("{{\"key\":{key},\"op\":\"wait\",\"millis\":{millis}}}")
@@ -447,7 +442,7 @@ pub enum StartField {
 
 /// A start error's kind, message and the fields it carries: a place for a syntax error or a
 /// refusal, what was expected and whether the text ended too soon for a syntax error, the
-/// construct and reason for a refusal, and none for a budget, which has no place.
+/// construct and reason for a refusal, and the budget key and limit for a budget.
 fn start_fields(error: &StartError) -> (&'static str, String, Vec<(String, StartField)>) {
     let place = |at: &Position| {
         vec![
@@ -476,7 +471,13 @@ fn start_fields(error: &StartError) -> (&'static str, String, Vec<(String, Start
         StartError::Parse(ParseError::Budget(which, limit)) | StartError::Budget(which, limit) => (
             "budget",
             format!("{which} budget of {limit} exceeded"),
-            Vec::new(),
+            vec![
+                (
+                    "budget".to_owned(),
+                    StartField::Text(which.as_str().to_owned()),
+                ),
+                ("limit".to_owned(), StartField::Count(*limit)),
+            ],
         ),
     }
 }
@@ -550,7 +551,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     modified,
                 } => format!(
                     "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable},\"readable\":{readable},\"writable\":{writable},\"modified\":{}}}",
-                    kind_name(*kind),
+                    kind.as_wire(),
                     modified.map_or_else(|| "null".to_owned(), |m| m.to_string())
                 ),
                 Reply::Entries { entries, next } => {
@@ -560,7 +561,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                             format!(
                                 "{{\"name\":{},\"kind\":\"{}\",\"executable\":{},\"readable\":{},\"writable\":{}}}",
                                 quote(&e.name),
-                                kind_name(e.kind),
+                                e.kind.as_wire(),
                                 e.executable,
                                 e.readable,
                                 e.writable
@@ -579,7 +580,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                 ),
                 Reply::Error(error) => format!(
                     "{{\"key\":{key},\"reply\":\"error\",\"error\":\"{}\"}}",
-                    error_name(*error)
+                    error.as_wire()
                 ),
                 Reply::Library => format!("{{\"key\":{key},\"reply\":\"library\"}}"),
                 Reply::Started { input } => {
@@ -610,8 +611,8 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
 pub enum WireStatus {
     Running,
     Done(i32),
-    /// Why the line ended outside its own control, as the machine words it, and its status.
-    Ended(String, i32),
+    /// Why the line ended outside its own control, and its status.
+    Ended(Fatal, i32),
 }
 
 /// One step's answer, as a host reads it back.
@@ -651,8 +652,28 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
     }
     let status = doc.get("status").ok_or("a step without a status")?;
     let code = |key: &str| status.i32_or(key, 1);
-    let status = if let Some(reason) = status.get("ended").and_then(Json::text) {
-        WireStatus::Ended(reason.to_owned(), code("status"))
+    let status = if let Some(kind) = status.get("ended").and_then(Json::text) {
+        let fatal = match kind {
+            "budget" => {
+                let budget = status
+                    .get("budget")
+                    .and_then(Json::text)
+                    .and_then(BudgetKey::from_wire)
+                    .ok_or("a budget end without a known budget key")?;
+                let limit = status.u64_or("limit", 0);
+                Fatal::Budget(budget, limit)
+            }
+            "cancelled" => Fatal::Cancelled,
+            "internal" => Fatal::Internal(
+                status
+                    .get("message")
+                    .and_then(Json::text)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            other => return Err(format!("an unknown end kind: {other}")),
+        };
+        WireStatus::Ended(fatal, code("status"))
     } else if status.get("done").is_some() {
         WireStatus::Done(code("done"))
     } else {
@@ -731,7 +752,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             executable: flag("executable"),
         },
         "value" => Request::Value {
-            name: text("name")?,
+            kind: ValueKind::from_wire(&text("name")?)?,
         },
         "wait" => Request::Wait {
             millis: item.u64_or("millis", 0),
@@ -813,28 +834,6 @@ pub fn decode_started(text: &str) -> Result<(), StartRefusal> {
                 fields,
             })
         }
-    }
-}
-
-fn kind_name(kind: EntryKind) -> &'static str {
-    match kind {
-        EntryKind::Directory => "directory",
-        EntryKind::File => "file",
-    }
-}
-
-fn error_name(error: HostError) -> &'static str {
-    match error {
-        HostError::NotFound => "not_found",
-        HostError::NotADirectory => "not_a_directory",
-        HostError::IsADirectory => "is_a_directory",
-        HostError::Exists => "exists",
-        HostError::NotEmpty => "not_empty",
-        HostError::PermissionDenied => "permission_denied",
-        HostError::Unsupported => "unsupported",
-        HostError::Invalid => "invalid",
-        HostError::Io => "io",
-        HostError::Busy => "busy",
     }
 }
 

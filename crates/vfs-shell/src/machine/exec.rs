@@ -635,7 +635,7 @@ fn exec_compound<'b>(
 pub fn nest(ctx: &Ctx<'_>, sh: &mut Shell) -> Result<(), Flow> {
     if sh.nesting >= ctx.limits.nesting {
         return Err(Flow::Fatal(Fatal::Budget(
-            "nesting",
+            super::BudgetKey::Nesting,
             u64::from(ctx.limits.nesting),
         )));
     }
@@ -1216,7 +1216,7 @@ pub async fn call_function(
 ) -> Status {
     if sh.function_depth >= ctx.limits.function_depth {
         return Err(Flow::Fatal(Fatal::Budget(
-            "function_depth",
+            super::BudgetKey::FunctionDepth,
             u64::from(ctx.limits.function_depth),
         )));
     }

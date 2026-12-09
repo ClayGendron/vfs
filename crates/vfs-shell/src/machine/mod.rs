@@ -32,6 +32,7 @@ use std::task::{Context, Poll, Waker};
 use crate::syntax::ast::Script;
 use crate::syntax::{ParseError, ParseLimits, parse};
 
+pub use crate::syntax::BudgetKey;
 pub use exec::{Ctx, Flow};
 pub use io::Stream;
 pub use shell::Shell;
@@ -170,6 +171,74 @@ pub enum EntryKind {
     Directory,
 }
 
+impl EntryKind {
+    /// Wire name of this entry kind.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            EntryKind::File => "file",
+            EntryKind::Directory => "directory",
+        }
+    }
+
+    /// Decode a wire entry kind name.
+    pub fn from_wire(name: &str) -> Option<EntryKind> {
+        match name {
+            "file" => Some(EntryKind::File),
+            "directory" => Some(EntryKind::Directory),
+            _ => None,
+        }
+    }
+}
+
+/// Every non-deterministic or host-provided value the machine may ask its host for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    /// Seconds since the Unix epoch.
+    Time,
+    /// A host-provided pseudo-random integer in `0..32768`.
+    Random,
+    /// The principal the line runs as.
+    User,
+    /// The host's own hostname.
+    Hostname,
+    /// The host's own system name.
+    System,
+}
+
+impl ValueKind {
+    /// Every value kind the machine can ask for.
+    pub const ALL: &[ValueKind] = &[
+        ValueKind::Time,
+        ValueKind::Random,
+        ValueKind::User,
+        ValueKind::Hostname,
+        ValueKind::System,
+    ];
+
+    /// Canonical wire name of this value kind.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            ValueKind::Time => "time",
+            ValueKind::Random => "random",
+            ValueKind::User => "user",
+            ValueKind::Hostname => "hostname",
+            ValueKind::System => "system",
+        }
+    }
+
+    /// Decode a canonical wire value name.
+    pub fn from_wire(name: &str) -> Option<ValueKind> {
+        match name {
+            "time" => Some(ValueKind::Time),
+            "random" => Some(ValueKind::Random),
+            "user" => Some(ValueKind::User),
+            "hostname" => Some(ValueKind::Hostname),
+            "system" => Some(ValueKind::System),
+            _ => None,
+        }
+    }
+}
+
 /// Every effect the machine can ask of its host. Paths are always absolute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -225,10 +294,9 @@ pub enum Request {
         path: String,
         executable: bool,
     },
-    /// A value that is not a function of the line: `time` (seconds since the epoch), `random`,
-    /// `user` (the principal the line runs as), or the host's own `hostname` and `system` name.
+    /// A value that is not a function of the line.
     Value {
-        name: String,
+        kind: ValueKind,
     },
     /// Answer `Done` once `millis` have passed on the host's clock. The machine never waits
     /// itself: a host waits without holding the machine, and answers at the line's deadline
@@ -285,6 +353,14 @@ pub enum HostError {
 }
 
 impl Request {
+    /// Whether this request counts against the line's `verb_calls` budget.
+    pub const fn is_counted(&self) -> bool {
+        !matches!(
+            self,
+            Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+        )
+    }
+
     /// Whether the request names an empty path: a program's empty operand, which no host is
     /// asked about, since the kernel answers it `ENOENT` before any lookup.
     pub fn names_empty_path(&self) -> bool {
@@ -306,6 +382,53 @@ impl Request {
 }
 
 impl HostError {
+    /// Every error a host may return on the wire.
+    pub const ALL: &[HostError] = &[
+        HostError::NotFound,
+        HostError::NotADirectory,
+        HostError::IsADirectory,
+        HostError::Exists,
+        HostError::NotEmpty,
+        HostError::PermissionDenied,
+        HostError::Invalid,
+        HostError::Unsupported,
+        HostError::Io,
+        HostError::Busy,
+    ];
+
+    /// Canonical wire name of this error.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            HostError::NotFound => "not_found",
+            HostError::NotADirectory => "not_a_directory",
+            HostError::IsADirectory => "is_a_directory",
+            HostError::Exists => "exists",
+            HostError::NotEmpty => "not_empty",
+            HostError::PermissionDenied => "permission_denied",
+            HostError::Invalid => "invalid",
+            HostError::Unsupported => "unsupported",
+            HostError::Io => "io",
+            HostError::Busy => "busy",
+        }
+    }
+
+    /// Decode a canonical wire error name.
+    pub fn from_wire(name: &str) -> Option<HostError> {
+        Some(match name {
+            "not_found" => HostError::NotFound,
+            "not_a_directory" => HostError::NotADirectory,
+            "is_a_directory" => HostError::IsADirectory,
+            "exists" => HostError::Exists,
+            "not_empty" => HostError::NotEmpty,
+            "permission_denied" => HostError::PermissionDenied,
+            "invalid" => HostError::Invalid,
+            "unsupported" => HostError::Unsupported,
+            "io" => HostError::Io,
+            "busy" => HostError::Busy,
+            _ => return None,
+        })
+    }
+
     /// The text a Unix tool prints for it.
     pub fn message(self) -> &'static str {
         match self {
@@ -379,7 +502,7 @@ pub enum Reply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fatal {
     /// A budget was spent: which one and its limit.
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
     Cancelled,
     /// A fault in the machine itself; the machine is poisoned.
     Internal(String),
@@ -419,7 +542,7 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartError {
     Parse(ParseError),
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
 }
 
 // ---------------------------------------------------------------------------
@@ -458,7 +581,7 @@ impl Machine {
         let tree_bytes = script.footprint.saturating_add(source.len());
         hub.borrow_mut()
             .charge(tree_bytes)
-            .map_err(|_| StartError::Budget("memory", limits.memory_bytes as u64))?;
+            .map_err(|_| StartError::Budget(BudgetKey::MemoryBytes, limits.memory_bytes as u64))?;
         let root = exec::run_line(Rc::clone(&hub), script, Rc::from(source), config);
         Ok(Machine {
             hub,

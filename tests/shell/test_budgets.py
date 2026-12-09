@@ -376,3 +376,18 @@ async def test_a_budget_lowered_to_nothing_fails_as_the_docstring_says(name: str
     result = await AsyncVirtualFileSystem().cli("echo hi", limits={name: 0}, authority=ADA)
     assert (result.success, result.exit_code) == (False, status)
     assert [error.kind for error in result.errors] == [ErrorKind.budget_exhausted]
+
+
+def test_shell_budgets_is_typed_and_router_lines_defers_semaphore_creation() -> None:
+    budgets = host_module.ShellBudgets.from_mapping({"verb_calls": 42, "lines": 3})
+    assert budgets.verb_calls == 42
+    assert budgets.lines == 3
+    lowered, detail = budgets.lower({"verb_calls": 10})
+    assert detail is None
+    assert lowered is not None
+    assert lowered.verb_calls == 10
+    assert "lines" not in lowered.to_limits()
+    assert "fuel" not in lowered.to_limits()
+    fs = AsyncVirtualFileSystem(shell_budgets={"lines": 3})
+    assert fs._lines._turns is None
+    assert fs._lines.turns is fs._lines.turns

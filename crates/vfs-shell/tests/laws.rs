@@ -12,7 +12,9 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use shell::host::{MemoryHost, Outcome};
-use shell::machine::{Config, Fatal, Limits, Machine, ProgramKind, Reply, Request, Status};
+use shell::machine::{
+    BudgetKey, Config, Fatal, Limits, Machine, ProgramKind, Reply, Request, Status,
+};
 use shell::syntax::{ParseError, ParseLimits, parse};
 
 fn world() -> MemoryHost {
@@ -161,7 +163,7 @@ fn the_source_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse("echo 12345", &limits).is_ok());
     assert_eq!(
         parse("echo 123456", &limits).err(),
-        Some(ParseError::Budget("source", 10))
+        Some(ParseError::Budget(BudgetKey::SourceBytes, 10))
     );
 }
 
@@ -174,7 +176,7 @@ fn the_token_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse("a b c d e", &limits).is_ok());
     assert_eq!(
         parse("a b c d e f", &limits).err(),
-        Some(ParseError::Budget("tokens", 5))
+        Some(ParseError::Budget(BudgetKey::Tokens, 5))
     );
 }
 
@@ -188,14 +190,17 @@ fn the_depth_budget_refuses_deep_input_before_the_stack_does() {
         if !ok {
             assert_eq!(
                 result.err(),
-                Some(ParseError::Budget("depth", u64::from(limits.depth)))
+                Some(ParseError::Budget(
+                    BudgetKey::Depth,
+                    u64::from(limits.depth)
+                ))
             );
         }
     }
     let deep_word = format!("echo {}x{}", "\"$(".repeat(50_000), ")\"".repeat(50_000));
     assert!(matches!(
         parse(&deep_word, &limits),
-        Err(ParseError::Budget("depth", _))
+        Err(ParseError::Budget(BudgetKey::Depth, _))
     ));
 }
 
@@ -206,7 +211,7 @@ fn the_pipeline_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse(&stages(64), &limits).is_ok());
     assert_eq!(
         parse(&stages(65), &limits).err(),
-        Some(ParseError::Budget("pipeline_stages", 64))
+        Some(ParseError::Budget(BudgetKey::PipelineStages, 64))
     );
 }
 
@@ -229,8 +234,8 @@ fn the_loop_budget_admits_its_count_and_refuses_one_more() {
     );
     assert_eq!(over.status, 137);
     assert_eq!(
-        over.ended.as_deref(),
-        Some("Budget(\"loop_iterations\", 100)")
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::LoopIterations, 100))
     );
 }
 
@@ -251,7 +256,7 @@ fn the_verb_call_budget_admits_its_count_and_refuses_one_more() {
     assert_eq!(over.status, 137);
     assert_eq!(over.requests.len(), 50, "the line sends exactly its budget");
     assert_eq!(over.stdout, b"");
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 50)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::VerbCalls, 50)));
 }
 
 #[test]
@@ -284,7 +289,7 @@ fn a_spent_verb_budget_ends_every_job_of_the_line() {
     assert_eq!(over.status, 137);
     assert_eq!(over.requests.len(), 5);
     assert_eq!(over.stdout, b"");
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 5)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::VerbCalls, 5)));
 }
 
 #[test]
@@ -304,8 +309,8 @@ fn the_function_budget_admits_its_count() {
     let over = run(&line(51), limits, |_| {});
     assert_eq!(over.status, 137);
     assert_eq!(
-        over.ended.as_deref(),
-        Some("Budget(\"function_depth\", 50)")
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::FunctionDepth, 50))
     );
 }
 
@@ -317,7 +322,10 @@ fn the_memory_budget_ends_a_line_before_it_holds_more() {
     };
     let over = run("x=a; while :; do x=$x$x; done", limits, |_| {});
     assert_eq!(over.status, 137);
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"memory\", 1048576)"));
+    assert_eq!(
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::MemoryBytes, 1_048_576))
+    );
     let brace = run("echo {1..2000000000}", Limits::default(), |_| {});
     assert_eq!(
         brace.status, 137,
@@ -346,7 +354,7 @@ fn the_output_budget_admits_its_count_and_refuses_one_more() {
         100,
         "what fits is kept, and nothing past it"
     );
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"output\", 100)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::OutputBytes, 100)));
 }
 
 #[test]
@@ -960,7 +968,7 @@ fn list_all_respects_the_memory_budget() {
         let outcome = host.run(line, cfg);
         assert_eq!(
             outcome.ended,
-            Some(format!("{:?}", Fatal::Budget("memory", 512))),
+            Some(Fatal::Budget(BudgetKey::MemoryBytes, 512)),
             "{line}: expected memory budget stop, got ended={:?} status={}",
             outcome.ended,
             outcome.status

@@ -11,7 +11,7 @@ use super::ast::{
     ParamOp, Pipeline, RedirFd, RedirOp, RedirTarget, Redirect, ReplaceKind, Script, SimpleCommand,
     Span, Stage, Word, WordPart,
 };
-use super::{ParseError, ParseLimits, Position, SyntaxError};
+use super::{BudgetKey, ParseError, ParseLimits, Position, SyntaxError};
 
 type Parsed<T> = Result<T, ParseError>;
 
@@ -82,7 +82,10 @@ const NODE_BYTES: usize = 48;
 /// Parse a whole line to a tree, or name the first thing wrong with it.
 pub fn parse(source: &str, limits: &ParseLimits) -> Parsed<Script> {
     if source.len() > limits.source_bytes {
-        return Err(ParseError::Budget("source", limits.source_bytes as u64));
+        return Err(ParseError::Budget(
+            BudgetKey::SourceBytes,
+            limits.source_bytes as u64,
+        ));
     }
     let mut parser = Parser::new(source, 0, limits, 0);
     parser.whole = true;
@@ -255,7 +258,10 @@ impl<'a> Parser<'a> {
     fn enter(&mut self) -> Parsed<()> {
         self.depth = self.depth.saturating_add(1);
         if self.depth > self.limits.depth {
-            return Err(ParseError::Budget("depth", u64::from(self.limits.depth)));
+            return Err(ParseError::Budget(
+                BudgetKey::Depth,
+                u64::from(self.limits.depth),
+            ));
         }
         Ok(())
     }
@@ -271,7 +277,10 @@ impl<'a> Parser<'a> {
             .saturating_add(bytes)
             .saturating_add(NODE_BYTES);
         if self.tokens > self.limits.tokens {
-            return Err(ParseError::Budget("tokens", u64::from(self.limits.tokens)));
+            return Err(ParseError::Budget(
+                BudgetKey::Tokens,
+                u64::from(self.limits.tokens),
+            ));
         }
         Ok(())
     }
@@ -648,7 +657,7 @@ impl<'a> Parser<'a> {
                 stages.push(stage);
                 if stages.len() >= self.limits.pipeline_stages as usize {
                     return Err(ParseError::Budget(
-                        "pipeline_stages",
+                        BudgetKey::PipelineStages,
                         u64::from(self.limits.pipeline_stages),
                     ));
                 }

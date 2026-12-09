@@ -4,7 +4,91 @@ pub mod arith;
 pub mod ast;
 mod parser;
 
+use std::fmt;
+
 pub use parser::{EXPECTED, REFUSED, is_name, line_starts, parse};
+
+/// Every budget enforced by the parser or the machine, spelled as its `limits` key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetKey {
+    MemoryBytes,
+    LoopIterations,
+    FunctionDepth,
+    Nesting,
+    Slice,
+    OutputBytes,
+    VerbCalls,
+    SourceBytes,
+    Tokens,
+    Depth,
+    PipelineStages,
+    BraceWords,
+    GlobVisits,
+}
+
+impl BudgetKey {
+    /// Every budget key enforced by the parser or the machine.
+    pub const ALL: &[BudgetKey] = &[
+        BudgetKey::MemoryBytes,
+        BudgetKey::LoopIterations,
+        BudgetKey::FunctionDepth,
+        BudgetKey::Nesting,
+        BudgetKey::Slice,
+        BudgetKey::OutputBytes,
+        BudgetKey::VerbCalls,
+        BudgetKey::SourceBytes,
+        BudgetKey::Tokens,
+        BudgetKey::Depth,
+        BudgetKey::PipelineStages,
+        BudgetKey::BraceWords,
+        BudgetKey::GlobVisits,
+    ];
+
+    /// The canonical `limits` key name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BudgetKey::MemoryBytes => "memory_bytes",
+            BudgetKey::LoopIterations => "loop_iterations",
+            BudgetKey::FunctionDepth => "function_depth",
+            BudgetKey::Nesting => "nesting",
+            BudgetKey::Slice => "slice",
+            BudgetKey::OutputBytes => "output_bytes",
+            BudgetKey::VerbCalls => "verb_calls",
+            BudgetKey::SourceBytes => "source_bytes",
+            BudgetKey::Tokens => "tokens",
+            BudgetKey::Depth => "depth",
+            BudgetKey::PipelineStages => "pipeline_stages",
+            BudgetKey::BraceWords => "brace_words",
+            BudgetKey::GlobVisits => "glob_visits",
+        }
+    }
+
+    /// Decode a canonical `limits` key name from the wire.
+    pub fn from_wire(name: &str) -> Option<BudgetKey> {
+        Some(match name {
+            "memory_bytes" => BudgetKey::MemoryBytes,
+            "loop_iterations" => BudgetKey::LoopIterations,
+            "function_depth" => BudgetKey::FunctionDepth,
+            "nesting" => BudgetKey::Nesting,
+            "slice" => BudgetKey::Slice,
+            "output_bytes" => BudgetKey::OutputBytes,
+            "verb_calls" => BudgetKey::VerbCalls,
+            "source_bytes" => BudgetKey::SourceBytes,
+            "tokens" => BudgetKey::Tokens,
+            "depth" => BudgetKey::Depth,
+            "pipeline_stages" => BudgetKey::PipelineStages,
+            "brace_words" => BudgetKey::BraceWords,
+            "glob_visits" => BudgetKey::GlobVisits,
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for BudgetKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// The budgets a parse runs under. A host may set any of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +124,7 @@ pub enum ParseError {
     /// A construct this shell does not run, named with its reason.
     Refused(Position, &'static str, &'static str),
     /// A parse budget was spent: which one, and its limit.
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
 }
 
 /// Malformed text, as the parser that stopped on it saw it.

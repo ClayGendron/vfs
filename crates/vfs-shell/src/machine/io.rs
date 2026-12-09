@@ -101,7 +101,10 @@ impl Hub {
     pub fn charge(&mut self, bytes: usize) -> Result<(), Fatal> {
         let used = self.memory_used.saturating_add(bytes);
         if used > self.memory_limit {
-            return Err(Fatal::Budget("memory", self.memory_limit as u64));
+            return Err(Fatal::Budget(
+                super::BudgetKey::MemoryBytes,
+                self.memory_limit as u64,
+            ));
         }
         self.memory_used = used;
         Ok(())
@@ -114,7 +117,10 @@ impl Hub {
     /// Whether `bytes` more would fit, without counting them.
     pub fn fits(&self, bytes: usize) -> Result<(), Fatal> {
         if self.memory_used.saturating_add(bytes) > self.memory_limit {
-            return Err(Fatal::Budget("memory", self.memory_limit as u64));
+            return Err(Fatal::Budget(
+                super::BudgetKey::MemoryBytes,
+                self.memory_limit as u64,
+            ));
         }
         Ok(())
     }
@@ -125,7 +131,10 @@ impl Hub {
         }
         self.output_written = self.output_written.saturating_add(bytes.len() as u64);
         if self.output_written > self.output_limit {
-            return Err(Fatal::Budget("output", self.output_limit));
+            return Err(Fatal::Budget(
+                super::BudgetKey::OutputBytes,
+                self.output_limit,
+            ));
         }
         self.charge(bytes.len())?;
         self.progress = true;
@@ -146,7 +155,10 @@ impl Hub {
     pub fn count_iteration(&mut self) -> Result<(), Fatal> {
         self.loop_iterations = self.loop_iterations.saturating_add(1);
         if self.loop_iterations > self.loop_limit {
-            return Err(Fatal::Budget("loop_iterations", self.loop_limit));
+            return Err(Fatal::Budget(
+                super::BudgetKey::LoopIterations,
+                self.loop_limit,
+            ));
         }
         Ok(())
     }
@@ -184,12 +196,9 @@ impl Future for HostCall {
             if request.names_empty_path() {
                 return Poll::Ready(Ok(Reply::Error(HostError::NotFound)));
             }
-            if !matches!(
-                request,
-                Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
-            ) {
+            if request.is_counted() {
                 if hub.verb_calls >= hub.verb_limit {
-                    let spent = Fatal::Budget("verb_calls", hub.verb_limit);
+                    let spent = Fatal::Budget(super::BudgetKey::VerbCalls, hub.verb_limit);
                     hub.fatal = Some(spent.clone());
                     return Poll::Ready(Err(spent));
                 }

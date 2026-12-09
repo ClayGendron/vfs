@@ -32,7 +32,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 19;
+const PROTOCOL_VERSION: u32 = 20;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -724,6 +724,10 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GRAM_MAX_CLASS_MEMBERS", MAX_CLASS_MEMBERS)?;
     m.add("GRAM_MAX_VARIANT_WIDTH", MAX_VARIANT_WIDTH)?;
     m.add("SHELL_BUDGETS", crate::shell_binding::default_budgets())?;
+    m.add("SHELL_BUDGET_STATUS", crate::shell_binding::BUDGET_STATUS)?;
+    m.add("SHELL_DEADLINE_STATUS", crate::shell_binding::DEADLINE_STATUS)?;
+    m.add("SHELL_CANCELLED_STATUS", crate::shell_binding::CANCELLED_STATUS)?;
+    m.add("SHELL_UNCOUNTED_OPS", crate::shell_binding::UNCOUNTED_OPS.to_vec())?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold, m)?)?;
     m.add_function(wrap_pyfunction!(gram_fold_digest, m)?)?;

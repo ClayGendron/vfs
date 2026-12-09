@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use shell::machine::{
-    Entry, EntryKind, HostError, Reply, Request, RequestKey, StartError, WriteMode,
+    BudgetKey, Entry, EntryKind, Fatal, HostError, Reply, Request, RequestKey, StartError, Status,
+    Step, ValueKind, WriteMode,
 };
 use shell::syntax::{ParseError, Position, SyntaxError};
 use shell_wasm::wire::{self, StartField};
@@ -82,7 +83,7 @@ fn every_request_reads_back_as_itself() {
             executable: false,
         },
         Request::Value {
-            name: "time".to_owned(),
+            kind: ValueKind::Time,
         },
         Request::Wait { millis: 2_500 },
         Request::Start {
@@ -329,10 +330,21 @@ fn every_start_refusal_reads_back_with_exactly_its_fields() {
         "reason".to_owned(),
         StartField::Text("dynamic evaluation".to_owned()),
     ));
+    let budget_fields = vec![
+        (
+            "budget".to_owned(),
+            StartField::Text("source_bytes".to_owned()),
+        ),
+        ("limit".to_owned(), StartField::Count(10)),
+    ];
     let cases = [
         (syntax, "syntax", syntax_fields),
         (refused, "refused", refused_fields),
-        (StartError::Budget("source", 10), "budget", Vec::new()),
+        (
+            StartError::Budget(BudgetKey::SourceBytes, 10),
+            "budget",
+            budget_fields,
+        ),
     ];
     for (error, kind, fields) in cases {
         let refusal = wire::decode_started(&wire::encode_start_error(&error)).unwrap_err();
@@ -378,10 +390,10 @@ fn integers_above_2_to_53_and_negative_values_cross_the_wire_unchanged() {
         offset: huge_u64,
         length: u64::MAX - 1,
     };
-    let step = shell::machine::Step {
+    let step = Step {
         output: Vec::new(),
         requests: vec![(key(2), read_req.clone())],
-        status: shell::machine::Status::Done(-1),
+        status: Status::Done(-1),
         statuses: vec![vec![-1, 0, 127]],
     };
     let decoded_step = wire::decode_step(&wire::encode_step(&step, 0)).unwrap();
@@ -419,4 +431,46 @@ fn integers_above_2_to_53_and_negative_values_cross_the_wire_unchanged() {
     ];
     let encoded = wire::encode_replies(&replies);
     assert_eq!(wire::decode_replies(&encoded).unwrap(), replies);
+}
+
+#[test]
+fn every_value_kind_and_fatal_variant_roundtrips_as_structured_wire_data() {
+    for &kind in ValueKind::ALL {
+        let req = Request::Value { kind };
+        let encoded = wire::encode_request(&key(0), &req);
+        let parsed = wire::parse(&encoded).unwrap();
+        assert_eq!(
+            wire::decode_request(&parsed),
+            Some((key(0), req)),
+            "{encoded}"
+        );
+    }
+
+    let mut fatals: Vec<(Fatal, i32)> = BudgetKey::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &budget)| (Fatal::Budget(budget, (i as u64) + 42), 137))
+        .collect();
+    fatals.push((Fatal::Cancelled, 130));
+    fatals.push((Fatal::Internal("something \"went\" wrong".to_owned()), 1));
+
+    for (fatal, code) in fatals {
+        let step = Step {
+            output: Vec::new(),
+            requests: Vec::new(),
+            status: Status::Ended(fatal.clone(), code),
+            statuses: Vec::new(),
+        };
+        let encoded = wire::encode_step(&step, 12);
+        assert!(
+            !encoded.contains("Budget("),
+            "ended status must be structured JSON, not Debug output: {encoded}"
+        );
+        let decoded = wire::decode_step(&encoded).unwrap();
+        assert_eq!(
+            decoded.status,
+            wire::WireStatus::Ended(fatal, code),
+            "{encoded}"
+        );
+    }
 }

@@ -137,15 +137,16 @@ async def test_a_line_a_machine_budget_ended_says_so_on_standard_error() -> None
 MACHINE_BUDGETS = [
     "verb_calls",
     "loop_iterations",
-    "output",
-    "memory",
-    "module_memory",
+    "output_bytes",
+    "memory_bytes",
+    "module_memory_bytes",
     "fuel",
     "nesting",
     "function_depth",
-    "source",
+    "source_bytes",
     "tokens",
     "depth",
+    "pipeline_stages",
     "stack",
     "brace_words",
     "glob_visits",
@@ -155,9 +156,10 @@ MACHINE_BUDGETS = [
 
 @pytest.mark.parametrize("name", MACHINE_BUDGETS)
 def test_a_budget_is_named_by_the_key_a_caller_passes_or_names_no_size(name: str) -> None:
-    fact = host_module._ended(f'Budget("{name}", 7)')
+    ended = {"kind": "budget", "budget": name, "limit": 7}
+    fact = host_module.ended_fact(ended)
     data = fact.data or {}
-    sentence = host_module.budget_sentence(f'Budget("{name}", 7)')
+    sentence = host_module.budget_sentence(ended)
     if data["budget"] in host_module.BUDGETS:
         assert data["limit"] == 7
         assert sentence == f"bash: the line stopped at its {data['budget']} budget of 7\n"
@@ -175,13 +177,21 @@ async def test_an_output_budget_names_the_key_that_raises_it() -> None:
     assert result.errors[-1].data == {"budget": "output_bytes", "limit": 100}
 
 
-@pytest.mark.parametrize("reason", ["Deadline", "Cancelled", 'Internal("x")', "Budget(nothing)"])
-def test_only_a_budget_has_a_sentence(reason: str) -> None:
-    assert host_module.budget_sentence(reason) == ""
+@pytest.mark.parametrize(
+    "ended",
+    [
+        {"kind": "timeout"},
+        {"kind": "cancelled"},
+        {"kind": "internal", "message": "x"},
+        {"kind": "budget"},
+    ],
+)
+def test_only_a_budget_has_a_sentence(ended: dict[str, Any]) -> None:
+    assert host_module.budget_sentence(ended) == ""
 
 
 def test_a_budget_reason_the_host_cannot_read_is_still_a_budget() -> None:
-    fact = host_module._ended("Budget(nothing)")
+    fact = host_module.ended_fact({"kind": "budget", "message": "unknown"})
     assert (fact.kind, fact.data) == (ErrorKind.budget_exhausted, None)
 
 
@@ -353,7 +363,8 @@ async def test_a_start_budget_names_no_place() -> None:
     assert fact.kind == ErrorKind.budget_exhausted
     assert "line" not in (fact.data or {})
     assert "column" not in (fact.data or {})
-    assert result.stderr == "bash: source budget of 1048576 exceeded\n"
+    assert fact.data == {"budget": "source_bytes", "limit": 1048576}
+    assert result.stderr == "bash: source_bytes budget of 1048576 exceeded\n"
     assert result.exit_code == 2
 
 

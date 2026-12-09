@@ -14,6 +14,10 @@ GRAM_FOLD_LARGEST_ORBIT: int
 GRAM_MAX_CLASS_MEMBERS: int
 GRAM_MAX_VARIANT_WIDTH: int
 SHELL_BUDGETS: list[tuple[str, int]]
+SHELL_BUDGET_STATUS: int
+SHELL_DEADLINE_STATUS: int
+SHELL_CANCELLED_STATUS: int
+SHELL_UNCOUNTED_OPS: list[str]
 
 def distinct_gram_count(data: bytes, cap: int) -> int: ...
 def gram_fold(data: bytes) -> bytes: ...
@@ -106,7 +110,7 @@ class ShellMachine:
     ) -> tuple[
         list[tuple[int, bytes]],
         list[tuple[str, str, dict[str, object]]],
-        tuple[str, int, str | None],
+        tuple[str, int, dict[str, object] | None],
         list[list[int]],
     ]: ...
     def cancel(self) -> None: ...

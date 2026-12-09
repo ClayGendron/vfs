@@ -300,7 +300,7 @@ fn expand_braces<'a>(
             expand_braces(&combined, out, depth.saturating_add(1))?;
             if out.len() > BRACE_WORDS || before > BRACE_WORDS {
                 return Err(Flow::Fatal(super::Fatal::Budget(
-                    "brace_words",
+                    super::BudgetKey::BraceWords,
                     BRACE_WORDS as u64,
                 )));
             }
@@ -330,7 +330,7 @@ fn sequence(inner: &[Token<'_>]) -> Result<Option<Vec<String>>, Flow> {
     let count = sequence_count(inner);
     if count.is_some_and(|count| count > BRACE_WORDS as u64) {
         return Err(Flow::Fatal(super::Fatal::Budget(
-            "brace_words",
+            super::BudgetKey::BraceWords,
             BRACE_WORDS as u64,
         )));
     }
@@ -1962,7 +1962,7 @@ async fn glob(
                     visits = visits.saturating_add(entries.len());
                     if visits > GLOB_VISITS {
                         return Err(Flow::Fatal(super::Fatal::Budget(
-                            "glob_visits",
+                            super::BudgetKey::GlobVisits,
                             GLOB_VISITS as u64,
                         )));
                     }
@@ -1990,7 +1990,7 @@ async fn glob(
             visits = visits.saturating_add(entries.len());
             if visits > GLOB_VISITS {
                 return Err(Flow::Fatal(super::Fatal::Budget(
-                    "glob_visits",
+                    super::BudgetKey::GlobVisits,
                     GLOB_VISITS as u64,
                 )));
             }
