@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use super::{Prog, describe, split_args};
+use super::{Forms, Misuse, Prog, describe, getopt, long, misuse, optional, unserved, usage};
 use crate::machine::{EntryKind, Flow, HostError};
 
 /// The operands, or standard input when there are none.
@@ -40,45 +40,61 @@ fn strip_newline(line: &[u8]) -> &[u8] {
 // cat
 // ---------------------------------------------------------------------------
 
+/// `-u` is taken and changes nothing here.
+const CAT: Forms = Forms {
+    flags: "AbeEnstTuv",
+    valued: "",
+    long: &[
+        long("number-nonblank", 'b', false),
+        long("number", 'n', false),
+        long("squeeze-blank", 's', false),
+        long("show-nonprinting", 'v', false),
+        long("show-ends", 'E', false),
+        long("show-tabs", 'T', false),
+        long("show-all", 'A', false),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn cat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
+    let (options, operands) = match getopt(args, &CAT) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &CAT, error).await,
+    };
     let mut number = false;
     let mut nonblank = false;
     let mut squeeze = false;
     let mut ends = false;
     let mut tabs = false;
     let mut visible = false;
-    for option in &options {
-        for flag in option.trim_start_matches('-').chars() {
-            match flag {
-                'n' => number = true,
-                'b' => nonblank = true,
-                's' => squeeze = true,
-                'E' => ends = true,
-                'T' => tabs = true,
-                'v' => visible = true,
-                'A' => {
-                    visible = true;
-                    ends = true;
-                    tabs = true;
-                }
-                'e' => {
-                    visible = true;
-                    ends = true;
-                }
-                't' => {
-                    visible = true;
-                    tabs = true;
-                }
-                'u' => {}
-                other => {
-                    prog.err(&format!("invalid option -- '{other}'")).await?;
-                    prog.sh
-                        .error_text("Try 'cat --help' for more information.\n")
-                        .await?;
-                    return Ok(1);
-                }
+    for (flag, _) in options {
+        match flag {
+            'n' => number = true,
+            'b' => nonblank = true,
+            's' => squeeze = true,
+            'E' => ends = true,
+            'T' => tabs = true,
+            'v' => visible = true,
+            'A' => {
+                visible = true;
+                ends = true;
+                tabs = true;
             }
+            'e' => {
+                visible = true;
+                ends = true;
+            }
+            't' => {
+                visible = true;
+                tabs = true;
+            }
+            _ => {}
         }
     }
     let plain = !(number || nonblank || squeeze || ends || tabs || visible);
@@ -193,6 +209,53 @@ fn parse_size(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(multiplier)
 }
 
+const HEAD: Forms = Forms {
+    flags: "qv",
+    valued: "cn",
+    long: &[
+        long("bytes", 'c', true),
+        long("lines", 'n', true),
+        long("quiet", 'q', false),
+        long("silent", 'q', false),
+        long("verbose", 'v', false),
+        unserved("zero-terminated"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
+/// `-f`, `-F` and `--follow` are taken: a file here does not grow while it is read.
+const TAIL: Forms = Forms {
+    flags: "qvfF",
+    valued: "cn",
+    long: &[
+        long("bytes", 'c', true),
+        optional("follow", 'f'),
+        long("lines", 'n', true),
+        unserved("max-unchanged-stats"),
+        unserved("pid"),
+        long("quiet", 'q', false),
+        unserved("retry"),
+        long("silent", 'q', false),
+        unserved("sleep-interval"),
+        long("verbose", 'v', false),
+        unserved("zero-terminated"),
+        unserved("debug"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 /// Parse `head`'s and `tail`'s options: the count, whether headers are forced or hidden, and operands.
 async fn head_tail_options(
     prog: &mut Prog<'_>,
@@ -205,74 +268,101 @@ async fn head_tail_options(
         other_end: false,
     };
     let mut headers = None;
-    let mut operands = Vec::new();
-    let mut index = 0usize;
-    let mut done = false;
-    while let Some(arg) = args.get(index) {
-        index = index.saturating_add(1);
-        if done || !arg.starts_with('-') || arg == "-" {
-            operands.push(arg.clone());
-            continue;
+    let mut args = args;
+    if let Some((legacy, rest)) = args.split_first().filter(|_| legacy_allowed(args, tail))
+        && let Some((parsed, shown)) = legacy_count(legacy, tail)
+    {
+        count = parsed;
+        headers = shown;
+        args = rest;
+    }
+    let forms = if tail { &TAIL } else { &HEAD };
+    let (options, operands) = match getopt(args, forms) {
+        Ok(parsed) => parsed,
+        Err(Misuse::Invalid(digit)) if digit.is_ascii_digit() && tail => {
+            prog.err(&format!("option used in invalid context -- {digit}"))
+                .await?;
+            return Ok(Err(1));
         }
-        if arg == "--" {
-            done = true;
-            continue;
+        Err(Misuse::Invalid(digit)) if digit.is_ascii_digit() => {
+            let message = format!("invalid trailing option -- {digit}");
+            return Ok(Err(usage(prog, &message, 1).await?));
         }
-        let flags = arg.get(1..).unwrap_or_default();
-        if flags.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            count.value = flags.parse().unwrap_or(10);
-            continue;
-        }
-        let chars = flags.char_indices();
-        for (at, flag) in chars {
-            match flag {
-                'n' | 'c' => {
-                    let rest = flags.get(at.saturating_add(1)..).unwrap_or_default();
-                    let value = if rest.is_empty() {
-                        let value = args.get(index).cloned().unwrap_or_default();
-                        index = index.saturating_add(1);
-                        value
-                    } else {
-                        rest.to_owned()
-                    };
-                    let (other_end, digits) =
-                        match (value.strip_prefix('-'), value.strip_prefix('+')) {
-                            (Some(rest), _) => (!tail, rest.to_owned()),
-                            (_, Some(rest)) => (tail, rest.to_owned()),
-                            _ => (false, value.clone()),
+        Err(error) => return Ok(Err(misuse(prog, forms, error).await?)),
+    };
+    for (flag, value) in options {
+        match flag {
+            'n' | 'c' => {
+                let (other_end, digits) = match (value.strip_prefix('-'), value.strip_prefix('+')) {
+                    (Some(rest), _) => (!tail, rest.to_owned()),
+                    (_, Some(rest)) => (tail, rest.to_owned()),
+                    _ => (false, value.clone()),
+                };
+                match parse_size(&digits) {
+                    Some(parsed) => {
+                        count = Count {
+                            value: parsed,
+                            lines: flag == 'n',
+                            other_end,
                         };
-                    match parse_size(&digits) {
-                        Some(parsed) => {
-                            count = Count {
-                                value: parsed,
-                                lines: flag == 'n',
-                                other_end,
-                            };
-                        }
-                        None => {
-                            let what = if flag == 'n' { "lines" } else { "bytes" };
-                            prog.err(&format!("invalid number of {what}: ‘{value}’"))
-                                .await?;
-                            return Ok(Err(1));
-                        }
                     }
-                    break;
-                }
-                'q' => headers = Some(false),
-                'v' => headers = Some(true),
-                'f' | 'F' if tail => {}
-                other => {
-                    prog.err(&format!("invalid option -- '{other}'")).await?;
-                    let name = prog.name.clone();
-                    prog.sh
-                        .error_text(&format!("Try '{name} --help' for more information.\n"))
-                        .await?;
-                    return Ok(Err(1));
+                    None => {
+                        let what = if flag == 'n' { "lines" } else { "bytes" };
+                        prog.err(&format!("invalid number of {what}: ‘{value}’"))
+                            .await?;
+                        return Ok(Err(1));
+                    }
                 }
             }
+            'q' => headers = Some(false),
+            'v' => headers = Some(true),
+            _ => {}
         }
     }
     Ok(Ok((count, headers, operands_or_stdin(operands))))
+}
+
+/// Whether the first argument may be GNU's legacy count: always for `head`, and for `tail`
+/// only when at most one file follows it.
+fn legacy_allowed(args: &[String], tail: bool) -> bool {
+    match args {
+        [_] => true,
+        [_, file] if tail => !(file.starts_with('-') && file.len() > 1),
+        _ => !tail,
+    }
+}
+
+/// GNU's legacy count `-N[bkm][cl][qv]`, and `+N` for `tail`: the count and any header choice.
+fn legacy_count(arg: &str, tail: bool) -> Option<(Count, Option<bool>)> {
+    let (other_end, text) = match (arg.strip_prefix('-'), arg.strip_prefix('+')) {
+        (Some(text), _) => (false, text),
+        (_, Some(text)) if tail => (true, text),
+        _ => return None,
+    };
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, letters) = text.split_at(end);
+    let mut value: u64 = digits.parse().ok()?;
+    let mut lines = true;
+    let mut headers = None;
+    for letter in letters.chars() {
+        match letter {
+            'b' => value = value.checked_mul(512)?,
+            'k' => value = value.checked_mul(1024)?,
+            'm' => value = value.checked_mul(1 << 20)?,
+            'c' => lines = false,
+            'l' => lines = true,
+            'q' if !tail => headers = Some(false),
+            'v' if !tail => headers = Some(true),
+            'f' if tail => {}
+            _ => return None,
+        }
+    }
+    let count = Count {
+        value,
+        lines,
+        other_end,
+    };
+    Some((count, headers))
 }
 
 pub async fn head(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
@@ -454,34 +544,41 @@ fn count(bytes: &[u8]) -> Counts {
     counts
 }
 
+const WC: Forms = Forms {
+    flags: "lwcmL",
+    valued: "",
+    long: &[
+        long("bytes", 'c', false),
+        long("chars", 'm', false),
+        long("lines", 'l', false),
+        unserved("debug"),
+        unserved("files0-from"),
+        long("max-line-length", 'L', false),
+        long("words", 'w', false),
+        unserved("total"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn wc(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = split_args(args);
+    let (options, operands) = match getopt(args, &WC) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &WC, error).await,
+    };
     let (mut l, mut w, mut c, mut m, mut big) = (false, false, false, false, false);
-    for option in &options {
-        match option.as_str() {
-            "--lines" => l = true,
-            "--words" => w = true,
-            "--bytes" => c = true,
-            "--chars" => m = true,
-            "--max-line-length" => big = true,
-            _ => {
-                for flag in option.trim_start_matches('-').chars() {
-                    match flag {
-                        'l' => l = true,
-                        'w' => w = true,
-                        'c' => c = true,
-                        'm' => m = true,
-                        'L' => big = true,
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            prog.sh
-                                .error_text("Try 'wc --help' for more information.\n")
-                                .await?;
-                            return Ok(1);
-                        }
-                    }
-                }
-            }
+    for (flag, _) in options {
+        match flag {
+            'l' => l = true,
+            'w' => w = true,
+            'c' => c = true,
+            'm' => m = true,
+            _ => big = true,
         }
     }
     if !(l || w || c || m || big) {
@@ -625,6 +722,32 @@ fn selected(ranges: &[(usize, Option<usize>)], position: usize) -> bool {
         .any(|(start, end)| position >= *start && end.is_none_or(|e| position <= e))
 }
 
+/// `-n` is taken and changes nothing here. `--complement` and `--output-delimiter` have no
+/// short letter and read as `C` and `O`.
+const CUT: Forms = Forms {
+    flags: "sn",
+    valued: "bcdf",
+    long: &[
+        long("bytes", 'b', true),
+        long("characters", 'c', true),
+        long("delimiter", 'd', true),
+        long("fields", 'f', true),
+        long("only-delimited", 's', false),
+        long("output-delimiter", 'O', true),
+        long("complement", 'C', false),
+        unserved("zero-terminated"),
+        unserved("whitespace-delimited"),
+        unserved("no-partial"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn cut(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut mode: Option<char> = None;
     let mut list = String::new();
@@ -632,55 +755,29 @@ pub async fn cut(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut only_delimited = false;
     let mut complement = false;
     let mut output_delimiter: Option<String> = None;
-    let mut operands = Vec::new();
-    let mut index = 0usize;
-    while let Some(arg) = args.get(index) {
-        index = index.saturating_add(1);
-        if let Some(value) = arg.strip_prefix("--output-delimiter=") {
-            output_delimiter = Some(value.to_owned());
-            continue;
-        }
-        match arg.as_str() {
-            "--complement" => complement = true,
-            "-s" | "--only-delimited" => only_delimited = true,
-            "-n" => {}
-            _ if arg.starts_with('-') && arg.len() > 1 => {
-                let flag = arg.chars().nth(1).unwrap_or('-');
-                let rest = arg.get(2..).unwrap_or_default().to_owned();
-                let value = if rest.is_empty() {
-                    let value = args.get(index).cloned().unwrap_or_default();
-                    index = index.saturating_add(1);
-                    value
-                } else {
-                    rest
-                };
-                match flag {
-                    'b' | 'c' | 'f' => {
-                        mode = Some(flag);
-                        list = value;
-                    }
-                    'd' => {
-                        let mut chars = value.chars();
-                        let first = chars.next();
-                        if chars.next().is_some() {
-                            prog.err("the delimiter must be a single character").await?;
-                            prog.sh
-                                .error_text("Try 'cut --help' for more information.\n")
-                                .await?;
-                            return Ok(1);
-                        }
-                        delimiter = first.unwrap_or('\0');
-                    }
-                    other => {
-                        prog.err(&format!("invalid option -- '{other}'")).await?;
-                        prog.sh
-                            .error_text("Try 'cut --help' for more information.\n")
-                            .await?;
-                        return Ok(1);
-                    }
-                }
+    let (options, operands) = match getopt(args, &CUT) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &CUT, error).await,
+    };
+    for (flag, value) in options {
+        match flag {
+            'b' | 'c' | 'f' => {
+                mode = Some(flag);
+                list = value;
             }
-            _ => operands.push(arg.clone()),
+            'd' => {
+                let mut chars = value.chars();
+                let first = chars.next();
+                if chars.next().is_some() {
+                    let message = "the delimiter must be a single character";
+                    return usage(prog, message, 1).await;
+                }
+                delimiter = first.unwrap_or('\0');
+            }
+            's' => only_delimited = true,
+            'C' => complement = true,
+            'O' => output_delimiter = Some(value),
+            _ => {}
         }
     }
     let Some(mode) = mode else {
@@ -1045,6 +1142,49 @@ fn version_compare(a: &str, b: &str) -> Ordering {
     pa.len().cmp(&pb.len())
 }
 
+/// `-S` and `-T` take their value and change nothing here.
+const SORT: Forms = Forms {
+    flags: "nghrfbdVMuscCz",
+    valued: "ktoST",
+    long: &[
+        long("ignore-leading-blanks", 'b', false),
+        optional("check", 'c'),
+        unserved("compress-program"),
+        unserved("debug"),
+        long("dictionary-order", 'd', false),
+        long("ignore-case", 'f', false),
+        unserved("files0-from"),
+        long("general-numeric-sort", 'g', false),
+        unserved("ignore-nonprinting"),
+        long("key", 'k', true),
+        unserved("merge"),
+        long("month-sort", 'M', false),
+        long("numeric-sort", 'n', false),
+        long("human-numeric-sort", 'h', false),
+        long("version-sort", 'V', false),
+        unserved("random-sort"),
+        unserved("random-source"),
+        unserved("sort"),
+        long("output", 'o', true),
+        long("reverse", 'r', false),
+        long("stable", 's', false),
+        unserved("batch-size"),
+        long("buffer-size", 'S', true),
+        long("field-separator", 't', true),
+        long("temporary-directory", 'T', true),
+        long("unique", 'u', false),
+        long("zero-terminated", 'z', false),
+        unserved("parallel"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 2,
+};
+
 pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut global = KeyOptions::default();
     let mut keys: Vec<Key> = Vec::new();
@@ -1054,95 +1194,35 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut check = false;
     let mut output: Option<String> = None;
     let mut zero = false;
-    let mut operands = Vec::new();
-    let mut index = 0usize;
-    let mut done = false;
-    while let Some(arg) = args.get(index) {
-        index = index.saturating_add(1);
-        if done || !arg.starts_with('-') || arg == "-" {
-            operands.push(arg.clone());
-            continue;
-        }
-        match arg.as_str() {
-            "--" => {
-                done = true;
-                continue;
-            }
-            "--numeric-sort" => global.numeric = true,
-            "--reverse" => global.reverse = true,
-            "--unique" => unique = true,
-            "--ignore-case" => global.fold = true,
-            _ if arg.starts_with("--key=") => {
-                if let Some(key) = parse_key(arg.get(6..).unwrap_or_default()) {
-                    keys.push(key);
+    let (options, operands) = match getopt(args, &SORT) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &SORT, error).await,
+    };
+    for (flag, value) in options {
+        match flag {
+            'n' => global.numeric = true,
+            'g' => global.general = true,
+            'h' => global.human = true,
+            'r' => global.reverse = true,
+            'f' => global.fold = true,
+            'b' => global.blanks = true,
+            'd' => global.dictionary = true,
+            'V' => global.version = true,
+            'M' => global.month = true,
+            'u' => unique = true,
+            's' => stable = true,
+            'c' | 'C' => check = true,
+            'z' => zero = true,
+            'k' => match parse_key(&value) {
+                Some(key) => keys.push(key),
+                None => {
+                    prog.err(&format!("invalid number at field start: invalid count at start of ‘{value}’")).await?;
+                    return Ok(2);
                 }
-            }
-            _ if arg.starts_with("--field-separator=") => {
-                separator = arg.get(18..).and_then(|s| s.chars().next())
-            }
-            _ => {
-                let flags = arg.get(1..).unwrap_or_default();
-                for (at, flag) in flags.char_indices() {
-                    let rest = flags
-                        .get(at.saturating_add(1)..)
-                        .unwrap_or_default()
-                        .to_owned();
-                    let mut value = || {
-                        if rest.is_empty() {
-                            let v = args.get(index).cloned().unwrap_or_default();
-                            index = index.saturating_add(1);
-                            v
-                        } else {
-                            rest.clone()
-                        }
-                    };
-                    match flag {
-                        'n' => global.numeric = true,
-                        'g' => global.general = true,
-                        'h' => global.human = true,
-                        'r' => global.reverse = true,
-                        'f' => global.fold = true,
-                        'b' => global.blanks = true,
-                        'd' => global.dictionary = true,
-                        'V' => global.version = true,
-                        'M' => global.month = true,
-                        'u' => unique = true,
-                        's' => stable = true,
-                        'c' | 'C' => check = true,
-                        'z' => zero = true,
-                        'k' => {
-                            let spec = value();
-                            match parse_key(&spec) {
-                                Some(key) => keys.push(key),
-                                None => {
-                                    prog.err(&format!("invalid number at field start: invalid count at start of ‘{spec}’")).await?;
-                                    return Ok(2);
-                                }
-                            }
-                            break;
-                        }
-                        't' => {
-                            separator = value().chars().next();
-                            break;
-                        }
-                        'o' => {
-                            output = Some(value());
-                            break;
-                        }
-                        'S' | 'T' => {
-                            let _ = value();
-                            break;
-                        }
-                        other => {
-                            prog.err(&format!("invalid option -- '{other}'")).await?;
-                            prog.sh
-                                .error_text("Try 'sort --help' for more information.\n")
-                                .await?;
-                            return Ok(2);
-                        }
-                    }
-                }
-            }
+            },
+            't' => separator = value.chars().next(),
+            'o' => output = Some(value),
+            _ => {}
         }
     }
     let mut all_lines: Vec<String> = Vec::new();
@@ -1275,6 +1355,31 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // uniq
 // ---------------------------------------------------------------------------
 
+/// `--all-repeated` takes `-D`'s place; its METHOD is not served and is not read.
+const UNIQ: Forms = Forms {
+    flags: "cdDui",
+    valued: "fsw",
+    long: &[
+        long("count", 'c', false),
+        long("repeated", 'd', false),
+        optional("all-repeated", 'D'),
+        unserved("group"),
+        long("ignore-case", 'i', false),
+        long("unique", 'u', false),
+        long("skip-fields", 'f', true),
+        long("skip-chars", 's', true),
+        long("check-chars", 'w', true),
+        unserved("zero-terminated"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut counted = false;
     let mut repeated = false;
@@ -1284,55 +1389,20 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut skip_chars = 0usize;
     let mut compare_chars: Option<usize> = None;
     let mut all_repeated = false;
-    let mut operands = Vec::new();
-    let mut index = 0usize;
-    while let Some(arg) = args.get(index) {
-        index = index.saturating_add(1);
-        if !arg.starts_with('-') || arg == "-" {
-            operands.push(arg.clone());
-            continue;
-        }
-        let flags = arg.get(1..).unwrap_or_default();
-        for (at, flag) in flags.char_indices() {
-            let rest = flags
-                .get(at.saturating_add(1)..)
-                .unwrap_or_default()
-                .to_owned();
-            let mut value = || {
-                if rest.is_empty() {
-                    let v = args.get(index).cloned().unwrap_or_default();
-                    index = index.saturating_add(1);
-                    v
-                } else {
-                    rest.clone()
-                }
-            };
-            match flag {
-                'c' => counted = true,
-                'd' => repeated = true,
-                'D' => all_repeated = true,
-                'u' => unique_only = true,
-                'i' => ignore_case = true,
-                'f' => {
-                    skip_fields = value().parse().unwrap_or(0);
-                    break;
-                }
-                's' => {
-                    skip_chars = value().parse().unwrap_or(0);
-                    break;
-                }
-                'w' => {
-                    compare_chars = value().parse().ok();
-                    break;
-                }
-                other => {
-                    prog.err(&format!("invalid option -- '{other}'")).await?;
-                    prog.sh
-                        .error_text("Try 'uniq --help' for more information.\n")
-                        .await?;
-                    return Ok(1);
-                }
-            }
+    let (options, operands) = match getopt(args, &UNIQ) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &UNIQ, error).await,
+    };
+    for (flag, value) in options {
+        match flag {
+            'c' => counted = true,
+            'd' => repeated = true,
+            'D' => all_repeated = true,
+            'u' => unique_only = true,
+            'i' => ignore_case = true,
+            'f' => skip_fields = value.parse().unwrap_or(0),
+            's' => skip_chars = value.parse().unwrap_or(0),
+            _ => compare_chars = value.parse().ok(),
         }
     }
     let input = operands.first().cloned().unwrap_or_else(|| "-".to_owned());
@@ -1536,32 +1606,41 @@ fn tr_set(text: &str) -> Result<Vec<char>, String> {
     Ok(out)
 }
 
+/// GNU's `tr` ends its options at the first set.
+const TR: Forms = Forms {
+    flags: "cCdst",
+    valued: "",
+    long: &[
+        long("complement", 'c', false),
+        long("delete", 'd', false),
+        long("squeeze-repeats", 's', false),
+        long("truncate-set1", 't', false),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: true,
+    attached: "",
+    status: 1,
+};
+
 pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut delete = false;
     let mut squeeze = false;
     let mut complement = false;
     let mut truncate = false;
-    let mut sets = Vec::new();
-    for arg in args {
-        if arg.starts_with('-') && arg.len() > 1 && sets.is_empty() {
-            for flag in arg.get(1..).unwrap_or_default().chars() {
-                match flag {
-                    'd' => delete = true,
-                    's' => squeeze = true,
-                    'c' | 'C' => complement = true,
-                    't' => truncate = true,
-                    other => {
-                        prog.err(&format!("invalid option -- '{other}'")).await?;
-                        prog.sh
-                            .error_text("Try 'tr --help' for more information.\n")
-                            .await?;
-                        return Ok(1);
-                    }
-                }
-            }
-            continue;
+    let (options, sets) = match getopt(args, &TR) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &TR, error).await,
+    };
+    for (flag, _) in options {
+        match flag {
+            'd' => delete = true,
+            's' => squeeze = true,
+            't' => truncate = true,
+            _ => complement = true,
         }
-        sets.push(arg.clone());
     }
     let wanted = if delete && squeeze {
         2
@@ -1690,16 +1769,30 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // tee
 // ---------------------------------------------------------------------------
 
+/// `-i`, `-p` and `--output-error` are taken and change nothing here.
+const TEE: Forms = Forms {
+    flags: "aip",
+    valued: "",
+    long: &[
+        long("append", 'a', false),
+        long("ignore-interrupts", 'i', false),
+        optional("output-error", 'p'),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
+
 pub async fn tee(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut append = false;
-    let mut files = Vec::new();
-    for arg in args {
-        match arg.as_str() {
-            "-a" | "--append" => append = true,
-            "-i" | "-p" => {}
-            _ => files.push(arg.clone()),
-        }
-    }
+    let (options, files) = match getopt(args, &TEE) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &TEE, error).await,
+    };
+    let append = options.iter().any(|(flag, _)| *flag == 'a');
     let mut bytes = Vec::new();
     while let Some(chunk) = prog.stdin_chunk().await? {
         prog.out(&chunk).await?;

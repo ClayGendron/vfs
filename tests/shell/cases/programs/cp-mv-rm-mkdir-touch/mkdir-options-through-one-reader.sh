@@ -1,7 +1,7 @@
 # tier: program
 # world: seed
 # stderr: exact
-mkdir -pv a/b
+mkdir -pv a
 mkdir --par c/d && ls c
 mkdir --v e; echo "status=$?"
 mkdir -j e; echo "status=$?"

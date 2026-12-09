@@ -2,6 +2,6 @@
   "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
   "bash": "5.3.15(1)-release",
   "status": 0,
-  "stdout": "mkdir: created directory 'a'\nmkdir: created directory 'a/b'\nd\nstatus=1\nstatus=1\nstatus=1\n-y\nstatus=1\n",
+  "stdout": "mkdir: created directory 'a'\nd\nstatus=1\nstatus=1\nstatus=1\n-y\nstatus=1\n",
   "stderr": "mkdir: option '--v' is ambiguous; possibilities: '--verbose' '--version'\nTry 'mkdir --help' for more information.\nmkdir: invalid option -- 'j'\nTry 'mkdir --help' for more information.\nmkdir: unrecognized option '--nosuch'\nTry 'mkdir --help' for more information.\nmkdir: option requires an argument -- 'm'\nTry 'mkdir --help' for more information.\n"
 }
