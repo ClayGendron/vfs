@@ -12,6 +12,7 @@
 )]
 
 use shell::host::{FIXED_TIME, MemoryHost, Outcome};
+use shell::machine::ProgramKind;
 
 fn host() -> MemoryHost {
     let mut host = MemoryHost::new();
@@ -466,4 +467,197 @@ fn an_xargs_child_starts_with_its_own_empty_input() {
         .find(|r| r.contains("Start"))
         .unwrap();
     assert!(start.contains("piped: false"), "{start}");
+}
+
+#[test]
+fn a_timeout_bounds_its_own_stage_and_never_a_sibling() {
+    for line in ["timeout 5 sleep 4 | sleep 9", "sleep 9 | timeout 5 sleep 4"] {
+        let mut host = host();
+        let outcome = run_on(&mut host, line);
+        assert_eq!(outcome.status, 0, "{line}");
+        let mut waits = host.waits().to_vec();
+        waits.sort_unstable();
+        assert_eq!(waits, [4_000, 9_000], "{line}");
+    }
+}
+
+#[test]
+fn xargs_starts_no_command_once_its_timeout_is_reached() {
+    let (stdout, stderr, status) = out("timeout 1 xargs -n1 sleep <<< '2 bad'; echo $?");
+    assert_eq!((stdout.as_str(), stderr.as_str(), status), ("124\n", "", 0));
+}
+
+fn exits_255(_: &[String], _: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
+    (Vec::new(), Vec::new(), 255)
+}
+
+#[test]
+fn xargs_aborts_with_124_when_a_child_exits_255() {
+    let mut host = host();
+    host.add_program("fails", exits_255);
+    let mut config = host.config();
+    config.cwd = "/work".to_owned();
+    config
+        .programs
+        .push(("fails".to_owned(), ProgramKind::Host));
+    let outcome = host.run("printf 'a\\nb\\n' | xargs -n1 fails", config);
+    assert_eq!(outcome.status, 124);
+    assert_eq!(
+        String::from_utf8(outcome.stderr).unwrap(),
+        "xargs: fails: exited with status 255; aborting\n"
+    );
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("fails"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn date_pads_and_cases_its_conversions_as_gnu_does() {
+    let line = "date -u -d @1700000000 +%-d/%_m/%03d/%^a/%10A/%-10A/%_5H/%^B/%_3s/%-y/%0e/%-j/%^p/%10Y/%^Z/%3N/%:z/%J";
+    assert_eq!(
+        stdout(line),
+        "14/11/014/TUE/   Tuesday/Tuesday/   22/NOVEMBER/1700000000/23/14/318/PM/0000002023/UTC/000/+00:00/%J\n"
+    );
+}
+
+#[test]
+fn date_refuses_a_flag_or_modifier_it_does_not_serve() {
+    for format in ["%#a", "%Ey", "%-z", "%12F", "%U", "%::z"] {
+        let (stdout, stderr, status) = out(&format!("date -u -d @0 +{format}"));
+        assert_eq!(stdout, "", "{format}");
+        assert_eq!(
+            stderr,
+            format!("date: the format ‘{format}’ is not supported\n")
+        );
+        assert_eq!(status, 1);
+    }
+}
+
+#[test]
+fn date_reads_its_options_as_gnu_getopt_does() {
+    assert_eq!(stdout("date -ud @0"), "Thu Jan  1 00:00:00 UTC 1970\n");
+    assert_eq!(stdout("date -u -d @0 -- +%F"), "1970-01-01\n");
+    assert_eq!(
+        stdout("date -u -d @0 --rfc-e"),
+        "Thu, 01 Jan 1970 00:00:00 +0000\n"
+    );
+    assert_eq!(stdout("date --ut -d @0 +%s"), "0\n");
+    let (_, stderr, status) = out("date -u -d @0 --rfc");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "date: option '--rfc' is ambiguous; possibilities: '--rfc-email' '--rfc-3339'\nTry 'date --help' for more information.\n"
+    );
+}
+
+#[test]
+fn sleep_reads_an_option_after_its_operand() {
+    let (_, stderr, status) = out("sleep -1");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "sleep: invalid option -- '1'\nTry 'sleep --help' for more information.\n"
+    );
+    let (_, stderr, _) = out("sleep 1 -x");
+    assert_eq!(
+        stderr,
+        "sleep: invalid option -- 'x'\nTry 'sleep --help' for more information.\n"
+    );
+}
+
+#[test]
+fn xargs_replacement_reads_quotes_and_keeps_inner_blanks() {
+    assert_eq!(
+        stdout("printf '  lead  x\\n\"b c\" d\\n' | xargs -I{} echo [{}]"),
+        "[lead  x]\n[b c d]\n"
+    );
+    let (_, stderr, status) = out("echo \"a'b\" | xargs -I{} echo {}");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "xargs: unmatched single quote; by default quotes are special to xargs unless you use the -0 option\n"
+    );
+}
+
+#[test]
+fn xargs_texts_and_forms_match_gnu() {
+    let (_, stderr, status) = out("echo a | xargs -n0 echo");
+    assert_eq!(status, 1);
+    assert_eq!(
+        stderr,
+        "xargs: value 0 for -n option should be >= 1\nTry 'xargs --help' for more information.\n"
+    );
+    let (_, stderr, _) = out("echo a | xargs -d ab echo");
+    assert!(
+        stderr.starts_with("xargs: Invalid input delimiter specification ab"),
+        "{stderr}"
+    );
+    assert_eq!(
+        out("echo a | xargs -I{} -n1 echo {}"),
+        ("a\n".to_owned(), String::new(), 0)
+    );
+    let (stdout, stderr, _) = out("printf 'a\\nb\\n' | xargs -n2 -I{} echo {}");
+    assert_eq!(stdout, "a\nb\n");
+    assert_eq!(
+        stderr,
+        "xargs: warning: options --max-args and --replace/-I/-i are mutually exclusive, ignoring previous --max-args value\n"
+    );
+    let (stdout, _, _) = out("printf 'a\\nb\\nc\\n' | xargs -I{} -n2 echo {}");
+    assert_eq!(stdout, "{} a b\n{} c\n");
+}
+
+#[test]
+fn a_file_that_is_no_command_gives_126() {
+    let (_, stderr, status) = out("echo x | xargs ./a.txt");
+    assert_eq!(
+        (stderr.as_str(), status),
+        (
+            "xargs: failed to run command ‘./a.txt’: Permission denied\n",
+            126
+        )
+    );
+    let (_, stderr, status) = out("timeout 1 ./a.txt");
+    assert_eq!(
+        (stderr.as_str(), status),
+        (
+            "timeout: failed to run command ‘./a.txt’: Permission denied\n",
+            126
+        )
+    );
+    let (_, stderr, status) = out("env /");
+    assert_eq!(
+        (stderr.as_str(), status),
+        ("env: ‘/’: Permission denied\n", 126)
+    );
+}
+
+#[test]
+fn stat_quotes_a_name_only_where_a_shell_needs_it() {
+    let mut host = host();
+    for name in ["a b", "it's", "a$b'c", "a=b", "x~", "~x"] {
+        host.add_file(&format!("/work/q/{name}"), b"");
+    }
+    let outcome = run_on(
+        &mut host,
+        "cd q && stat -c %N ../a.txt 'a b' \"it's\" \"a\\$b'c\" a=b x~ '~x'",
+    );
+    assert_eq!(
+        String::from_utf8(outcome.stdout).unwrap(),
+        "../a.txt\n'a b'\n\"it's\"\n'a$b'\\''c'\n'a=b'\nx~\n'~x'\n"
+    );
+}
+
+#[test]
+fn tree_prints_its_root_line_for_the_working_directory() {
+    let tree = "├── deep\n│   └── x.py\n├── lib.rs\n└── main.py\n\n1 directory, 3 files\n";
+    assert_eq!(stdout("cd src && tree"), format!(".\n{tree}"));
+    assert_eq!(stdout("cd src && tree ."), format!(".\n{tree}"));
+    assert_eq!(stdout("cd src && tree . | head -1"), ".\n");
+    assert_eq!(stdout("tree -L 1 | head -1"), ".\n");
+    assert_eq!(stdout("cd / && tree -L 1 | head -1"), ".\n");
 }
