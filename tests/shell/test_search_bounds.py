@@ -332,3 +332,71 @@ async def test_an_indexable_pattern_over_an_indexed_tree_makes_no_count(monkeypa
     await fs.close()
     assert calls == ["stat", "grep"]
     assert result.stdout == "/t/a.txt\n/t/b.txt\n/t/d/g.txt\n"
+
+
+# ---------------------------------------------------------------------------
+# Standard input beside a directory, and a long option with its value as the next word
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "stderr"),
+    [
+        (
+            "echo token | grep -r token - /t",
+            "grep: - beside a directory is not served from the index, and - and /t hold more than 6 entries; "
+            "name a smaller directory, or search the directory and the input apart\n",
+        ),
+        (
+            "grep -r --file /t/b.txt /t",
+            "grep: -f is not served from the index, and /t holds more than 6 entries; "
+            "name a smaller directory, or give each pattern with -e\n",
+        ),
+        (
+            "grep -r --file=/t/b.txt /t",
+            "grep: -f is not served from the index, and /t holds more than 6 entries; "
+            "name a smaller directory, or give each pattern with -e\n",
+        ),
+    ],
+)
+async def test_a_walk_of_input_beside_a_directory_or_a_pattern_file_is_gated(
+    monkeypatch: pytest.MonkeyPatch, line: str, stderr: str
+) -> None:
+    result, calls = await _ran(monkeypatch, line, walk=6)
+    assert calls == ["glob"]
+    assert (result.stderr, result.exit_code) == (stderr, 2)
+    under, calls = await _ran(monkeypatch, line, walk=7)
+    assert calls[0] == "glob"
+    assert "ls" in calls
+    assert "is not served" not in under.stderr
+
+
+@pytest.mark.parametrize(
+    ("line", "same"),
+    [
+        ("grep -r --regexp token /t", "grep -r --regexp=token /t"),
+        ("grep -r --fixed-regexp token /t", "grep -rF token /t"),
+        ("grep --recur token /t", "grep -r token /t"),
+        ("grep -r --max-count 1 token /t", "grep -r --max-count=1 token /t"),
+        ("grep -r --context 1 token /t", "grep -r --context=1 token /t"),
+        ("grep -r --after-context 1 token /t", "grep -r -A1 token /t"),
+        ("grep -r --before-context 1 token /t", "grep -r -B1 token /t"),
+    ],
+)
+async def test_a_long_option_with_its_value_as_the_next_word_or_a_prefix_is_served(
+    monkeypatch: pytest.MonkeyPatch, line: str, same: str
+) -> None:
+    result, calls = await _ran(monkeypatch, line, scan=1, walk=0)
+    want, _ = await _ran(monkeypatch, same, scan=1, walk=0)
+    assert calls == ["grep"]
+    assert (result.stdout, result.stderr, result.exit_code) == (want.stdout, want.stderr, want.exit_code)
+    assert result.stdout
+
+
+@pytest.mark.parametrize(
+    "line", ["grep -r --include '*.txt' token /t", "grep -r --co token /t", "grep -r --regexp", "grep -r --nope=1 x /t"]
+)
+async def test_a_long_option_the_library_refuses_is_never_counted(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    result, calls = await _ran(monkeypatch, line, walk=0)
+    assert calls == []
+    assert result.exit_code == 2
