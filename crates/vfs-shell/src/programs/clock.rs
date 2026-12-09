@@ -20,7 +20,7 @@
 //! `inf`, summing its operands as GNU's does; it takes no option. Inside `timeout`, a wait ends
 //! where the timeout's interval does.
 
-use super::{Forms, Long, Prog, getopt, long, misuse, optional, unserved, usage};
+use super::{CommandSpec, LongSpec, OptKey, Parsed, Prog, long, optional, unserved, usage};
 use crate::machine::{Flow, Reply, Request};
 
 /// GNU's status for a misuse of either.
@@ -60,7 +60,7 @@ const MONTHS: [&str; 12] = [
 // ---------------------------------------------------------------------------
 
 /// `date`'s options, GNU's long names in GNU's order; `-s` and `-f` are not served.
-pub(super) const DATE: Forms = Forms {
+pub(super) const DATE: CommandSpec = CommandSpec {
     flags: "Ru",
     valued: "dr",
     long: DATE_LONG,
@@ -68,9 +68,10 @@ pub(super) const DATE: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "I",
+    unknown_as_unserved: false,
     status: USAGE,
 };
-const DATE_LONG: &[Long] = &[
+const DATE_LONG: &[LongSpec] = &[
     long("date", 'd', true),
     unserved("debug"),
     unserved("file"),
@@ -87,20 +88,17 @@ const DATE_LONG: &[Long] = &[
     long("universal", 'u', false),
 ];
 
-pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &DATE) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &DATE, error).await,
-    };
+pub async fn date(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut format: Option<String> = None;
     let mut given: Option<String> = None;
     let mut reference: Option<String> = None;
-    for (letter, value) in options {
-        match letter {
-            'd' => given = Some(value),
-            'r' => reference = Some(value),
-            'R' => format = Some("%a, %d %b %Y %H:%M:%S %z".to_owned()),
-            'I' => {
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('d') => given = Some(value),
+            OptKey::Short('r') => reference = Some(value),
+            OptKey::Short('R') => format = Some("%a, %d %b %Y %H:%M:%S %z".to_owned()),
+            OptKey::Short('I') => {
                 let wanted = if value.is_empty() { "date" } else { &value };
                 match iso(wanted) {
                     Some(spelled) => format = Some(spelled.to_owned()),
@@ -110,6 +108,7 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             _ => {}
         }
     }
+    let operands = parsed.operands;
     for operand in operands {
         match operand.strip_prefix('+') {
             Some(spelled) if format.is_none() => format = Some(spelled.to_owned()),
@@ -593,7 +592,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 // ---------------------------------------------------------------------------
 
 /// `sleep` takes no option; GNU's reads one after an operand too, so `-1` is no interval.
-pub(super) const SLEEP: Forms = Forms {
+pub(super) const SLEEP: CommandSpec = CommandSpec {
     flags: "",
     valued: "",
     long: &[],
@@ -601,14 +600,12 @@ pub(super) const SLEEP: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn sleep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (_, operands) = match getopt(args, &SLEEP) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &SLEEP, error).await,
-    };
+pub async fn sleep(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let operands = parsed.operands;
     if operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
     }

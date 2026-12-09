@@ -1,7 +1,10 @@
 //! GNU `grep`: basic, extended or fixed patterns over files, standard input
 //! or, with `-r`, directory trees walked through the machine's requests.
 
-use super::{ANSWERED, Forms, Misuse, Prog, describe, getopt, long, optional, resolve, unserved};
+use super::{
+    ArgKind, CommandSpec, LongAction, Misuse, OptKey, Parsed, Prog, ResolvedLong, describe, long,
+    long_only, optional_long, resolve, unserved,
+};
 use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow, HostError};
@@ -53,8 +56,8 @@ fn escape_fixed(text: &str) -> String {
 const SYNOPSIS: &str = "Usage: grep [OPTION]... PATTERNS [FILE]...\n";
 
 /// `-I`, `-a`, `-U`, `--color` and `--line-buffered` are taken and change nothing here.
-/// `--files-from`, which GNU's grep has not, reads as `P` and is answered in words.
-pub(super) const GREP: Forms = Forms {
+/// `--files-from`, which GNU's grep has not, is answered in words when handed back to the library.
+pub(super) const GREP: CommandSpec = CommandSpec {
     flags: "0123456789EFGiyvclLnorRwxqshHbIaUZ",
     valued: "efmABC",
     long: &[
@@ -68,8 +71,8 @@ pub(super) const GREP: Forms = Forms {
         unserved("binary-files"),
         long("byte-offset", 'b', false),
         long("context", 'C', true),
-        optional("color", 'K'),
-        optional("colour", 'K'),
+        optional_long("color", "color"),
+        optional_long("colour", "color"),
         long("count", 'c', false),
         unserved("devices"),
         unserved("directories"),
@@ -86,7 +89,7 @@ pub(super) const GREP: Forms = Forms {
         unserved("no-ignore-case"),
         unserved("initial-tab"),
         unserved("label"),
-        long("line-buffered", 'J', false),
+        long_only("line-buffered", "line-buffered", false),
         long("line-number", 'n', false),
         long("line-regexp", 'x', false),
         long("max-count", 'm', true),
@@ -105,27 +108,31 @@ pub(super) const GREP: Forms = Forms {
         long("binary", 'U', false),
         long("with-filename", 'H', false),
         long("word-regexp", 'w', false),
-        optional("files-from", 'P'),
+        optional_long("files-from", "files-from"),
     ],
     unserved: "",
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 2,
 };
 
-pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn grep(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result<i32, Flow> {
     let mut options = Options::default();
     let mut patterns: Vec<String> = Vec::new();
     let mut pattern_given = false;
-    let (parsed, mut operands) = match getopt(args, &GREP) {
+    let parsed = match parsed {
         Ok(parsed) => parsed,
         Err(error) => return grep_misuse(prog, error).await,
     };
+    let mut operands = parsed.operands;
     // Adjacent digits are one context count, as GNU's `-NUM`.
     let mut context: Option<String> = None;
-    for (flag, value) in parsed {
-        if flag.is_ascii_digit() {
+    for (key, value) in parsed.options {
+        if let OptKey::Short(flag) = key
+            && flag.is_ascii_digit()
+        {
             let mut digits = context.take().unwrap_or_default();
             digits.push(flag);
             let n: usize = digits.parse().unwrap_or(usize::MAX);
@@ -134,31 +141,32 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         context = None;
-        match flag {
-            'E' => options.extended = true,
-            'F' => options.fixed = true,
-            'G' => options.extended = false,
-            'i' | 'y' => options.ignore_case = true,
-            'v' => options.invert = true,
-            'c' => options.count = true,
-            'l' => options.files_with = true,
-            'L' => options.files_without = true,
-            'n' => options.number = true,
-            'o' => options.only = true,
-            'r' | 'R' => options.recursive = true,
-            'w' => options.word = true,
-            'x' => options.line = true,
-            'q' => options.quiet = true,
-            's' => options.silent = true,
-            'h' => options.with_name = Some(false),
-            'H' => options.with_name = Some(true),
-            'b' => options.byte_offset = true,
-            'Z' => options.null = true,
-            'e' => {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('E') => options.extended = true,
+            OptKey::Short('F') => options.fixed = true,
+            OptKey::Short('G') => options.extended = false,
+            OptKey::Short('i' | 'y') => options.ignore_case = true,
+            OptKey::Short('v') => options.invert = true,
+            OptKey::Short('c') => options.count = true,
+            OptKey::Short('l') => options.files_with = true,
+            OptKey::Short('L') => options.files_without = true,
+            OptKey::Short('n') => options.number = true,
+            OptKey::Short('o') => options.only = true,
+            OptKey::Short('r' | 'R') => options.recursive = true,
+            OptKey::Short('w') => options.word = true,
+            OptKey::Short('x') => options.line = true,
+            OptKey::Short('q') => options.quiet = true,
+            OptKey::Short('s') => options.silent = true,
+            OptKey::Short('h') => options.with_name = Some(false),
+            OptKey::Short('H') => options.with_name = Some(true),
+            OptKey::Short('b') => options.byte_offset = true,
+            OptKey::Short('Z') => options.null = true,
+            OptKey::Short('e') => {
                 patterns.extend(value.split('\n').map(str::to_owned));
                 pattern_given = true;
             }
-            'f' => match prog.file(&value).await? {
+            OptKey::Short('f') => match prog.file(&value).await? {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     patterns.extend(text.lines().map(str::to_owned));
@@ -169,8 +177,8 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                     return Ok(2);
                 }
             },
-            'm' => options.max = value.parse().ok(),
-            'A' | 'B' | 'C' => {
+            OptKey::Short('m') => options.max = value.parse().ok(),
+            OptKey::Short(flag @ ('A' | 'B' | 'C')) => {
                 let n: usize = value.parse().unwrap_or(0);
                 if flag != 'B' {
                     options.after = n;
@@ -180,7 +188,7 @@ pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 }
             }
             // Only a host's indexed grep reads a list of paths; this one says which forms do.
-            'P' => {
+            OptKey::Long("files-from") => {
                 prog.err(FILES_FROM_UNSERVED).await?;
                 return Ok(2);
             }
@@ -768,13 +776,13 @@ pub fn parse_grep_host(args: &[String]) -> GrepHostParse {
                 Some((n, v)) => (n, Some(v.to_owned())),
                 None => (text, None),
             };
-            let Ok(option) = resolve(word, name, GREP.long) else {
+            let Ok(resolved) = resolve(word, name, GREP.long) else {
                 return GrepHostParse::HandBack;
             };
             digits = None;
-            if std::ptr::eq(option, &ANSWERED[0]) || std::ptr::eq(option, &ANSWERED[1]) {
+            let ResolvedLong::Declared(option) = resolved else {
                 return GrepHostParse::HandBack;
-            }
+            };
             if option.name == "files-from" {
                 let Some(value) = inline else {
                     return GrepHostParse::HandBack;
@@ -802,49 +810,50 @@ pub fn parse_grep_host(args: &[String]) -> GrepHostParse {
                 excludes.push(value);
                 continue;
             }
-            let Some(letter) = option.letter else {
+            let LongAction::Served { key, arg: kind } = option.action else {
                 return GrepHostParse::HandBack;
             };
-            if letter == 'K' {
-                // --color / --colour (optional value)
-                continue;
-            }
-            if letter == 'J' {
-                // --line-buffered (no value)
-                if inline.is_some() {
-                    return GrepHostParse::HandBack;
-                }
-                continue;
-            }
-            if option.takes {
-                let value = match inline {
-                    Some(v) => v,
-                    None => match rest.next() {
-                        Some(v) => v.clone(),
-                        None => return GrepHostParse::HandBack,
-                    },
-                };
-                match letter {
-                    'e' => patterns.extend(value.split('\n').map(str::to_owned)),
-                    'f' => {
-                        walked = walked.or(Some('f'));
-                        patterns.push(value);
+            match key {
+                OptKey::Long("color") => continue,
+                OptKey::Long("line-buffered") => {
+                    if inline.is_some() {
+                        return GrepHostParse::HandBack;
                     }
-                    'm' | 'A' | 'B' | 'C' => counts.push((letter, value)),
-                    _ => return GrepHostParse::HandBack,
+                    continue;
                 }
-            } else {
-                if inline.is_some() {
-                    return GrepHostParse::HandBack;
-                }
-                if !apply_grep_flag(
-                    letter,
-                    &mut dialect,
-                    &mut with_name,
-                    &mut options,
-                    &mut walked,
-                ) {
-                    return GrepHostParse::HandBack;
+                OptKey::Long(_) => return GrepHostParse::HandBack,
+                OptKey::Short(letter) => {
+                    if kind != ArgKind::None {
+                        let value = match inline {
+                            Some(v) => v,
+                            None => match rest.next() {
+                                Some(v) => v.clone(),
+                                None => return GrepHostParse::HandBack,
+                            },
+                        };
+                        match letter {
+                            'e' => patterns.extend(value.split('\n').map(str::to_owned)),
+                            'f' => {
+                                walked = walked.or(Some('f'));
+                                patterns.push(value);
+                            }
+                            'm' | 'A' | 'B' | 'C' => counts.push((letter, value)),
+                            _ => return GrepHostParse::HandBack,
+                        }
+                    } else {
+                        if inline.is_some() {
+                            return GrepHostParse::HandBack;
+                        }
+                        if !apply_grep_flag(
+                            letter,
+                            &mut dialect,
+                            &mut with_name,
+                            &mut options,
+                            &mut walked,
+                        ) {
+                            return GrepHostParse::HandBack;
+                        }
+                    }
                 }
             }
             continue;

@@ -10,7 +10,7 @@
 //! chmod go-w s.sh      # one Stat: the bit is kept, and the file must exist
 //! ```
 
-use super::{Forms, Prog, describe, getopt, long, misuse, unserved};
+use super::{CommandSpec, Prog, describe, getopt, long, misuse, unserved};
 use crate::machine::exec::sync_path;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
@@ -36,7 +36,7 @@ const WITHOUT_BIT: u32 = 0o644;
 const UMASK: u32 = 0o022;
 
 /// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
-pub(super) const CHMOD: Forms = Forms {
+pub(super) const CHMOD: CommandSpec = CommandSpec {
     flags: "f",
     valued: "",
     long: &[
@@ -55,6 +55,7 @@ pub(super) const CHMOD: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
@@ -163,11 +164,12 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             _ => words.push(arg.clone()),
         }
     }
-    let (options, mut operands) = match getopt(&words, &CHMOD) {
+    let parsed = match getopt(&words, &CHMOD) {
         Ok(parsed) => parsed,
         Err(error) => return misuse(prog, &CHMOD, error).await,
     };
-    let silent = !options.is_empty();
+    let silent = !parsed.options.is_empty();
+    let mut operands = parsed.operands;
     let from_operand = pieces.is_empty();
     let mode = if from_operand {
         if operands.is_empty() {

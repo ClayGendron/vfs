@@ -30,7 +30,7 @@
 use super::Prog;
 use super::clock::{file_time, split_micros};
 use super::modes::Mode;
-use super::{Forms, getopt, long, misuse, unserved, usage};
+use super::{CommandSpec, OptKey, Parsed, long, long_only, unserved, usage};
 use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
 use crate::machine::{EntryKind, Flow};
@@ -41,12 +41,12 @@ const USAGE: i32 = 1;
 // stat
 // ---------------------------------------------------------------------------
 
-pub(super) const STAT: Forms = Forms {
+pub(super) const STAT: CommandSpec = CommandSpec {
     flags: "L",
     valued: "c",
     long: &[
         long("format", 'c', true),
-        long("printf", '\u{1}', true),
+        long_only("printf", "printf", true),
         long("dereference", 'L', false),
         unserved("file-system"),
         unserved("terse"),
@@ -56,22 +56,21 @@ pub(super) const STAT: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn stat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &STAT) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &STAT, error).await,
-    };
+pub async fn stat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut format: Option<String> = None;
-    for (letter, value) in options {
-        match letter {
-            'c' => format = Some(format!("{value}\n")),
-            '\u{1}' => format = Some(unescape(&value)),
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('c') => format = Some(format!("{value}\n")),
+            OptKey::Long("printf") => format = Some(unescape(&value)),
             _ => {}
         }
     }
+    let operands = parsed.operands;
     if operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
     }
@@ -208,14 +207,12 @@ fn unescape(text: &str) -> String {
 // file
 // ---------------------------------------------------------------------------
 
-const MIME_TYPE: char = '\u{1}';
-
-pub(super) const FILE: Forms = Forms {
+pub(super) const FILE: CommandSpec = CommandSpec {
     flags: "b",
     valued: "",
     long: &[
         long("brief", 'b', false),
-        long("mime-type", MIME_TYPE, false),
+        long_only("mime-type", "mime-type", false),
         unserved("mime"),
         unserved("mime-encoding"),
         unserved("files-from"),
@@ -225,16 +222,14 @@ pub(super) const FILE: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn file(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &FILE) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &FILE, error).await,
-    };
-    let brief = options.iter().any(|(letter, _)| *letter == 'b');
-    let mime = options.iter().any(|(letter, _)| *letter == MIME_TYPE);
+pub async fn file(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let brief = parsed.has_short('b');
+    let mime = parsed.has_long("mime-type");
+    let operands = parsed.operands;
     if operands.is_empty() {
         prog.sh
             .error_text("Usage: file [-bchikLlNnprsSvzZ0] [--apple] [--extension] [--mime-encoding]\n            [--mime-type] [-e <testname>] [-F <separator>]  [-f <namefile>]\n            [-m <magicfiles>] [-P <parameter=value>] [--exclude-quiet]\n            <file> ...\n       file -C [-m <magicfiles>]\n       file [--help]\n")
@@ -306,13 +301,11 @@ fn describe_bytes(bytes: &[u8], mime: bool) -> String {
 // tree
 // ---------------------------------------------------------------------------
 
-const NO_REPORT: char = '\u{1}';
-
-pub(super) const TREE: Forms = Forms {
+pub(super) const TREE: CommandSpec = CommandSpec {
     flags: "ad",
     valued: "LIP",
     long: &[
-        long("noreport", NO_REPORT, false),
+        long_only("noreport", "noreport", false),
         unserved("dirsfirst"),
         unserved("filelimit"),
         unserved("du"),
@@ -321,6 +314,7 @@ pub(super) const TREE: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
@@ -332,33 +326,31 @@ struct Level {
     prefix: String,
 }
 
-pub async fn tree(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, mut operands) = match getopt(args, &TREE) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &TREE, error).await,
-    };
+pub async fn tree(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut all = false;
     let mut dirs_only = false;
     let mut report = true;
     let mut depth: Option<usize> = None;
     let mut ignore: Vec<Pattern> = Vec::new();
     let mut keep: Vec<Pattern> = Vec::new();
-    for (letter, value) in options {
-        match letter {
-            'a' => all = true,
-            'd' => dirs_only = true,
-            NO_REPORT => report = false,
-            'L' => match value.parse::<usize>() {
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('a') => all = true,
+            OptKey::Short('d') => dirs_only = true,
+            OptKey::Long("noreport") => report = false,
+            OptKey::Short('L') => match value.parse::<usize>() {
                 Ok(level) if level > 0 => depth = Some(level),
                 _ => {
                     prog.err("Invalid level, must be greater than 0.").await?;
                     return Ok(USAGE);
                 }
             },
-            'I' => ignore.extend(alternatives(&value)),
+            OptKey::Short('I') => ignore.extend(alternatives(&value)),
             _ => keep.extend(alternatives(&value)),
         }
     }
+    let mut operands = parsed.operands;
     if operands.is_empty() {
         operands.push(".".to_owned());
     }

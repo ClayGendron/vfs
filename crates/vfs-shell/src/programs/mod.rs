@@ -31,6 +31,174 @@ use crate::manuals;
 
 pub use self::files::{FindHostParse, FindHostTest, parse_find_host};
 pub use self::grep::{GrepHostParse, grep_long_names, parse_grep_host};
+pub use crate::specs::{
+    ArgKind, CommandSpec, LongAction, LongSpec, Misuse, OptKey, Parsed, ParsedOptions,
+    ResolvedLong, argument, getopt, long, long_only, optional, optional_long, parse_options,
+    resolve, unserved,
+};
+
+/// One library program's descriptor: its name and its `CommandSpec` (`None` only for `find`,
+/// which parses its own expression grammar).
+pub struct ProgramDef {
+    pub name: &'static str,
+    pub spec: Option<&'static CommandSpec>,
+}
+
+/// Every library program in byte order: single source of truth for names, specs, and dispatch.
+pub const PROGRAMS: &[ProgramDef] = &[
+    ProgramDef {
+        name: "basename",
+        spec: Some(&pure::BASENAME),
+    },
+    ProgramDef {
+        name: "cat",
+        spec: Some(&text::CAT),
+    },
+    ProgramDef {
+        name: "chmod",
+        spec: Some(&modes::CHMOD),
+    },
+    ProgramDef {
+        name: "cp",
+        spec: Some(&files::CP),
+    },
+    ProgramDef {
+        name: "cut",
+        spec: Some(&text::CUT),
+    },
+    ProgramDef {
+        name: "date",
+        spec: Some(&clock::DATE),
+    },
+    ProgramDef {
+        name: "dirname",
+        spec: Some(&pure::DIRNAME),
+    },
+    ProgramDef {
+        name: "env",
+        spec: Some(&pure::ENV),
+    },
+    ProgramDef {
+        name: "file",
+        spec: Some(&inspect::FILE),
+    },
+    ProgramDef {
+        name: "find",
+        spec: None,
+    },
+    ProgramDef {
+        name: "grep",
+        spec: Some(&grep::GREP),
+    },
+    ProgramDef {
+        name: "head",
+        spec: Some(&text::HEAD),
+    },
+    ProgramDef {
+        name: "hostname",
+        spec: Some(&identity::HOSTNAME),
+    },
+    ProgramDef {
+        name: "ls",
+        spec: Some(&files::LS),
+    },
+    ProgramDef {
+        name: "man",
+        spec: Some(&man::MAN),
+    },
+    ProgramDef {
+        name: "mkdir",
+        spec: Some(&files::MKDIR),
+    },
+    ProgramDef {
+        name: "mv",
+        spec: Some(&files::MV),
+    },
+    ProgramDef {
+        name: "nl",
+        spec: Some(&pure::NL),
+    },
+    ProgramDef {
+        name: "printenv",
+        spec: Some(&pure::PRINTENV),
+    },
+    ProgramDef {
+        name: "rm",
+        spec: Some(&files::RM),
+    },
+    ProgramDef {
+        name: "rmdir",
+        spec: Some(&files::RMDIR),
+    },
+    ProgramDef {
+        name: "sed",
+        spec: Some(&sed::SED),
+    },
+    ProgramDef {
+        name: "seq",
+        spec: Some(&pure::SEQ),
+    },
+    ProgramDef {
+        name: "sleep",
+        spec: Some(&clock::SLEEP),
+    },
+    ProgramDef {
+        name: "sort",
+        spec: Some(&text::SORT),
+    },
+    ProgramDef {
+        name: "stat",
+        spec: Some(&inspect::STAT),
+    },
+    ProgramDef {
+        name: "tail",
+        spec: Some(&text::TAIL),
+    },
+    ProgramDef {
+        name: "tee",
+        spec: Some(&text::TEE),
+    },
+    ProgramDef {
+        name: "timeout",
+        spec: Some(&run::TIMEOUT),
+    },
+    ProgramDef {
+        name: "touch",
+        spec: Some(&files::TOUCH),
+    },
+    ProgramDef {
+        name: "tr",
+        spec: Some(&text::TR),
+    },
+    ProgramDef {
+        name: "tree",
+        spec: Some(&inspect::TREE),
+    },
+    ProgramDef {
+        name: "uname",
+        spec: Some(&identity::UNAME),
+    },
+    ProgramDef {
+        name: "uniq",
+        spec: Some(&text::UNIQ),
+    },
+    ProgramDef {
+        name: "wc",
+        spec: Some(&text::WC),
+    },
+    ProgramDef {
+        name: "which",
+        spec: Some(&pure::WHICH),
+    },
+    ProgramDef {
+        name: "whoami",
+        spec: Some(&identity::WHOAMI),
+    },
+    ProgramDef {
+        name: "xargs",
+        spec: Some(&run::XARGS),
+    },
+];
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
@@ -40,61 +208,99 @@ pub const NAMES: &[&str] = &[
     "wc", "which", "whoami", "xargs",
 ];
 
+/// Parse options once for standard programs: `--help` / `--version` and misuses exit immediately.
+async fn parse_standard(
+    prog: &mut Prog<'_>,
+    args: &[String],
+    spec: &CommandSpec,
+) -> Result<Result<Parsed, i32>, Flow> {
+    match getopt(args, spec) {
+        Ok(parsed) => Ok(Ok(parsed)),
+        Err(error) => Ok(Err(misuse(prog, spec, error).await?)),
+    }
+}
+
 /// Run a library program, or `None` when the library has no such name.
+/// Every program parses its options at most once (no separate `--help`/`--version` pre-pass).
 pub async fn run(
     ctx: &Ctx<'_>,
     sh: &mut Shell,
     name: &str,
     words: Vec<String>,
 ) -> Result<Option<i32>, Flow> {
+    let Some(def) = PROGRAMS.iter().find(|def| def.name == name) else {
+        return Ok(None);
+    };
     let args: Vec<String> = words.into_iter().skip(1).collect();
     let mut prog = Prog {
         sh,
         name: name.to_owned(),
     };
-    if let Some(status) = answered(&mut prog, &args).await? {
-        return Ok(Some(status));
-    }
+    // Programs with pre-getopt word normalization (`chmod`, `head`, `tail`) or their own
+    // expression grammar (`find`) handle their own single parse.
     let status = match name {
-        "cat" => text::cat(&mut prog, &args).await?,
+        "find" => files::find(&mut prog, &args).await?,
+        "chmod" => modes::chmod(&mut prog, &args).await?,
         "head" => text::head(&mut prog, &args).await?,
         "tail" => text::tail(&mut prog, &args).await?,
-        "wc" => text::wc(&mut prog, &args).await?,
-        "cut" => text::cut(&mut prog, &args).await?,
-        "sort" => text::sort(&mut prog, &args).await?,
-        "uniq" => text::uniq(&mut prog, &args).await?,
-        "tr" => text::tr(&mut prog, &args).await?,
-        "tee" => text::tee(&mut prog, &args).await?,
-        "sed" => run_sed(&mut prog, &args).await?,
-        "grep" => grep::grep(&mut prog, &args).await?,
-        "ls" => files::ls(&mut prog, &args).await?,
-        "find" => files::find(&mut prog, &args).await?,
-        "cp" => files::cp(&mut prog, &args).await?,
-        "mv" => files::mv(&mut prog, &args).await?,
-        "rm" => files::rm(&mut prog, &args).await?,
-        "mkdir" => files::mkdir(&mut prog, &args).await?,
-        "rmdir" => files::rmdir(&mut prog, &args).await?,
-        "touch" => files::touch(&mut prog, &args).await?,
-        "chmod" => modes::chmod(&mut prog, &args).await?,
-        "basename" => pure::basename(&mut prog, &args).await?,
-        "dirname" => pure::dirname(&mut prog, &args).await?,
-        "seq" => pure::seq(&mut prog, &args).await?,
-        "nl" => pure::nl(&mut prog, &args).await?,
-        "printenv" => pure::printenv(&mut prog, &args).await?,
-        "env" => run::env(ctx, &mut prog, &args).await?,
-        "which" => pure::which(&mut prog, &args).await?,
-        "man" => man::man(&mut prog, &args).await?,
-        "date" => clock::date(&mut prog, &args).await?,
-        "sleep" => clock::sleep(&mut prog, &args).await?,
-        "whoami" => identity::whoami(&mut prog, &args).await?,
-        "hostname" => identity::hostname(&mut prog, &args).await?,
-        "uname" => identity::uname(&mut prog, &args).await?,
-        "xargs" => run::xargs(ctx, &mut prog, &args).await?,
-        "timeout" => run::timeout(ctx, &mut prog, &args).await?,
-        "stat" => inspect::stat(&mut prog, &args).await?,
-        "file" => inspect::file(&mut prog, &args).await?,
-        "tree" => inspect::tree(&mut prog, &args).await?,
-        _ => return Ok(None),
+        "grep" => {
+            let parsed = getopt(&args, &grep::GREP);
+            if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
+                return Ok(Some(answer(&mut prog, asked).await?));
+            }
+            grep::grep(&mut prog, parsed).await?
+        }
+        "sed" => {
+            let parsed = getopt(&args, &sed::SED);
+            if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
+                return Ok(Some(answer(&mut prog, asked).await?));
+            }
+            run_sed(&mut prog, parsed).await?
+        }
+        _ => {
+            let Some(spec) = def.spec else {
+                return Ok(None);
+            };
+            let parsed = match parse_standard(&mut prog, &args, spec).await? {
+                Ok(parsed) => parsed,
+                Err(status) => return Ok(Some(status)),
+            };
+            match name {
+                "cat" => text::cat(&mut prog, parsed).await?,
+                "wc" => text::wc(&mut prog, parsed).await?,
+                "cut" => text::cut(&mut prog, parsed).await?,
+                "sort" => text::sort(&mut prog, parsed).await?,
+                "uniq" => text::uniq(&mut prog, parsed).await?,
+                "tr" => text::tr(&mut prog, parsed).await?,
+                "tee" => text::tee(&mut prog, parsed).await?,
+                "ls" => files::ls(&mut prog, parsed).await?,
+                "cp" => files::cp(&mut prog, parsed).await?,
+                "mv" => files::mv(&mut prog, parsed).await?,
+                "rm" => files::rm(&mut prog, parsed).await?,
+                "mkdir" => files::mkdir(&mut prog, parsed).await?,
+                "rmdir" => files::rmdir(&mut prog, parsed).await?,
+                "touch" => files::touch(&mut prog, parsed).await?,
+                "basename" => pure::basename(&mut prog, parsed).await?,
+                "dirname" => pure::dirname(&mut prog, parsed).await?,
+                "seq" => pure::seq(&mut prog, parsed).await?,
+                "nl" => pure::nl(&mut prog, parsed).await?,
+                "printenv" => pure::printenv(&mut prog, parsed).await?,
+                "env" => run::env(ctx, &mut prog, parsed).await?,
+                "which" => pure::which(&mut prog, parsed).await?,
+                "man" => man::man(&mut prog, parsed).await?,
+                "date" => clock::date(&mut prog, parsed).await?,
+                "sleep" => clock::sleep(&mut prog, parsed).await?,
+                "whoami" => identity::whoami(&mut prog, parsed).await?,
+                "hostname" => identity::hostname(&mut prog, parsed).await?,
+                "uname" => identity::uname(&mut prog, parsed).await?,
+                "xargs" => run::xargs(ctx, &mut prog, parsed).await?,
+                "timeout" => run::timeout(ctx, &mut prog, parsed).await?,
+                "stat" => inspect::stat(&mut prog, parsed).await?,
+                "file" => inspect::file(&mut prog, parsed).await?,
+                "tree" => inspect::tree(&mut prog, parsed).await?,
+                _ => return Ok(None),
+            }
+        }
     };
     Ok(Some(status))
 }
@@ -396,282 +602,12 @@ impl Prog<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// Options
+// Options and misuse reporting
 // ---------------------------------------------------------------------------
 
-/// A long option: its name, the short letter it stands for (none when this library does not
-/// serve it), whether it takes a value, and whether that value may only follow an `=`.
-/// A served long option with no short form stands for a letter below a space, which no
-/// caller types and which `flags` and `valued` never hold.
-/// Listed in GNU's order, which its messages follow.
-pub struct Long {
-    pub name: &'static str,
-    pub letter: Option<char>,
-    pub takes: bool,
-    pub optional: bool,
-}
-
-pub const fn long(name: &'static str, letter: char, takes: bool) -> Long {
-    Long {
-        name,
-        letter: Some(letter),
-        takes,
-        optional: false,
-    }
-}
-
-/// A long option whose value is optional and given only as `--name=VALUE`.
-pub const fn optional(name: &'static str, letter: char) -> Long {
-    Long {
-        name,
-        letter: Some(letter),
-        takes: true,
-        optional: true,
-    }
-}
-
-pub const fn unserved(name: &'static str) -> Long {
-    Long {
-        name,
-        letter: None,
-        takes: false,
-        optional: false,
-    }
-}
-
-/// What a program takes: short flags, short options with a value, long names, the short forms
-/// GNU's program knows that this one does not serve, and the status of a misuse.
-pub struct Forms {
-    pub flags: &'static str,
-    pub valued: &'static str,
-    pub long: &'static [Long],
-    pub unserved: &'static str,
-    /// `seq` reads `-1` as a number, not an option.
-    pub numbers: bool,
-    /// Options end at the first operand, as GNU's `+` optstring ends them.
-    pub stops: bool,
-    /// Short options whose value is optional and only ever attached, as `sed -i[SUFFIX]`.
-    pub attached: &'static str,
-    pub status: i32,
-}
-
-pub enum Misuse {
-    /// `--help` read as an option: the program prints its manual.
-    Help,
-    /// `--version` read as an option: the program prints the shell's version.
-    Version,
-    Invalid(char),
-    /// A message GNU follows with its `Try` line.
-    Usage(String),
-    Unserved(String),
-}
-
-impl Misuse {
-    /// The line GNU's program prints for this misuse, less its name.
-    pub fn text(&self) -> String {
-        match self {
-            Misuse::Help => "--help".to_owned(),
-            Misuse::Version => "--version".to_owned(),
-            Misuse::Invalid(letter) => format!("invalid option -- '{letter}'"),
-            Misuse::Usage(message) => message.clone(),
-            Misuse::Unserved(form) => format!("option '{form}' is not supported"),
-        }
-    }
-}
-
-pub type Parsed = (Vec<(char, String)>, Vec<String>);
-
-/// Read `args` as GNU's getopt_long reads them: clustered flags, a value attached or in the
-/// next word, `--` ending options, and a long option by any unique prefix.
-pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
-    let mut options = Vec::new();
-    let mut operands = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            operands.extend(rest.by_ref().cloned());
-            break;
-        }
-        if let Some(text) = arg.strip_prefix("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let option = resolve(arg, name, forms.long)?;
-            if inline.is_none() && std::ptr::eq(option, &ANSWERED[0]) {
-                return Err(Misuse::Help);
-            }
-            if inline.is_none() && std::ptr::eq(option, &ANSWERED[1]) {
-                return Err(Misuse::Version);
-            }
-            let Some(letter) = option.letter else {
-                let given = inline.map(|value| format!("={value}")).unwrap_or_default();
-                return Err(Misuse::Unserved(format!("--{}{given}", option.name)));
-            };
-            let value = match (option.takes, inline) {
-                (false, None) => String::new(),
-                (false, Some(_)) => {
-                    return Err(Misuse::Usage(format!(
-                        "option '--{}' doesn't allow an argument",
-                        option.name
-                    )));
-                }
-                (true, Some(value)) => value,
-                (true, None) if option.optional => String::new(),
-                (true, None) => rest.next().cloned().ok_or_else(|| {
-                    Misuse::Usage(format!("option '--{}' requires an argument", option.name))
-                })?,
-            };
-            options.push((letter, value));
-            continue;
-        }
-        let numeric = forms.numbers
-            && arg
-                .chars()
-                .nth(1)
-                .is_some_and(|c| c.is_ascii_digit() || c == '.');
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !numeric) else {
-            operands.push(arg.clone());
-            if forms.stops {
-                operands.extend(rest.by_ref().cloned());
-                break;
-            }
-            continue;
-        };
-        for (at, letter) in cluster.char_indices() {
-            if forms.unserved.contains(letter) {
-                return Err(Misuse::Unserved(format!("-{letter}")));
-            }
-            let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-            if forms.attached.contains(letter) {
-                options.push((letter, attached.unwrap_or_default().to_owned()));
-                break;
-            }
-            if forms.valued.contains(letter) {
-                let value = match attached.filter(|text| !text.is_empty()) {
-                    Some(text) => text.to_owned(),
-                    None => rest.next().cloned().ok_or_else(|| {
-                        Misuse::Usage(format!("option requires an argument -- '{letter}'"))
-                    })?,
-                };
-                options.push((letter, value));
-                break;
-            }
-            if !forms.flags.contains(letter) {
-                return Err(Misuse::Invalid(letter));
-            }
-            options.push((letter, String::new()));
-        }
-    }
-    Ok((options, operands))
-}
-
-/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it: a
-/// prefix of names that stand for one served option is no ambiguity, and GNU's list of
-/// possibilities leaves out a name that stands for the same option as the first.
-pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
-    let every = || table.iter().chain(ANSWERED.iter());
-    if let Some(exact) = every().find(|option| option.name == name) {
-        return Ok(exact);
-    }
-    let candidates: Vec<&Long> = every()
-        .filter(|option| option.name.starts_with(name))
-        .collect();
-    let Some((first, others)) = candidates.split_first() else {
-        return Err(Misuse::Usage(format!("unrecognized option '{arg}'")));
-    };
-    let differing: Vec<&&Long> = others.iter().filter(|o| !same(first, o)).collect();
-    if differing.is_empty() {
-        return Ok(first);
-    }
-    let names: Vec<String> = std::iter::once(first)
-        .chain(differing)
-        .map(|o| format!("'--{}'", o.name))
-        .collect();
-    Err(Misuse::Usage(format!(
-        "option '{arg}' is ambiguous; possibilities: {}",
-        names.join(" ")
-    )))
-}
-
-/// The two long forms every program reads: `--help` and `--version`, each taking no value.
-/// A `--help=x` is refused as an option that takes no argument.
-pub static ANSWERED: [Long; 2] = [
-    Long {
-        name: "help",
-        letter: Some('\u{f8fe}'),
-        takes: false,
-        optional: false,
-    },
-    Long {
-        name: "version",
-        letter: Some('\u{f8ff}'),
-        takes: false,
-        optional: false,
-    },
-];
-
-/// The option table the one reader reads `name`'s words by, or `None` for a name it does not
-/// read: `find` and `man` parse their own words.
-pub fn declared(name: &str) -> Option<&'static Forms> {
-    Some(match name {
-        "basename" => &pure::BASENAME,
-        "cat" => &text::CAT,
-        "chmod" => &modes::CHMOD,
-        "cp" => &files::CP,
-        "cut" => &text::CUT,
-        "date" => &clock::DATE,
-        "dirname" => &pure::DIRNAME,
-        "env" => &pure::ENV,
-        "file" => &inspect::FILE,
-        "grep" => &grep::GREP,
-        "head" => &text::HEAD,
-        "hostname" => &identity::HOSTNAME,
-        "ls" => &files::LS,
-        "mkdir" => &files::MKDIR,
-        "mv" => &files::MV,
-        "nl" => &pure::NL,
-        "printenv" => &pure::PRINTENV,
-        "rm" => &files::RM,
-        "rmdir" => &files::RMDIR,
-        "sed" => &sed::SED,
-        "seq" => &pure::SEQ,
-        "sort" => &text::SORT,
-        "sleep" => &clock::SLEEP,
-        "stat" => &inspect::STAT,
-        "tail" => &text::TAIL,
-        "tee" => &text::TEE,
-        "touch" => &files::TOUCH,
-        "tr" => &text::TR,
-        "tree" => &inspect::TREE,
-        "uname" => &identity::UNAME,
-        "uniq" => &text::UNIQ,
-        "wc" => &text::WC,
-        "which" => &pure::WHICH,
-        "whoami" => &identity::WHOAMI,
-        _ => return None,
-    })
-}
-
-/// The programs that read their own words, not through a table: each answers `--help` and
-/// `--version` given whole as its first word, as GNU's do.
-const READS_OWN: &[&str] = &["timeout", "xargs"];
-
-/// Answer `--help` or `--version` where the program's reader meets it, before the program
-/// reads an operand: its manual or the shell's version on standard output, and status 0.
-async fn answered(prog: &mut Prog<'_>, args: &[String]) -> Result<Option<i32>, Flow> {
-    let Some(forms) = declared(&prog.name) else {
-        let asked = match args.first().map(String::as_str) {
-            Some("--help") if READS_OWN.contains(&prog.name.as_str()) => Misuse::Help,
-            Some("--version") if READS_OWN.contains(&prog.name.as_str()) => Misuse::Version,
-            _ => return Ok(None),
-        };
-        return Ok(Some(answer(prog, &asked).await?));
-    };
-    match getopt(args, forms) {
-        Err(asked @ (Misuse::Help | Misuse::Version)) => Ok(Some(answer(prog, &asked).await?)),
-        _ => Ok(None),
-    }
+/// The option table the one reader reads `name`'s words by, or `None` for `find`.
+pub fn declared(name: &str) -> Option<&'static CommandSpec> {
+    PROGRAMS.iter().find(|def| def.name == name)?.spec
 }
 
 /// Print the manual for `Help` or the version for anything else, and status 0.
@@ -687,53 +623,15 @@ pub async fn answer(prog: &mut Prog<'_>, asked: &Misuse) -> Result<i32, Flow> {
 /// The status GNU's programs exit with when an option's argument is not one of its words.
 pub const ARGUMENT_STATUS: i32 = 1;
 
-/// The word `value` names among `groups`, as GNU's argmatch reads an option's argument:
-/// exactly, or by a prefix whose words all stand in one group, named by its first word.
-pub fn argument(
-    option: &str,
-    value: &str,
-    groups: &[&[&'static str]],
-) -> Result<&'static str, Misuse> {
-    let named = |test: &dyn Fn(&str) -> bool| -> Vec<&'static str> {
-        groups
-            .iter()
-            .filter(|words| words.iter().any(|word| test(word)))
-            .filter_map(|words| words.first().copied())
-            .collect()
-    };
-    let exact = named(&|word| word == value);
-    let found = if exact.is_empty() {
-        named(&|word| !value.is_empty() && word.starts_with(value))
-    } else {
-        exact
-    };
-    let problem = match found.as_slice() {
-        [one] => return Ok(one),
-        [] => "invalid",
-        _ => "ambiguous",
-    };
-    let mut text = format!(
-        "{problem} argument \u{2018}{value}\u{2019} for \u{2018}--{option}\u{2019}\nValid arguments are:"
-    );
-    for words in groups {
-        let quoted: Vec<String> = words
-            .iter()
-            .map(|w| format!("\u{2018}{w}\u{2019}"))
-            .collect();
-        text.push_str(&format!("\n  - {}", quoted.join(", ")));
-    }
-    Err(Misuse::Usage(text))
-}
-
 /// Print a misuse as GNU's program prints it, and its status.
-pub async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
+pub async fn misuse(prog: &mut Prog<'_>, spec: &CommandSpec, misuse: Misuse) -> Result<i32, Flow> {
     match misuse {
         Misuse::Help | Misuse::Version => answer(prog, &misuse).await,
         Misuse::Unserved(_) => {
             prog.err(&misuse.text()).await?;
-            Ok(forms.status)
+            Ok(spec.status)
         }
-        _ => usage(prog, &misuse.text(), forms.status).await,
+        _ => usage(prog, &misuse.text(), spec.status).await,
     }
 }
 
@@ -750,15 +648,15 @@ pub fn describe(error: HostError) -> &'static str {
     error.message()
 }
 
-async fn run_sed(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    // The script is read and compiled first, so a script that is refused reads no operand.
-    let scripts = match sed::scripts(args) {
-        Ok(scripts) => scripts,
+async fn run_sed(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result<i32, Flow> {
+    // Parse once -> read `-f` script files -> compile once -> read operands/r/R -> execute once.
+    let parsed_sed = match sed::ParsedSed::from_parsed(parsed) {
+        Ok(parsed_sed) => parsed_sed,
         Err(output) => return sed_failed(prog, &output).await,
     };
     let mut stdin = Vec::new();
     let mut files = BTreeMap::new();
-    for name in scripts {
+    for name in parsed_sed.script_files() {
         if name == "-" {
             stdin = match prog.stdin_all().await? {
                 Ok(bytes) => bytes,
@@ -773,11 +671,11 @@ async fn run_sed(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let content = sed_input(prog, &name).await?;
         files.insert(name, content);
     }
-    let needed = match sed::inputs(args, &files, &stdin) {
-        Ok(needed) => needed,
+    let compiled = match parsed_sed.compile(&files, &stdin) {
+        Ok(compiled) => compiled,
         Err(output) => return sed_failed(prog, &output).await,
     };
-    for name in needed {
+    for name in compiled.input_files() {
         if name == "-" {
             if stdin.is_empty() {
                 stdin = match prog.stdin_all().await? {
@@ -797,7 +695,7 @@ async fn run_sed(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let content = sed_input(prog, &name).await?;
         files.insert(name, content);
     }
-    let output = sed::run(args, &stdin, &files);
+    let output = compiled.execute(&stdin, &files);
     prog.out(&output.stdout).await?;
     if !output.stderr.is_empty() {
         prog.sh.write_fd(2, &output.stderr).await?;
@@ -837,201 +735,4 @@ async fn sed_input(prog: &mut Prog<'_>, name: &str) -> Result<Result<Vec<u8>, St
         Some((crate::machine::EntryKind::Directory, _, _)) => Err("Is a directory".to_owned()),
         _ => prog.file(name).await?.map_err(|e| describe(e).to_owned()),
     })
-}
-
-/// Two long options getopt_long takes for one: the same served letter and the same value rule.
-fn same(one: &Long, other: &Long) -> bool {
-    one.letter.is_some()
-        && one.letter == other.letter
-        && one.takes == other.takes
-        && one.optional == other.optional
-}
-
-/// Result of parsing a caller-declared GNU `getopt_long` table for a host program.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ParsedOptions {
-    /// Options in order typed as `(key, value)` pairs, plus permuted positional operands.
-    Ok {
-        options: Vec<(String, String)>,
-        operands: Vec<String>,
-    },
-    /// `--help` (or a unique prefix of it).
-    Help,
-    /// `--version` (or a unique prefix of it).
-    Version,
-    /// A GNU getopt error message (without the program prefix or usage line).
-    Misuse(String),
-}
-
-enum ResolvedDyn<'a> {
-    Help,
-    Version,
-    Option {
-        name: &'a str,
-        key: &'a str,
-        takes: bool,
-    },
-}
-
-fn resolve_dyn<'a>(
-    arg: &str,
-    name: &str,
-    longs: &'a [(&'a str, &'a str, bool)],
-) -> Result<ResolvedDyn<'a>, String> {
-    let entry_of = |idx: usize| -> Option<(&'a str, &'a str, bool, bool)> {
-        if let Some((n, k, t)) = longs.get(idx) {
-            Some((n, k, *t, false))
-        } else if idx == longs.len() {
-            Some(("help", "help", false, true))
-        } else if idx == longs.len().saturating_add(1) {
-            Some(("version", "version", false, true))
-        } else {
-            None
-        }
-    };
-    let total = longs.len().saturating_add(2);
-    let to_resolved = |(n, k, t, builtin): (&'a str, &'a str, bool, bool)| -> ResolvedDyn<'a> {
-        if builtin {
-            if n == "help" {
-                ResolvedDyn::Help
-            } else {
-                ResolvedDyn::Version
-            }
-        } else {
-            ResolvedDyn::Option {
-                name: n,
-                key: k,
-                takes: t,
-            }
-        }
-    };
-    for idx in 0..total {
-        if let Some(entry) = entry_of(idx)
-            && entry.0 == name
-        {
-            return Ok(to_resolved(entry));
-        }
-    }
-    let mut candidates = Vec::new();
-    for idx in 0..total {
-        if let Some(entry) = entry_of(idx)
-            && entry.0.starts_with(name)
-        {
-            candidates.push(entry);
-        }
-    }
-    let Some((first, others)) = candidates.split_first() else {
-        return Err(format!("unrecognized option '{arg}'"));
-    };
-    let same_entry = |a: &(&str, &str, bool, bool), b: &(&str, &str, bool, bool)| -> bool {
-        !a.3 && !b.3 && a.1 == b.1 && a.2 == b.2
-    };
-    let differing: Vec<_> = others.iter().filter(|o| !same_entry(first, o)).collect();
-    if differing.is_empty() {
-        return Ok(to_resolved(*first));
-    }
-    let names: Vec<String> = std::iter::once(first)
-        .chain(differing)
-        .map(|o| format!("'--{}'", o.0))
-        .collect();
-    Err(format!(
-        "option '{arg}' is ambiguous; possibilities: {}",
-        names.join(" ")
-    ))
-}
-
-/// Parse `args` using GNU `getopt_long` rules against a dynamically supplied option table.
-/// Each entry in `longs` is `(long_name, key, takes_value)`. Short options map to their
-/// single-character string key; `--help` and `--version` are recognized automatically.
-pub fn parse_options(
-    args: &[String],
-    flags: &str,
-    valued: &str,
-    longs: &[(&str, &str, bool)],
-) -> ParsedOptions {
-    let mut options: Vec<(String, String)> = Vec::new();
-    let mut operands: Vec<String> = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            operands.extend(rest.by_ref().cloned());
-            break;
-        }
-        if let Some(text) = arg.strip_prefix("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let resolved = match resolve_dyn(arg, name, longs) {
-                Ok(entry) => entry,
-                Err(message) => return ParsedOptions::Misuse(message),
-            };
-            match resolved {
-                ResolvedDyn::Help => {
-                    if inline.is_some() {
-                        return ParsedOptions::Misuse(
-                            "option '--help' doesn't allow an argument".to_owned(),
-                        );
-                    }
-                    return ParsedOptions::Help;
-                }
-                ResolvedDyn::Version => {
-                    if inline.is_some() {
-                        return ParsedOptions::Misuse(
-                            "option '--version' doesn't allow an argument".to_owned(),
-                        );
-                    }
-                    return ParsedOptions::Version;
-                }
-                ResolvedDyn::Option { name, key, takes } => {
-                    let value = match (takes, inline) {
-                        (false, None) => String::new(),
-                        (false, Some(_)) => {
-                            return ParsedOptions::Misuse(format!(
-                                "option '--{name}' doesn't allow an argument"
-                            ));
-                        }
-                        (true, Some(value)) => value,
-                        (true, None) => match rest.next() {
-                            Some(value) => value.clone(),
-                            None => {
-                                return ParsedOptions::Misuse(format!(
-                                    "option '--{name}' requires an argument"
-                                ));
-                            }
-                        },
-                    };
-                    options.push((key.to_owned(), value));
-                }
-            }
-            continue;
-        }
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) else {
-            operands.push(arg.clone());
-            continue;
-        };
-        for (at, letter) in cluster.char_indices() {
-            let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-            if valued.contains(letter) {
-                let value = match attached.filter(|text| !text.is_empty()) {
-                    Some(text) => text.to_owned(),
-                    None => match rest.next() {
-                        Some(text) => text.clone(),
-                        None => {
-                            return ParsedOptions::Misuse(format!(
-                                "option requires an argument -- '{letter}'"
-                            ));
-                        }
-                    },
-                };
-                options.push((letter.to_string(), value));
-                break;
-            }
-            if !flags.contains(letter) {
-                return ParsedOptions::Misuse(format!("invalid option -- '{letter}'"));
-            }
-            options.push((letter.to_string(), String::new()));
-        }
-    }
-    ParsedOptions::Ok { options, operands }
 }

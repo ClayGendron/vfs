@@ -5,8 +5,8 @@
 use std::cmp::Ordering;
 
 use super::{
-    ARGUMENT_STATUS, Forms, Misuse, Prog, argument, describe, getopt, long, misuse, optional,
-    unserved, usage,
+    ARGUMENT_STATUS, CommandSpec, Misuse, OptKey, Parsed, Prog, argument, describe, getopt, long,
+    long_only, misuse, optional, unserved, usage,
 };
 use crate::machine::{EntryKind, Flow, HostError};
 
@@ -44,7 +44,7 @@ fn strip_newline(line: &[u8]) -> &[u8] {
 // ---------------------------------------------------------------------------
 
 /// `-u` is taken and changes nothing here.
-pub(super) const CAT: Forms = Forms {
+pub(super) const CAT: CommandSpec = CommandSpec {
     flags: "AbeEnstTuv",
     valued: "",
     long: &[
@@ -60,38 +60,36 @@ pub(super) const CAT: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn cat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &CAT) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &CAT, error).await,
-    };
+pub async fn cat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let operands = parsed.operands;
     let mut number = false;
     let mut nonblank = false;
     let mut squeeze = false;
     let mut ends = false;
     let mut tabs = false;
     let mut visible = false;
-    for (flag, _) in options {
-        match flag {
-            'n' => number = true,
-            'b' => nonblank = true,
-            's' => squeeze = true,
-            'E' => ends = true,
-            'T' => tabs = true,
-            'v' => visible = true,
-            'A' => {
+    for (key, _) in parsed.options {
+        match key {
+            OptKey::Short('n') => number = true,
+            OptKey::Short('b') => nonblank = true,
+            OptKey::Short('s') => squeeze = true,
+            OptKey::Short('E') => ends = true,
+            OptKey::Short('T') => tabs = true,
+            OptKey::Short('v') => visible = true,
+            OptKey::Short('A') => {
                 visible = true;
                 ends = true;
                 tabs = true;
             }
-            'e' => {
+            OptKey::Short('e') => {
                 visible = true;
                 ends = true;
             }
-            't' => {
+            OptKey::Short('t') => {
                 visible = true;
                 tabs = true;
             }
@@ -220,7 +218,7 @@ fn parse_size(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(multiplier)
 }
 
-pub(super) const HEAD: Forms = Forms {
+pub(super) const HEAD: CommandSpec = CommandSpec {
     flags: "qv",
     valued: "cn",
     long: &[
@@ -235,11 +233,12 @@ pub(super) const HEAD: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
 /// `-f`, `-F` and `--follow` are taken: a file here does not grow while it is read.
-pub(super) const TAIL: Forms = Forms {
+pub(super) const TAIL: CommandSpec = CommandSpec {
     flags: "qvfF",
     valued: "cn",
     long: &[
@@ -260,6 +259,7 @@ pub(super) const TAIL: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
@@ -284,7 +284,7 @@ async fn head_tail_options(
         args = rest;
     }
     let forms = if tail { &TAIL } else { &HEAD };
-    let (options, operands) = match getopt(args, forms) {
+    let parsed = match getopt(args, forms) {
         Ok(parsed) => parsed,
         Err(Misuse::Invalid(digit)) if digit.is_ascii_digit() && tail => {
             prog.err(&format!("option used in invalid context -- {digit}"))
@@ -297,9 +297,10 @@ async fn head_tail_options(
         }
         Err(error) => return Ok(Err(misuse(prog, forms, error).await?)),
     };
-    for (flag, value) in options {
-        match flag {
-            'n' | 'c' => {
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short(flag @ ('n' | 'c')) => {
                 let (other_end, digits) = match (value.strip_prefix('-'), value.strip_prefix('+')) {
                     (Some(rest), _) => (!tail, rest.to_owned()),
                     (_, Some(rest)) => (tail, rest.to_owned()),
@@ -321,9 +322,9 @@ async fn head_tail_options(
                     }
                 }
             }
-            'q' => headers = Some(false),
-            'v' => headers = Some(true),
-            'f' if !value.is_empty() => {
+            OptKey::Short('q') => headers = Some(false),
+            OptKey::Short('v') => headers = Some(true),
+            OptKey::Short('f') if !value.is_empty() => {
                 let modes: &[&[&str]] = &[&["descriptor"], &["name"]];
                 if let Err(error) = argument("follow", &value, modes) {
                     return Ok(Err(usage(prog, &error.text(), ARGUMENT_STATUS).await?));
@@ -332,7 +333,7 @@ async fn head_tail_options(
             _ => {}
         }
     }
-    Ok(Ok((count, headers, operands_or_stdin(operands))))
+    Ok(Ok((count, headers, operands_or_stdin(parsed.operands))))
 }
 
 /// Whether the first argument may be GNU's legacy count: always for `head`, and for `tail`
@@ -573,7 +574,7 @@ fn count(bytes: &[u8]) -> Counts {
     counts
 }
 
-pub(super) const WC: Forms = Forms {
+pub(super) const WC: CommandSpec = CommandSpec {
     flags: "lwcmL",
     valued: "",
     long: &[
@@ -590,21 +591,19 @@ pub(super) const WC: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn wc(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &WC) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &WC, error).await,
-    };
+pub async fn wc(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let operands = parsed.operands;
     let (mut l, mut w, mut c, mut m, mut big) = (false, false, false, false, false);
-    for (flag, _) in options {
-        match flag {
-            'l' => l = true,
-            'w' => w = true,
-            'c' => c = true,
-            'm' => m = true,
+    for (key, _) in parsed.options {
+        match key {
+            OptKey::Short('l') => l = true,
+            OptKey::Short('w') => w = true,
+            OptKey::Short('c') => c = true,
+            OptKey::Short('m') => m = true,
             _ => big = true,
         }
     }
@@ -756,7 +755,7 @@ fn selected(ranges: &[(usize, Option<usize>)], position: usize) -> bool {
 
 /// `-n` is taken and changes nothing here. `--complement` and `--output-delimiter` have no
 /// short letter and read as `C` and `O`.
-pub(super) const CUT: Forms = Forms {
+pub(super) const CUT: CommandSpec = CommandSpec {
     flags: "sn",
     valued: "bcdf",
     long: &[
@@ -765,8 +764,8 @@ pub(super) const CUT: Forms = Forms {
         long("delimiter", 'd', true),
         long("fields", 'f', true),
         long("only-delimited", 's', false),
-        long("output-delimiter", 'O', true),
-        long("complement", 'C', false),
+        long_only("output-delimiter", "output-delimiter", true),
+        long_only("complement", "complement", false),
         unserved("zero-terminated"),
         unserved("whitespace-delimited"),
         unserved("no-partial"),
@@ -775,27 +774,26 @@ pub(super) const CUT: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn cut(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn cut(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut mode: Option<char> = None;
     let mut list = String::new();
     let mut delimiter = '\t';
     let mut only_delimited = false;
     let mut complement = false;
     let mut output_delimiter: Option<String> = None;
-    let (options, operands) = match getopt(args, &CUT) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &CUT, error).await,
-    };
-    for (flag, value) in options {
-        match flag {
-            'b' | 'c' | 'f' => {
+    let operands = parsed.operands;
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short(flag @ ('b' | 'c' | 'f')) => {
                 mode = Some(flag);
                 list = value;
             }
-            'd' => {
+            OptKey::Short('d') => {
                 let mut chars = value.chars();
                 let first = chars.next();
                 if chars.next().is_some() {
@@ -804,9 +802,9 @@ pub async fn cut(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 }
                 delimiter = first.unwrap_or('\0');
             }
-            's' => only_delimited = true,
-            'C' => complement = true,
-            'O' => output_delimiter = Some(value),
+            OptKey::Short('s') => only_delimited = true,
+            OptKey::Long("complement") => complement = true,
+            OptKey::Long("output-delimiter") => output_delimiter = Some(value),
             _ => {}
         }
     }
@@ -1221,7 +1219,7 @@ fn version_compare(a: &str, b: &str) -> Ordering {
 }
 
 /// `-S` and `-T` take their value and change nothing here.
-pub(super) const SORT: Forms = Forms {
+pub(super) const SORT: CommandSpec = CommandSpec {
     flags: "nghrfbdVMuscCz",
     valued: "ktoST",
     long: &[
@@ -1258,10 +1256,11 @@ pub(super) const SORT: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 2,
 };
 
-pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn sort(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut global = KeyOptions::default();
     let mut keys: Vec<Key> = Vec::new();
     let mut separator: Option<char> = None;
@@ -1270,24 +1269,22 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut checks: Vec<char> = Vec::new();
     let mut output: Option<String> = None;
     let mut zero = false;
-    let (options, operands) = match getopt(args, &SORT) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &SORT, error).await,
-    };
-    for (flag, value) in options {
-        match flag {
-            'n' => global.numeric = true,
-            'g' => global.general = true,
-            'h' => global.human = true,
-            'r' => global.reverse = true,
-            'f' => global.fold = true,
-            'b' => global.blanks = true,
-            'd' => global.dictionary = true,
-            'V' => global.version = true,
-            'M' => global.month = true,
-            'u' => unique = true,
-            's' => stable = true,
-            'c' if !value.is_empty() => {
+    let operands = parsed.operands;
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('n') => global.numeric = true,
+            OptKey::Short('g') => global.general = true,
+            OptKey::Short('h') => global.human = true,
+            OptKey::Short('r') => global.reverse = true,
+            OptKey::Short('f') => global.fold = true,
+            OptKey::Short('b') => global.blanks = true,
+            OptKey::Short('d') => global.dictionary = true,
+            OptKey::Short('V') => global.version = true,
+            OptKey::Short('M') => global.month = true,
+            OptKey::Short('u') => unique = true,
+            OptKey::Short('s') => stable = true,
+            OptKey::Short('c') if !value.is_empty() => {
                 let words: &[&[&str]] = &[&["quiet", "silent"], &["diagnose-first"]];
                 match argument("check", &value, words) {
                     Ok("quiet") => checks.push('C'),
@@ -1295,9 +1292,9 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                     Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
                 }
             }
-            'c' | 'C' => checks.push(flag),
-            'z' => zero = true,
-            'k' => match parse_key(&value) {
+            OptKey::Short(flag @ ('c' | 'C')) => checks.push(flag),
+            OptKey::Short('z') => zero = true,
+            OptKey::Short('k') => match parse_key(&value) {
                 Some(key) => keys.push(key),
                 None => {
                     prog.err(&format!(
@@ -1307,8 +1304,8 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                     return Ok(2);
                 }
             },
-            't' => separator = value.chars().next(),
-            'o' => output = Some(value),
+            OptKey::Short('t') => separator = value.chars().next(),
+            OptKey::Short('o') => output = Some(value),
             _ => {}
         }
     }
@@ -1463,7 +1460,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 
 /// `--all-repeated[=METHOD]` is `-D`, with GNU's `none`, `prepend` and `separate`.
-pub(super) const UNIQ: Forms = Forms {
+pub(super) const UNIQ: CommandSpec = CommandSpec {
     flags: "cdDui",
     valued: "fsw",
     long: &[
@@ -1482,6 +1479,7 @@ pub(super) const UNIQ: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
@@ -1496,7 +1494,7 @@ fn uniq_count(text: &str) -> Option<usize> {
     Some(text.parse().unwrap_or(usize::MAX))
 }
 
-pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn uniq(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut counted = false;
     let mut repeated = false;
     let mut unique_only = false;
@@ -1507,28 +1505,26 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut all_repeated = false;
     // How `--all-repeated` sets groups apart: `none`, `prepend` or `separate`.
     let mut delimit = "none";
-    let (options, operands) = match getopt(args, &UNIQ) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &UNIQ, error).await,
-    };
-    for (flag, value) in options {
-        match flag {
-            'c' => counted = true,
-            'd' => repeated = true,
-            'D' if !value.is_empty() => {
+    let operands = parsed.operands;
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('c') => counted = true,
+            OptKey::Short('d') => repeated = true,
+            OptKey::Short('D') if !value.is_empty() => {
                 let methods: &[&[&str]] = &[&["none"], &["prepend"], &["separate"]];
                 match argument("all-repeated", &value, methods) {
                     Ok(method) => (all_repeated, delimit) = (true, method),
                     Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
                 }
             }
-            'D' => all_repeated = true,
-            'u' => unique_only = true,
-            'i' => ignore_case = true,
+            OptKey::Short('D') => all_repeated = true,
+            OptKey::Short('u') => unique_only = true,
+            OptKey::Short('i') => ignore_case = true,
             _ => {
-                let (slot, what) = match flag {
-                    'f' => (&mut skip_fields, "fields to skip"),
-                    's' => (&mut skip_chars, "bytes to skip"),
+                let (slot, what) = match key {
+                    OptKey::Short('f') => (&mut skip_fields, "fields to skip"),
+                    OptKey::Short('s') => (&mut skip_chars, "bytes to skip"),
                     _ => (compare_chars.insert(0), "bytes to compare"),
                 };
                 let Some(count) = uniq_count(&value) else {
@@ -1748,7 +1744,7 @@ fn tr_set(text: &str) -> Result<Vec<char>, String> {
 }
 
 /// GNU's `tr` ends its options at the first set.
-pub(super) const TR: Forms = Forms {
+pub(super) const TR: CommandSpec = CommandSpec {
     flags: "cCdst",
     valued: "",
     long: &[
@@ -1761,23 +1757,21 @@ pub(super) const TR: Forms = Forms {
     numbers: false,
     stops: true,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn tr(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut delete = false;
     let mut squeeze = false;
     let mut complement = false;
     let mut truncate = false;
-    let (options, sets) = match getopt(args, &TR) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &TR, error).await,
-    };
-    for (flag, _) in options {
-        match flag {
-            'd' => delete = true,
-            's' => squeeze = true,
-            't' => truncate = true,
+    let sets = parsed.operands;
+    for (key, _) in parsed.options {
+        match key {
+            OptKey::Short('d') => delete = true,
+            OptKey::Short('s') => squeeze = true,
+            OptKey::Short('t') => truncate = true,
             _ => complement = true,
         }
     }
@@ -1933,7 +1927,7 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 
 /// `-i`, `-p` and `--output-error` are taken and change nothing here.
-pub(super) const TEE: Forms = Forms {
+pub(super) const TEE: CommandSpec = CommandSpec {
     flags: "aip",
     valued: "",
     long: &[
@@ -1945,24 +1939,21 @@ pub(super) const TEE: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn tee(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, files) = match getopt(args, &TEE) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &TEE, error).await,
-    };
+pub async fn tee(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let modes: &[&[&str]] = &[&["warn"], &["warn-nopipe"], &["exit"], &["exit-nopipe"]];
-    for (_, value) in options
-        .iter()
-        .filter(|(flag, value)| *flag == 'p' && !value.is_empty())
-    {
-        if let Err(error) = argument("output-error", value, modes) {
+    for (_, value) in parsed.options.iter().filter(|(key, value)| {
+        *key == OptKey::Short('p') && value.as_deref().is_some_and(|v| !v.is_empty())
+    }) {
+        if let Err(error) = argument("output-error", value.as_deref().unwrap_or(""), modes) {
             return usage(prog, &error.text(), ARGUMENT_STATUS).await;
         }
     }
-    let append = options.iter().any(|(flag, _)| *flag == 'a');
+    let append = parsed.has_short('a');
+    let files = parsed.operands;
     let mut bytes = Vec::new();
     let mut status = 0;
     loop {

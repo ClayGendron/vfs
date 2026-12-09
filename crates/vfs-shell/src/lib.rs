@@ -11,4 +11,5 @@ pub mod host;
 pub mod machine;
 pub mod manuals;
 pub mod programs;
+pub mod specs;
 pub mod syntax;

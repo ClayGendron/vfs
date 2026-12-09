@@ -4,31 +4,27 @@
 //! `man 1 sort` prints `sort`'s manual. The messages and statuses are man-db's: a NAME with
 //! no manual is 16, no NAME at all is 1.
 
-use super::{Misuse, Prog, answer};
+use super::{CommandSpec, Parsed, Prog};
 use crate::machine::Flow;
 use crate::manuals;
 
 /// The status when a NAME has no manual.
 const NOT_FOUND: i32 = 16;
 
-pub async fn man(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut names: Vec<&str> = Vec::new();
-    let mut words = args.iter();
-    while let Some(word) = words.next() {
-        if word == "--" {
-            names.extend(words.by_ref().map(String::as_str));
-            break;
-        }
-        if let Some(asked) = answered(word) {
-            return answer(prog, &asked).await;
-        }
-        if word.starts_with('-') && word != "-" {
-            prog.err(&format!("option '{word}' is not supported"))
-                .await?;
-            return Ok(1);
-        }
-        names.push(word);
-    }
+pub(super) const MAN: CommandSpec = CommandSpec {
+    flags: "",
+    valued: "",
+    long: &[],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    unknown_as_unserved: true,
+    status: 1,
+};
+
+pub async fn man(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let mut names: Vec<&str> = parsed.operands.iter().map(String::as_str).collect();
     if names.len() > 1 && names.first().is_some_and(|first| is_section(first)) {
         names.remove(0);
     }
@@ -51,18 +47,6 @@ pub async fn man(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
     }
     Ok(status)
-}
-
-/// `--help` or `--version`, whole or by a prefix of at least `--h` or `--v`.
-fn answered(word: &str) -> Option<Misuse> {
-    let asked = word.strip_prefix("--").filter(|rest| !rest.is_empty())?;
-    if "help".starts_with(asked) {
-        Some(Misuse::Help)
-    } else if "version".starts_with(asked) {
-        Some(Misuse::Version)
-    } else {
-        None
-    }
 }
 
 /// A section number: digits only.

@@ -15,7 +15,7 @@
 
 use crate::machine::{Flow, io};
 
-use super::{Forms, Prog, describe, getopt, long, misuse, unserved, usage};
+use super::{CommandSpec, OptKey, Parsed, Prog, describe, long, unserved, usage};
 
 /// The status of a misuse for most of these programs.
 const USAGE: i32 = 1;
@@ -81,7 +81,7 @@ impl Sink {
 // basename and dirname
 // ---------------------------------------------------------------------------
 
-pub(super) const BASENAME: Forms = Forms {
+pub(super) const BASENAME: CommandSpec = CommandSpec {
     flags: "az",
     valued: "s",
     long: &[
@@ -93,28 +93,25 @@ pub(super) const BASENAME: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn basename(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &BASENAME) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &BASENAME, error).await,
-    };
+pub async fn basename(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut multiple = false;
     let mut suffix = String::new();
     let mut end = '\n';
-    for (letter, value) in options {
-        match letter {
-            'a' => multiple = true,
-            's' => {
+    for (key, value) in parsed.options {
+        match key {
+            OptKey::Short('a') => multiple = true,
+            OptKey::Short('s') => {
                 multiple = true;
-                suffix = value;
+                suffix = value.unwrap_or_default();
             }
             _ => end = '\0',
         }
     }
-    let names: Vec<&String> = match operands.as_slice() {
+    let names: Vec<&String> = match parsed.operands.as_slice() {
         [] => return usage(prog, "missing operand", USAGE).await,
         [name, given] if !multiple => {
             suffix = given.clone();
@@ -150,7 +147,7 @@ pub fn base_of(name: &str, suffix: &str) -> String {
     }
 }
 
-pub(super) const DIRNAME: Forms = Forms {
+pub(super) const DIRNAME: CommandSpec = CommandSpec {
     flags: "z",
     valued: "",
     long: &[long("zero", 'z', false)],
@@ -158,20 +155,21 @@ pub(super) const DIRNAME: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn dirname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &DIRNAME) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &DIRNAME, error).await,
-    };
-    if operands.is_empty() {
+pub async fn dirname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if parsed.operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
     }
-    let end = if options.is_empty() { '\n' } else { '\0' };
+    let end = if parsed.options.is_empty() {
+        '\n'
+    } else {
+        '\0'
+    };
     let mut out = String::new();
-    for name in &operands {
+    for name in &parsed.operands {
         out.push_str(dir_of(name));
         out.push(end);
     }
@@ -196,7 +194,7 @@ pub fn dir_of(name: &str) -> &str {
 // seq
 // ---------------------------------------------------------------------------
 
-pub(super) const SEQ: Forms = Forms {
+pub(super) const SEQ: CommandSpec = CommandSpec {
     flags: "w",
     valued: "s",
     long: &[
@@ -208,23 +206,21 @@ pub(super) const SEQ: Forms = Forms {
     numbers: true,
     stops: true,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn seq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &SEQ) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &SEQ, error).await,
-    };
+pub async fn seq(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut separator = "\n".to_owned();
     let mut equal = false;
-    for (letter, value) in options {
-        if letter == 's' {
-            separator = value;
+    for (key, value) in parsed.options {
+        if key == OptKey::Short('s') {
+            separator = value.unwrap_or_default();
         } else {
             equal = true;
         }
     }
+    let operands = parsed.operands;
     let mut numbers = Vec::new();
     for operand in &operands {
         let text = operand.trim_start();
@@ -314,7 +310,7 @@ fn padded(value: i128, width: usize) -> String {
 // nl
 // ---------------------------------------------------------------------------
 
-pub(super) const NL: Forms = Forms {
+pub(super) const NL: CommandSpec = CommandSpec {
     flags: "p",
     valued: "bhfnwsvi",
     long: &[
@@ -334,6 +330,7 @@ pub(super) const NL: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
@@ -370,12 +367,8 @@ struct Place {
     overflow: bool,
 }
 
-pub async fn nl(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, mut operands) = match getopt(args, &NL) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &NL, error).await,
-    };
-    let numbering = match numbering(options) {
+pub async fn nl(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let numbering = match numbering(parsed.options) {
         Ok(numbering) => numbering,
         Err((message, hint)) if hint => return usage(prog, &message, USAGE).await,
         Err((message, _)) => {
@@ -383,6 +376,7 @@ pub async fn nl(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             return Ok(USAGE);
         }
     };
+    let mut operands = parsed.operands;
     if operands.is_empty() {
         operands.push("-".to_owned());
     }
@@ -490,7 +484,7 @@ async fn number_line(
 
 /// `nl`'s options read into how it numbers, or the message it refuses one with and whether
 /// GNU follows that message with its `Try` line.
-fn numbering(options: Vec<(char, String)>) -> Result<Numbering, (String, bool)> {
+fn numbering(options: Vec<(OptKey, Option<String>)>) -> Result<Numbering, (String, bool)> {
     let mut numbering = Numbering {
         styles: [Style::None, Style::NonEmpty, Style::None],
         format: Format::Right,
@@ -500,7 +494,11 @@ fn numbering(options: Vec<(char, String)>) -> Result<Numbering, (String, bool)> 
         increment: 1,
         renumber: true,
     };
-    for (letter, value) in options {
+    for (key, value) in options {
+        let value = value.unwrap_or_default();
+        let OptKey::Short(letter) = key else {
+            continue;
+        };
         let section = match letter {
             'h' => 0,
             'b' => 1,
@@ -590,7 +588,7 @@ fn width(value: &str) -> Result<u64, (String, bool)> {
 // printenv, env and which
 // ---------------------------------------------------------------------------
 
-pub(super) const PRINTENV: Forms = Forms {
+pub(super) const PRINTENV: CommandSpec = CommandSpec {
     flags: "",
     valued: "",
     long: &[unserved("null")],
@@ -598,18 +596,15 @@ pub(super) const PRINTENV: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE_TWO,
 };
 
-pub async fn printenv(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let names = match getopt(args, &PRINTENV) {
-        Ok((_, names)) => names,
-        Err(error) => return misuse(prog, &PRINTENV, error).await,
-    };
-    print_exported(prog, &names).await
+pub async fn printenv(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    print_exported(prog, &parsed.operands).await
 }
 
-async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Flow> {
+pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Flow> {
     let exported = prog.sh.exported();
     let mut out = String::new();
     let mut status = 0;
@@ -631,7 +626,7 @@ async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Fl
     Ok(status)
 }
 
-pub(super) const ENV: Forms = Forms {
+pub(super) const ENV: CommandSpec = CommandSpec {
     flags: "",
     valued: "",
     long: &[
@@ -646,22 +641,11 @@ pub(super) const ENV: Forms = Forms {
     numbers: false,
     stops: true,
     attached: "",
+    unknown_as_unserved: false,
     status: ENV_FAILED,
 };
 
-pub async fn env(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    match getopt(args, &ENV) {
-        Ok((_, operands)) if operands.is_empty() => print_exported(prog, &[]).await,
-        Ok(_) => {
-            prog.err("an argument is not supported; env prints the exported variables")
-                .await?;
-            Ok(ENV_FAILED)
-        }
-        Err(error) => misuse(prog, &ENV, error).await,
-    }
-}
-
-pub(super) const WHICH: Forms = Forms {
+pub(super) const WHICH: CommandSpec = CommandSpec {
     flags: "",
     valued: "",
     long: &[],
@@ -669,18 +653,16 @@ pub(super) const WHICH: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE_TWO,
 };
 
 /// `which NAME...` prints the file each NAME runs. A command word of the shell
 /// is a builtin, at no path, so no NAME has a file: it prints nothing and exits
 /// 1 when any NAME was given, 0 when none was.
-pub async fn which(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    match getopt(args, &WHICH) {
-        // No name has a file, and GNU's which with none to look up also exits 1.
-        Ok(_) => Ok(1),
-        Err(error) => misuse(prog, &WHICH, error).await,
-    }
+pub async fn which(_prog: &mut Prog<'_>, _parsed: Parsed) -> Result<i32, Flow> {
+    // No name has a file, and GNU's which with none to look up also exits 1.
+    Ok(1)
 }
 
 #[cfg(test)]

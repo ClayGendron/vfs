@@ -38,9 +38,9 @@
 //! exported variables and the assignments, by name. Its options are those of
 //! the `env` that prints, which serves none.
 
-use super::Prog;
 use super::clock::interval;
 use super::pure;
+use super::{CommandSpec, OptKey, Parsed, Prog, long, long_only, optional_long};
 use crate::machine::children::{self, Child};
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow};
@@ -67,6 +67,26 @@ const ENV_NOT_FOUND: i32 = 127;
 // xargs
 // ---------------------------------------------------------------------------
 
+pub(super) const XARGS: CommandSpec = CommandSpec {
+    flags: "0rt",
+    valued: "nPId",
+    long: &[
+        long("null", '0', false),
+        long("delimiter", 'd', true),
+        long("max-args", 'n', true),
+        optional_long("replace", "replace"),
+        long("no-run-if-empty", 'r', false),
+        long("verbose", 't', false),
+        long("max-procs", 'P', true),
+    ],
+    unserved: "LsEeapxil",
+    numbers: false,
+    stops: true,
+    attached: "",
+    unknown_as_unserved: false,
+    status: XARGS_USAGE,
+};
+
 /// How `xargs` splits its input.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Split {
@@ -74,130 +94,74 @@ enum Split {
     Delimiter(u8),
 }
 
-pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut max_args: Option<usize> = None;
     let mut replace: Option<String> = None;
     let mut split = Split::Blanks;
     let mut skip_empty = false;
     let mut verbose = false;
-    let mut index = 0usize;
-    while let Some(arg) = args.get(index) {
-        if arg == "--" {
-            index = index.saturating_add(1);
-            break;
-        }
-        if !arg.starts_with('-') || arg == "-" {
-            break;
-        }
-        index = index.saturating_add(1);
-        // Each option of the word: a long one, or each letter of a cluster, the last perhaps valued.
-        let mut given: Vec<(char, Option<String>)> = Vec::new();
-        if let Some(long) = arg.strip_prefix("--") {
-            let (name, value) = match long.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (long, None),
-            };
-            let letter = match name {
-                "null" => '0',
-                "delimiter" => 'd',
-                "max-args" => 'n',
-                "replace" => {
-                    if max_args.take().is_some() {
-                        prog.err(REPLACE_OVER_MAX_ARGS).await?;
-                    }
-                    replace = Some(value.unwrap_or_else(|| "{}".to_owned()));
-                    continue;
+    for (key, value) in parsed.options {
+        match key {
+            OptKey::Short('0') => split = Split::Delimiter(0),
+            OptKey::Short('r') => skip_empty = true,
+            OptKey::Short('t') => verbose = true,
+            OptKey::Long("replace") => {
+                if max_args.take().is_some() {
+                    prog.err(REPLACE_OVER_MAX_ARGS).await?;
                 }
-                "no-run-if-empty" => 'r',
-                "verbose" => 't',
-                "max-procs" => 'P',
-                _ => {
-                    return xargs_misuse(prog, &format!("unrecognized option '{arg}'")).await;
-                }
-            };
-            given.push((letter, value));
-        } else {
-            for (at, letter) in arg.char_indices().skip(1) {
-                if "nPId".contains(letter) {
-                    let rest = arg.get(at.saturating_add(1)..).unwrap_or_default();
-                    given.push((letter, (!rest.is_empty()).then(|| rest.to_owned())));
-                    break;
-                }
-                given.push((letter, None));
+                replace = Some(value.unwrap_or_else(|| "{}".to_owned()));
             }
-        }
-        for (letter, attached) in given {
-            match letter {
-                '0' => split = Split::Delimiter(0),
-                'r' => skip_empty = true,
-                't' => verbose = true,
-                'n' | 'P' | 'I' | 'd' => {
-                    let text = match attached {
-                        Some(text) => text,
-                        None => {
-                            let Some(text) = args.get(index).cloned() else {
-                                let message = format!("option requires an argument -- '{letter}'");
-                                return xargs_misuse(prog, &message).await;
-                            };
-                            index = index.saturating_add(1);
-                            text
+            OptKey::Short('n') => {
+                let text = value.unwrap_or_default();
+                match text.parse::<usize>() {
+                    Ok(0) => {
+                        let message = "value 0 for -n option should be >= 1";
+                        return xargs_misuse(prog, message).await;
+                    }
+                    // `-n1` is what `-I` implies, so it keeps the replacement.
+                    Ok(1) if replace.is_some() => {}
+                    Ok(count) => {
+                        if replace.take().is_some() {
+                            prog.err(MAX_ARGS_OVER_REPLACE).await?;
                         }
-                    };
-                    match letter {
-                        'n' => match text.parse::<usize>() {
-                            Ok(0) => {
-                                let message = "value 0 for -n option should be >= 1";
-                                return xargs_misuse(prog, message).await;
-                            }
-                            // `-n1` is what `-I` implies, so it keeps the replacement.
-                            Ok(1) if replace.is_some() => {}
-                            Ok(count) => {
-                                if replace.take().is_some() {
-                                    prog.err(MAX_ARGS_OVER_REPLACE).await?;
-                                }
-                                max_args = Some(count);
-                            }
-                            Err(_) => {
-                                let message = format!("invalid number \"{text}\" for -n option");
-                                return xargs_misuse(prog, &message).await;
-                            }
-                        },
-                        'P' => {
-                            if text.parse::<u64>().is_err() {
-                                let message = format!("invalid number \"{text}\" for -P option");
-                                return xargs_misuse(prog, &message).await;
-                            }
-                        }
-                        'I' => {
-                            if max_args.take().is_some() {
-                                prog.err(REPLACE_OVER_MAX_ARGS).await?;
-                            }
-                            replace = Some(text);
-                        }
-                        _ => match delimiter(&text) {
-                            Some(byte) => split = Split::Delimiter(byte),
-                            None => {
-                                prog.err(&format!(
-                                    "Invalid input delimiter specification {text}: the delimiter must be either a single character or an escape sequence starting with \\."
-                                ))
-                                .await?;
-                                return Ok(XARGS_USAGE);
-                            }
-                        },
+                        max_args = Some(count);
+                    }
+                    Err(_) => {
+                        let message = format!("invalid number \"{text}\" for -n option");
+                        return xargs_misuse(prog, &message).await;
                     }
                 }
-                'L' | 's' | 'E' | 'e' | 'a' | 'p' | 'x' | 'i' | 'l' => {
-                    prog.err(&format!("option '-{letter}' is not supported"))
+            }
+            OptKey::Short('P') => {
+                let text = value.unwrap_or_default();
+                if text.parse::<u64>().is_err() {
+                    let message = format!("invalid number \"{text}\" for -P option");
+                    return xargs_misuse(prog, &message).await;
+                }
+            }
+            OptKey::Short('I') => {
+                if max_args.take().is_some() {
+                    prog.err(REPLACE_OVER_MAX_ARGS).await?;
+                }
+                replace = Some(value.unwrap_or_default());
+            }
+            OptKey::Short('d') => {
+                let text = value.unwrap_or_default();
+                match delimiter(&text) {
+                    Some(byte) => split = Split::Delimiter(byte),
+                    None => {
+                        prog.err(&format!(
+                            "Invalid input delimiter specification {text}: the delimiter must be either a single character or an escape sequence starting with \\."
+                        ))
                         .await?;
-                    return Ok(XARGS_USAGE);
-                }
-                other => {
-                    return xargs_misuse(prog, &format!("invalid option -- '{other}'")).await;
+                        return Ok(XARGS_USAGE);
+                    }
                 }
             }
+            _ => {}
         }
     }
-    let mut command: Vec<String> = args.get(index..).unwrap_or_default().to_vec();
+    let mut command = parsed.operands;
     if command.is_empty() {
         command.push("echo".to_owned());
     }
@@ -382,52 +346,41 @@ fn items(
 // timeout
 // ---------------------------------------------------------------------------
 
-pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+pub(super) const TIMEOUT: CommandSpec = CommandSpec {
+    flags: "v",
+    valued: "sk",
+    long: &[
+        long_only("preserve-status", "preserve-status", false),
+        long("kill-after", 'k', true),
+        long("signal", 's', true),
+        long_only("foreground", "foreground", false),
+        long("verbose", 'v', false),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: true,
+    attached: "",
+    unknown_as_unserved: false,
+    status: TIMEOUT_FAILED,
+};
+
+pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut preserve = false;
     let mut verbose = false;
     let mut signal = "TERM".to_owned();
-    let mut index = 0usize;
-    while let Some(arg) = args.get(index) {
-        if arg == "--" {
-            index = index.saturating_add(1);
-            break;
-        }
-        if !arg.starts_with('-') || arg == "-" {
-            break;
-        }
-        index = index.saturating_add(1);
-        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        match name {
-            "--preserve-status" => preserve = true,
-            "--foreground" => {}
-            "-v" | "--verbose" => verbose = true,
-            "-s" | "--signal" if !arg.contains('=') => {
-                signal = args.get(index).cloned().unwrap_or_default();
-                index = index.saturating_add(1);
-            }
-            "--signal" => signal = arg.split_once('=').map_or("", |(_, v)| v).to_owned(),
-            "-k" => index = index.saturating_add(1),
-            "--kill-after" if !arg.contains('=') => {
-                index = index.saturating_add(1);
-            }
-            "--kill-after" => {}
-            _ if arg.starts_with("-s") && arg.len() > 2 => {
-                signal = arg.get(2..).unwrap_or_default().to_owned();
-            }
-            _ if arg.starts_with("-k") && arg.len() > 2 => {}
-            _ if arg.starts_with("--") => {
-                return timeout_misuse(prog, &format!("unrecognized option '{arg}'")).await;
-            }
-            _ => {
-                let letter = arg.chars().nth(1).unwrap_or('-');
-                return timeout_misuse(prog, &format!("invalid option -- '{letter}'")).await;
-            }
+    for (key, value) in parsed.options {
+        match key {
+            OptKey::Long("preserve-status") => preserve = true,
+            OptKey::Short('v') => verbose = true,
+            OptKey::Short('s') => signal = value.unwrap_or_default(),
+            OptKey::Short('k') | OptKey::Long("foreground") => {}
+            _ => {}
         }
     }
     let Some((signal, number)) = signal_of(&signal) else {
         return timeout_misuse(prog, &format!("‘{signal}’: invalid signal")).await;
     };
-    let rest = args.get(index..).unwrap_or_default();
+    let rest = parsed.operands.as_slice();
     let [duration, command @ ..] = rest else {
         let hint = format!("Try '{} --help' for more information.\n", prog.name);
         prog.sh.error_text(&hint).await?;
@@ -557,15 +510,8 @@ async fn timeout_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow>
 // env with a command
 // ---------------------------------------------------------------------------
 
-pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut rest = args;
-    if let [first, tail @ ..] = rest
-        && first == "--"
-    {
-        rest = tail;
-    } else if rest.first().is_some_and(|first| first.starts_with('-')) {
-        return pure::env(prog, args).await;
-    }
+pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let rest = parsed.operands.as_slice();
     let mut exports: Vec<(String, String)> = Vec::new();
     let mut at = 0usize;
     for word in rest {
@@ -578,7 +524,7 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<
     let command = rest.get(at..).unwrap_or_default();
     if command.is_empty() {
         if exports.is_empty() {
-            return pure::env(prog, &[]).await;
+            return pure::print_exported(prog, &[]).await;
         }
         let mut shown = prog.sh.exported();
         for (name, value) in &exports {

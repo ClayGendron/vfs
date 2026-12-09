@@ -1,6 +1,6 @@
-//! GNU `sed`, as a pure function over input already read: [`inputs`] names
-//! the files a run will read, the caller reads them, and [`run`] runs the
-//! script over their bytes and says what to print and what to write.
+//! GNU `sed`, as a pure staged pipeline: [`ParsedSed`] parses options once and names `-f`
+//! script files, [`CompiledSed`] compiles the script once and names every input file it will
+//! read, and [`CompiledSed::execute`] runs it over already-read bytes.
 //!
 //! ```text
 //! sed -n '/TODO/{s/TODO: //;p}' notes.txt
@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::regex::{Captures, Regex, bre_to_ere};
 
-use super::{Forms, Misuse, getopt, long, optional};
+use super::{CommandSpec, Misuse, OptKey, Parsed, getopt, long, long_only, optional};
 use crate::manuals;
 
 /// The files a run was given: each name maps to its bytes or the error text a read gave.
@@ -30,14 +30,14 @@ const EXTRA_CHARACTERS: &str = "extra characters after command";
 /// The status of a read error, which ends the run as GNU's does.
 const READ_ERROR: i32 = 4;
 /// `sed`'s options in GNU's order. `-u`, `-b`, `--debug`, `--posix` and `--follow-symlinks`
-/// are taken and change nothing here; the long-only forms read as `D`, `P`, `X`, `S`, `H`, `V`.
-pub(super) const SED: Forms = Forms {
+/// are taken and change nothing here.
+pub(super) const SED: CommandSpec = CommandSpec {
     flags: "nErszub",
     valued: "efl",
     long: &[
         long("binary", 'b', false),
         long("regexp-extended", 'r', false),
-        long("debug", 'D', false),
+        long_only("debug", "debug", false),
         optional("in-place", 'i'),
         long("expression", 'e', true),
         long("file", 'f', true),
@@ -45,17 +45,18 @@ pub(super) const SED: Forms = Forms {
         long("null-data", 'z', false),
         long("zero-terminated", 'z', false),
         long("quiet", 'n', false),
-        long("posix", 'P', false),
+        long_only("posix", "posix", false),
         long("silent", 'n', false),
-        long("sandbox", 'X', false),
+        long_only("sandbox", "sandbox", false),
         long("separate", 's', false),
         long("unbuffered", 'u', false),
-        long("follow-symlinks", 'S', false),
+        long_only("follow-symlinks", "follow-symlinks", false),
     ],
     unserved: "",
     numbers: false,
     stops: false,
     attached: "i",
+    unknown_as_unserved: false,
     status: 1,
 };
 
@@ -90,52 +91,86 @@ pub enum WriteKind {
 }
 
 // ---------------------------------------------------------------------------
-// The entry points
+// The staged entry points: parse once -> compile once -> execute once
 // ---------------------------------------------------------------------------
 
-/// The `-f` script files `sed` must read before it can compile its script, in order, `-` being
-/// standard input; or the output of a usage error.
-pub fn scripts(args: &[String]) -> Result<Vec<String>, SedOutput> {
-    let options = Options::parse(args)?;
-    Ok(options
-        .sources
-        .iter()
-        .filter_map(|source| match source {
-            Source::File(name) => Some(name.clone()),
-            Source::Expr(_) => None,
+/// `sed` options parsed once from command arguments, ready to list `-f` script files and compile.
+pub struct ParsedSed {
+    options: Options,
+}
+
+impl ParsedSed {
+    /// Parse raw `sed` arguments once.
+    pub fn parse(args: &[String]) -> Result<Self, SedOutput> {
+        Self::from_parsed(getopt(args, &SED))
+    }
+
+    /// Build from an already-executed [`getopt`] result so the dispatcher never parses twice.
+    pub(super) fn from_parsed(parsed: Result<Parsed, Misuse>) -> Result<Self, SedOutput> {
+        Ok(Self {
+            options: Options::from_parsed(parsed)?,
         })
-        .collect())
+    }
+
+    /// The `-f` script files `sed` must read before compiling, in order (`-` is standard input).
+    pub fn script_files(&self) -> Vec<String> {
+        self.options
+            .sources
+            .iter()
+            .filter_map(|source| match source {
+                Source::File(name) => Some(name.clone()),
+                Source::Expr(_) => None,
+            })
+            .collect()
+    }
+
+    /// Compile the script pieces once using the already-read `-f` script files.
+    pub fn compile(self, scripts: &Files, stdin: &[u8]) -> Result<CompiledSed, SedOutput> {
+        let program = compile(&self.options, scripts, stdin)?;
+        Ok(CompiledSed {
+            options: self.options,
+            program,
+        })
+    }
 }
 
-/// The files `sed` will read for `args` once its script compiles with the `-f` files already
-/// read (operands, `-` for standard input, and the targets of `r` and `R`); or the output of a
-/// usage or script error, before any of them is read.
-pub fn inputs(args: &[String], scripts: &Files, stdin: &[u8]) -> Result<Vec<String>, SedOutput> {
-    let options = Options::parse(args)?;
-    let program = compile(&options, scripts, stdin)?;
-    let mut names = options.operand_names();
-    names.extend(program.reads);
-    let mut seen = BTreeSet::new();
-    names.retain(|name| seen.insert(name.clone()));
-    Ok(names)
+/// A compiled `sed` invocation, ready to report every input file it will read and run once.
+pub struct CompiledSed {
+    options: Options,
+    program: Program,
 }
 
-/// Run `sed` over files already read: each name from [`inputs`] maps to its
-/// bytes or the error text a read of it gave.
+impl CompiledSed {
+    /// The files `sed` will read (operands, `-` for standard input, and `r`/`R` targets), deduped.
+    pub fn input_files(&self) -> Vec<String> {
+        let mut names = self.options.operand_names();
+        names.extend(self.program.reads.iter().cloned());
+        let mut seen = BTreeSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        names
+    }
+
+    /// Execute the already-compiled program over already-read files.
+    pub fn execute(&self, stdin: &[u8], files: &Files) -> SedOutput {
+        Machine::new(&self.options, &self.program, files).process(stdin)
+    }
+}
+
+/// Run `sed` over files already read: parses once, compiles once, and executes once.
 pub fn run(
     args: &[String],
     stdin: &[u8],
     files: &BTreeMap<String, Result<Vec<u8>, String>>,
 ) -> SedOutput {
-    let options = match Options::parse(args) {
-        Ok(options) => options,
+    let parsed = match ParsedSed::parse(args) {
+        Ok(parsed) => parsed,
         Err(output) => return output,
     };
-    let program = match compile(&options, files, stdin) {
-        Ok(program) => program,
+    let compiled = match parsed.compile(files, stdin) {
+        Ok(compiled) => compiled,
         Err(output) => return output,
     };
-    Machine::new(&options, &program, files).process(stdin)
+    compiled.execute(stdin, files)
 }
 
 // ---------------------------------------------------------------------------
@@ -165,26 +200,26 @@ struct Options {
 }
 
 impl Options {
-    /// Parse the arguments through the library's getopt: options may follow operands until `--`.
-    fn parse(args: &[String]) -> Result<Options, SedOutput> {
+    fn from_parsed(parsed: Result<Parsed, Misuse>) -> Result<Options, SedOutput> {
         let mut options = Options {
             line_width: LIST_WIDTH,
             ..Options::default()
         };
-        let (parsed, operands) = getopt(args, &SED).map_err(|error| match error {
+        let parsed = parsed.map_err(|error| match error {
             Misuse::Help | Misuse::Version => answered(&error),
             _ => usage_error(&error.text()),
         })?;
-        options.operands = operands;
-        for (flag, value) in parsed {
-            match flag {
-                'n' => options.quiet = true,
-                'E' | 'r' => options.extended = true,
-                's' => options.separate = true,
-                'z' => options.null_data = true,
-                'X' => options.sandbox = true,
-                'i' => options.in_place = Some(value),
-                'e' | 'f' | 'l' => options.take(flag, value)?,
+        options.operands = parsed.operands;
+        for (key, value) in parsed.options {
+            let value = value.unwrap_or_default();
+            match key {
+                OptKey::Short('n') => options.quiet = true,
+                OptKey::Short('E' | 'r') => options.extended = true,
+                OptKey::Short('s') => options.separate = true,
+                OptKey::Short('z') => options.null_data = true,
+                OptKey::Long("sandbox") => options.sandbox = true,
+                OptKey::Short('i') => options.in_place = Some(value),
+                OptKey::Short(flag @ ('e' | 'f' | 'l')) => options.take(flag, value)?,
                 _ => {}
             }
         }
@@ -2250,21 +2285,27 @@ mod tests {
     #[test]
     fn inputs_names_operands_stdin_and_read_targets() {
         let none = Files::new();
-        assert_eq!(inputs(&args(&["p"]), &none, b"").unwrap(), ["-"]);
-        assert_eq!(
-            inputs(
-                &args(&["-n", "1r extra\n2R more", "a", "-", "b"]),
-                &none,
-                b""
-            )
-            .unwrap(),
-            ["a", "-", "b", "extra", "more"]
-        );
+        let compiled = ParsedSed::parse(&args(&["p"]))
+            .unwrap()
+            .compile(&none, b"")
+            .unwrap();
+        assert_eq!(compiled.input_files(), ["-"]);
+        let compiled = ParsedSed::parse(&args(&["-n", "1r extra\n2R more", "a", "-", "b"]))
+            .unwrap()
+            .compile(&none, b"")
+            .unwrap();
+        assert_eq!(compiled.input_files(), ["a", "-", "b", "extra", "more"]);
         let list = args(&["-f", "script.sed", "in.txt"]);
-        assert_eq!(scripts(&list).unwrap(), ["script.sed"]);
+        let parsed = ParsedSed::parse(&list).unwrap();
+        assert_eq!(parsed.script_files(), ["script.sed"]);
         let read = Files::from([("script.sed".to_owned(), Ok(b"1r extra\n".to_vec()))]);
-        assert_eq!(inputs(&list, &read, b"").unwrap(), ["in.txt", "extra"]);
-        let refused = inputs(&args(&["s/a/b"]), &none, b"").unwrap_err();
+        let compiled = parsed.compile(&read, b"").unwrap();
+        assert_eq!(compiled.input_files(), ["in.txt", "extra"]);
+        let refused = ParsedSed::parse(&args(&["s/a/b"]))
+            .unwrap()
+            .compile(&none, b"")
+            .err()
+            .unwrap();
         assert_eq!(
             refused.stderr,
             b"sed: -e expression #1, char 5: unterminated `s' command\n"

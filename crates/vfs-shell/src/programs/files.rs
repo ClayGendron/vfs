@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use super::modes::{Mode, effect};
 use super::{
-    ARGUMENT_STATUS, Forms, Misuse, Prog, answer, argument, describe, getopt, long, misuse,
-    optional, unserved, usage,
+    ARGUMENT_STATUS, CommandSpec, Misuse, OptKey, Parsed, Prog, answer, argument, describe, long,
+    long_only, optional, optional_long, unserved, usage,
 };
 use crate::machine::exec::sync_path;
 use crate::machine::files::{list_all, list_page};
@@ -71,7 +71,7 @@ const WHEN: &[&[&str]] = &[
 
 /// `-1`, `-C`, `-x`, `-h`, `-N`, `-U`, `-f` and `--color` change nothing a pipe shows, so
 /// they are taken and change nothing here.
-pub(super) const LS: Forms = Forms {
+pub(super) const LS: CommandSpec = CommandSpec {
     flags: "aARdrFpl1CxhNUf",
     valued: "",
     long: &[
@@ -112,7 +112,7 @@ pub(super) const LS: Forms = Forms {
         unserved("time"),
         unserved("time-style"),
         unserved("zero"),
-        optional("color", 'C'),
+        optional_long("color", "color"),
         unserved("hyperlink"),
         unserved("block-size"),
         unserved("context"),
@@ -122,38 +122,37 @@ pub(super) const LS: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 2,
 };
 
-pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, mut operands) = match getopt(args, &LS) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &LS, error).await,
-    };
+pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let mut operands = parsed.operands;
     let (mut all, mut almost, mut recursive, mut directory, mut reverse, mut classify, mut slash) =
         (false, false, false, false, false, false, false);
     let mut long = false;
-    for (flag, value) in &options {
+    for (key, value) in &parsed.options {
+        let value = value.as_deref().unwrap_or("");
         // A captured listing is no terminal, so `auto` marks nothing, as GNU's does.
-        let when = match (flag, value.as_str()) {
-            ('F' | 'C', "") => Ok("always"),
-            ('F', _) => argument("classify", value, WHEN),
-            ('C', _) => argument("color", value, WHEN),
+        let when = match (key, value) {
+            (OptKey::Short('F') | OptKey::Long("color"), "") => Ok("always"),
+            (OptKey::Short('F'), _) => argument("classify", value, WHEN),
+            (OptKey::Long("color"), _) => argument("color", value, WHEN),
             _ => Ok("always"),
         };
         let when = match when {
             Ok(word) => word,
             Err(error) => return usage(prog, &error.text(), ARGUMENT_STATUS).await,
         };
-        match flag {
-            'a' => all = true,
-            'A' => almost = true,
-            'R' => recursive = true,
-            'd' => directory = true,
-            'r' => reverse = true,
-            'F' => classify = when == "always",
-            'p' => slash = true,
-            'l' => long = true,
+        match key {
+            OptKey::Short('a') => all = true,
+            OptKey::Short('A') => almost = true,
+            OptKey::Short('R') => recursive = true,
+            OptKey::Short('d') => directory = true,
+            OptKey::Short('r') => reverse = true,
+            OptKey::Short('F') => classify = when == "always",
+            OptKey::Short('p') => slash = true,
+            OptKey::Short('l') => long = true,
             _ => {}
         }
     }
@@ -1119,7 +1118,7 @@ impl Walk {
 const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
 
 /// `-f`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
-pub(super) const CP: Forms = Forms {
+pub(super) const CP: CommandSpec = CommandSpec {
     flags: "rRanvfipPLdu",
     valued: "t",
     long: &[
@@ -1156,11 +1155,12 @@ pub(super) const CP: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
 /// `-u` is taken and changes nothing here.
-pub(super) const MV: Forms = Forms {
+pub(super) const MV: CommandSpec = CommandSpec {
     flags: "fnuvi",
     valued: "t",
     long: &[
@@ -1183,30 +1183,28 @@ pub(super) const MV: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Result<i32, Flow> {
-    let forms = if moving { &MV } else { &CP };
-    let (options, operands) = match getopt(args, forms) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, forms, error).await,
-    };
+async fn copy_or_move(prog: &mut Prog<'_>, parsed: Parsed, moving: bool) -> Result<i32, Flow> {
+    let operands = parsed.operands;
     let mut recursive = false;
     let mut no_clobber = false;
     let mut interactive = false;
     let mut refuse_existing = false;
     let mut verbose = false;
     let mut target_dir: Option<String> = None;
-    for (flag, value) in options {
-        match flag {
-            'r' | 'R' | 'a' => recursive = true,
-            'n' => (no_clobber, interactive) = (true, false),
-            'i' => (no_clobber, interactive) = (false, true),
-            'f' if moving => (no_clobber, interactive) = (false, false),
-            'v' => verbose = true,
-            't' => target_dir = Some(value),
-            'u' if !value.is_empty() => match argument("update", &value, UPDATE) {
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('r' | 'R' | 'a') => recursive = true,
+            OptKey::Short('n') => (no_clobber, interactive) = (true, false),
+            OptKey::Short('i') => (no_clobber, interactive) = (false, true),
+            OptKey::Short('f') if moving => (no_clobber, interactive) = (false, false),
+            OptKey::Short('v') => verbose = true,
+            OptKey::Short('t') => target_dir = Some(value),
+            OptKey::Short('u') if !value.is_empty() => match argument("update", &value, UPDATE) {
                 Ok("none") => no_clobber = true,
                 Ok("none-fail") => (no_clobber, refuse_existing) = (true, true),
                 Ok(_) => {}
@@ -1565,12 +1563,12 @@ fn merge<'a, 's: 'a>(
     })
 }
 
-pub async fn cp(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    copy_or_move(prog, args, false).await
+pub async fn cp(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    copy_or_move(prog, parsed, false).await
 }
 
-pub async fn mv(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    copy_or_move(prog, args, true).await
+pub async fn mv(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    copy_or_move(prog, parsed, true).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1597,14 +1595,13 @@ enum Walked {
     Failed,
 }
 
-/// `--interactive[=WHEN]` stands for no short letter, so it reads as `W`.
-pub(super) const RM: Forms = Forms {
+pub(super) const RM: CommandSpec = CommandSpec {
     flags: "dfirvIR",
     valued: "",
     long: &[
         long("dir", 'd', false),
         long("force", 'f', false),
-        optional("interactive", 'W'),
+        optional_long("interactive", "interactive"),
         unserved("one-file-system"),
         unserved("no-preserve-root"),
         unserved("preserve-root"),
@@ -1615,24 +1612,23 @@ pub(super) const RM: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn rm(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &RM) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &RM, error).await,
-    };
+pub async fn rm(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let operands = parsed.operands;
     let (mut force, mut recursive, mut verbose, mut empty_dirs) = (false, false, false, false);
     let mut ask = Ask::Never;
-    for (flag, value) in options {
-        match flag {
-            'f' => (force, ask) = (true, Ask::Never),
-            'r' | 'R' => recursive = true,
-            'v' => verbose = true,
-            'd' => empty_dirs = true,
-            'i' => (force, ask) = (false, Ask::Always),
-            'I' => (force, ask) = (false, Ask::Once),
+    for (key, value) in parsed.options {
+        let value = value.unwrap_or_default();
+        match key {
+            OptKey::Short('f') => (force, ask) = (true, Ask::Never),
+            OptKey::Short('r' | 'R') => recursive = true,
+            OptKey::Short('v') => verbose = true,
+            OptKey::Short('d') => empty_dirs = true,
+            OptKey::Short('i') => (force, ask) = (false, Ask::Always),
+            OptKey::Short('I') => (force, ask) = (false, Ask::Once),
             _ => match value.as_str() {
                 "" | "always" | "yes" => (force, ask) = (false, Ask::Always),
                 "once" => (force, ask) = (false, Ask::Once),
@@ -1865,7 +1861,7 @@ fn walk<'a, 's: 'a>(
 }
 
 /// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
-pub(super) const MKDIR: Forms = Forms {
+pub(super) const MKDIR: CommandSpec = CommandSpec {
     flags: "pv",
     valued: "m",
     long: &[
@@ -1878,25 +1874,22 @@ pub(super) const MKDIR: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn mkdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &MKDIR) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &MKDIR, error).await,
-    };
+pub async fn mkdir(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     // The mode is checked as `chmod` reads it and not applied: a directory here keeps none.
-    if let Some((_, mode)) = options
-        .iter()
-        .find(|(flag, mode)| *flag == 'm' && effect(mode).is_none())
-    {
+    if let Some((_, Some(mode))) = parsed.options.iter().find(|(key, mode)| {
+        *key == OptKey::Short('m') && mode.as_deref().is_some_and(|m| effect(m).is_none())
+    }) {
         prog.err(&format!("invalid mode \u{2018}{mode}\u{2019}"))
             .await?;
         return Ok(1);
     }
-    let parents = options.iter().any(|(flag, _)| *flag == 'p');
-    let verbose = options.iter().any(|(flag, _)| *flag == 'v');
+    let parents = parsed.has_short('p');
+    let verbose = parsed.has_short('v');
+    let operands = parsed.operands;
     if operands.is_empty() {
         prog.err("missing operand").await?;
         prog.sh
@@ -1949,14 +1942,15 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
     Ok(None)
 }
 
-/// `rmdir`'s `--ignore-fail-on-non-empty`, which has no short form.
-const IGNORE_NON_EMPTY: char = '\u{1}';
-
-pub(super) const RMDIR: Forms = Forms {
+pub(super) const RMDIR: CommandSpec = CommandSpec {
     flags: "pv",
     valued: "",
     long: &[
-        long("ignore-fail-on-non-empty", IGNORE_NON_EMPTY, false),
+        long_only(
+            "ignore-fail-on-non-empty",
+            "ignore-fail-on-non-empty",
+            false,
+        ),
         long("parents", 'p', false),
         long("verbose", 'v', false),
     ],
@@ -1964,17 +1958,16 @@ pub(super) const RMDIR: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
 /// GNU `rmdir`: remove each empty directory, and under `-p` each ancestor named in turn.
-pub async fn rmdir(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &RMDIR) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &RMDIR, error).await,
-    };
-    let has = |letter: char| options.iter().any(|(flag, _)| *flag == letter);
-    let (parents, verbose, ignore) = (has('p'), has('v'), has(IGNORE_NON_EMPTY));
+pub async fn rmdir(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let parents = parsed.has_short('p');
+    let verbose = parsed.has_short('v');
+    let ignore = parsed.has_long("ignore-fail-on-non-empty");
+    let operands = parsed.operands;
     if operands.is_empty() {
         return usage(prog, "missing operand", 1).await;
     }
@@ -2061,7 +2054,7 @@ async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), Host
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
-pub(super) const TOUCH: Forms = Forms {
+pub(super) const TOUCH: CommandSpec = CommandSpec {
     flags: "acfhm",
     valued: "",
     long: &[
@@ -2075,15 +2068,13 @@ pub(super) const TOUCH: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: 1,
 };
 
-pub async fn touch(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &TOUCH) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &TOUCH, error).await,
-    };
-    let no_create = options.iter().any(|(flag, _)| *flag == 'c');
+pub async fn touch(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let no_create = parsed.has_short('c');
+    let operands = parsed.operands;
     if operands.is_empty() {
         prog.err("missing file operand").await?;
         prog.sh

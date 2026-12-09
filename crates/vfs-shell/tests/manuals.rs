@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use shell::host::{MemoryHost, Outcome};
 use shell::machine::ProgramKind;
 use shell::manuals::{self, DEFAULT_BRAND, GROUPS, Kind, Manual};
-use shell::programs::{self, Forms, NAMES};
+use shell::programs::{self, ArgKind, CommandSpec, LongAction, NAMES, OptKey, PROGRAMS};
 
 /// The builtins of bash the shell runs, less `help` and the refused ones.
 const BASH: &[&str] = &[
@@ -333,7 +333,7 @@ fn the_parser_of_forms_reads_every_shape_of_an_option_line() {
 
 /// The forms a reader's table serves, each with whether it takes a value, and the forms
 /// it declares unserved.
-fn declared(forms: &Forms) -> (BTreeMap<String, Takes>, BTreeSet<String>) {
+fn declared(forms: &CommandSpec) -> (BTreeMap<String, Takes>, BTreeSet<String>) {
     let mut served = BTreeMap::new();
     for letter in forms.flags.chars() {
         served.insert(format!("-{letter}"), Takes::No);
@@ -347,17 +347,25 @@ fn declared(forms: &Forms) -> (BTreeMap<String, Takes>, BTreeSet<String>) {
     let mut unserved: BTreeSet<String> = forms.unserved.chars().map(|c| format!("-{c}")).collect();
     for long in forms.long {
         let name = format!("--{}", long.name);
-        match (long.letter, long.takes, long.optional) {
-            (None, _, _) => {
+        match long.action {
+            LongAction::Unserved => {
                 unserved.insert(name);
             }
-            (Some(_), false, _) => {
+            LongAction::Served {
+                arg: ArgKind::None, ..
+            } => {
                 served.insert(name, Takes::No);
             }
-            (Some(_), true, false) => {
+            LongAction::Served {
+                arg: ArgKind::Required,
+                ..
+            } => {
                 served.insert(name, Takes::Yes);
             }
-            (Some(_), true, true) => {
+            LongAction::Served {
+                arg: ArgKind::Optional,
+                ..
+            } => {
                 served.insert(name, Takes::Optional);
             }
         }
@@ -1156,4 +1164,44 @@ fn host_config_drives_brand_manuals_and_spellings() {
         (String::from_utf8(version.stdout).unwrap(), version.status),
         (manuals::version("sort", "acme shell"), 0)
     );
+}
+
+#[test]
+fn programs_table_declares_every_program_without_sentinel_keys() {
+    let table_names: Vec<&str> = PROGRAMS.iter().map(|def| def.name).collect();
+    assert_eq!(table_names, NAMES, "PROGRAMS and NAMES must match 1:1");
+    for pair in table_names.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "PROGRAMS must be sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    for def in PROGRAMS {
+        if def.name == "find" {
+            assert!(
+                def.spec.is_none(),
+                "find uses expression grammar, not getopt"
+            );
+            continue;
+        }
+        let spec = def
+            .spec
+            .unwrap_or_else(|| panic!("{} must declare a CommandSpec", def.name));
+        for entry in spec.long {
+            if let LongAction::Served {
+                key: OptKey::Short(flag),
+                ..
+            } = entry.action
+            {
+                assert!(
+                    flag.is_ascii_graphic(),
+                    "{}: --{} uses non-printable sentinel OptKey::Short({flag:?})",
+                    def.name,
+                    entry.name
+                );
+            }
+        }
+    }
 }

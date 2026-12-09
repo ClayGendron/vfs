@@ -382,3 +382,33 @@ fn rmdir_p_on_an_absolute_operand_tries_the_root_last() {
     let after = run_on(&mut host, "ls -d /q");
     assert_eq!(after.status, 2);
 }
+
+#[test]
+fn xargs_and_timeout_share_gnu_option_parsing() {
+    assert_eq!(
+        out("printf 'a b\\n' | xargs --max-a=1 echo"),
+        ("a\nb\n".to_owned(), String::new(), 0)
+    );
+    assert_eq!(
+        out("printf 'a\\n' | xargs --no-run echo"),
+        ("a\n".to_owned(), String::new(), 0)
+    );
+    let (_, err, status) = out("printf 'a\\n' | xargs --max echo");
+    assert_eq!(status, 1);
+    assert!(err.contains("ambiguous"), "expected ambiguous: {err}");
+    let (help_out, _, help_status) = out("xargs -r --help");
+    assert_eq!(help_status, 0);
+    assert!(help_out.starts_with("Usage: xargs "));
+
+    assert_eq!(
+        out("timeout --sig=KILL 1 true"),
+        (String::new(), String::new(), 0)
+    );
+    assert_eq!(
+        out("timeout -vs KILL 1 true"),
+        (String::new(), String::new(), 0)
+    );
+    let (t_help, _, t_status) = out("timeout -v --help");
+    assert_eq!(t_status, 0);
+    assert!(t_help.starts_with("Usage: timeout "));
+}

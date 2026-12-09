@@ -14,7 +14,7 @@
 //! does not give prints `unknown`.
 
 use super::Prog;
-use super::{Forms, getopt, long, misuse, unserved, usage};
+use super::{CommandSpec, OptKey, Parsed, long, unserved, usage};
 use crate::machine::{Flow, Reply, Request, ValueKind};
 
 const USAGE: i32 = 1;
@@ -31,7 +31,7 @@ pub const MACHINE: &str = "wasm32";
 /// The user ID GNU's `whoami` names when it finds no name.
 const USER_ID: u32 = 1000;
 
-pub(super) const WHOAMI: Forms = Forms {
+pub(super) const WHOAMI: CommandSpec = CommandSpec {
     flags: "",
     valued: "",
     long: &[],
@@ -39,15 +39,12 @@ pub(super) const WHOAMI: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn whoami(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let operands = match getopt(args, &WHOAMI) {
-        Ok((_, operands)) => operands,
-        Err(error) => return misuse(prog, &WHOAMI, error).await,
-    };
-    if let Some(extra) = operands.first() {
+pub async fn whoami(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if let Some(extra) = parsed.operands.first() {
         return usage(prog, &format!("extra operand ‘{extra}’"), USAGE).await;
     }
     match host_value(prog, ValueKind::User).await? {
@@ -63,7 +60,7 @@ pub async fn whoami(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
 }
 
-pub(super) const HOSTNAME: Forms = Forms {
+pub(super) const HOSTNAME: CommandSpec = CommandSpec {
     flags: "sf",
     valued: "",
     long: &[
@@ -83,15 +80,12 @@ pub(super) const HOSTNAME: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn hostname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let operands = match getopt(args, &HOSTNAME) {
-        Ok((_, operands)) => operands,
-        Err(error) => return misuse(prog, &HOSTNAME, error).await,
-    };
-    if !operands.is_empty() {
+pub async fn hostname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if !parsed.operands.is_empty() {
         prog.err("you must be root to change the host name").await?;
         return Ok(USAGE);
     }
@@ -110,7 +104,7 @@ async fn host_value(prog: &mut Prog<'_>, kind: ValueKind) -> Result<Option<Strin
     })
 }
 
-pub(super) const UNAME: Forms = Forms {
+pub(super) const UNAME: CommandSpec = CommandSpec {
     flags: "snrvmpioa",
     valued: "",
     long: &[
@@ -128,18 +122,22 @@ pub(super) const UNAME: Forms = Forms {
     numbers: false,
     stops: false,
     attached: "",
+    unknown_as_unserved: false,
     status: USAGE,
 };
 
-pub async fn uname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &UNAME) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &UNAME, error).await,
-    };
-    if let Some(extra) = operands.first() {
+pub async fn uname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if let Some(extra) = parsed.operands.first() {
         return usage(prog, &format!("extra operand ‘{extra}’"), USAGE).await;
     }
-    let letters: Vec<char> = options.iter().map(|(letter, _)| *letter).collect();
+    let letters: Vec<char> = parsed
+        .options
+        .iter()
+        .filter_map(|(key, _)| match *key {
+            OptKey::Short(c) => Some(c),
+            OptKey::Long(_) => None,
+        })
+        .collect();
     let all = letters.contains(&'a');
     let wanted = |letter: char| all || letters.contains(&letter);
     let asks = |letter: char| wanted(letter) || (letters.is_empty() && letter == 's');
