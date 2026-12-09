@@ -231,8 +231,7 @@ impl Options {
             line_width: LIST_WIDTH,
             ..Options::default()
         };
-        let (parsed, operands) =
-            getopt(args, &SED).map_err(|error| usage_error(&error.text()))?;
+        let (parsed, operands) = getopt(args, &SED).map_err(|error| usage_error(&error.text()))?;
         options.operands = operands;
         for (flag, value) in parsed {
             match flag {

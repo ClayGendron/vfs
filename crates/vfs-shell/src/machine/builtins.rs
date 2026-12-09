@@ -1954,7 +1954,7 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut names = Vec::new();
     // Options come first and a cluster is read flag by flag; `-type`, `-path`, `-all` are bash's.
     let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
+    for arg in rest.by_ref() {
         let letters = match arg.as_str() {
             "--" => "",
             "-type" => "t",

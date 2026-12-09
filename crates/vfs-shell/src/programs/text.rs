@@ -339,7 +339,9 @@ fn legacy_count(arg: &str, tail: bool) -> Option<(Count, Option<bool>)> {
         (_, Some(text)) if tail => (true, text),
         _ => return None,
     };
-    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
     let (digits, letters) = text.split_at(end);
     let mut value: u64 = digits.parse().ok()?;
     let mut lines = true;
@@ -1216,7 +1218,10 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             'k' => match parse_key(&value) {
                 Some(key) => keys.push(key),
                 None => {
-                    prog.err(&format!("invalid number at field start: invalid count at start of ‘{value}’")).await?;
+                    prog.err(&format!(
+                        "invalid number at field start: invalid count at start of ‘{value}’"
+                    ))
+                    .await?;
                     return Ok(2);
                 }
             },
