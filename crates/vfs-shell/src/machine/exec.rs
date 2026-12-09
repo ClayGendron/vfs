@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use super::bounds::Bounds;
 use super::expand::{self, Mode, eval_arith, expand_fields, expand_single};
 use super::files::{self, FileReader, FileWriter, ReadBuffer};
 use super::io::{self, HubRef, Stream, Task, join_all};
@@ -162,6 +163,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         literal_splits: false,
         single_word: false,
         pending_outputs: Vec::new(),
+        bounds: Bounds::default(),
     };
     for (name, value) in &config.env {
         if is_name(name) {
@@ -1317,10 +1319,8 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
             .await?;
         }
     }
-    // A command of assignments alone has no last argument, so bash leaves `$_` empty.
-    if !simple.assignments.is_empty() {
-        set_value(sh, "_", Value::Scalar(String::new()))?;
-    }
+    // A command with no name has no last argument, so bash leaves `$_` empty.
+    set_value(sh, "_", Value::Scalar(String::new()))?;
     let saved = match apply_redirects(ctx, sh, &simple.redirects).await? {
         Ok(saved) => saved,
         Err(status) => return Ok(status),
@@ -2235,7 +2235,7 @@ pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
 
 /// Write out bytes held for `path` before it is read.
 pub async fn sync_path(sh: &mut Shell, path: &str) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, Some(path)) {
+    for writer in files::dirty_writers(&sh.hub, path) {
         let key = sh.key();
         FileWriter::flush(&writer, &sh.hub, key).await?;
     }

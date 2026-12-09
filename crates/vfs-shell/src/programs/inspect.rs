@@ -3,7 +3,7 @@
 //! reads a file's bytes; none asks for anything a row does not carry.
 //!
 //! `stat [-c FORMAT|--format=FORMAT|--printf=FORMAT] [-L] FILE...` serves the
-//! sequences `%n` (the name), `%N` (the name quoted), `%s` (the size in bytes),
+//! sequences `%n` (the name), `%N` (the name, quoted where a shell needs it), `%s` (the size),
 //! `%F` (`regular file`, `regular empty file` or `directory`) and `%%`; with
 //! no format it prints the name, the size and the kind. A time, an owner or a
 //! mode is not carried by the host's `Stat`, and `%y %Y %x %X %z %Z %a %A %U
@@ -129,7 +129,7 @@ fn render_stat(format: &str, name: &str, size: u64, kind: &str) -> String {
         }
         match chars.next() {
             Some('n') => out.push_str(name),
-            Some('N') => out.push_str(&format!("'{name}'")),
+            Some('N') => out.push_str(&shell_escaped(name)),
             Some('s') => out.push_str(&size.to_string()),
             Some('F') => out.push_str(kind),
             Some('%') => out.push('%'),
@@ -429,4 +429,49 @@ fn alternatives(pattern: &str) -> Vec<Pattern> {
             Pattern::compile(&chars, false)
         })
         .collect()
+}
+
+/// `name` as coreutils' shell-escape quoting prints it: as it stands when no shell would read it
+/// otherwise, in double quotes when it holds only a `'`, else in single quotes, and each control
+/// character as a `$'\ooo'` piece.
+fn shell_escaped(name: &str) -> String {
+    let safe = |(at, c): (usize, char)| {
+        c.is_alphanumeric()
+            || (!c.is_ascii() && !c.is_control())
+            || "%+,-./:@_".contains(c)
+            || (at > 0 && (c == '~' || c == '#'))
+    };
+    if !name.is_empty() && name.char_indices().all(safe) {
+        return name.to_owned();
+    }
+    if name.contains('\'')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "$`\"\\!".contains(c))
+    {
+        return format!("\"{name}\"");
+    }
+    let mut out = String::new();
+    let mut plain = String::new();
+    let flush = |plain: &mut String, out: &mut String| {
+        if !plain.is_empty() {
+            out.push_str(&format!("'{}'", plain.replace('\'', "'\\''")));
+            plain.clear();
+        }
+    };
+    for c in name.chars() {
+        if c.is_control() {
+            flush(&mut plain, &mut out);
+            let escaped = match c {
+                '\n' => "\\n".to_owned(),
+                '\t' => "\\t".to_owned(),
+                other => format!("\\{:03o}", u32::from(other)),
+            };
+            out.push_str(&format!("$'{escaped}'"));
+        } else {
+            plain.push(c);
+        }
+    }
+    flush(&mut plain, &mut out);
+    if out.is_empty() { "''".to_owned() } else { out }
 }

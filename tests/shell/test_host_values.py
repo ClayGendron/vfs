@@ -5,12 +5,13 @@ host's ``sleep`` is replaced by one that only records what it was asked."""
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import platform
 
 import pytest
 
-from vfs import AsyncVirtualFileSystem
+from vfs import AsyncVirtualFileSystem, deadline
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
 from vfs.results import ErrorKind
@@ -30,6 +31,22 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
     monkeypatch.setattr(host_module, "sleep", record)
     return asked
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A fake clock the host's waits move and every deadline reads: a wait starts at the clock's
+    reading and moves it to its own end, so waits that run together move it once."""
+    now = [0.0]
+
+    async def wait(seconds: float) -> None:
+        start = now[0]
+        await asyncio.sleep(0)
+        now[0] = max(now[0], start + seconds)
+
+    monkeypatch.setattr(deadline, "monotonic", lambda: now[0])
+    monkeypatch.setattr(host_module, "sleep", wait)
+    return now
 
 
 async def test_whoami_prints_the_principal_the_line_runs_as() -> None:
@@ -53,15 +70,29 @@ async def test_sleep_waits_on_the_host_and_is_no_verb_call(waits: list[float]) -
 
 
 async def test_a_wait_past_the_deadline_ends_the_line_at_the_deadline(waits: list[float]) -> None:
-    result = await run_line(AsyncVirtualFileSystem(), "sleep 1000; echo late", ADA, deadline=Deadline.after(5))
+    # An hour's deadline, so a slow start cannot spend it; the wait asked for is the time it has left.
+    result = await run_line(AsyncVirtualFileSystem(), "sleep 100000; echo late", ADA, deadline=Deadline.after(3600))
     assert result.exit_code == host_module.DEADLINE_STATUS
     assert result.stdout == ""
     assert [error.kind for error in result.errors] == [ErrorKind.timeout]
     assert len(waits) == 1
-    assert 0 < waits[0] <= 5
+    assert 0 < waits[0] <= 3600
 
 
 async def test_timeout_bounds_the_wait_it_asks_for(waits: list[float]) -> None:
     result = await run_line(AsyncVirtualFileSystem(), "timeout 3 sleep 10; echo $?", ADA)
     assert (result.stdout, result.exit_code) == ("124\n", 0)
     assert waits == [3.0]
+
+
+async def test_the_waits_of_one_pipeline_run_together(clock: list[float]) -> None:
+    result = await run_line(AsyncVirtualFileSystem(), "sleep 2 | sleep 2", ADA)
+    assert result.exit_code == 0
+    assert clock == [2.0]
+
+
+async def test_a_pipeline_of_waits_inside_the_deadline_ends_as_bash_ends(clock: list[float]) -> None:
+    # Waits of 20 under a deadline of 30: in series they would pass it, together they end inside it.
+    line = "sleep 20 | sleep 20; echo piped"
+    result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.after(30))
+    assert (result.stdout, result.exit_code, result.errors) == ("piped\n", 0, [])

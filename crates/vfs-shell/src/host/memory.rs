@@ -86,6 +86,8 @@ pub struct MemoryHost {
     pub user: Option<String>,
     /// Milliseconds the host's clock has moved past [`FIXED_TIME`]: each `Wait` moves it, at once.
     waited: u64,
+    /// Each wait asked for, in the order the line asked.
+    waits: Vec<u64>,
 }
 
 impl Default for MemoryHost {
@@ -114,6 +116,7 @@ impl MemoryHost {
             modified: BTreeMap::new(),
             user: Some(USER.to_owned()),
             waited: 0,
+            waits: Vec::new(),
         }
     }
 
@@ -173,6 +176,11 @@ impl MemoryHost {
     /// Milliseconds the line has asked this host to wait, which its clock has moved by.
     pub fn waited_millis(&self) -> u64 {
         self.waited
+    }
+
+    /// Each wait the line asked for, in milliseconds, in the order it asked.
+    pub fn waits(&self) -> &[u64] {
+        &self.waits
     }
 
     /// Whether anything, a file or a directory, stands at `path`.
@@ -621,6 +629,7 @@ impl MemoryHost {
             },
             Request::Wait { millis } => {
                 self.waited = self.waited.saturating_add(*millis);
+                self.waits.push(*millis);
                 Ok(Reply::Done)
             }
         }

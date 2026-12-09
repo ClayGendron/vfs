@@ -6,19 +6,20 @@
 //! `date` serves `+FORMAT`; `-u`, `--utc`, `--universal`; `-d STRING`,
 //! `--date=STRING`; `-I[FMT]`, `--iso-8601[=FMT]` with `date`, `hours`,
 //! `minutes`, `seconds` or `ns`; `-R`, `--rfc-email`. A format takes `%a %A
-//! %b %B %c %C %d %D %e %F %h %H %I %j %k %l %m %M %n %N %p %R %s %S %t %T %u
-//! %w %x %X %y %Y %z %:z %Z %%`. A date string is `@SECONDS`, `now`, `today`,
+//! %b %B %c %C %d %D %e %F %h %H %I %j %k %l %m %M %n %N %p %P %q %r %R %s %S
+//! %t %T %u %w %x %X %y %Y %z %:z %Z %%`; a number or a word takes the flags
+//! `-`, `_`, `0` and `^` and a width, a composite only `^`, and any other flag,
+//! modifier or conversion GNU knows is refused in words. A date string is `@SECONDS`, `now`, `today`,
 //! `yesterday`, `tomorrow`, `YYYY-MM-DD` with an optional `HH:MM[:SS]` after
 //! a space or a `T` and an optional `Z`, or `[+-]N UNIT [ago]` with a unit of
 //! seconds, minutes, hours, days or weeks. Every time is UTC: the line's `TZ`
 //! is UTC. `-r FILE` and `-s` are not supported.
 //!
 //! `sleep NUMBER[SUFFIX]...` serves `s`, `m`, `h` and `d`, decimal numbers and
-//! `inf`, summing its operands as GNU's does. Inside `timeout`, a wait ends
+//! `inf`, summing its operands as GNU's does; it takes no option. Inside `timeout`, a wait ends
 //! where the timeout's interval does.
 
-use super::Prog;
-use super::usage;
+use super::{Forms, Long, Prog, getopt, long, misuse, optional, unserved, usage};
 use crate::machine::{Flow, Reply, Request};
 
 /// GNU's status for a misuse of either.
@@ -57,60 +58,55 @@ const MONTHS: [&str; 12] = [
 // date
 // ---------------------------------------------------------------------------
 
+/// `date`'s options, GNU's long names in GNU's order; `-r`, `-s` and `-f` are not served.
+const DATE: Forms = Forms {
+    flags: "Ru",
+    valued: "d",
+    long: DATE_LONG,
+    unserved: "frs",
+    numbers: false,
+    stops: false,
+    attached: "I",
+    status: USAGE,
+};
+const DATE_LONG: &[Long] = &[
+    long("date", 'd', true),
+    unserved("debug"),
+    unserved("file"),
+    optional("iso-8601", 'I'),
+    unserved("reference"),
+    unserved("resolution"),
+    long("rfc-email", 'R', false),
+    long("rfc-822", 'R', false),
+    long("rfc-2822", 'R', false),
+    unserved("rfc-3339"),
+    unserved("set"),
+    long("uct", 'u', false),
+    long("utc", 'u', false),
+    long("universal", 'u', false),
+    unserved("help"),
+    unserved("version"),
+];
+
 pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
+    let (options, operands) = match getopt(args, &DATE) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &DATE, error).await,
+    };
     let mut format: Option<String> = None;
     let mut given: Option<String> = None;
-    let mut operands = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((name, value)) if arg.starts_with("--") => (name, Some(value.to_owned())),
-            _ => (arg.as_str(), None),
-        };
-        match name {
-            "-u" | "--utc" | "--universal" | "--uct" => {}
-            "-R" | "--rfc-email" => format = Some("%a, %d %b %Y %H:%M:%S %z".to_owned()),
-            "-d" | "--date" => {
-                let Some(value) = inline.or_else(|| rest.next().cloned()) else {
-                    return usage(prog, "option requires an argument -- 'd'", USAGE).await;
-                };
-                given = Some(value);
-            }
-            "--iso-8601" => match iso(inline.as_deref().unwrap_or("date")) {
-                Some(spelled) => format = Some(spelled.to_owned()),
-                None => return invalid_iso(prog, inline.as_deref().unwrap_or_default()).await,
-            },
-            "-r" | "--reference" | "-s" | "--set" | "-f" | "--file" => {
-                prog.err(&format!("option '{name}' is not supported"))
-                    .await?;
-                return Ok(USAGE);
-            }
-            _ if arg.starts_with("-d") && arg.len() > 2 => {
-                given = Some(arg.get(2..).unwrap_or_default().to_owned());
-            }
-            _ if arg.starts_with("-I") => {
-                let wanted = arg.get(2..).filter(|w| !w.is_empty()).unwrap_or("date");
+    for (letter, value) in options {
+        match letter {
+            'd' => given = Some(value),
+            'R' => format = Some("%a, %d %b %Y %H:%M:%S %z".to_owned()),
+            'I' => {
+                let wanted = if value.is_empty() { "date" } else { &value };
                 match iso(wanted) {
                     Some(spelled) => format = Some(spelled.to_owned()),
                     None => return invalid_iso(prog, wanted).await,
                 }
             }
-            _ if arg.starts_with("-u") && arg.len() > 2 => {
-                return usage(
-                    prog,
-                    &format!("invalid option -- '{}'", arg.chars().nth(2).unwrap_or('u')),
-                    USAGE,
-                )
-                .await;
-            }
-            _ if arg.starts_with("--") && arg.len() > 2 => {
-                return usage(prog, &format!("unrecognized option '{arg}'"), USAGE).await;
-            }
-            _ if arg.starts_with('-') && arg.len() > 1 => {
-                let letter = arg.chars().nth(1).unwrap_or('-');
-                return usage(prog, &format!("invalid option -- '{letter}'"), USAGE).await;
-            }
-            _ => operands.push(arg.clone()),
+            _ => {}
         }
     }
     for operand in operands {
@@ -140,7 +136,13 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         return Ok(USAGE);
     }
     let spelled = format.unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".to_owned());
-    let mut text = strftime(&spelled, at);
+    let mut text = match strftime(&spelled, at) {
+        Ok(text) => text,
+        Err(message) => {
+            prog.err(&message).await?;
+            return Ok(USAGE);
+        }
+    };
     text.push('\n');
     prog.out(text.as_bytes()).await?;
     Ok(0)
@@ -276,77 +278,226 @@ fn relative(lower: &str, now: i64) -> Option<i64> {
     any.then_some(at)
 }
 
-/// `at` printed by a `strftime` format, in UTC; `at` is within `LARGEST`.
+/// `at` printed by a `strftime` format, in UTC; `at` is within `LARGEST`. A conversion takes
+/// GNU's flags `-`, `_`, `0` and `^` and a width; a flag or modifier it does not serve is the
+/// error, as the directive was written. A letter GNU does not know prints as it stands.
 // Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
 #[allow(clippy::arithmetic_side_effects)]
-pub fn strftime(format: &str, at: i64) -> String {
+pub fn strftime(format: &str, at: i64) -> Result<String, String> {
     let days = at.div_euclid(SECONDS_A_DAY);
     let second_of_day = at.rem_euclid(SECONDS_A_DAY);
     let (year, month, date) = civil_from_days(days);
     let hour = second_of_day / 3600;
     let minute = second_of_day % 3600 / 60;
     let second = second_of_day % 60;
-    let weekday = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
+    let weekday = (days + 4).rem_euclid(7);
     let yday = days - days_from_civil(year, 1, 1) + 1;
     let month_name = MONTHS
         .get(usize::try_from(month - 1).unwrap_or(0))
         .copied()
         .unwrap_or("January");
-    let day_name = DAYS.get(weekday).copied().unwrap_or("Sunday");
+    let day_name = DAYS
+        .get(usize::try_from(weekday).unwrap_or(0))
+        .copied()
+        .unwrap_or("Sunday");
     let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let noon = if hour < 12 { "AM" } else { "PM" };
     let mut out = String::new();
-    let mut chars = format.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            out.push(ch);
-            continue;
-        }
-        let Some(spec) = chars.next() else {
-            out.push('%');
-            break;
-        };
-        let piece = match spec {
-            'Y' => year.to_string(),
-            'C' => format!("{:02}", year.div_euclid(100)),
-            'y' => format!("{:02}", year.rem_euclid(100)),
-            'm' => format!("{month:02}"),
-            'd' => format!("{date:02}"),
-            'e' => format!("{date:>2}"),
-            'H' => format!("{hour:02}"),
-            'k' => format!("{hour:>2}"),
-            'I' => format!("{hour12:02}"),
-            'l' => format!("{hour12:>2}"),
-            'M' => format!("{minute:02}"),
-            'S' => format!("{second:02}"),
-            'N' => "000000000".to_owned(),
-            'p' => if hour < 12 { "AM" } else { "PM" }.to_owned(),
-            's' => at.to_string(),
-            'j' => format!("{yday:03}"),
-            'u' => (if weekday == 0 { 7 } else { weekday }).to_string(),
-            'w' => weekday.to_string(),
-            'a' => day_name.get(..3).unwrap_or(day_name).to_owned(),
-            'A' => day_name.to_owned(),
-            'b' | 'h' => month_name.get(..3).unwrap_or(month_name).to_owned(),
-            'B' => month_name.to_owned(),
-            'F' => format!("{year}-{month:02}-{date:02}"),
-            'T' | 'X' => format!("{hour:02}:{minute:02}:{second:02}"),
-            'R' => format!("{hour:02}:{minute:02}"),
-            'D' | 'x' => format!("{month:02}/{date:02}/{:02}", year.rem_euclid(100)),
-            'c' => strftime("%a %b %e %H:%M:%S %Y", at),
-            'Z' => "UTC".to_owned(),
-            'z' => "+0000".to_owned(),
-            ':' if chars.peek() == Some(&'z') => {
-                chars.next();
-                "+00:00".to_owned()
+    let mut rest = format;
+    while let Some(at_percent) = rest.find('%') {
+        out.push_str(rest.get(..at_percent).unwrap_or_default());
+        let directive = Directive::read(rest.get(at_percent..).unwrap_or_default());
+        rest = rest
+            .get(at_percent.saturating_add(directive.text.len())..)
+            .unwrap_or_default();
+        let piece = match directive.letter {
+            Some('Y') => Piece::Number(year, 4, '0'),
+            Some('C') => Piece::Number(year.div_euclid(100), 2, '0'),
+            Some('y') => Piece::Number(year.rem_euclid(100), 2, '0'),
+            Some('m') => Piece::Number(month, 2, '0'),
+            Some('d') => Piece::Number(date, 2, '0'),
+            Some('e') => Piece::Number(date, 2, ' '),
+            Some('H') => Piece::Number(hour, 2, '0'),
+            Some('k') => Piece::Number(hour, 2, ' '),
+            Some('I') => Piece::Number(hour12, 2, '0'),
+            Some('l') => Piece::Number(hour12, 2, ' '),
+            Some('M') => Piece::Number(minute, 2, '0'),
+            Some('S') => Piece::Number(second, 2, '0'),
+            Some('s') => Piece::Number(at, 1, '0'),
+            Some('j') => Piece::Number(yday, 3, '0'),
+            Some('q') => Piece::Number((month + 2) / 3, 1, '0'),
+            Some('u') => Piece::Number(if weekday == 0 { 7 } else { weekday }, 1, '0'),
+            Some('w') => Piece::Number(weekday, 1, '0'),
+            Some('N') => Piece::Fraction,
+            Some('p') => Piece::Text(noon.to_owned()),
+            Some('P') => Piece::Text(noon.to_ascii_lowercase()),
+            Some('a') => Piece::Text(day_name.get(..3).unwrap_or(day_name).to_owned()),
+            Some('A') => Piece::Text(day_name.to_owned()),
+            Some('b' | 'h') => Piece::Text(month_name.get(..3).unwrap_or(month_name).to_owned()),
+            Some('B') => Piece::Text(month_name.to_owned()),
+            Some('Z') => Piece::Text("UTC".to_owned()),
+            Some('F') => Piece::Whole(format!("{year}-{month:02}-{date:02}")),
+            Some('T' | 'X') => Piece::Whole(format!("{hour:02}:{minute:02}:{second:02}")),
+            Some('R') => Piece::Whole(format!("{hour:02}:{minute:02}")),
+            Some('r') => Piece::Whole(format!("{hour12:02}:{minute:02}:{second:02} {noon}")),
+            Some('D' | 'x') => {
+                Piece::Whole(format!("{month:02}/{date:02}/{:02}", year.rem_euclid(100)))
             }
-            'n' => "\n".to_owned(),
-            't' => "\t".to_owned(),
-            '%' => "%".to_owned(),
-            other => format!("%{other}"),
+            Some('c') => Piece::Whole(strftime("%a %b %e %H:%M:%S %Y", at)?),
+            Some('z') if directive.colons == 1 => Piece::Whole("+00:00".to_owned()),
+            Some('z') => Piece::Whole("+0000".to_owned()),
+            Some('n') => Piece::Whole("\n".to_owned()),
+            Some('t') => Piece::Whole("\t".to_owned()),
+            Some('%') => Piece::Whole("%".to_owned()),
+            Some('g' | 'G' | 'U' | 'V' | 'W' | '+') => return Err(directive.unserved()),
+            _ => Piece::Literal,
         };
-        out.push_str(&piece);
+        out.push_str(&directive.apply(piece)?);
     }
-    out
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The widest a conversion is padded: a wider one is refused rather than held in memory.
+const WIDEST: usize = 4096;
+
+/// One `%` directive of a format as written: its flags, width, modifiers and letter.
+struct Directive<'f> {
+    text: &'f str,
+    /// The last of `-`, `_` and `0`: how a number is padded.
+    pad: Option<char>,
+    upper: bool,
+    width: Option<usize>,
+    colons: usize,
+    /// `E`, `O` or `#`, which this `date` does not serve.
+    modified: bool,
+    letter: Option<char>,
+}
+
+/// What a conversion prints: a number with its natural width and padding, a word, a whole
+/// composite that takes no padding, `%N`'s digits, or the directive as it stands.
+enum Piece {
+    Number(i64, usize, char),
+    Text(String),
+    Whole(String),
+    Fraction,
+    Literal,
+}
+
+impl<'f> Directive<'f> {
+    /// The directive at the start of `text`, which starts with `%`.
+    fn read(text: &'f str) -> Directive<'f> {
+        let mut directive = Directive {
+            text,
+            pad: None,
+            upper: false,
+            width: None,
+            colons: 0,
+            modified: false,
+            letter: None,
+        };
+        let mut end = text.len();
+        for (at, ch) in text.char_indices().skip(1) {
+            match ch {
+                '-' | '_' | '0' if directive.width.is_none() => directive.pad = Some(ch),
+                '^' if directive.width.is_none() => directive.upper = true,
+                '#' if directive.width.is_none() => directive.modified = true,
+                '0'..='9' => {
+                    let digit = usize::from(u8::try_from(ch).unwrap_or(b'0').saturating_sub(b'0'));
+                    let width = directive.width.unwrap_or(0);
+                    directive.width = Some(width.saturating_mul(10).saturating_add(digit));
+                }
+                'E' | 'O' => directive.modified = true,
+                ':' => directive.colons = directive.colons.saturating_add(1),
+                letter => {
+                    directive.letter = Some(letter);
+                    end = at.saturating_add(letter.len_utf8());
+                    break;
+                }
+            }
+        }
+        directive.text = text.get(..end).unwrap_or(text);
+        directive
+    }
+
+    fn flagged(&self) -> bool {
+        self.pad.is_some() || self.width.is_some() || self.upper || self.modified
+    }
+
+    fn unserved(&self) -> String {
+        format!("the format ‘{}’ is not supported", self.text)
+    }
+
+    /// The piece as this directive's flags and width print it.
+    fn apply(&self, piece: Piece) -> Result<String, String> {
+        if self.modified
+            || (self.colons > 0 && (self.colons > 1 || self.letter != Some('z') || self.flagged()))
+            || self.width.is_some_and(|width| width > WIDEST)
+        {
+            return Err(self.unserved());
+        }
+        let padded = |text: String, fill: char| match (self.pad, self.width) {
+            (Some('-'), _) | (_, None) => text,
+            (_, Some(width)) => {
+                let short = width.saturating_sub(text.chars().count());
+                std::iter::repeat_n(fill, short)
+                    .chain(text.chars())
+                    .collect()
+            }
+        };
+        Ok(match piece {
+            Piece::Literal => {
+                if self.letter.is_some() && self.flagged() {
+                    return Err(self.unserved());
+                }
+                self.text.to_owned()
+            }
+            Piece::Whole(text) => {
+                if self.pad.is_some() || self.width.is_some() {
+                    return Err(self.unserved());
+                }
+                if self.upper {
+                    text.to_uppercase()
+                } else {
+                    text
+                }
+            }
+            Piece::Fraction => {
+                if self.pad.is_some() || self.upper {
+                    return Err(self.unserved());
+                }
+                "0".repeat(self.width.unwrap_or(9))
+            }
+            Piece::Text(text) => {
+                let text = if self.upper {
+                    text.to_uppercase()
+                } else {
+                    text
+                };
+                padded(text, if self.pad == Some('0') { '0' } else { ' ' })
+            }
+            Piece::Number(value, natural, fill) => {
+                let fill = match self.pad {
+                    Some('_') => ' ',
+                    Some('0') => '0',
+                    _ => fill,
+                };
+                let digits = value.unsigned_abs().to_string();
+                let sign = if value < 0 { "-" } else { "" };
+                let width = self.width.unwrap_or(natural);
+                if self.pad == Some('-') {
+                    format!("{sign}{digits}")
+                } else if fill == '0' {
+                    let short = width.saturating_sub(digits.len().saturating_add(sign.len()));
+                    format!("{sign}{}{digits}", "0".repeat(short))
+                } else {
+                    let text = format!("{sign}{digits}");
+                    let short = width.saturating_sub(text.len());
+                    format!("{}{text}", " ".repeat(short))
+                }
+            }
+        })
+    }
 }
 
 /// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, its year within
@@ -395,21 +546,29 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 // sleep
 // ---------------------------------------------------------------------------
 
+/// `sleep` takes no option; GNU's reads one after an operand too, so `-1` is no interval.
+const SLEEP: Forms = Forms {
+    flags: "",
+    valued: "",
+    long: &[unserved("help"), unserved("version")],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: USAGE,
+};
+
 pub async fn sleep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut millis = 0u64;
-    let operands: Vec<&String> = args.iter().filter(|a| a.as_str() != "--").collect();
+    let (_, operands) = match getopt(args, &SLEEP) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &SLEEP, error).await,
+    };
     if operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
     }
+    let mut millis = 0u64;
     for operand in operands {
-        let Some(each) = interval(operand) else {
-            if operand.starts_with('-')
-                && operand.len() > 1
-                && interval(operand.get(1..).unwrap_or_default()).is_none()
-            {
-                let letter = operand.chars().nth(1).unwrap_or('-');
-                return usage(prog, &format!("invalid option -- '{letter}'"), USAGE).await;
-            }
+        let Some(each) = interval(&operand) else {
             return usage(prog, &format!("invalid time interval ‘{operand}’"), USAGE).await;
         };
         millis = millis.saturating_add(each);
@@ -418,27 +577,14 @@ pub async fn sleep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     Ok(0)
 }
 
-/// Ask the host to wait `millis`, or what is left of the innermost `timeout`'s interval when
-/// that is less; a wait cut short marks every timeout it reached.
+/// Ask the host to wait `millis`, or what the `timeout`s this shell runs under still allow
+/// when that is less; a wait cut short marks each bound it ended at.
 pub async fn wait(prog: &mut Prog<'_>, millis: u64) -> Result<(), Flow> {
-    let (waited, bound) = {
-        let hub = prog.sh.hub.borrow();
-        let bound = hub.bounds.iter().map(|(at, _)| *at).min();
-        (hub.waited, bound)
-    };
-    let left = bound.map_or(u64::MAX, |at| at.saturating_sub(waited));
-    let asked = millis.min(left);
+    let asked = prog.sh.bounds.allowed(millis);
     if asked > 0 {
         prog.request(Request::Wait { millis: asked }).await?;
     }
-    let mut hub = prog.sh.hub.borrow_mut();
-    hub.waited = waited.saturating_add(asked);
-    if millis > left {
-        let now = hub.waited;
-        for (at, reached) in &mut hub.bounds {
-            *reached |= *at <= now;
-        }
-    }
+    prog.sh.bounds.spend(asked, millis);
     Ok(())
 }
 
@@ -489,7 +635,7 @@ mod tests {
         assert_eq!(civil_from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
         assert_eq!(
             strftime("%F %T %j %u", 951_782_400),
-            "2000-02-29 00:00:00 060 2"
+            Ok("2000-02-29 00:00:00 060 2".to_owned())
         );
         assert_eq!(parse_date("2024-02-30", 0), None);
         assert_eq!(parse_date("3 hours", 0), Some(10_800));

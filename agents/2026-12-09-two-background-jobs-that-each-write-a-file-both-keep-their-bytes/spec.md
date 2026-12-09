@@ -1,6 +1,6 @@
 # Two background jobs that each write a file both keep their bytes
 
-Written and built on 2026-12-09, on branch `wt/bg-write` cut from `claude/amazing-ramanujan-op9z63` at `d5f35dbd`; every fact below was checked against that tree. It is not reviewed. It serves the scope spec [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md): a line an agent types must not lose a write without a word.
+Written and built on 2026-12-09, on branch `wt/bg-write` cut from `claude/amazing-ramanujan-op9z63` at `d5f35dbd`; every fact below was checked against that tree. It was reviewed the same day ([the code review](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-landing-8-two-background-jobs-both-keep-their-bytes-code-review.md)), and its three findings are answered in that file's Disposition. It serves the scope spec [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md): a line an agent types must not lose a write without a word.
 
 ## The outcome wanted
 
@@ -25,7 +25,7 @@ Each line was run on 2026-12-09 through the crate's memory host at `d5f35dbd`, a
 
 ## The problem
 
-Two causes, read in the code and proven by the counted test below, which failed on each line before the fix.
+Two causes, read in the code and proven by the counted tests below: each test of the first group failed before the two halves of the fix together, and each of the last two groups fails when its one half is removed.
 
 - `flush_all` (`crates/vfs-shell/src/machine/exec.rs`) is run by every shell that ends, a background job and a pipeline stage among them, and it flushed every dirty writer of the line, read from the hub that all shells share. So the job that ended first flushed the other job's file as well.
 - `FileWriter::flush` (`crates/vfs-shell/src/machine/files.rs`) took the bytes out of the buffer before its host call, but cleared the opening mode (`pending`) only when the reply came. A second flush of the same writer, made while the first was awaiting its reply, found the writer still dirty and sent the opening mode again with no bytes: a truncating write that emptied the file the first write had just filled. A refusal of that write was also taken by the wrong shell, so it was said twice.
@@ -39,12 +39,19 @@ Two causes, read in the code and proven by the counted test below, which failed 
 
 ## Tests
 
-1. `crates/vfs-shell/tests/background_writes.rs`, on the memory host, counting `Write` requests per path and never time: two writers to two files, with replies in order and reversed; three writers; writers in a group and waited by `$!`; two pipeline stages; two appenders to one file (both lines kept, two writes); a reader after `wait`; and a refused write said once, with the other file whole. Each failed before the fix and passes after it.
-2. Four recorded corpus cases under `tests/shell/cases/lists/`: `two-background-writers-to-two-files-both-keep-their-bytes`, `three-background-writers-each-keep-their-bytes`, `background-writers-waited-by-pid-keep-their-bytes`, `background-writers-in-a-group-keep-their-bytes`. Each failed before the fix, unlisted, and passes after it.
+1. `crates/vfs-shell/tests/background_writes.rs`, on the memory host, counting `Write` requests per path and never time: two writers to two files, with replies in order and reversed; three writers; writers in a group and waited by `$!`; two pipeline stages; two appenders to one file (both lines kept, two writes); a reader after `wait`; and a refused write said once, with the other file whole. Each failed before the two halves of the fix together, and passes after them.
+2. In the same file, two readers racing an in-flight first write: `echo x > f & test -e g; cat f; wait; cat f`, and its two-file form with `g`. Each file holds its bytes, is written once with bytes, and the second `cat` reads them. Both fail when a flush stops waiting for one already awaiting its reply (decision 1 removed): the reader's flush sends the truncation again with no bytes.
+3. In the same file, `{ echo a; test -e z; echo b; } > f & test -e y & wait`: `f` holds `a` and `b`, written by two requests, the opening and the group's end. It fails with three requests when every shell that ends flushes every dirty writer again (decision 2 removed): the sibling's end sends the group's held line early. Decision 2 changes when and in how many requests a job's bytes are sent, not what a file holds.
+4. Four recorded corpus cases under `tests/shell/cases/lists/`: `two-background-writers-to-two-files-both-keep-their-bytes`, `three-background-writers-each-keep-their-bytes`, `background-writers-waited-by-pid-keep-their-bytes`, `background-writers-in-a-group-keep-their-bytes`. Each failed before the two halves together, unlisted, and passes after them.
 
 ## Scope
 
 In: `FileWriter` and its flush in `crates/vfs-shell/src/machine/files.rs`, and `flush_all` and the two places a writer is opened in `crates/vfs-shell/src/machine/exec.rs`. Out: the vfs host, which receives the same `Write` requests minus the repeated empty one; the termination landing's handling of a fatal stop in a job.
+
+## Left as it is
+
+- A refused write names the absolute path, `bash: line 1: /w/f: Permission denied`, where bash names the path as typed, `f`; the foreground `echo x > f` does the same at `d5f35dbd`, so it predates this work.
+- `{ echo a; cat f; echo b; } > f`, in the foreground or as a job, leaves `a`, `a`, `b` in `f`, where GNU `cat` says `cat: f: input file is output file` and the file holds `a`, `b`; the foreground line does the same at `d5f35dbd`.
 
 ## One line
 
