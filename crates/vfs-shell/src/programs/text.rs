@@ -1714,7 +1714,7 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             .await?;
         return Ok(1);
     }
-    let first = match tr_set(sets.first().map_or("", String::as_str)) {
+    let mut first = match tr_set(sets.first().map_or("", String::as_str)) {
         Ok(set) => set,
         Err(message) => {
             prog.err(&message).await?;
@@ -1728,6 +1728,10 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             return Ok(1);
         }
     };
+    let repeats = second.contains(&'\u{F8FF}');
+    if truncate && !delete && !complement && !repeats && !second.is_empty() {
+        first.truncate(second.len());
+    }
     let bytes = prog.stdin_all().await?;
     let text = String::from_utf8_lossy(&bytes);
     let in_first = |c: char| first.contains(&c) != complement;
@@ -1766,9 +1770,6 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             expanded.extend(std::iter::repeat_n(ch, need));
             expanded.extend(second.get(at.saturating_add(1)..).unwrap_or_default());
             second = expanded;
-        }
-        if truncate {
-            second.truncate(first.len());
         }
         let map = |c: char| -> char {
             if complement {
