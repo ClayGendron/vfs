@@ -1258,10 +1258,30 @@ async fn lookup(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Got, Flo
                 return Ok(Got::List(array_values(sh, &name), text == "@"));
             }
             let index = super::exec::subscript(ctx, sh, &name, sub).await?;
+            if let super::exec::Index::Number(n) = index
+                && before_first(sh, &name, n)
+            {
+                let text = format!("bash: line {}: {name}: bad array subscript\n", sh.lineno);
+                sh.error_text(&text).await?;
+                return Ok(Got::Unset);
+            }
             Ok(element(sh, &name, &index))
         }
         other => lookup_simple(sh, other),
     }
+}
+
+/// Whether a negative index counts back past the start: any negative index of a scalar does.
+fn before_first(sh: &Shell, name: &str, n: i64) -> bool {
+    if n >= 0 {
+        return false;
+    }
+    let end = match sh.vars.get(name).and_then(|var| var.value.as_ref()) {
+        Some(Value::Indexed(map)) => map.keys().next_back().map_or(0, |last| last.saturating_add(1)),
+        Some(Value::Scalar(_)) => 0,
+        Some(Value::Assoc(_)) | None => return false,
+    };
+    end.saturating_add(n) < 0
 }
 
 async fn element_by_text(

@@ -1,11 +1,9 @@
 # Every corpus case that does not yet pass. The corpus test fails when an unlisted case fails
 # and when a listed case passes; `scripts/shell_score.sh --write` rewrites this file.
 arithmetic/obsolete-bracket-form
-arithmetic/out-of-range-negative-subscript
 arrays/associative-empty-key
 arrays/associative-integer-attribute
 arrays/nameref-to-an-element
-arrays/negative-index-out-of-range-read
 arrays/octal-looking-subscripts
 brace-expansion/brace-expansion-in-declare-argument
 brace-expansion/dollar-before-brace-list
@@ -54,7 +52,6 @@ options/xtrace-arithmetic-and-conditional
 options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails
 parameter-expansion/assign-default-to-whole-array-fails
-parameter-expansion/negative-array-index-out-of-range
 parameters/readonly-assignment-in-subshell-status
 parameters/temporary-assignment-persists-in-posix-mode
 parameters/underscore-is-the-last-argument
