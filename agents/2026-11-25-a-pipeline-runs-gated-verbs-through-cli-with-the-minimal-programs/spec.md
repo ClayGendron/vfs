@@ -139,7 +139,9 @@ Out:
 - Whether the binary-wire spec lands before this one; either order works by its Builds on entry.
 - The Postgres leg was not run.
 
-## Choices to confirm
+## Decided
+
+Decided 2026-12-09: each choice below is built on the side it takes, but choice 4, whose list of names is replaced by the corrected table under decision 10.
 
 1. **The page size: 1,000 or 128.** The file-reads spec wrote 128 with no reason; F3 criterion 2, the listing spec's measurements and the source write 1,000. Taken: 1,000 (decision 2). Both are one constant and either is cheap to reverse; 1,000 is taken because it makes the roadmap's criterion exact and costs one sixth of the calls at the largest measured directory.
 2. **Does a producer a reader closed leave a fact?** The options are status 141 alone, as bash shows it, or a `vfs.cancelled` warning or info fact as F3 criterion 2 wrote. Taken: 141 alone (decision 12). Adding a fact later is additive; removing one a caller had learned to read is not.
