@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 202;
+pub(super) const FORMS_RUN: usize = 203;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -477,8 +477,8 @@ Options:
 
   Any option not listed here is refused.
 
-Exit status: 0; 1 no other directory, no such directory or an index past
-the stack; 2 an invalid option.
+Exit status: 0; 1 no other directory, no such directory, more than one
+word or an index past the stack; 2 an invalid option.
 
 Example:
   pushd /w/src >/dev/null; ls; popd >/dev/null
@@ -566,12 +566,13 @@ Example:
     Manual {
         name: "readonly",
         follows: "",
-        text: r#"Usage: readonly [-aAfp] [NAME[=VALUE]]...
+        text: r#"Usage: readonly [-aAfnp] [NAME[=VALUE]]...
 Make each NAME read-only, or list the read-only variables.
 
 Options:
   -a                     make each NAME an indexed array
   -A                     make each NAME an associative array
+  -n                     set each NAME without making it read-only
   -p                     print each NAME, or every read-only one
   -f                     print each function NAME, or every function
       --help             print this manual and exit 2
@@ -800,7 +801,7 @@ so the mask changes no file.
 
 Options:
   -p                     print the mask as a umask command
-  -S                     print the mask as u=...,g=...,o=...
+  -S                     print the mask as u=...,g=...,o=..., after MODE too
       --help             print this manual and exit 2
 
   Any option not listed here is refused.

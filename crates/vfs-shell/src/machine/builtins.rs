@@ -357,23 +357,9 @@ async fn umask(sh: &mut Shell, args: &[String]) -> Status {
     let Some((flags, operands)) = options(sh, "umask", &UMASK_OPTIONS, args).await? else {
         return Ok(2);
     };
+    let symbolic = flags.iter().any(|f| f == "-S");
     let Some(mode) = operands.first() else {
-        let mask = sh.umask;
-        let symbolic = flags.iter().any(|f| f == "-S");
-        let shown = if symbolic {
-            let perm = !mask & 0o777;
-            let class = |shift: u32| {
-                let bits = (perm >> shift) & 0o7;
-                [(4, 'r'), (2, 'w'), (1, 'x')]
-                    .iter()
-                    .filter(|(bit, _)| bits & bit != 0)
-                    .map(|(_, c)| *c)
-                    .collect::<String>()
-            };
-            format!("u={},g={},o={}", class(6), class(3), class(0))
-        } else {
-            format!("{mask:04o}")
-        };
+        let shown = shown_mask(sh.umask, symbolic);
         let text = match (flags.iter().any(|f| f == "-p"), symbolic) {
             (true, true) => format!("umask -S {shown}\n"),
             (true, false) => format!("umask {shown}\n"),
@@ -394,6 +380,10 @@ async fn umask(sh: &mut Shell, args: &[String]) -> Status {
     match parsed {
         Ok(mask) => {
             sh.umask = mask;
+            // With -S bash prints the mask it set.
+            if symbolic {
+                out(sh, &format!("{}\n", shown_mask(mask, true))).await?;
+            }
             Ok(0)
         }
         Err(message) => {
@@ -401,6 +391,23 @@ async fn umask(sh: &mut Shell, args: &[String]) -> Status {
             Ok(1)
         }
     }
+}
+
+/// The mask in octal, as `0022`, or symbolic, as `u=rwx,g=rx,o=rx`.
+fn shown_mask(mask: u32, symbolic: bool) -> String {
+    if !symbolic {
+        return format!("{mask:04o}");
+    }
+    let perm = !mask & 0o777;
+    let class = |shift: u32| {
+        let bits = (perm >> shift) & 0o7;
+        [(4, 'r'), (2, 'w'), (1, 'x')]
+            .iter()
+            .filter(|(bit, _)| bits & bit != 0)
+            .map(|(_, c)| *c)
+            .collect::<String>()
+    };
+    format!("u={},g={},o={}", class(6), class(3), class(0))
 }
 
 /// Apply a symbolic MODE such as `u=rwx,g-w` to the permissions a mask leaves, and give the
@@ -1205,19 +1212,75 @@ fn keep_stack(sh: &mut Shell, stack: &[String]) {
     sh.dir_stack = stack.iter().skip(1).rev().cloned().collect();
 }
 
-/// The entry `+N` counts from the left and `-N` from the right, or `None` for another word;
-/// `Some(None)` is an index past the stack.
-fn stack_index(word: &str, len: usize) -> Option<Option<usize>> {
-    let (sign, digits) = (word.get(..1)?, word.get(1..)?);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+/// The words of a stack builtin: its flags, its one `+N` or `-N` with the number, and its
+/// other words.
+struct StackWords {
+    flags: Vec<String>,
+    index: Option<(String, usize)>,
+    operands: Vec<String>,
+}
+
+/// Read the words of `dirs`, `pushd` or `popd` as bash does: `--` ends the options, and
+/// `pushd` ends them at its first operand too. A word that begins with `-` or `+` and is
+/// neither a served flag nor `+N`, `-N` of a number that fits, is refused as an invalid number.
+async fn stack_words(
+    sh: &mut Shell,
+    name: &str,
+    args: &[String],
+    served: &[&str],
+    usage: &str,
+) -> Result<Option<StackWords>, Flow> {
+    let mut words = StackWords {
+        flags: Vec::new(),
+        index: None,
+        operands: Vec::new(),
+    };
+    let mut rest = args.iter();
+    for word in rest.by_ref() {
+        if word == "--" {
+            break;
+        }
+        if served.contains(&word.as_str()) {
+            words.flags.push(word.clone());
+            continue;
+        }
+        let signed = (word.starts_with('-') || word.starts_with('+')) && word.len() > 1;
+        if !signed {
+            words.operands.push(word.clone());
+            if name == "pushd" {
+                break;
+            }
+            continue;
+        }
+        match word.get(1..).unwrap_or_default().parse::<usize>() {
+            Ok(n) if word.bytes().skip(1).all(|b| b.is_ascii_digit()) => {
+                words.index = Some((word.clone(), n));
+            }
+            _ => {
+                err(sh, name, &format!("{word}: invalid number")).await?;
+                err_usage(sh, name, &format!("{name} {usage}")).await?;
+                return Ok(None);
+            }
+        }
+        if name == "pushd" {
+            break;
+        }
     }
-    let n = digits.parse::<usize>().ok().filter(|n| *n < len);
-    Some(match sign {
-        "+" => n,
-        "-" => n.and_then(|n| len.checked_sub(n)?.checked_sub(1)),
-        _ => return None,
-    })
+    // After `--` the words of `pushd` and `popd` are operands; `dirs` reads none.
+    if name != "dirs" {
+        words.operands.extend(rest.cloned());
+    }
+    Ok(Some(words))
+}
+
+/// The entry `+N` counts from the left and `-N` from the right, or `None` past the stack.
+fn stack_index(word: &str, n: usize, len: usize) -> Option<usize> {
+    let n = Some(n).filter(|n| *n < len)?;
+    if word.starts_with('-') {
+        len.checked_sub(n)?.checked_sub(1)
+    } else {
+        Some(n)
+    }
 }
 
 async fn print_stack(sh: &mut Shell) -> Result<(), Flow> {
@@ -1225,30 +1288,25 @@ async fn print_stack(sh: &mut Shell) -> Result<(), Flow> {
     out(sh, &format!("{}\n", shown.join(" "))).await
 }
 
+/// An index past the stack: bash says the stack is empty when it holds only the working
+/// directory, and names the index otherwise.
 async fn stack_range(sh: &mut Shell, name: &str, word: &str) -> Status {
-    err(
-        sh,
-        name,
-        &format!("{word}: directory stack index out of range"),
-    )
-    .await?;
+    let message = if sh.dir_stack.is_empty() {
+        "directory stack empty".to_owned()
+    } else {
+        format!("{word}: directory stack index out of range")
+    };
+    err(sh, name, &message).await?;
     Ok(1)
 }
 
 /// `dirs [-clpv] [+N | -N]`: print the stack, one entry of it, or clear it.
 async fn dirs(sh: &mut Shell, args: &[String]) -> Status {
-    if refuses_number(
-        sh,
-        "dirs",
-        args,
-        &["-c", "-l", "-p", "-v"],
-        "[-clpv] [+N] [-N]",
-    )
-    .await?
-    {
+    let served = ["-c", "-l", "-p", "-v"];
+    let Some(words) = stack_words(sh, "dirs", args, &served, "[-clpv] [+N] [-N]").await? else {
         return Ok(2);
-    }
-    let has = |flag: &str| args.iter().any(|a| a == flag);
+    };
+    let has = |flag: &str| words.flags.iter().any(|a| a == flag);
     if has("-c") {
         sh.dir_stack.clear();
         return Ok(0);
@@ -1256,26 +1314,25 @@ async fn dirs(sh: &mut Shell, args: &[String]) -> Status {
     let stack = stack_of(sh);
     let long = has("-l");
     let show = |sh: &Shell, dir: &String| if long { dir.clone() } else { tilde(sh, dir) };
-    if let Some(word) = args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
-        let Some(entry) = stack_index(word, stack.len())
-            .flatten()
-            .and_then(|i| stack.get(i))
-        else {
-            return stack_range(sh, "dirs", word.trim_start_matches('+')).await;
-        };
-        let text = format!("{}\n", show(sh, entry));
-        out(sh, &text).await?;
-        return Ok(0);
-    }
-    let shown: Vec<String> = stack.iter().map(|d| show(sh, d)).collect();
+    let numbered: Vec<(usize, String)> = match &words.index {
+        Some((word, n)) => match stack_index(word, *n, stack.len()) {
+            Some(i) => vec![(i, show(sh, stack.get(i).unwrap_or(&sh.cwd)))],
+            None => {
+                let bare = word.get(1..).unwrap_or_default().to_owned();
+                return stack_range(sh, "dirs", &bare).await;
+            }
+        },
+        None => (0..).zip(stack.iter().map(|d| show(sh, d))).collect(),
+    };
     let text = if has("-v") {
-        (0..)
-            .zip(&shown)
-            .map(|(i, d): (usize, _)| format!("{i:2}  {d}\n"))
+        numbered
+            .iter()
+            .map(|(i, d)| format!("{i:2}  {d}\n"))
             .collect()
-    } else if has("-p") {
-        shown.iter().map(|d| format!("{d}\n")).collect()
+    } else if has("-p") || words.index.is_some() {
+        numbered.iter().map(|(_, d)| format!("{d}\n")).collect()
     } else {
+        let shown: Vec<&str> = numbered.iter().map(|(_, d)| d.as_str()).collect();
         format!("{}\n", shown.join(" "))
     };
     out(sh, &text).await?;
@@ -1285,33 +1342,40 @@ async fn dirs(sh: &mut Shell, args: &[String]) -> Status {
 /// `pushd [-n] [DIR | +N | -N]`: save the working directory and change to DIR, rotate the
 /// stack to its N-th entry, or with no word swap the first two entries.
 async fn pushd(sh: &mut Shell, args: &[String]) -> Status {
-    let first = args.get(..1).unwrap_or_default();
-    if refuses_number(sh, "pushd", first, &["-n"], "[-n] [+N | -N | dir]").await? {
+    let Some(words) = stack_words(sh, "pushd", args, &["-n"], "[-n] [+N | -N | dir]").await? else {
         return Ok(2);
+    };
+    let no_cd = !words.flags.is_empty();
+    let operand_count = words
+        .operands
+        .len()
+        .saturating_add(usize::from(words.index.is_some()));
+    if operand_count > 1 {
+        err(sh, "pushd", "too many arguments").await?;
+        return Ok(1);
     }
-    let no_cd = first.iter().any(|a| a == "-n");
-    let word = args.get(usize::from(no_cd)).cloned();
     let mut stack = stack_of(sh);
-    let index = match &word {
-        Some(word) => match stack_index(word, stack.len()) {
-            Some(Some(index)) => Some(index),
-            Some(None) => return stack_range(sh, "pushd", word).await,
-            None => None,
+    let index = match &words.index {
+        Some((word, n)) => match stack_index(word, *n, stack.len()) {
+            Some(index) => Some(index),
+            None => return stack_range(sh, "pushd", word).await,
         },
-        None if stack.len() < 2 => {
+        None if words.operands.is_empty() && stack.len() < 2 => {
             err(sh, "pushd", "no other directory").await?;
             return Ok(1);
         }
-        None => {
+        None if words.operands.is_empty() => {
             stack.swap(0, 1);
             Some(0)
         }
+        None => None,
     };
-    let status = match (index, word) {
+    let dir = words.operands.first().cloned();
+    let status = match (index, dir) {
         (Some(index), _) => {
             stack.rotate_left(index);
             let top = stack.first().cloned().unwrap_or_default();
-            let status = cd(sh, &[top]).await?;
+            let status = cd(sh, &["--".to_owned(), top]).await?;
             if status == 0 {
                 keep_stack(sh, &stack);
             }
@@ -1323,7 +1387,7 @@ async fn pushd(sh: &mut Shell, args: &[String]) -> Status {
         }
         (None, Some(dir)) => {
             let previous = sh.cwd.clone();
-            let status = cd(sh, &[dir]).await?;
+            let status = cd(sh, &["--".to_owned(), dir]).await?;
             if status == 0 {
                 sh.dir_stack.push(previous);
             }
@@ -1340,17 +1404,17 @@ async fn pushd(sh: &mut Shell, args: &[String]) -> Status {
 /// `popd [-n] [+N | -N]`: take the first entry off the stack and change to the next, or take
 /// off the N-th entry; `-n` takes off the second and stays.
 async fn popd(sh: &mut Shell, args: &[String]) -> Status {
-    if refuses_number(sh, "popd", args, &["-n"], "[-n] [+N | -N]").await? {
+    let Some(words) = stack_words(sh, "popd", args, &["-n"], "[-n] [+N | -N]").await? else {
         return Ok(2);
-    }
+    };
     if sh.dir_stack.is_empty() {
         err(sh, "popd", "directory stack empty").await?;
         return Ok(1);
     }
     let mut stack = stack_of(sh);
-    let no_cd = args.iter().any(|a| a == "-n");
-    let index = match args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
-        Some(word) => match stack_index(word, stack.len()).flatten() {
+    let no_cd = !words.flags.is_empty();
+    let index = match &words.index {
+        Some((word, n)) => match stack_index(word, *n, stack.len()) {
             Some(index) => index,
             None => return stack_range(sh, "popd", word).await,
         },
@@ -1360,37 +1424,13 @@ async fn popd(sh: &mut Shell, args: &[String]) -> Status {
     if index == 0 {
         stack.remove(0);
         let top = stack.first().cloned().unwrap_or_default();
-        status = cd(sh, &[top]).await?;
+        status = cd(sh, &["--".to_owned(), top]).await?;
     } else {
         stack.remove(index);
     }
     keep_stack(sh, &stack);
     print_stack(sh).await?;
     Ok(status)
-}
-
-/// Refuse a word of the directory stack's builtins that begins with `-` or `+` and is neither
-/// a served option nor `+N` or `-N`, as bash does: `NAME: WORD: invalid number` and the usage.
-async fn refuses_number(
-    sh: &mut Shell,
-    name: &str,
-    words: &[String],
-    served: &[&str],
-    usage: &str,
-) -> Result<bool, Flow> {
-    let bad = words.iter().find(|word| {
-        let digits = word.get(1..).unwrap_or_default();
-        (word.starts_with('-') || word.starts_with('+'))
-            && word.len() > 1
-            && !served.contains(&word.as_str())
-            && !digits.bytes().all(|b| b.is_ascii_digit())
-    });
-    let Some(bad) = bad.cloned() else {
-        return Ok(false);
-    };
-    err(sh, name, &format!("{bad}: invalid number")).await?;
-    err_usage(sh, name, &format!("{name} {usage}")).await?;
-    Ok(true)
 }
 
 /// Read the options before the first operand or `--` as bash's builtins do, a cluster letter
@@ -1739,7 +1779,7 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
     // Export and readonly serve only their own letters of declare's, as bash's do.
     let served = match name {
         "export" => Some(("fnp", "[-fn] [name[=value] ...] or export -p [-f]")),
-        "readonly" => Some(("aAfp", "[-aAf] [name[=value] ...] or readonly -p")),
+        "readonly" => Some(("aAfnp", "[-aAf] [name[=value] ...] or readonly -p")),
         _ => None,
     };
     for arg in args {
@@ -1767,6 +1807,7 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
                         'r' => vars::READONLY,
                         'x' => vars::EXPORT,
                         'n' if name == "export" => vars::EXPORT,
+                        'n' if name == "readonly" => vars::READONLY,
                         'n' => vars::NAMEREF,
                         't' => vars::TRACE,
                         'c' => vars::CAPITALIZE,
@@ -1792,8 +1833,10 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
                             return Ok(2);
                         }
                     };
-                    // `export -n` takes the export flag away.
-                    if adding && !(name == "export" && flag == 'n') {
+                    // `export -n` takes the export away; `readonly -n` only sets no read-only flag.
+                    if name == "readonly" && flag == 'n' {
+                        set_attrs &= !bit;
+                    } else if adding && !(name == "export" && flag == 'n') {
                         set_attrs |= bit;
                     } else {
                         set_attrs &= !bit;
