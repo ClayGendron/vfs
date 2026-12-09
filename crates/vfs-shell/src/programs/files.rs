@@ -636,7 +636,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 /// The words `--update` takes; `all` and `older` copy as a plain `cp` does here.
 const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
 
-/// `-f`, `-i`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
+/// `-f`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
 const CP: Forms = Forms {
     flags: "rRanvfipPLdu",
     valued: "t",
@@ -679,7 +679,7 @@ const CP: Forms = Forms {
     status: 1,
 };
 
-/// `-f`, `-i` and `-u` are taken and change nothing here.
+/// `-u` is taken and changes nothing here.
 const MV: Forms = Forms {
     flags: "fnuvi",
     valued: "t",
@@ -716,13 +716,16 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
     };
     let mut recursive = false;
     let mut no_clobber = false;
+    let mut interactive = false;
     let mut refuse_existing = false;
     let mut verbose = false;
     let mut target_dir: Option<String> = None;
     for (flag, value) in options {
         match flag {
             'r' | 'R' | 'a' => recursive = true,
-            'n' => no_clobber = true,
+            'n' => (no_clobber, interactive) = (true, false),
+            'i' => (no_clobber, interactive) = (false, true),
+            'f' if moving => (no_clobber, interactive) = (false, false),
             'v' => verbose = true,
             't' => target_dir = Some(value),
             'u' if !value.is_empty() => match argument("update", &value, UPDATE) {
@@ -848,6 +851,13 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
                 .await?;
             status = 1;
             continue;
+        }
+        if interactive && occupant.is_some() {
+            let question = format!("{}: overwrite '{target}'? ", prog.name);
+            if !confirm(prog, &question).await? {
+                status = 1;
+                continue;
+            }
         }
         let request = if moving {
             Request::Move { from, to }
