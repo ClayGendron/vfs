@@ -268,6 +268,8 @@ class AsyncVirtualFileSystem(Kernel):
     (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
     It also sets ``lines``, how many lines run here at once, four a core by default: a line past it waits for
     its turn, in arrival order, under its own deadline, and no ``cli`` call may name it.
+    A router serves the event loop that first waits on it; a router used from a second loop, even after the first
+    has closed, may raise ``RuntimeError`` while its lines wait for a turn.
 
     A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, or

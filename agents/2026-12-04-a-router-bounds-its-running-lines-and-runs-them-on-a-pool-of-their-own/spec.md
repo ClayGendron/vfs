@@ -34,7 +34,7 @@ The verb budget and the host-level budgets of [the first landing](../2026-11-21-
 
 One caller may hold every turn of a router: a caller who sends `lines` lines at once makes every other caller's line wait for one of them to end, up to its own deadline. The bound protects the process, not one caller from another. The future direction is a per-caller bound beside the router's, keyed by the authority's principal; it is not built.
 
-A router used from two event loops at once is not supported by the bound: the semaphore binds to the first loop that waits on it.
+A router used from two event loops, one after the other or at once, is not supported by the bound: the semaphore binds to the first loop that waits on it, and a line on another loop that must wait for a turn raises `RuntimeError` instead of answering. The router's mount lock binds the same way, so a router is already one loop's.
 
 A task that a verb starts from inside a line inherits that line's held turn through its context, so a line such a task runs later takes no turn of that router. No storage in the tree starts a task that runs `cli`.
 
