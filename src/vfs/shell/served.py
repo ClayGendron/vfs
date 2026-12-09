@@ -6,8 +6,10 @@ call of ``glob`` for each directory it starts from; the cost follows what matche
 pattern with no run of 3 characters the index can look up and for ``-v``, is one call of ``grep``
 that reads every body beneath the roots, at most :data:`SCAN_BOUND` files. A walk hands the line to
 the shell's library, which lists every directory and reads every file, at most :data:`WALK_BOUND`
-entries. Each bound is counted first by one ``glob`` as the caller, so a caller who sees part of a
-root is counted on that part; over it the line is refused in one line that says what to type. A
+entries. Each bound is counted first by one page of ``glob`` whose ``limit`` stops just past it, so
+the count costs the same whatever the tree holds; it is made as the caller, so a caller who sees
+part of a root is counted on that part. Over the bound the line is refused in one line that says
+what to type, and a count that fails or is cut short refuses it with the verb's words. A
 misuse, and a line that names no directory, is never counted. An answer the verb cut short prints
 what it holds and says so; it is never handed to the walk. A walked form prints what the library
 prints, and the library knows no ``--include`` or ``--exclude``.
@@ -21,13 +23,15 @@ word.
 A served program holds its whole answer before the line reads a byte of it, so its memory follows
 what it matched, not the size of the tree, and ``| head`` does not bound it as it bounds the library.
 
-Three things a served ``grep -r`` cannot print as GNU's would; no verb tells the first two apart
+Four things a served ``grep -r`` cannot print as GNU's would; no verb tells the first two apart
 without reading every file. A file the caller may list but not read is left out of its matches
 without a word, and counted 0 by ``-c``, where GNU prints ``Permission denied`` and exits 2. A
 body stored as bytes is never matched, where GNU matches its raw bytes and prints ``Binary file
 ... matches``. And ``-w`` reads a word as Unicode's ``\\w`` does: a combining mark
 beside a match is part of the word and a digit such as ``²`` is not, where GNU, and the library,
-read one of the two the other way.
+read one of the two the other way. And ``-i`` is served for any pattern of ASCII: it folds ``k``
+with the Kelvin sign and not ``i`` with the dotless i (U+0131), where GNU does the reverse, so the two
+differ only on text that holds one of those two characters.
 
 A served ``grep`` reads a list of paths with ``--files-from=FILE``, which implies ``-r``. The
 library reads no list, so a line that names one is never handed back once it is served.

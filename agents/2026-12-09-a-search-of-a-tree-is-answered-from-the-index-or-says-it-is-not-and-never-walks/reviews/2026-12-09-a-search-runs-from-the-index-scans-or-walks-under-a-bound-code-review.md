@@ -2,6 +2,22 @@
 
 A fresh review by one reviewer that did not write the change, of `git diff 24eaace4 695b1563` (ten files, `src/vfs/shell/served.py` at the centre), against the rewritten spec beside this folder and its research memo. Method: the five lenses in order, each finding put through a refutation attempt, then the security lens in guidance mode. Time box 35 minutes, 13:56 to 14:31 EST; the box held the lenses, about 75 executed probe lines and nine mutations.
 
+## Disposition
+
+High, the bounded count reads the whole tree: fixed. The count and the listing behind `-c` and `-L` pass `limit`, one past the bound and the roots, in place of `max_count`; `limit` pages the rows in the statement, so the fetch stops past the bound. `test_a_count_fetches_the_same_rows_whatever_the_tree_holds` counts the rows `merged_statements` returns inside `glob` over 40 and 400 files with the bounds at 5: 40 and 400 before, the same few at both sizes after, for `-v`, `-o`, `-c` and `-L`. With the listing's cap removed the `-c` and `-L` cases fail. No verb or storage was changed.
+
+A count that carries an error: fixed. A counting `glob` that fails or carries an error other than a missing root refuses the line with the verb's words, `grep: could not count the files beneath ROOT: <words>; name a smaller directory` (`entries` for a walk), and keeps the fact; a missing root is left for the program to report.
+
+Low, a refusal drops the lines already written: fixed. A refusal is written through the line's `Out`, after what it holds; `test_a_refusal_keeps_the_lines_written_before_it` pins `grep -rv token /nope /t`.
+
+Low, three refusals end with no noun: fixed. The `-v`, `-c` and `-L` refusals say "more than N files".
+
+Low, the `-i` advice: fixed and widened. `-i` is served for any pattern of ASCII, brackets included. Measured: the verb and the library fold `i` and `k` alike, the Kelvin sign with `k` and the dotless `ı` apart from `i`; GNU grep 3.11 folds the other way; a bracket range under `-i` folds the Kelvin sign in the verb and not in the library. The difference is the fourth one in the module docstring and the shell page, pinned by `test_i_beside_a_dotless_i_or_a_kelvin_sign_is_the_documented_difference`. A pattern not of ASCII under `-i` walks with the advice `drop -i and write both cases in brackets`.
+
+Low, a docstring moved off its constant: fixed; `_GREP_VALUED` and `_LIBRARY_COUNT` each carry their own.
+
+Note, `find` with a depth limit counted on the whole tree: left, as conservative; the spec's "Not built" names it.
+
 ## Verdict
 
 Does not land yet. One High: the count that gates every scan, walk and `-c`/`-L` listing is one `glob` passed `max_count=bound+1`, and the storage's `glob` fetches and judges every row beneath the roots before it slices to `max_count`, so the count costs the size of the tree, not the bound. At the reference deployment's 10,000,000 files a refused `grep -ro x /` reads 10,000,000 rows to say no. The fix is one argument (`limit=` in place of `max_count=`), measured below to bound the fetch at the bound plus one. Everything else found is Low.

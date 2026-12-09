@@ -192,14 +192,15 @@ A search of a tree runs in one of three ways, and each has a limit on the work o
 | A scan of every file | a pattern with no such run, and `-v` | the roots hold at most 25,000 files, counted first by one `glob` |
 | A walk by the shell's own program | the forms above that are not served | the roots hold at most 1,000 entries, counted the same way |
 
-Over its limit a line is refused before it reads anything, in one line that says what to type instead, such as `grep: -o is not served from the index, and /docs holds more than 1,000 entries; name a smaller directory, or use -n to print the matching lines`; `grep` exits 2 and `find` 1. `-c` and `-L` over a directory print a line for each file beneath it, so they too stop at 25,000 files. The count is made as the caller, so a caller who sees part of a directory is counted on that part. A misuse, and a line that names no directory, is never counted.
+Over its limit a line is refused before it reads anything, in one line that says what to type instead, such as `grep: -o is not served from the index, and /docs holds more than 1,000 entries; name a smaller directory, or use -n to print the matching lines`; `grep` exits 2 and `find` 1. `-c` and `-L` over a directory print a line for each file beneath it, so they too stop at 25,000 files. The count is one page of `glob` whose limit stops just past the bound, so it costs the same whatever the directory holds. It is made as the caller, so a caller who sees part of a directory is counted on that part. A count that fails or is cut short refuses the line with the verb's words: `grep: could not count the files beneath ROOT: ...; name a smaller directory`. A misuse, and a line that names no directory, is never counted.
 
-A served `grep -r` differs from GNU grep in three cases. No verb can tell the first two apart without reading every file:
+A served `grep -r` differs from GNU grep in four cases. No verb can tell the first two apart without reading every file:
 
 | Case | GNU grep | A served `grep -r` |
 |---|---|---|
 | A file the caller may list but not read | prints `Permission denied` and exits 2 | leaves the file out, and `-c` counts it 0 |
 | A body stored as bytes, not as text | matches its raw bytes and prints `Binary file ... matches` | never matches it |
+| `-i` over text that holds the Kelvin sign `K` or the dotless `ı` | folds `ı` with `i`, and not `K` with `k` | folds `K` with `k`, and not `ı` with `i`, as the shell's own `grep` does |
 | `-w` with a combining mark or a digit such as `²` beside the match | the mark and `²` end a word | a combining mark is part of a word and `²` ends one, as Unicode's `\w` has it; the shell's own `grep` has it the other way round |
 
 A file the shell writes is stored as text when it is UTF-8. So the second case meets only bodies a caller wrote as bytes.

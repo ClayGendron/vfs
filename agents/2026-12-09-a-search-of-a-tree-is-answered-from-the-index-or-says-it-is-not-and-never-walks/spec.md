@@ -1,6 +1,6 @@
 # A search of a tree runs from the index, scans under a bound, walks under a smaller bound, or is refused in words
 
-Written on 2026-12-09 and rewritten the same day to match what is built on the branch of [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md). Decisions 1 to 9 are built in `src/vfs/shell/served.py`. The limits under "Not built" need the `grep` verb changed and are not built. The counted evidence is in [the research memo](research.md).
+Written on 2026-12-09 and rewritten the same day to match what is built on the branch of [the shell of 0.1.0](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md). Decisions 1 to 10 are built in `src/vfs/shell/served.py`. The limits under "Not built" need the `grep` verb changed and are not built. The counted evidence is in [the research memo](research.md).
 
 ## The outcome wanted
 
@@ -18,20 +18,21 @@ On the vfs host a line that searches a tree costs in proportion to what it print
 1. **`rg` is not a program of the shell.** It answers 127 with a hint that names `grep -r`. Reason: it was a walk under a name that promises speed.
 2. **`grep -r` serves `-v`, `-w`, `-x`, `-m N` and the context of `-A`, `-B`, `-C` and `-NUM` from the `grep` verb.** Each prints what the library prints over the same tree, but `-w` beside a combining mark or a digit such as `²`. Reason: the verb takes each; only the served layer did not read them.
 3. **`-w` is served for one plain word whose first and last characters are a letter, a decimal digit or `_`.** The verb's word character is Unicode's `\w` and the library's a letter, a number or `_`; they part only where a combining mark or a digit such as `²` touches the match, and GNU grep agrees with neither. This is the third written difference of a served `grep -r` from GNU's. `-w` with a pattern that is not a plain word, with more than one pattern, or with `-x` goes to the walk. Reason: `grep -rw` is among the forms typed most, and the difference is confined to rare characters.
-4. **A search runs in one of three ways.** From the index: one call of `grep` without `allow_scan`, cost following what matched, with no limit of its own. A scan: a pattern the verb refuses as `unindexable_pattern`, and any `-v`, read every body beneath the roots in one call. A walk: a line handed to the library (`-o`, `-b`, `-Z`, `-a`, `-I`, `-U`, `-f`, `-m 0`, a count not in decimal digits, a pattern `verb_regex` cannot translate, `-i` with a pattern the two fold apart, a `find` test `glob` cannot judge), which lists every directory and reads every file.
+4. **A search runs in one of three ways.** From the index: one call of `grep` without `allow_scan`, cost following what matched, with no limit of its own. A scan: a pattern the verb refuses as `unindexable_pattern`, and any `-v`, read every body beneath the roots in one call. A walk: a line handed to the library (`-o`, `-b`, `-Z`, `-a`, `-I`, `-U`, `-f`, `-m 0`, a count not in decimal digits, a pattern `verb_regex` cannot translate, `-i` with a pattern not of ASCII, a `find` test `glob` cannot judge), which lists every directory and reads every file.
 5. **The scan is bounded by `SCAN_BOUND`, the verb's own scan budget, imported, not copied.** Reason: a scan over more files than the verb verifies in one call would be cut short anyway; counting first says so before any body is read.
 6. **The walk is bounded by `WALK_BOUND`, 1,000 entries.** Reason: a walk is one verb call for each directory and each file, so the bound is the number of calls one line may spend to find a few lines, a tenth of the line's budget of 10,000.
-7. **The count is one call of `glob` beneath the directory roots, as the caller, with `max_count` one past the bound.** Files for a scan, entries of any kind for a walk. A caller who sees part of a root is counted on that part. A line that names no directory is never counted, and neither is a misuse, which the library reports in GNU's words whatever the size: `grep` without `-r`, an unknown option, a missing pattern, and a `find` test the shell refuses outright such as `-exec`.
+7. **The count is one page of `glob` beneath the directory roots, as the caller, with `limit` one past the bound and the roots.** `limit` stops the fetch in the statement, where `max_count` cut the list only after every row was fetched and judged: over 40 and 400 files with the bound at 5, a count fetches 6 rows at both sizes, where it fetched 40 and 400. A count that fails or is cut short is not a count: the line is refused with the verb's words, `grep: could not count the files beneath ROOT: <words>; name a smaller directory`, and the fact is kept. Files for a scan, entries of any kind for a walk. A caller who sees part of a root is counted on that part. A line that names no directory is never counted, and neither is a misuse, which the library reports in GNU's words whatever the size: `grep` without `-r`, an unknown option, a missing pattern, and a `find` test the shell refuses outright such as `-exec`.
 8. **A cut-short or failed index answer is never handed to the walk.** The served `grep` prints the rows it holds, then the verb's words once as `grep: the answer is incomplete: ...`, keeps the fact on the line, and exits 2. A served `find` whose `glob` was cut short prints the reason and exits 1. Reason: the walk of a tree the index could not answer at once spends the line's budget and ends on it.
 9. **The listing behind `-c` and `-L` stops at `SCAN_BOUND` files.** Each prints a line for every file beneath the roots, so its output follows the tree; over the bound it is refused, naming `-l`.
+10. **`-i` is served for any pattern of ASCII.** The verb and the library fold every ASCII letter alike; GNU folds the dotless `ı` with `i` and not the Kelvin sign with `k`, where the two fold the other way, and a bracket range under `-i` folds the Kelvin sign in the verb and not in the library. The difference shows only where the text holds one of those two characters, and is the fourth written difference. A pattern not of ASCII under `-i` walks, with the advice to drop `-i` and write both cases in brackets. Reason: `-i` over `config`, `import` or `link` is among the commonest lines.
 
 ## The words of each refusal
 
 Each is one line on standard error, kept as a `budget_exhausted` fact of the line; `grep` exits 2, `find` 1.
 
 - `grep: 'PATTERN' has no run of 3 characters the index can look up, and ROOT holds more than 25,000 files; add a literal of 3 or more characters, or name a smaller directory`
-- `grep: -v reads every file beneath ROOT, which holds more than 25,000; name a smaller directory`
-- `grep: -c prints a line for every file beneath ROOT, which holds more than 25,000; use -l for the files that match, or name a smaller directory`, and the same for `-L`.
+- `grep: -v reads every file beneath ROOT, which holds more than 25,000 files; name a smaller directory`
+- `grep: -c prints a line for every file beneath ROOT, which holds more than 25,000 files; use -l for the files that match, or name a smaller directory`, and the same for `-L`.
 - `grep: -o is not served from the index, and ROOT holds more than 1,000 entries; name a smaller directory, or use -n to print the matching lines`
 - `grep: a word edge such as \< is not served from the index, and ROOT holds more than 1,000 entries; name a smaller directory, or use -w`
 - `grep: a class such as [[:digit:]] is not served from the index, and ROOT holds more than 1,000 entries; name a smaller directory, or write a bracket range such as [0-9]`
@@ -60,6 +61,7 @@ These limits need the `grep` verb or its engine changed, and are named by the me
 - `-c` and `-L` still need a listing of the files beneath the roots; the verb could answer a count of zero and the files with no match itself.
 - `find` tests other than names, paths and `-type f|d` are not judged over one `glob` call; `-size`, `-newer` and `-empty` need `glob` to filter on size and time.
 - `tree` and `ls -R` ask one listing for each directory; one `glob` would serve each.
+- The walk's count does not read a depth limit: `find /t -maxdepth 1 -empty` is counted on every entry beneath `/t`, though the walk visits one level.
 
 ## One line
 
