@@ -1089,6 +1089,78 @@ fn the_manuals_of_stat_and_ls_name_what_the_programs_serve() {
 }
 
 #[test]
+fn the_manuals_of_find_date_cp_and_mv_match_what_the_programs_serve() {
+    let date_text = manual("date");
+    let takes = date_text.split("FORMAT takes").nth(1).unwrap();
+    let date_listed: BTreeSet<&str> = takes
+        .split('.')
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for letter in ('a'..='z').chain('A'..='Z') {
+        let token = format!("%{letter}");
+        let (stdout, _, status) = texts(&format!("date -d @0 +{token}"));
+        let served = status == 0 && stdout != format!("{token}\n");
+        assert_eq!(
+            served,
+            date_listed.contains(token.as_str()),
+            "date +{token}: served={served}, manual lists: {date_listed:?}"
+        );
+    }
+
+    let find_listed = listed(&manual("find"));
+    for predicate in [
+        "-name",
+        "-iname",
+        "-path",
+        "-wholename",
+        "-ipath",
+        "-iwholename",
+        "-type",
+        "-empty",
+        "-size",
+        "-newer",
+        "-true",
+        "-false",
+        "-print",
+        "-print0",
+        "-prune",
+        "-quit",
+        "-depth",
+        "-d",
+        "-maxdepth",
+        "-mindepth",
+    ] {
+        assert!(
+            find_listed.forms.contains_key(predicate),
+            "find manual omits served predicate {predicate}"
+        );
+    }
+
+    for name in ["cp", "mv"] {
+        let text = manual(name);
+        let interactive = text
+            .lines()
+            .find(|line| line.contains("-i, --interactive"))
+            .unwrap();
+        assert!(
+            !interactive.contains("no effect") && interactive.contains("prompt"),
+            "{name} manual misdescribes -i: {interactive}"
+        );
+    }
+    let mv_text = manual("mv");
+    let force = mv_text
+        .lines()
+        .find(|line| line.contains("-f, --force"))
+        .unwrap();
+    assert!(
+        !force.contains("no effect"),
+        "mv manual misdescribes -f: {force}"
+    );
+}
+
+#[test]
 fn a_spelling_prints_its_programs_manual_three_ways() {
     let mut host = world();
     let mut config = host.config();

@@ -52,9 +52,9 @@ Options:
       --update[=WHEN]         none is -n; none-fail refuses a DEST that exists
                               and exits 1; all and older have no effect
   -v, --verbose               print a line for each file copied
+  -i, --interactive           prompt before replacing a file that exists
+  -f, --force                 accepted and has no effect
   -d, -p, -u                  accepted and has no effect
-  -f, --force, -i, --interactive
-                              accepted and has no effect
   -L, --dereference           accepted and has no effect
   -P, --no-dereference        accepted and has no effect
       --preserve[=ATTR_LIST]  accepted and has no effect
@@ -178,13 +178,13 @@ Move SOURCE to DEST, or each SOURCE into DIRECTORY.
 
 Options:
   -n, --no-clobber     do not replace a file that exists
+  -i, --interactive    prompt before replacing a file that exists
+  -f, --force          do not prompt; overrides -i and -n
   -t, --target-directory=DIRECTORY
                        move each SOURCE into DIRECTORY
       --update[=WHEN]  none is -n; none-fail refuses a DEST that exists
                        and exits 1; all and older have no effect
   -v, --verbose        print a line for each file moved
-  -f, --force, -i, --interactive
-                       accepted and has no effect
   -u                   accepted and has no effect
       --help           print this manual and exit
       --version        print the shell's version and exit

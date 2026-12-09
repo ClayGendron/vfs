@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 31;
+pub(super) const FORMS_RUN: usize = 32;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -21,8 +21,8 @@ l, p, s, b and c match nothing. -size and -newer stat each entry.
 Options:
   -name PATTERN                      the base name matches PATTERN
   -iname PATTERN                     the same, with no regard to case
-  -path PATTERN, -wholename PATTERN  the path as printed matches PATTERN
-  -ipath PATTERN                     the same, with no regard to case
+  -path PATTERN, -wholename PATTERN    the path as printed matches PATTERN
+  -ipath PATTERN, -iwholename PATTERN  the same, with no regard to case
   -type TYPE                         TYPE f is a file, d a directory
   -empty                             an empty file, or a directory with none
   -size SIZE                         [+-]N, in units of c, w, b, k, M or G

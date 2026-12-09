@@ -13,7 +13,8 @@ pub(super) const MANUALS: &[Manual] = &[
 Print the time the host gives, or the time a STRING names.
 
 Every time is UTC. FORMAT takes %a %A %b %B %c %C %d %D %e %F %h %H %I
-%j %k %l %m %M %n %N %p %R %s %S %t %T %u %w %x %X %y %Y %z %:z %Z %%.
+%j %k %l %m %M %n %N %p %P %q %r %R %s %S %t %T %u %w %x %X %y %Y %z
+%:z %Z %%.
 A STRING is @SECONDS, now, today, yesterday, tomorrow, midnight,
 YYYY-MM-DD with HH:MM[:SS] after a space or T, or N UNIT [ago] with
 UNIT seconds, minutes, hours, days or weeks.
