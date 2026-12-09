@@ -180,9 +180,10 @@ def caret_lines(fact: ResultError) -> str | None:
     """The two lines that show where a line did not parse: ``data["text"]``, then a ``^`` under
     ``data["caret"]``; ``None`` for a fact without both.
 
-    A control character but a tab is shown as its ``\\xNN`` escape, so the text cannot move the
-    cursor of whoever reads it. Under the caret, a tab stays a tab and an escape counts four
-    columns, so a terminal that expands tabs puts the ``^`` under the place.
+    A control character but a tab is shown as its ``\\xNN`` escape, and a format character as its
+    ``\\uNNNN`` escape, so the text cannot move the cursor of whoever reads it or reorder the line.
+    Under the caret, a tab stays a tab and an escape counts as many columns as it is long, so a
+    terminal that expands tabs puts the ``^`` under the place; a double-width character counts one.
     """
     data = fact.data or {}
     text, caret = data.get("text"), data.get("caret")
@@ -252,9 +253,13 @@ def run_of(answer: Outcome) -> Run:
 
 
 def _shown(char: str) -> str:
-    """``char`` as the caret's text shows it: a control character but a tab as its escape."""
-    if char != "\t" and unicodedata.category(char) == "Cc":
+    """``char`` as the caret's text shows it: a control character but a tab, or a format character
+    such as a bidirectional override, as its escape, so the text cannot reorder a terminal's display."""
+    category = unicodedata.category(char)
+    if char != "\t" and category == "Cc":
         return f"\\x{ord(char):02x}"
+    if category == "Cf":
+        return f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}"
     return char
 
 
