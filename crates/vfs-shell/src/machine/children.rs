@@ -40,7 +40,9 @@ pub async fn run(
     let mut child = sh.fork();
     nest(ctx, &mut child)?;
     if let Some(fd) = stdin {
+        // Its own input is no stage of the caller's pipeline, so a host program is not fed it.
         child.fds.insert(0, fd);
+        child.piped = false;
     }
     for (variable, value) in exports {
         child.set_plain(variable, value);

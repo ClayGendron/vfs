@@ -437,3 +437,25 @@ fn tree_draws_the_directory() {
     assert_eq!(stdout("tree -d src"), "src\n└── deep\n\n1 directory\n");
     assert_eq!(stdout("tree --noreport src/deep"), "src/deep\n└── x.py\n");
 }
+
+#[test]
+fn an_xargs_child_starts_with_its_own_empty_input() {
+    fn shout(args: &[String], input: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
+        (format!("{} {}\n", args.join(","), input.len()).into_bytes(), Vec::new(), 0)
+    }
+    let mut host = host();
+    host.add_program("shout", shout);
+    let mut config = host.config();
+    config.cwd = "/work".to_owned();
+    config
+        .programs
+        .push(("shout".to_owned(), shell::machine::ProgramKind::Host));
+    let outcome = host.run("printf 'a b' | xargs shout", config);
+    assert_eq!(String::from_utf8(outcome.stdout).unwrap(), "a,b 0\n");
+    let start = outcome
+        .requests
+        .iter()
+        .find(|r| r.contains("Start"))
+        .unwrap();
+    assert!(start.contains("piped: false"), "{start}");
+}
