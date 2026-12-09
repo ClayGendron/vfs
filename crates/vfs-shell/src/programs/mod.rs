@@ -490,6 +490,47 @@ pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long,
     )))
 }
 
+/// The status GNU's programs exit with when an option's argument is not one of its words.
+pub const ARGUMENT_STATUS: i32 = 1;
+
+/// The word `value` names among `groups`, as GNU's argmatch reads an option's argument:
+/// exactly, or by a prefix whose words all stand in one group, named by its first word.
+pub fn argument(
+    option: &str,
+    value: &str,
+    groups: &[&[&'static str]],
+) -> Result<&'static str, Misuse> {
+    let named = |test: &dyn Fn(&str) -> bool| -> Vec<&'static str> {
+        groups
+            .iter()
+            .filter(|words| words.iter().any(|word| test(word)))
+            .filter_map(|words| words.first().copied())
+            .collect()
+    };
+    let exact = named(&|word| word == value);
+    let found = if exact.is_empty() {
+        named(&|word| !value.is_empty() && word.starts_with(value))
+    } else {
+        exact
+    };
+    let problem = match found.as_slice() {
+        [one] => return Ok(one),
+        [] => "invalid",
+        _ => "ambiguous",
+    };
+    let mut text = format!(
+        "{problem} argument \u{2018}{value}\u{2019} for \u{2018}--{option}\u{2019}\nValid arguments are:"
+    );
+    for words in groups {
+        let quoted: Vec<String> = words
+            .iter()
+            .map(|w| format!("\u{2018}{w}\u{2019}"))
+            .collect();
+        text.push_str(&format!("\n  - {}", quoted.join(", ")));
+    }
+    Err(Misuse::Usage(text))
+}
+
 /// Print a misuse as GNU's program prints it, and its status.
 pub async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
     match misuse {
