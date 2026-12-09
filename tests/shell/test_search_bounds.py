@@ -12,11 +12,14 @@ from vfs.authority import Authority
 from vfs.result_errors import ErrorKind
 from vfs.results import classified
 from vfs.results.kinds import Severity
+from vfs.shell import programs as programs_module
 from vfs.shell import run_line
 from vfs.shell import served as served_module
 from vfs.shell.host import ENVIRONMENT
+from vfs.storage.backends.memory import InMemoryStorage
 
 from .test_host import AGENT, ok
+from .test_programs import _hand_back
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -250,3 +253,82 @@ async def test_a_misuse_or_a_line_that_does_not_walk_is_never_counted(
 ) -> None:
     _, calls = await _ran(monkeypatch, line, walk=0)
     assert "glob" not in calls
+
+
+# ---------------------------------------------------------------------------
+# The same lines over an indexed tree
+# ---------------------------------------------------------------------------
+
+
+INDEXED_LINES = (
+    "grep -rn token /t",
+    "grep -rn -C1 token /t",
+    "grep -r -A1 -B1 alpha /t",
+    "grep -rv token /t",
+    "grep -rvc token /t",
+    "grep -rm1 -c token /t",
+    "grep -rx 'token here' /t",
+    "grep -rx -e 'big token' -e nothing /t",
+    "grep -rn '^big' /t",
+    "grep -rni ALPHA /t",
+    "grep -rw token /t",
+    "grep -rwl here /t",
+    "grep -rL token /t",
+    "grep -rl be /t",
+)
+
+
+async def _indexed() -> tuple[AsyncVirtualFileSystem, InMemoryStorage]:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    for path, body in (
+        ("/t/a.txt", "alpha token\nbeta\n"),
+        ("/t/b.txt", "token here\n"),
+        ("/t/c.txt", "nothing\n"),
+        ("/t/d/g.txt", "big token\nsmall\n\nbig token again\n"),
+    ):
+        ok(await fs.write(path=path, content=body, parents=True, authority=SYSTEM))
+    ok(await fs.grant("/", "agent", "read_write", authority=SYSTEM))
+    rebuilt = await storage.rebuild()
+    assert rebuilt.success, rebuilt.errors
+    return fs, storage
+
+
+@pytest.mark.parametrize("line", INDEXED_LINES)
+async def test_a_served_line_over_an_indexed_tree_prints_what_the_library_prints(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    fs, _ = await _indexed()
+    with monkeypatch.context() as patched:
+        patched.setitem(programs_module.PROGRAMS, "grep", _hand_back)
+        library = await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)
+    calls = _spy(monkeypatch, fs)
+    served = await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)
+    await fs.close()
+    assert (served.stdout, served.stderr, served.exit_code) == (library.stdout, library.stderr, library.exit_code)
+    assert "read" not in calls
+    assert "ls" not in calls
+    assert calls.count("grep") in (1, 2)
+
+
+async def test_a_gramless_pattern_is_refused_by_the_index_alike_before_and_after_a_rebuild() -> None:
+    fresh = await _tree()
+    before = await fresh.grep("be", paths=["/t"], authority=AGENT)
+    await fresh.close()
+    fs, _ = await _indexed()
+    after = await fs.grep("be", paths=["/t"], authority=AGENT)
+    indexable = await fs.grep("token", paths=["/t"], authority=AGENT)
+    await fs.close()
+    assert [fact.kind for fact in before.errors] == [ErrorKind.unindexable_pattern]
+    assert [fact.kind for fact in after.errors] == [ErrorKind.unindexable_pattern]
+    assert indexable.success and len(indexable.rows) == 3
+
+
+async def test_an_indexable_pattern_over_an_indexed_tree_makes_no_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(served_module, "SCAN_BOUND", 1)
+    fs, _ = await _indexed()
+    calls = _spy(monkeypatch, fs)
+    result = await run_line(fs, "grep -rl token /t", AGENT, cwd="/", env=ENVIRONMENT)
+    await fs.close()
+    assert calls == ["stat", "grep"]
+    assert result.stdout == "/t/a.txt\n/t/b.txt\n/t/d/g.txt\n"
