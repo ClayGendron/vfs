@@ -100,7 +100,25 @@ Tooling: comments are at most two lines; no spec or story number in code; no `as
 
 ## Disposition
 
-Awaits the author.
+H1: fixed in `5afb4cee`. `cp -i` asks only about a file; onto a directory that exists, `cp -ri` merges entry by entry and asks before each file there, keeping a declined one, with status 1 as GNU 9.12 records. `mv -i` still asks about a directory. Pinned by the extended case `cp-mv-i-declines-at-the-end-of-input`, recorded again, seen failing first.
+
+M1: fixed in `5afb4cee`. `clash` refuses a failed listing of the occupant with `cannot overwrite 'T': <reason>`. Pinned by `mv_refuses_a_directory_occupant_it_could_not_list` in `crates/vfs-shell/tests/file_operands.rs`, with an injected `List` error, seen failing first.
+
+M2: fixed in `5afb4cee`. The destination, the occupant and the `-t` directory go through the typed `lookup`, and a failed look is refused with `cannot stat` (or `target directory` for `-t`) and the reason before any transfer. The typed lookup stays private to `programs/files.rs`: folding it into `Prog::stat` would change what every other program reads from a failed lookup. Pinned by `cp_n_refuses_a_destination_it_could_not_look_at`, `mv_i_refuses_an_occupant_it_could_not_look_at` and `mv_t_refuses_a_target_directory_it_could_not_look_at`, each with an injected `Stat` error, seen failing first.
+
+M3: fixed in `fb21d5d8`. `tests/shell/test_occupied_targets.py` runs `cp` and `mv` onto an occupied file and a non-empty directory, with `-n`, with `-i` answered `y` through `stdin=` and unanswered, and `cp -r` and `cp -ri` onto an existing directory, on the in-memory storage and SQLite, and asserts the words, the status and every file's bytes. No form lost data. Where the vfs host differs from the memory host, the verb refuses the replacement with `File exists`; the spec records it.
+
+M4: fixed in `5afb4cee`. A destination ending in `/` must be a directory: a file there is `cannot stat 'b/': Not a directory`, a missing one `Not a directory` in each command's words, and both files are kept. Pinned by the case `cp-mv-destination-ending-in-a-slash-must-be-a-directory`, seen failing first.
+
+L1: fixed in `5afb4cee`. `clash` reads one `list_page`. Pinned by `mv_learns_an_occupant_is_not_empty_from_one_page`, which counts the `List` requests on a host paging one entry at a time.
+
+L2: fixed in `5afb4cee`. `-t ''` is `target directory '': No such file or directory`. Pinned in the case `cp-mv-destination-ending-in-a-slash-must-be-a-directory`.
+
+L3: fixed in `5afb4cee`. `mkdir -p` beneath a file names the first ancestor that is a file. The recorded GNU line under `LC_ALL=C.UTF-8` uses the curly quotes `mkdir` already prints, not ASCII quotes, so the quotes are kept. Pinned by the case `mkdir-p-beneath-a-file-names-the-file` and the whole line in `mkdir_p_makes_nothing_beneath_a_file`.
+
+L4: fixed in `5afb4cee`. `cp -n` passes quietly over a file onto a directory and `mv -n` over an empty name, status 0; `cp -n` still reports a directory onto a file. The spec's decision is corrected. Pinned by the case `cp-mv-n-skips-quietly`.
+
+L5: recorded in the spec as two kept differences of order; no code.
 
 ## Verdict
 
