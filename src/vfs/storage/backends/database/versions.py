@@ -30,16 +30,17 @@ live-body row at its original body-start label.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from functools import partial
+from typing import TYPE_CHECKING
 
 from sqlalchemy import bindparam, select, update
 
 from vfs.authority import Authority
 from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
-from vfs.models.version import content_digest, measure_bytes, measure_text
-from vfs.models.versioning import line_diff_stats
-from vfs.offload import offload_pool, offloaded_per_call
+from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, measure_bytes, measure_text
+from vfs.models.versioning import diff_line_count, line_diff_stats_batch
+from vfs.offload import call_offloaded, offload_pool
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.membership import membership
@@ -57,10 +58,6 @@ if TYPE_CHECKING:
     from vfs.models.version import BodyMetrics
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.staging import StagedEntry
-
-# Combined UTF-8 byte ceiling (old + new) above which a text replacement
-# skips diff-stat calculation and stores None so huge files never stall a batch.
-DIFF_STATS_MAX_BYTES: Final = 1_048_576
 
 
 # ---------------------------------------------------------------------------
@@ -161,17 +158,15 @@ async def _mint_created(
     rows: list[dict[str, object]] = []
     subjects: list[dict[str, object]] = []
     for staged in created:
-        digest = staged.content_hash or content_digest(
-            staged.data if staged.source == "bytes" and staged.data is not None else (staged.content or "")
-        )
-        added = len((staged.content or "").splitlines(keepends=True)) if staged.source == "text" else None
+        assert staged.content_hash is not None
+        added = diff_line_count(staged.content or "") if staged.source == "text" else None
         removed = 0 if staged.source == "text" else None
         rows.append(
             _live_row(
                 staged.entry_id,
                 staged.version,
                 source=staged.source,
-                content_hash=digest,
+                content_hash=staged.content_hash,
                 lines=staged.lines,
                 size_bytes=staged.size_bytes,
                 who=who,
@@ -205,14 +200,19 @@ async def _mint_replaced(
         session, tables, profile, membership_budget, [s.entry_id for s in ordered]
     )
     in_hand = [s for s in ordered if s.base_content is not None or s.base_data is not None]
-    held = [(s.entry_id, s.base_content, s.base_data) for s in in_hand]
-    minted = await _mint_replaced_page(session, tables, held, by_id, live_versions, who=who, revision=revision, now=now)
+    minted = 0
+    for page in byte_chunked(in_hand, _pre_image_size, BLOB_PAGE_BYTES):
+        for slice_entries in chunked(page, membership_budget):
+            held = [(s.entry_id, s.base_content, s.base_data) for s in slice_entries]
+            minted += await _mint_replaced_page(
+                session, tables, membership_budget, held, by_id, live_versions, who=who, revision=revision, now=now
+            )
     unread = [s for s in ordered if s.base_content is None and s.base_data is None]
     for page in byte_chunked(unread, _pre_image_size, BLOB_PAGE_BYTES):
         for ids in chunked([staged.entry_id for staged in page], membership_budget):
             bodies = await _read_pre_images(session, tables, profile, ids)
             minted += await _mint_replaced_page(
-                session, tables, bodies, by_id, live_versions, who=who, revision=revision, now=now
+                session, tables, membership_budget, bodies, by_id, live_versions, who=who, revision=revision, now=now
             )
     return minted
 
@@ -256,6 +256,7 @@ async def _read_pre_images(
 async def _mint_replaced_page(
     session: AsyncSession,
     tables: VFSTables,
+    membership_budget: int,
     bodies: Sequence[tuple[str, str | None, bytes | None]],
     by_id: Mapping[str, StagedEntry],
     live_versions: Mapping[str, int],
@@ -265,15 +266,13 @@ async def _mint_replaced_page(
     now: datetime,
 ) -> int:
     """Complete replaced live-body rows and insert new live-body rows for one page of *bodies*."""
-    if not bodies:
-        return 0
     clear_only: list[dict[str, object]] = []
     text_completions: list[dict[str, object]] = []
     binary_completions: list[dict[str, object]] = []
     fallback_texts: list[dict[str, object]] = []
     fallback_binaries: list[dict[str, object]] = []
-    new_live_entries: list[tuple[StagedEntry, str | None, bool]] = []
-    diff_candidates: dict[str, tuple[str, str]] = {}
+    new_live_entries: list[StagedEntry] = []
+    diff_candidates: list[tuple[str, str, str, int]] = []
 
     for entry_id, text, data in bodies:
         staged = by_id[entry_id]
@@ -282,7 +281,7 @@ async def _mint_replaced_page(
             # Missing body row out of band: clear prior live flag and open the new live row.
             if live_num is not None:
                 clear_only.append({"b_entry_id": entry_id, "b_version_number": live_num})
-            new_live_entries.append((staged, None, False))
+            new_live_entries.append(staged)
             continue
 
         old_source: Source = "bytes" if data is not None else "text"
@@ -307,32 +306,22 @@ async def _mint_replaced_page(
             )
             (fallback_binaries if data is not None else fallback_texts).append(fallback)
 
-        can_diff = (
-            old_source == "text"
-            and staged.source == "text"
-            and text is not None
-            and staged.content is not None
-            and metrics.size_bytes + staged.size_bytes <= DIFF_STATS_MAX_BYTES
-        )
-        if can_diff:
-            assert text is not None and staged.content is not None
-            diff_candidates[entry_id] = (text, staged.content)
-        new_live_entries.append((staged, text if can_diff else None, can_diff))
+        if old_source == "text" and staged.source == "text" and text is not None and staged.content is not None:
+            diff_candidates.append((entry_id, text, staged.content, metrics.size_bytes + staged.size_bytes))
+        new_live_entries.append(staged)
 
     diff_stats = await _compute_diff_stats(diff_candidates)
     new_live_rows: list[dict[str, object]] = []
     subjects: list[dict[str, object]] = []
-    for staged, _, _ in new_live_entries:
+    for staged in new_live_entries:
+        assert staged.content_hash is not None
         added, removed = diff_stats.get(staged.entry_id, (None, None))
-        digest = staged.content_hash or content_digest(
-            staged.data if staged.source == "bytes" and staged.data is not None else (staged.content or "")
-        )
         new_live_rows.append(
             _live_row(
                 staged.entry_id,
                 staged.version,
                 source=staged.source,
-                content_hash=digest,
+                content_hash=staged.content_hash,
                 lines=staged.lines,
                 size_bytes=staged.size_bytes,
                 who=who,
@@ -344,7 +333,7 @@ async def _mint_replaced_page(
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
 
-    await _apply_completions(session, tables, clear_only, text_completions, binary_completions)
+    await _apply_completions(session, tables, membership_budget, clear_only, text_completions, binary_completions)
     await bulk_insert(session, tables.versions, fallback_texts)
     for page in byte_chunked(fallback_binaries, _blob_size, BLOB_PAGE_BYTES):
         await bulk_insert(session, tables.versions, page)
@@ -356,6 +345,7 @@ async def _mint_replaced_page(
 async def _apply_completions(
     session: AsyncSession,
     tables: VFSTables,
+    membership_budget: int,
     clear_only: Sequence[dict[str, object]],
     text_completions: Sequence[dict[str, object]],
     binary_completions: Sequence[dict[str, object]],
@@ -371,7 +361,8 @@ async def _apply_completions(
             )
             .values(body_is_live=False)
         )
-        await session.execute(clear_stmt, list(clear_only))
+        for chunk in chunked(clear_only, membership_budget):
+            await session.execute(clear_stmt, list(chunk))
     if not text_completions and not binary_completions:
         return
     fill_stmt = (
@@ -389,47 +380,30 @@ async def _apply_completions(
             data=bindparam("u_data"),
         )
     )
-    if text_completions:
-        await session.execute(fill_stmt, list(text_completions))
+    for page in byte_chunked(text_completions, _completion_text_size, BLOB_PAGE_BYTES):
+        for chunk in chunked(page, membership_budget):
+            await session.execute(fill_stmt, list(chunk))
     for page in byte_chunked(binary_completions, _completion_blob_size, BLOB_PAGE_BYTES):
-        await session.execute(fill_stmt, list(page))
+        for chunk in chunked(page, membership_budget):
+            await session.execute(fill_stmt, list(chunk))
 
 
-async def _compute_diff_stats(candidates: Mapping[str, tuple[str, str]]) -> dict[str, tuple[int, int]]:
-    """Compute ``(lines_added, lines_removed)`` for text replacement pairs, offloading heavy diffs."""
+async def _compute_diff_stats(
+    candidates: Sequence[tuple[str, str, str, int]],
+) -> dict[str, tuple[int | None, int | None]]:
+    """Compute ``(lines_added, lines_removed)`` for text replacements, offloading heavy UTF-8 batches."""
     if not candidates:
         return {}
-    out: dict[str, tuple[int, int]] = {}
-    heavy_ids: list[str] = []
-    heavy_pairs: list[tuple[str, str]] = []
-    for entry_id, (old, new) in candidates.items():
-        if _is_fast_diff(old, new):
-            out[entry_id] = line_diff_stats(old, new)
-        else:
-            heavy_ids.append(entry_id)
-            heavy_pairs.append((old, new))
-    if heavy_pairs:
-        results = await offloaded_per_call(offload_pool(), heavy_pairs, _diff_pair, size=_pair_size)
-        out.update(zip(heavy_ids, results, strict=True))
-    return out
-
-
-def _is_fast_diff(old: str, new: str) -> bool:
-    """True when ``line_diff_stats`` takes its O(1) prefix/empty shortcut without ``SequenceMatcher``."""
-    if old == new or not old or not new:
-        return True
-    if new.startswith(old):
-        tail = new[len(old) :]
-        return old.endswith("\n") or (not old.endswith("\r") and not tail.startswith("\r"))
-    return False
-
-
-def _diff_pair(pair: tuple[str, str]) -> tuple[int, int]:
-    return line_diff_stats(pair[0], pair[1])
-
-
-def _pair_size(pair: tuple[str, str]) -> int:
-    return len(pair[0]) + len(pair[1])
+    pairs = [(old, new) for _, old, new, _ in candidates]
+    total_bytes = sum(size for _, _, _, size in candidates)
+    if total_bytes >= MEASURE_OFFLOAD_BYTES:
+        computed = await call_offloaded(offload_pool(), partial(line_diff_stats_batch, pairs))
+    else:
+        computed = line_diff_stats_batch(pairs)
+    return {
+        entry_id: ((None, None) if stats is None else stats)
+        for (entry_id, _, _, _), stats in zip(candidates, computed, strict=True)
+    }
 
 
 def _live_row(
@@ -525,3 +499,9 @@ def _completion_blob_size(row: Mapping[str, object]) -> int:
     data = row["u_data"]
     assert isinstance(data, bytes)
     return len(data)
+
+
+def _completion_text_size(row: Mapping[str, object]) -> int:
+    size = row["u_size_bytes"]
+    assert isinstance(size, int)
+    return size

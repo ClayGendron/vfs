@@ -16,12 +16,24 @@ from __future__ import annotations
 
 import difflib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final
 
 from unidiff import PatchSet
 from unidiff.constants import LINE_TYPE_ADDED, LINE_TYPE_CONTEXT, LINE_TYPE_NO_NEWLINE
 
+from vfs.native import extension
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 SNAPSHOT_INTERVAL: int = 10
 """Take a full snapshot every N versions (forward diffs between snapshots)."""
+
+DIFF_MAX_EDIT_DISTANCE: Final[int] = extension().DIFF_MAX_EDIT_DISTANCE
+"""Default shortest-edit-distance cap (``added + removed``) for :func:`line_diff_stats`."""
+
+DIFF_MAX_CHANGED_BYTES: Final[int] = extension().DIFF_MAX_CHANGED_BYTES
+"""Default post-trim changed-region byte ceiling when both sides remain non-empty."""
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
 
@@ -45,37 +57,39 @@ class VersionRecord:
 # ---------------------------------------------------------------------------
 
 
-def line_diff_stats(old: str, new: str) -> tuple[int, int]:
-    """Return ``(lines_added, lines_removed)`` between two text bodies under line-level diffing.
+def diff_line_count(text: str) -> int:
+    """Count ``\\n``-terminated lines under the diff law (zero for empty; trailing ``\\n`` adds no extra line)."""
+    if not text:
+        return 0
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
 
-    Pure creates, clears, identical bodies and clean appends skip ``SequenceMatcher``
-    and match its line counts exactly.
+
+def line_diff_stats(
+    old: str,
+    new: str,
+    *,
+    max_edit_distance: int = DIFF_MAX_EDIT_DISTANCE,
+) -> tuple[int, int] | None:
+    """Return ``(lines_added, lines_removed)`` between two text bodies via the Rust Myers kernel.
+
+    Lines terminate at ``\\n`` (matching Unix ``diff(1)``, Plan 9 ``diff(1)`` and ``git diff``).
+    Identical leading and trailing complete lines are trimmed on raw UTF-8 bytes before line
+    splitting, so creates, clears, appends and prepends of any size finish in O(N) time and
+    O(1) memory. Returns ``None`` only when both trimmed middles remain non-empty and exceed
+    :data:`DIFF_MAX_CHANGED_BYTES` or *max_edit_distance*.
     """
-    if old == new:
-        return (0, 0)
-    if not old:
-        return (len(new.splitlines(keepends=True)), 0)
-    if not new:
-        return (0, len(old.splitlines(keepends=True)))
-    if new.startswith(old):
-        tail = new[len(old) :]
-        if old.endswith("\n"):
-            return (len(tail.splitlines(keepends=True)), 0)
-        if not old.endswith("\r") and not tail.startswith("\r"):
-            return (len(tail.splitlines(keepends=True)), 1)
-    old_lines = old.splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
-    added = 0
-    removed = 0
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
-        if tag == "insert":
-            added += j2 - j1
-        elif tag == "delete":
-            removed += i2 - i1
-        elif tag == "replace":
-            removed += i2 - i1
-            added += j2 - j1
-    return (added, removed)
+    return extension().line_diff_stats(old, new, max_edit_distance)
+
+
+def line_diff_stats_batch(
+    pairs: Sequence[tuple[str, str]],
+    *,
+    max_edit_distance: int = DIFF_MAX_EDIT_DISTANCE,
+) -> list[tuple[int, int] | None]:
+    """Compute :func:`line_diff_stats` for every ``(old, new)`` pair off the GIL (parallel for large batches)."""
+    if not pairs:
+        return []
+    return extension().line_diff_stats_batch(list(pairs), max_edit_distance)
 
 
 def compute_diff(old: str, new: str) -> str:

@@ -16,6 +16,7 @@ from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
+from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
@@ -122,9 +123,15 @@ async def test_create_copy_and_replace_record_body_start_attribution_and_diff_st
     assert b_rows[1]["source"] == "text" and b_rows[1]["body_is_live"] is True and b_rows[1]["content"] is None
     assert b_rows[1]["lines_added"] is None and b_rows[1]["lines_removed"] is None
 
-    # 7. Directories mint zero version rows.
+    # 7. Directories (including empty-directory copies) and metadata-only overwrites mint zero version rows.
     assert (await storage.mkdir(path=Path("/dir"), authority=ALICE)).success is True
+    assert (await storage.copy(operations=[ResolvedPair(Path("/dir"), Path("/dir2"))], authority=DAVE)).success is True
     assert await _version_rows(storage, "/dir") == []
+    assert await _version_rows(storage, "/dir2") == []
+    assert (
+        await storage.write(entries=[Entry(path=Path("/raw.bin"), content="same", executable=True)], authority=CAROL)
+    ).success is True
+    assert [r["version_number"] for r in await _version_rows(storage, "/raw.bin")] == [1, 2]
     await storage.close()
 
 
@@ -162,16 +169,126 @@ async def test_missing_body_on_overwrite_clears_prior_live_flag_and_opens_new_li
     await storage.close()
 
 
-async def test_oversized_text_overwrite_skips_diff_stats(tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch) -> None:
-    """When old + new UTF-8 bytes exceed DIFF_STATS_MAX_BYTES, diff stats stay None instead of stalling."""
-    monkeypatch.setattr(versions_module, "DIFF_STATS_MAX_BYTES", 20)
+async def test_large_append_keeps_diff_stats_and_huge_rewrite_skips_them(tmp_path: FsPath) -> None:
+    """Appending to a 600 KB file still records exact diff stats; a rewrite past DIFF_MAX_EDIT_DISTANCE stores None."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
-    assert (await storage.write(entries=[Entry(path=Path("/big.txt"), content="a" * 15)], authority=ALICE)).success
-    assert (await storage.write(entries=[Entry(path=Path("/big.txt"), content="b" * 15)], authority=BOB)).success
+
+    big_base = "record payload padding text line\n" * 20_000  # ~660 KB
+    assert (await storage.write(entries=[Entry(path=Path("/log.txt"), content=big_base)], authority=ALICE)).success
+    assert (
+        await storage.write(entries=[Entry(path=Path("/log.txt"), content="tail\n")], append=True, authority=BOB)
+    ).success
+    l1, l2 = await _version_rows(storage, "/log.txt")
+    assert l1["lines_added"] == 20_000 and l1["lines_removed"] == 0
+    assert l2["lines_added"] == 1 and l2["lines_removed"] == 0
+
+    # Complete rewrite of 2,500 lines -> 2,500 distinct lines (edit distance 5,000 > 4,096 cap).
+    old_many = "".join(f"old-{i}\n" for i in range(2_500))
+    new_many = "".join(f"new-{i}\n" for i in range(2_500))
+    assert (await storage.write(entries=[Entry(path=Path("/big.txt"), content=old_many)], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/big.txt"), content=new_many)], authority=BOB)).success
     v1, v2 = await _version_rows(storage, "/big.txt")
-    assert v1["lines_added"] == 1 and v1["lines_removed"] == 0
+    assert v1["lines_added"] == 2_500 and v1["lines_removed"] == 0
     assert v2["lines_added"] is None and v2["lines_removed"] is None
+    await storage.close()
+
+
+async def test_missing_live_version_row_falls_back_for_text_and_bytes(tmp_path: FsPath) -> None:
+    """Deleting a live version row out of band still archives both text and bytes pre-images cleanly."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    assert (
+        await storage.write(
+            entries=[Entry(path=Path("/t.txt"), content="v1\n"), Entry(path=Path("/b.bin"), data=b"\x00\x01\x02")],
+            authority=ALICE,
+        )
+    ).success
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(delete(storage._host.tables.versions))
+
+    assert (
+        await storage.write(
+            entries=[Entry(path=Path("/t.txt"), content="v2\n"), Entry(path=Path("/b.bin"), data=b"\x03\x04\x05\x06")],
+            authority=BOB,
+        )
+    ).success
+    t_rows = await _version_rows(storage, "/t.txt")
+    b_rows = await _version_rows(storage, "/b.bin")
+    assert [(r["version_number"], r["body_is_live"], r["content"]) for r in t_rows] == [
+        (1, False, "v1\n"),
+        (2, True, None),
+    ]
+    assert [(r["version_number"], r["body_is_live"], r["data"]) for r in b_rows] == [
+        (1, False, b"\x00\x01\x02"),
+        (2, True, None),
+    ]
+    await storage.close()
+
+
+async def test_heavy_diff_batch_offloads_by_utf8_bytes_and_handles_repetitive_h1(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UTF-8 batches at or above MEASURE_OFFLOAD_BYTES offload via run_in_executor; repetitive H1 completes fast."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+
+    # Adversarial H1 repetitive lines (11.7 KB) — stays exact and fast.
+    assert (
+        await storage.write(entries=[Entry(path=Path("/rep.txt"), content="line1\nline2\n" * 450)], authority=ALICE)
+    ).success
+    assert (
+        await storage.write(entries=[Entry(path=Path("/rep.txt"), content="line1\nchanged\n" * 450)], authority=BOB)
+    ).success
+    _, r2 = await _version_rows(storage, "/rep.txt")
+    assert (r2["lines_added"], r2["lines_removed"]) == (450, 450)
+
+    # CJK text: 20,000 chars = 60,000 UTF-8 bytes per side -> 120,000 UTF-8 bytes >= 100,000 (offloads!).
+    cjk_old = ("漢" * 100 + "\n") * 200
+    cjk_new = cjk_old + "新\n"
+    assert (await storage.write(entries=[Entry(path=Path("/cjk.txt"), content=cjk_old)], authority=ALICE)).success
+
+    real_call = versions_module.call_offloaded
+    offload_calls = 0
+
+    async def spy_call(executor: Any, work: Any) -> Any:
+        nonlocal offload_calls
+        offload_calls += 1
+        return await real_call(executor, work)
+
+    monkeypatch.setattr(versions_module, "call_offloaded", spy_call)
+    assert (await storage.write(entries=[Entry(path=Path("/cjk.txt"), content=cjk_new)], authority=BOB)).success
+    assert offload_calls == 1
+    _, c2 = await _version_rows(storage, "/cjk.txt")
+    assert (c2["lines_added"], c2["lines_removed"]) == (1, 0)
+    await storage.close()
+
+
+async def test_edit_pages_in_hand_pre_images_and_text_completions(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In-hand edit batches respect BLOB_PAGE_BYTES and membership_budget when completing live rows."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    paths = [Path(f"/e{i}.txt") for i in range(4)]
+    assert (
+        await storage.write(
+            entries=[Entry(path=p, content=f"hello-{i}\nbody\n") for i, p in enumerate(paths)], authority=ALICE
+        )
+    ).success
+    monkeypatch.setattr(versions_module, "BLOB_PAGE_BYTES", 20)
+    edited = await storage.edit(
+        paths=paths,
+        edits=[EditOperation(old="body", new="updated\nextra")],
+        authority=BOB,
+    )
+    assert edited.success is True
+    for p in paths:
+        v1, v2 = await _version_rows(storage, str(p))
+        assert v1["body_is_live"] is False and v1["actor"] == "alice" and v1["content"] is not None
+        assert (
+            v2["body_is_live"] is True and v2["actor"] == "bob" and (v2["lines_added"], v2["lines_removed"]) == (2, 1)
+        )
     await storage.close()
 
 

@@ -38,6 +38,7 @@ from ulid import ULID
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
 from vfs.models import Change, content_digest, encoded_at_creation
+from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
@@ -612,7 +613,7 @@ async def _copy_bodies(
                 if row.content is not None:
                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
                     if row.data is None:
-                        text_lines[dest_id] = len(row.content.splitlines(keepends=True))
+                        text_lines[dest_id] = diff_line_count(row.content)
                         if row.content_hash is None:
                             body_hashes[dest_id] = content_digest(row.content)
                 if row.data is not None:

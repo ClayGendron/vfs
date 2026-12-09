@@ -15,6 +15,10 @@ use pyo3::types::PyBytes;
 
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
+use crate::diff::{
+    DEFAULT_MAX_CHANGED_BYTES, DEFAULT_MAX_EDIT_DISTANCE, line_diff_stats as diff_stats,
+    line_diff_stats_batch as diff_stats_batch,
+};
 use crate::glob::{Atom, GlobProgram as Program, GlobSet as Set, fold_atoms, judge_batch};
 use crate::gram_fold::{
     GRAM_FOLD_LARGEST_ORBIT, gram_fold_digest as fold_digest, gram_fold_entries as fold_entries,
@@ -32,7 +36,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 19;
+const PROTOCOL_VERSION: u32 = 20;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -701,9 +705,38 @@ fn candidate_ids(
         .map_err(|err| PyValueError::new_err(err.to_string()))
 }
 
+/// Exact `(lines_added, lines_removed)` between two UTF-8 text bodies under `\n`-line
+/// Myers O(ND), or `None` when the post-trim changed region exceeds the edit-distance or
+/// byte cap. Runs off the GIL.
+#[pyfunction]
+#[pyo3(signature = (old, new, max_edit_distance=DEFAULT_MAX_EDIT_DISTANCE))]
+fn line_diff_stats(
+    py: Python<'_>,
+    old: PyBackedStr,
+    new: PyBackedStr,
+    max_edit_distance: usize,
+) -> Option<(usize, usize)> {
+    py.detach(|| diff_stats(old.as_bytes(), new.as_bytes(), max_edit_distance))
+}
+
+/// Batched `(lines_added, lines_removed)` over `(old, new)` text pairs, running off the
+/// GIL and parallelizing large batches across rayon workers.
+#[pyfunction]
+#[pyo3(signature = (pairs, max_edit_distance=DEFAULT_MAX_EDIT_DISTANCE))]
+fn line_diff_stats_batch(
+    py: Python<'_>,
+    pairs: Vec<(PyBackedStr, PyBackedStr)>,
+    max_edit_distance: usize,
+) -> Vec<Option<(usize, usize)>> {
+    let views: Vec<(&[u8], &[u8])> = pairs.iter().map(|(old, new)| (old.as_bytes(), new.as_bytes())).collect();
+    py.detach(|| diff_stats_batch(&views, max_edit_distance))
+}
+
 #[pymodule(name = "_native")]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PROTOCOL_VERSION", PROTOCOL_VERSION)?;
+    m.add("DIFF_MAX_EDIT_DISTANCE", DEFAULT_MAX_EDIT_DISTANCE)?;
+    m.add("DIFF_MAX_CHANGED_BYTES", DEFAULT_MAX_CHANGED_BYTES)?;
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
@@ -730,6 +763,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vector_topk, m)?)?;
     m.add_function(wrap_pyfunction!(centrality_prior, m)?)?;
     m.add_function(wrap_pyfunction!(glob_set, m)?)?;
+    m.add_function(wrap_pyfunction!(line_diff_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(line_diff_stats_batch, m)?)?;
     m.add_class::<PostingsBuilder>()?;
     m.add_class::<LexicalBuilder>()?;
     m.add_class::<ContentMatcher>()?;

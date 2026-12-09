@@ -164,3 +164,23 @@ class HistoryContract:
         assert deleted.success is False and deleted.errors[0].kind == ErrorKind.not_found
         trash = await storage.versions(path=Path("/.vfs/trash/sec/a2.md"), authority=BOB)
         assert trash.success is False and trash.errors[0].kind == ErrorKind.not_found
+
+    @needs("versions", "write", "copy")
+    async def test_versions_records_copy_append_source_switch_and_diff_stats(self, storage: Any) -> None:
+        src = Path("/src.md")
+        dst = Path("/dst.md")
+        assert (await storage.write(entries=[Entry(path=src, content="a\nb\n")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=src, content="c\n")], append=True, authority=BOB)).success
+        assert (await storage.copy(operations=[ResolvedPair(src, dst)], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=dst, data=b"a\nb\nc\n")], authority=BOB)).success
+
+        src_hist = await storage.versions(path=src, authority=ALICE)
+        assert [(r.version, r.actor, r.lines_added, r.lines_removed) for r in src_hist.rows] == [
+            (2, "bob", 1, 0),
+            (1, "alice", 2, 0),
+        ]
+        dst_hist = await storage.versions(path=dst, authority=ALICE)
+        assert [(r.version, r.actor, r.source, r.lines_added, r.lines_removed) for r in dst_hist.rows] == [
+            (2, "bob", "bytes", None, None),
+            (1, "alice", "text", 3, 0),
+        ]

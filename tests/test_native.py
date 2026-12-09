@@ -276,7 +276,9 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 19
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 20
+        assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
+        assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
         assert callable(_native.gram_fold) and callable(_native.gram_fold_digest)
         assert callable(_native.gram_fold_entries) and _native.GRAM_FOLD_LARGEST_ORBIT == 4
         assert dict(_native.SHELL_BUDGETS)["verb_calls"] == 10_000
