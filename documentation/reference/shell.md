@@ -146,7 +146,7 @@ Each of these programs reads its options as GNU's getopt does. Flags may be clus
 
 `xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command names a file or a directory, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command.
 
-`stat -c` serves `%n`, `%N`, `%s`, `%F` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. A time, an owner or a mode is not carried, so `%y` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`.
+`stat -c` serves `%n`, `%N`, `%s`, `%F`, `%A`, `%a` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. `%A` is the mode `ls -l` prints, and `%a` its octal digits, such as `644` for a file the caller may read and write. A time or an owner is not carried, so `%y` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`.
 
 ### `chmod` and `test -x`
 
