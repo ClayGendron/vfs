@@ -138,7 +138,20 @@ _GREP_LONG: Final[dict[str, str]] = {
     "invert-match": "v",
     "line-regexp": "x",
     "word-regexp": "w",
+    "fixed-regexp": "F",
 }
+
+_GREP_LIBRARY_LONG: Final = (
+    "basic-regexp", "extended-regexp", "fixed-regexp", "fixed-strings", "perl-regexp", "after-context",
+    "before-context", "binary-files", "byte-offset", "context", "color", "colour", "count", "devices",
+    "directories", "dereference-recursive", "exclude", "exclude-from", "exclude-dir", "file",
+    "files-with-matches", "files-without-match", "group-separator", "include", "ignore-case",
+    "no-ignore-case", "initial-tab", "label", "line-buffered", "line-number", "line-regexp", "max-count",
+    "no-filename", "no-group-separator", "no-messages", "null", "null-data", "only-matching", "quiet",
+    "recursive", "regexp", "invert-match", "silent", "text", "binary", "with-filename", "word-regexp",
+    "files-from",
+)  # fmt: skip
+"""The long options the library's ``grep`` reads, so a unique prefix of one is read as that one."""
 
 _GREP_LONG_VALUED: Final[dict[str, str]] = {
     "max-count": "m",
@@ -415,6 +428,7 @@ def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
             continue
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
+            name = _grep_long_name(name)
             digits = None
             if name in _GREP_IGNORED:
                 continue
@@ -427,6 +441,16 @@ def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
                 continue
             if name in _GREP_LONG_WALKED:
                 walked = walked or _GREP_LONG_WALKED[name]
+                continue
+            if name in ("regexp", "file") and not equals:
+                if index >= len(words):
+                    return None
+                value = words[index]
+                index += 1
+                equals = "="
+            if name == "file":
+                walked = walked or "f"
+                patterns.append(value)
                 continue
             if name in ("regexp", "include", "exclude"):
                 if not equals:
@@ -503,7 +527,9 @@ def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
     if (includes or excludes) and "count" in options:
         return None
     if "-" in operands:
-        return None
+        if files_from is not None or len(operands) == 1:
+            return None
+        return _Walks("- beside a directory", ", or search the directory and the input apart", tuple(operands))
     if walked is None and (before < 0 or after < 0 or (max_count is not None and max_count < 1)):
         walked = "m" if max_count == 0 else "count"
     if walked is not None:
@@ -545,6 +571,14 @@ def _word_edged(literal: str | None) -> bool:
         ch == "_" or unicodedata.category(ch)[0] == "L" or unicodedata.category(ch) == "Nd"
         for ch in (literal[0], literal[-1])
     )
+
+
+def _grep_long_name(name: str) -> str:
+    """A long option as the library's getopt reads it: the one name it is, or a unique prefix of."""
+    if name in _GREP_LIBRARY_LONG:
+        return name
+    found = [known for known in _GREP_LIBRARY_LONG if known.startswith(name)]
+    return found[0] if len(found) == 1 else name
 
 
 def _grep_counts(counts: list[tuple[str, int]]) -> tuple[int, int, int | None]:
