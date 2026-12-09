@@ -29,10 +29,11 @@
 //! Status 0 when a line matched, 1 when none did, 2 on an error.
 
 use super::Prog;
-use super::pure::{Forms, Misuse, getopt, long, unserved};
+use super::{Forms, Misuse, getopt, long, unserved};
+use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
 use crate::machine::regex::Regex;
-use crate::machine::{EntryKind, Flow, Reply, Request};
+use crate::machine::{EntryKind, Flow};
 
 /// The status of an error or a misuse.
 const TROUBLE: i32 = 2;
@@ -103,6 +104,8 @@ const RG: Forms = Forms {
     ],
     unserved: "PrfUz0p",
     numbers: false,
+    stops: false,
+    attached: "",
     status: TROUBLE,
 };
 
@@ -431,10 +434,8 @@ async fn walk(
             continue;
         }
         let absolute = prog.abs(&dir);
-        crate::machine::exec::sync_path(prog.sh, &absolute).await?;
-        let entries = match prog.request(Request::List { path: absolute }).await? {
-            Reply::Entries(entries) => entries,
-            _ => continue,
+        let Ok(entries) = list_all(prog.sh, &absolute).await? else {
+            continue;
         };
         let mut found = Vec::new();
         for entry in entries {

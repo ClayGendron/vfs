@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
+from vfs.params import INT_CEILING
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.served import find, grep
 
@@ -83,6 +84,9 @@ UNREAD_INPUT: Final = "standard input was not read; add --files-from=- to read p
 """What a finding program prints for a pipe it was handed and not told to read; it exits 2."""
 
 _LEVELS: Final = frozenset(rung for rung in RUNGS if rung != "none")
+
+_CEILING_DIGITS: Final = len(str(INT_CEILING))
+"""Digits of the largest count a verb takes; a count option with more significant digits is past it."""
 
 
 # ---------------------------------------------------------------------------
@@ -408,12 +412,17 @@ def _last(options: dict[str, list[str]], letter: str) -> str | None:
 
 
 def _count(value: str | None, *, zero: bool = False) -> int | None | bool:
-    """A count option's value: ``None`` when not given, ``False`` when it is no count."""
+    """A count option's value: ``None`` when not given, ``False`` when it is no count or past the verbs'
+    ceiling. The digits are measured before any is converted, so a word of any length is read in its
+    length's time."""
     if value is None:
         return None
-    if not (value.isascii() and value.isdigit()) or (int(value) == 0 and not zero):
+    if not (value.isascii() and value.isdigit()):
         return False
-    return int(value)
+    digits = value.lstrip("0")
+    if len(digits) > _CEILING_DIGITS or int(digits or "0") > INT_CEILING or (not digits and not zero):
+        return False
+    return int(digits or "0")
 
 
 def _rung(level: str) -> Rung:

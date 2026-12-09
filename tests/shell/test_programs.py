@@ -209,7 +209,7 @@ async def test_an_include_after_an_exclude_is_the_librarys() -> None:
         fs, "grep -r --exclude='a*' --include='*.md' alpha docs", AGENT, cwd="/work", env=ENVIRONMENT
     )
     await fs.close()
-    assert "unrecognized option" in result.stderr
+    assert result.stderr == "grep: option '--exclude=a*' is not supported\n"
 
 
 async def test_a_recursive_grep_over_two_hundred_files_is_one_grep_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -405,12 +405,14 @@ async def _graph() -> AsyncVirtualFileSystem:
         ("glob '*.md' /g", "glob", "/g/a.md\n/g/b.md\n/g/c.md\n/g/sub/d.md\n", 0),
         ("cd /g && glob -t d '*' .", "glob", "/g\n/g/sub\n", 0),
         ("glob -n 1 'a.*' /g", "glob", "/g/a.md\n", 0),
+        ("glob -n 0002147483647 'a.*' /g", "glob", "/g/a.md\n", 0),
         ("glob --type=f -- '*' /g/sub", "glob", "/g/sub/d.md\n", 0),
         ("glob --type f '*' /g/sub", "glob", "/g/sub/d.md\n", 0),
         ("traverse -d all outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n/g/c.md\n", 0),
         ("traverse meet /g/a.md /g/c.md", "traverse", "/g/a.md\n/g/c.md\n/g/b.md\n", 0),
         ("glob '*.py' /g", "glob", "", 1),
         ("traverse outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
+        ("trav outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
         ("traverse -d 2 outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n/g/c.md\n", 0),
         ("traverse -d 2 -t links outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
         ("traverse -e -d 2 outbound /g/a.md", "traverse", "/g/a.md\tlinks\t/g/b.md\n/g/b.md\tcites\t/g/c.md\n", 0),
@@ -469,6 +471,11 @@ TROUBLE = frozenset({"glob '*.md' /nope /g", "glob 'a**' /g"})
             2,
         ),
         ("search -n x alpha", "search: invalid limit: \u2018x\u2019\n", 2),
+        ("search -n 2147483648 alpha", "search: invalid limit: \u20182147483648\u2019\n", 2),
+        ("search -n 000 alpha", "search: invalid limit: \u2018000\u2019\n", 2),
+        (f"search -n {'9' * 5000} alpha", f"search: invalid limit: \u2018{'9' * 5000}\u2019\n", 2),
+        ("glob -n 2147483648 '*'", "glob: invalid count: \u20182147483648\u2019\n", 2),
+        ("traverse -d 99999999999 outbound /g/a.md", "traverse: invalid depth: \u201899999999999\u2019\n", 2),
         ("search", "search: missing query\n", 2),
         ("traverse", "traverse: missing method\n", 2),
         ("traverse sideways /g/a.md", "traverse: invalid method: \u2018sideways\u2019\n", 2),

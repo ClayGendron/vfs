@@ -14,7 +14,7 @@
 //! does not give prints `unknown`.
 
 use super::Prog;
-use super::pure::{Forms, getopt, long, misuse, unserved, usage};
+use super::{Forms, getopt, long, misuse, unserved, usage};
 use crate::machine::{Flow, Reply, Request};
 
 const USAGE: i32 = 1;
@@ -37,6 +37,8 @@ const WHOAMI: Forms = Forms {
     long: &[unserved("help"), unserved("version")],
     unserved: "",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -81,6 +83,8 @@ const HOSTNAME: Forms = Forms {
     ],
     unserved: "adFiIAybVh",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -130,6 +134,8 @@ const UNAME: Forms = Forms {
     ],
     unserved: "",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 

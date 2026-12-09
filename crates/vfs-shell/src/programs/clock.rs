@@ -18,7 +18,7 @@
 //! where the timeout's interval does.
 
 use super::Prog;
-use super::pure::usage;
+use super::usage;
 use crate::machine::{Flow, Reply, Request};
 
 /// GNU's status for a misuse of either.

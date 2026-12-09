@@ -1,6 +1,6 @@
 # A lastpipe stage that stops reading ends its writer
 
-A short spec, written on 2026-12-06 and not reviewed. Nothing is built. Checked against `dev` at `e975f5cf` with the first landing of [the list of paths](../2026-12-06-a-finding-program-reads-a-list-of-paths-when-told-to/spec.md) applied. It records a defect of the shell machine that the code review of that landing observed and that the landing neither made nor touched.
+A short spec, written on 2026-12-06. Built on 2026-12-09: the `lastpipe` arm of `run_stages` in `crates/vfs-shell/src/machine/exec.rs` polls the other stages while the last stage runs, restores descriptor 0 as soon as the last stage is done, and only then waits for the other stages. The law `a_lastpipe_stage_that_stops_reading_ends_its_writer` in `crates/vfs-shell/tests/laws.rs` pins the four lines below with bash 5.3.15's answers from the pinned image, which match bash 5.2.21's; before the change three of them ended with `Internal("the line waits on nothing")`. Run: `cargo test --release -p vfs-shell -p vfs-shell-wasm`, the corpus's `lastpipe` cases unchanged.
 
 ## The outcome wanted
 
@@ -25,7 +25,7 @@ READ: with `lastpipe`, `run_stages` runs the last stage in the line's own shell,
 
 ## The problem
 
-A line that sets `lastpipe` and pipes more than 64 KiB into a stage that stops early fails as an internal error, and every command after the pipeline is lost. `head`, `grep -q`, `read` and any program that does not read its input are such stages. The failure is a classified `internal`, not a hang, so no caller waits; but it is the wrong answer, and it is reported as a fault of vfs.
+A line that sets `lastpipe` and pipes more than 64 KiB into a stage that stops early fails as an internal error, and every command after the pipeline is lost. `head`, `read` and any program that does not read its input are such stages; the shell's `grep -q` reads to the end of its input, a separate divergence, specified in [grep stops reading at its answer](../2026-12-09-grep-stops-reading-at-its-answer/spec.md). The failure is a classified `internal`, not a hang, so no caller waits; but it is the wrong answer, and it is reported as a fault of vfs.
 
 ## Decisions
 
@@ -41,9 +41,9 @@ A line that sets `lastpipe` and pipes more than 64 KiB into a stage that stops e
 
 In: the `lastpipe` arm of `run_stages`. Out: every other path of a pipeline.
 
-## Not checked
+## Checked
 
-- Whether a variable set by the last stage, the reason `lastpipe` exists, is still set when the descriptor is restored early. The restore touches descriptors only, so it is expected to be; it is not run.
+- A variable set by the last stage survives the early restore: `shopt -s lastpipe; seq 1 200000 | { read a; x=$a; }; echo ${PIPESTATUS[@]} $x` prints `141 0 1`, as bash does, and the law pins it.
 
 ## One line
 

@@ -11,7 +11,7 @@ The programs of the table in `context/specifications/archive/167-the-shell-pipel
 - Landing 1: `programs/pure.rs`, its option reader and its misuse convention, and `ls -l` printing the kind column.
 - The `value` request (`Request::Value`), which the vfs host answers for `time` and `random` only and refuses as `unsupported` for any other name (`_value` in `src/vfs/shell/host.py`); the reference host does the same.
 - `agents/2026-11-22-a-file-carries-its-executable-bit/spec.md`, a draft whose decision 4 puts `ls -l`'s columns where GNU puts them; not reviewed.
-- [The spec for a builtin's own manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), specified and not built. Its tests 1, 9 and 12 hold a `--help` and a manual for every name of `programs::NAMES`, so each program this spec adds needs a manual in that spec's layout; whichever lands second writes them.
+- [The spec for a builtin's own manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), amended to its fourth review on 2026-12-09 and not built, which governs where the two meet. Its part A writes a stub manual for each of this spec's eleven names under its list `PENDING` (its decision 5), and its part B writes their texts from the option list each new program's file states in its docstring. This build adds no stub and no text, and edits no file under `crates/vfs-shell/src/manuals/`; each new program's module docstring states the options it serves.
 
 ## The problem
 

@@ -4,13 +4,16 @@
 //! chunk, the first write creating, truncating or appending as its operator
 //! says; a command that could act before its redirection ends has that first
 //! write made when the file opens, as bash opens it. A read or a listing of
-//! the same path writes first, so the line sees its own writes.
+//! the same path writes first, so the line sees its own writes. A directory
+//! is listed a page at a time, each page after the key the host gave the last.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use super::io::HubRef;
-use super::{Fatal, HostError, Reply, Request, RequestKey, WriteMode};
+use super::exec::{Flow, sync_path};
+use super::io::{self, HubRef};
+use super::shell::Shell;
+use super::{Entry, Fatal, HostError, Reply, Request, RequestKey, WriteMode};
 
 /// Bytes one read asks for.
 pub const CHUNK: usize = 64 * 1024;
@@ -275,4 +278,56 @@ pub fn dirty_writers(hub: &HubRef, path: Option<&str>) -> Vec<Rc<RefCell<FileWri
             })
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Listings
+// ---------------------------------------------------------------------------
+
+/// One page of a directory, its names in byte order, and the key of the next page while more
+/// may follow. A key that does not pass the one asked with is the host's fault, refused as
+/// `Invalid`; a host whose keys ascend without end is stopped by the line's verb budget. The
+/// caller writes the path first.
+pub async fn list_page(
+    sh: &mut Shell,
+    path: &str,
+    after: Option<String>,
+) -> Result<Result<(Vec<Entry>, Option<String>), HostError>, Flow> {
+    let key = sh.key();
+    let request = Request::List {
+        path: path.to_owned(),
+        after: after.clone(),
+    };
+    Ok(match io::host_call(&sh.hub, key, request).await? {
+        Reply::Entries { mut entries, next } => {
+            if let (Some(next), Some(after)) = (&next, &after)
+                && next.as_bytes() <= after.as_bytes()
+            {
+                return Ok(Err(HostError::Invalid));
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok((entries, next))
+        }
+        Reply::Error(error) => Err(error),
+        _ => Err(HostError::Invalid),
+    })
+}
+
+/// Every child of a directory, in byte order of name: the line's writes to it first, then each
+/// page until one carries no key.
+pub async fn list_all(sh: &mut Shell, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
+    sync_path(sh, path).await?;
+    let mut all = Vec::new();
+    let mut after = None;
+    loop {
+        let (entries, next) = match list_page(sh, path, after).await? {
+            Ok(page) => page,
+            Err(error) => return Ok(Err(error)),
+        };
+        all.extend(entries);
+        match next {
+            Some(next) => after = Some(next),
+            None => return Ok(Ok(all)),
+        }
+    }
 }

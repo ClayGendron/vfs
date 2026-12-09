@@ -25,9 +25,10 @@
 //! files that match.
 
 use super::Prog;
-use super::pure::{Forms, getopt, long, misuse, unserved, usage};
+use super::{Forms, getopt, long, misuse, unserved, usage};
+use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
-use crate::machine::{EntryKind, Flow, Reply, Request};
+use crate::machine::{EntryKind, Flow};
 
 const USAGE: i32 = 1;
 
@@ -50,6 +51,8 @@ const STAT: Forms = Forms {
     ],
     unserved: "ft",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -184,6 +187,8 @@ const FILE: Forms = Forms {
     ],
     unserved: "ifFzZLhkr0NnpsCcmeEdlPS",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -280,6 +285,8 @@ const TREE: Forms = Forms {
     ],
     unserved: "lfxRiqNQpugshDFvtcUrSnCAXJHTo",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -393,11 +400,7 @@ async fn listing(
     keep: &[Pattern],
 ) -> Result<Vec<(String, EntryKind)>, Flow> {
     let absolute = prog.abs(path);
-    crate::machine::exec::sync_path(prog.sh, &absolute).await?;
-    let entries = match prog.request(Request::List { path: absolute }).await? {
-        Reply::Entries(entries) => entries,
-        _ => Vec::new(),
-    };
+    let entries = list_all(prog.sh, &absolute).await?.unwrap_or_default();
     let matches = |patterns: &[Pattern], name: &str| {
         patterns
             .iter()

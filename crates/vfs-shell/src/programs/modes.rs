@@ -10,7 +10,7 @@
 //! chmod go-w s.sh      # one Stat: the bit is kept, and the file must exist
 //! ```
 
-use super::{Prog, describe};
+use super::{Forms, Prog, describe, getopt, long, misuse, unserved};
 use crate::machine::exec::sync_path;
 use crate::machine::{Flow, HostError, Reply, Request};
 
@@ -35,19 +35,30 @@ const WITHOUT_BIT: u32 = 0o644;
 /// The umask the shell's `umask` prints.
 const UMASK: u32 = 0o022;
 
-/// The options GNU's `chmod` knows that this one does not serve, each refused by its spelling.
-const UNSERVED: &[&str] = &[
-    "-R",
-    "--recursive",
-    "-c",
-    "--changes",
-    "-v",
-    "--verbose",
-    "--preserve-root",
-    "--no-preserve-root",
-    "--help",
-    "--version",
-];
+/// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
+const CHMOD: Forms = Forms {
+    flags: "f",
+    valued: "",
+    long: &[
+        unserved("changes"),
+        unserved("dereference"),
+        unserved("recursive"),
+        unserved("no-dereference"),
+        unserved("no-preserve-root"),
+        unserved("preserve-root"),
+        long("quiet", 'f', false),
+        unserved("reference"),
+        long("silent", 'f', false),
+        unserved("verbose"),
+        unserved("help"),
+        unserved("version"),
+    ],
+    unserved: "Rcv",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 1,
+};
 
 /// The letters that open a mode written as an option, as GNU's `chmod -x` reads it.
 const MODE_LETTERS: &str = "rwxXstugoa,+=01234567";
@@ -87,48 +98,28 @@ pub enum Effect {
 // ---------------------------------------------------------------------------
 
 pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut silent = false;
+    // A word such as `-x` is a mode, as GNU's `chmod -x` reads it, until `--`.
     let mut pieces: Vec<String> = Vec::new();
-    let mut operands: Vec<String> = Vec::new();
-    let mut done = false;
-    for arg in args {
-        if done || arg == "-" || !arg.starts_with('-') {
-            operands.push(arg.clone());
-            continue;
-        }
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         if arg == "--" {
-            done = true;
-            continue;
+            words.push(arg.clone());
+            words.extend(rest.by_ref().cloned());
+            break;
         }
-        if UNSERVED.contains(&arg.as_str()) || arg.starts_with("--reference") {
-            prog.err(&format!("option '{arg}' is not supported"))
-                .await?;
-            return Ok(1);
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            if long == "silent" || long == "quiet" {
-                silent = true;
-                continue;
+        match arg.strip_prefix('-') {
+            Some(letters) if letters.starts_with(|c: char| MODE_LETTERS.contains(c)) => {
+                pieces.push(arg.clone());
             }
-            return usage(prog, &format!("unrecognized option '{arg}'")).await;
-        }
-        let letters = arg.get(1..).unwrap_or_default();
-        if letters.starts_with(|c: char| MODE_LETTERS.contains(c)) {
-            pieces.push(arg.clone());
-            continue;
-        }
-        for letter in letters.chars() {
-            match letter {
-                'f' => silent = true,
-                'R' | 'c' | 'v' => {
-                    prog.err(&format!("option '-{letter}' is not supported"))
-                        .await?;
-                    return Ok(1);
-                }
-                other => return usage(prog, &format!("invalid option -- '{other}'")).await,
-            }
+            _ => words.push(arg.clone()),
         }
     }
+    let (options, mut operands) = match getopt(&words, &CHMOD) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &CHMOD, error).await,
+    };
+    let silent = !options.is_empty();
     let from_operand = pieces.is_empty();
     let mode = if from_operand {
         if operands.is_empty() {

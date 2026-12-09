@@ -58,6 +58,11 @@ pub struct Hub {
     pub statuses: Vec<Vec<i32>>,
     /// Refused writes whose writer ended before anyone said so, with their paths, so the line can.
     pub refusals: Vec<(String, super::HostError)>,
+    /// The most bytes any pipe held after a write, and whether a write found a pipe full.
+    #[cfg(test)]
+    pub pipe_peak: usize,
+    #[cfg(test)]
+    pub pipe_blocked: bool,
     /// Milliseconds the line has asked its host to wait, all `Wait`s together.
     pub waited: u64,
     /// The `waited` count each open `timeout` ends at, innermost last, and whether a wait
@@ -96,6 +101,10 @@ impl Hub {
             probe: None,
             statuses: Vec::new(),
             refusals: Vec::new(),
+            #[cfg(test)]
+            pipe_peak: 0,
+            #[cfg(test)]
+            pipe_blocked: false,
             waited: 0,
             bounds: Vec::new(),
         }
@@ -241,10 +250,8 @@ impl Future for Checkpoint {
         if this.waited {
             return Poll::Ready(Ok(()));
         }
-        let spent = match hub.probe.as_mut() {
-            Some(probe) => probe(),
-            None => hub.ticks >= hub.slice_end,
-        };
+        // The machine's own count and its host's fuel probe each end a slice; the first spent wins.
+        let spent = hub.ticks >= hub.slice_end || hub.probe.as_mut().is_some_and(|probe| probe());
         if !spent {
             return Poll::Ready(Ok(()));
         }
@@ -262,7 +269,21 @@ pub struct PipeState {
     buffer: VecDeque<u8>,
     writers: usize,
     readers: usize,
+    /// A reader is parked in a read the buffer cannot answer, and nothing was written since.
+    wanted: bool,
     hub: HubRef,
+}
+
+impl PipeState {
+    /// Mark a reader parked for more; the first mark moves the line, so a waiting writer runs.
+    fn want(&mut self) {
+        if !self.wanted {
+            self.wanted = true;
+            if let Ok(mut hub) = self.hub.try_borrow_mut() {
+                hub.progress = true;
+            }
+        }
+    }
 }
 
 /// A pipe's write end. Clones count as writers; the last one dropped ends the stream.
@@ -280,6 +301,7 @@ pub fn pipe(hub: &HubRef) -> (ReadEnd, WriteEnd) {
         buffer: VecDeque::new(),
         writers: 1,
         readers: 1,
+        wanted: false,
         hub: Rc::clone(hub),
     }));
     (
@@ -360,6 +382,31 @@ impl WriteEnd {
         }
         Ok(Written::All)
     }
+
+    /// Wait until a reader asks for more than the pipe holds: true when every reader has gone
+    /// instead. Bytes the reader took are no demand; only a read left waiting is.
+    pub fn wanted(&self) -> Wanted<'_> {
+        Wanted { end: self }
+    }
+}
+
+pub struct Wanted<'a> {
+    end: &'a WriteEnd,
+}
+
+impl Future for Wanted<'_> {
+    type Output = bool;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<bool> {
+        let state = self.end.pipe.borrow();
+        if state.readers == 0 {
+            return Poll::Ready(true);
+        }
+        if state.wanted {
+            return Poll::Ready(false);
+        }
+        Poll::Pending
+    }
 }
 
 struct PipeWrite<'a> {
@@ -377,6 +424,10 @@ impl Future for PipeWrite<'_> {
         }
         let room = PIPE_CAPACITY.saturating_sub(state.buffer.len());
         if room == 0 {
+            #[cfg(test)]
+            {
+                state.hub.borrow_mut().pipe_blocked = true;
+            }
             return Poll::Pending;
         }
         let count = room.min(self.bytes.len());
@@ -387,7 +438,12 @@ impl Future for PipeWrite<'_> {
             return Poll::Ready(Err(fatal));
         }
         hub.progress = true;
+        state.wanted = false;
         state.buffer.extend(chunk.iter().copied());
+        #[cfg(test)]
+        {
+            hub.pipe_peak = hub.pipe_peak.max(state.buffer.len());
+        }
         Poll::Ready(Ok(Some(count)))
     }
 }
@@ -427,6 +483,7 @@ impl Future for PipeRead<'_> {
             if state.writers == 0 {
                 return Poll::Ready(Vec::new());
             }
+            state.want();
             return Poll::Pending;
         }
         let count = match self.until {
@@ -435,7 +492,10 @@ impl Future for PipeRead<'_> {
                 None if state.writers == 0 || state.buffer.len() >= self.max => {
                     state.buffer.len().min(self.max)
                 }
-                None => return Poll::Pending,
+                None => {
+                    state.want();
+                    return Poll::Pending;
+                }
             },
             None => state.buffer.len().min(self.max),
         };

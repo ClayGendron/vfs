@@ -271,7 +271,7 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
 }
 
 async fn xargs_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {
-    pure::usage(prog, message, XARGS_USAGE).await
+    super::usage(prog, message, XARGS_USAGE).await
 }
 
 /// The byte a `-d` names: one character, or a backslash escape.
@@ -427,7 +427,7 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
 }
 
 async fn timeout_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {
-    pure::usage(prog, message, TIMEOUT_FAILED).await
+    super::usage(prog, message, TIMEOUT_FAILED).await
 }
 
 // ---------------------------------------------------------------------------

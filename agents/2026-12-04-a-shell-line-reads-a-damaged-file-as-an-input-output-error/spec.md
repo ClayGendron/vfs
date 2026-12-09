@@ -1,6 +1,6 @@
 # A shell line that reads a damaged file prints `Input/output error`, never `Invalid argument`
 
-A draft, written on 2026-12-04 on the branch `a-read-refuses-a-body-that-fails-its-recorded-hash` at `455fdcf0`, which is `dev` at `bd9bc4d1` with the read check of [the hash-check-on-read spec](../2026-11-25-a-read-refuses-a-body-that-fails-its-recorded-hash/spec.md). That spec names the missing row in its Scope and says it owes a spec of its own. It is not reviewed, and nothing is built. It serves no roadmap story.
+Built on 2026-12-09 with [the unavailable-write spec](../2026-12-03-a-shell-line-whose-write-is-unavailable-prints-a-word-of-its-own/spec.md) as one change: `cat /f.md` over a damaged file prints `cat: /f.md: Input/output error` and status 1, and keeps the integrity warning. The end-to-end pin on a SQLite file is not built; a replaced `read` stands in for it. A draft, written on 2026-12-04 on the branch `a-read-refuses-a-body-that-fails-its-recorded-hash` at `455fdcf0`, which is `dev` at `bd9bc4d1` with the read check of [the hash-check-on-read spec](../2026-11-25-a-read-refuses-a-body-that-fails-its-recorded-hash/spec.md). That spec names the missing row in its Scope and says it owes a spec of its own. It is not reviewed, and nothing is built. It serves no roadmap story.
 
 ## The outcome wanted
 
@@ -14,17 +14,17 @@ A draft, written on 2026-12-04 on the branch `a-read-refuses-a-body-that-fails-i
 - **The text bash would print.** (RUN.) `os.strerror(errno.EIO)` is `Input/output error`, errno 5, here on Linux.
 - **Other specs add rows to the same table.** (READ.) [The busy-mount spec](../2026-11-25-the-shell-resolves-trav-explains-unavailable-programs-and-reports-a-busy-mount/spec.md)'s decision 6 adds `ErrorKind.busy` and a `Busy` variant; [the cross-mount copy spec](../2026-11-25-a-cross-mount-file-copy-is-a-read-on-one-mount-and-a-write-on-the-other/spec.md) adds `ErrorKind.cross_mount` and `CrossDevice`; [the in-doubt commit spec](../2026-11-25-a-commit-whose-connection-drops-answers-in-doubt/spec.md) leaves a write in doubt at `Invalid argument` by its decision 27. None adds a row for `vfs.unavailable.integrity`.
 
-## Decisions to make
+## Decisions
 
-1. **Which kinds read as an input/output error.** Recommended: `vfs.unavailable.integrity` by an exact row, `"io"`, since a body that fails its hash is the case `EIO` names. The wider option looks a kind up by `kind_family` after the exact lookup misses, so plain `vfs.unavailable` and every child without its own row read as `Input/output error` too; it changes what the in-doubt spec's decision 27 chose, and is taken only with that spec.
-2. **The variant.** `HostError::Io`, wire name `"io"` in both wire files, message `Input/output error`, status 1 as every refused read has today. It is a Rust edit in two crates, rebuilt with `uv sync --all-extras --group dev --reinstall-package vfs-py`.
-3. **The order against the busy and cross-mount specs.** Each adds a variant to the same enum and a row to the same table; whichever builds second merges the other's lines, and no decision here depends on theirs.
+1. **Which kinds read as an input/output error.** Decided 2026-12-09: the wider option, every kind of the `unavailable` family by its family, taken with the unavailable-write spec, whose decision 2 reads the table by family. The in-doubt spec's decision 27 kept `Invalid argument` only until a row existed; its test now expects `Input/output error`.
+2. **The variant.** Decided 2026-12-09: `HostError::Io`, wire name `io`, message `Input/output error`, status 1.
+3. **The order against the busy and cross-mount specs.** Decided 2026-12-09: the busy variant landed in the same change; the cross-mount row stays with its own spec.
 
 ## Tests
 
-- `tests/shell/test_host.py`: a router whose `read` of `/f.md` answers `vfs.unavailable.integrity`, run as a named caller through `run_line` with `cat /f.md; echo status=$?`, gives standard error `cat: /f.md: Input/output error\n`, standard output `status=1\n` and one integrity warning; seen failing first with `Invalid argument`.
+- Built as `tests/shell/test_refusal_words.py::test_a_read_the_store_could_not_make_prints_an_input_output_error`: a router whose `read` of `/f.md` answers `vfs.unavailable.integrity`, run as a named caller through `run_line` with `cat /f.md; echo status=$?`, gives standard error `cat: /f.md: Input/output error\n`, standard output `status=1\n` and one integrity warning; seen failing first with `Invalid argument`.
 - A Rust unit test in `crates/vfs-shell` that `HostError::Io.message()` is `Input/output error`, and the wire round trip of `"io"` in both crates.
-- On a SQLite file, the probe's line through `AsyncVirtualFileSystem.cli`, as an end-to-end pin.
+- On a SQLite file, the probe's line through `AsyncVirtualFileSystem.cli`, as an end-to-end pin: not built.
 
 ## Scope
 
@@ -38,4 +38,4 @@ In: `src/vfs/shell/host.py` (`_HOST_ERROR`), `crates/vfs-shell/src/machine/mod.r
 
 ## One line
 
-A shell line that reads a file whose body fails its hash prints `Invalid argument`, because the host's error table has no row for `vfs.unavailable.integrity`; it should print `Input/output error`.
+A shell line that reads a file whose body fails its hash prints `Input/output error`, as bash prints for `EIO`, where it printed `Invalid argument`.

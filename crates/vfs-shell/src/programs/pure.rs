@@ -3,7 +3,7 @@
 //! `which`. None asks its host anything but the files it is named. `which`
 //! finds no file for a builtin of the shell, since none is at a path.
 //!
-//! Options are read as getopt reads them, a long option by any unique prefix.
+//! Options are read by the library's one getopt, a long option by any unique prefix.
 //! An option GNU's program does not know prints GNU's message and a `Try`
 //! line; one it knows and this library does not serve prints `option '-X' is
 //! not supported`. Both exit with GNU's usage status: 1, but 2 for `printenv`
@@ -15,7 +15,7 @@
 
 use crate::machine::{Flow, io};
 
-use super::{Prog, describe};
+use super::{Forms, Prog, describe, getopt, long, misuse, unserved, usage};
 
 /// The status of a misuse for most of these programs.
 const USAGE: i32 = 1;
@@ -27,172 +27,6 @@ const ENV_FAILED: i32 = 125;
 pub const CHUNK: usize = 4096;
 /// The widest `nl -w` GNU takes: C's `INT_MAX`.
 const WIDEST: u64 = 2_147_483_647;
-
-// ---------------------------------------------------------------------------
-// Options
-// ---------------------------------------------------------------------------
-
-/// A long option: its name, the short letter it stands for (none when this library does not
-/// serve it), and whether it takes a value. Listed in GNU's order, which its messages follow.
-pub(super) struct Long {
-    name: &'static str,
-    letter: Option<char>,
-    takes: bool,
-}
-
-pub(super) const fn long(name: &'static str, letter: char, takes: bool) -> Long {
-    Long {
-        name,
-        letter: Some(letter),
-        takes,
-    }
-}
-
-pub(super) const fn unserved(name: &'static str) -> Long {
-    Long {
-        name,
-        letter: None,
-        takes: false,
-    }
-}
-
-/// What a program takes: short flags, short options with a value, long names, the short forms
-/// GNU's program knows that this one does not serve, and the status of a misuse.
-pub(super) struct Forms {
-    pub(super) flags: &'static str,
-    pub(super) valued: &'static str,
-    pub(super) long: &'static [Long],
-    pub(super) unserved: &'static str,
-    /// `seq` reads `-1` as a number, not an option.
-    pub(super) numbers: bool,
-    pub(super) status: i32,
-}
-
-pub(super) enum Misuse {
-    Invalid(char),
-    /// A message GNU follows with its `Try` line.
-    Usage(String),
-    Unserved(String),
-}
-
-pub(super) type Parsed = (Vec<(char, String)>, Vec<String>);
-
-pub(super) fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
-    let mut options = Vec::new();
-    let mut operands = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            operands.extend(rest.by_ref().cloned());
-            break;
-        }
-        if let Some(text) = arg.strip_prefix("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let option = resolve(arg, name, forms.long)?;
-            let Some(letter) = option.letter else {
-                return Err(Misuse::Unserved(format!("--{}", option.name)));
-            };
-            let value = match (option.takes, inline) {
-                (false, None) => String::new(),
-                (false, Some(_)) => {
-                    return Err(Misuse::Usage(format!(
-                        "option '--{}' doesn't allow an argument",
-                        option.name
-                    )));
-                }
-                (true, Some(value)) => value,
-                (true, None) => rest.next().cloned().ok_or_else(|| {
-                    Misuse::Usage(format!("option '--{}' requires an argument", option.name))
-                })?,
-            };
-            options.push((letter, value));
-            continue;
-        }
-        let numeric = forms.numbers
-            && arg
-                .chars()
-                .nth(1)
-                .is_some_and(|c| c.is_ascii_digit() || c == '.');
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !numeric) else {
-            operands.push(arg.clone());
-            continue;
-        };
-        for (at, letter) in cluster.char_indices() {
-            if forms.unserved.contains(letter) {
-                return Err(Misuse::Unserved(format!("-{letter}")));
-            }
-            if forms.valued.contains(letter) {
-                let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-                let value = match attached.filter(|text| !text.is_empty()) {
-                    Some(text) => text.to_owned(),
-                    None => rest.next().cloned().ok_or_else(|| {
-                        Misuse::Usage(format!("option requires an argument -- '{letter}'"))
-                    })?,
-                };
-                options.push((letter, value));
-                break;
-            }
-            if !forms.flags.contains(letter) {
-                return Err(Misuse::Invalid(letter));
-            }
-            options.push((letter, String::new()));
-        }
-    }
-    Ok((options, operands))
-}
-
-/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it.
-fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
-    if let Some(exact) = table.iter().find(|option| option.name == name) {
-        return Ok(exact);
-    }
-    let candidates: Vec<&Long> = table
-        .iter()
-        .filter(|option| option.name.starts_with(name))
-        .collect();
-    match candidates.as_slice() {
-        [one] => Ok(one),
-        [] => Err(Misuse::Usage(format!("unrecognized option '{arg}'"))),
-        many => {
-            let names: Vec<String> = many.iter().map(|o| format!("'--{}'", o.name)).collect();
-            Err(Misuse::Usage(format!(
-                "option '{arg}' is ambiguous; possibilities: {}",
-                names.join(" ")
-            )))
-        }
-    }
-}
-
-/// Print a misuse as GNU's program prints it, and its status.
-pub(super) async fn misuse(
-    prog: &mut Prog<'_>,
-    forms: &Forms,
-    misuse: Misuse,
-) -> Result<i32, Flow> {
-    match misuse {
-        Misuse::Invalid(letter) => {
-            let message = format!("invalid option -- '{letter}'");
-            usage(prog, &message, forms.status).await
-        }
-        Misuse::Usage(message) => usage(prog, &message, forms.status).await,
-        Misuse::Unserved(form) => {
-            prog.err(&format!("option '{form}' is not supported"))
-                .await?;
-            Ok(forms.status)
-        }
-    }
-}
-
-/// `name: message`, then GNU's pointer to `--help`, and `status`.
-pub(super) async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i32, Flow> {
-    prog.err(message).await?;
-    let hint = format!("Try '{} --help' for more information.\n", prog.name);
-    prog.sh.error_text(&hint).await?;
-    Ok(status)
-}
 
 // ---------------------------------------------------------------------------
 // Output
@@ -259,6 +93,8 @@ const BASENAME: Forms = Forms {
     ],
     unserved: "",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -326,6 +162,8 @@ const DIRNAME: Forms = Forms {
     ],
     unserved: "",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -376,6 +214,8 @@ const SEQ: Forms = Forms {
     ],
     unserved: "f",
     numbers: true,
+    stops: true,
+    attached: "",
     status: USAGE,
 };
 
@@ -502,6 +342,8 @@ const NL: Forms = Forms {
     ],
     unserved: "dl",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE,
 };
 
@@ -764,6 +606,8 @@ const PRINTENV: Forms = Forms {
     long: &[unserved("null"), unserved("help"), unserved("version")],
     unserved: "0",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE_TWO,
 };
 
@@ -812,6 +656,8 @@ const ENV: Forms = Forms {
     ],
     unserved: "i0uCSv",
     numbers: false,
+    stops: false,
+    attached: "",
     status: ENV_FAILED,
 };
 
@@ -833,6 +679,8 @@ const WHICH: Forms = Forms {
     long: &[],
     unserved: "as",
     numbers: false,
+    stops: false,
+    attached: "",
     status: USAGE_TWO,
 };
 

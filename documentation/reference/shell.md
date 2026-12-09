@@ -30,7 +30,25 @@ A redirection is opened as bash opens it, before its command runs, so a command 
 
 Each open of a file is one `read` of its whole body, judged under the caller's rights at that moment. So `cat f; cat f` reads twice, and the second `cat` sees an edit or a revoke made in between. Every chunk one open reads comes from the version that open saw. When bodies held for open files pass 128 MiB, the one read least recently gives way; its open reads it again, and is refused, with a `vfs.conflict` warning, if the file has changed since.
 
+A directory is listed a page at a time: each page is one `ls` of 1,000 names, judged under the caller's rights at that moment, after the last name of the page before. A plain `ls` prints each page as it comes, in the byte order of its names, as GNU `ls` prints under `LC_ALL=C.UTF-8`, and asks for the next page only once its reader has taken the last. So `ls d | wc -l` over 10,000 names is ten `ls` calls, and `ls d | head -3` is one: once `head` has gone, `ls` asks no more and exits 141, as a writer ended by `SIGPIPE` does. A caller who loses the right to list between two pages sees only the names of the pages judged before, and `ls` prints `reading directory` and exits 2. `ls -r` prints its last name first, so it reads the whole directory before it prints; so do pathname expansion (`*`), `find`, `grep -r`, `rm -r` and `cp -r`. `ls -R` prints each directory as it comes and keeps the names of its subdirectories until the directory is done.
+
 A write vfs refuses ends its writer: nothing more is sent to that file, and the command fails with status 1. A refusal found only as the line ends, as through `{fd}>`, is printed and fails the line with status 1.
+
+A refused verb reads as the error a Unix tool would see:
+
+| vfs refused it as | The line prints |
+|---|---|
+| `not_found` | `No such file or directory` |
+| `exists` | `File exists` |
+| `not_empty` | `Directory not empty` |
+| `wrong_kind` | `Is a directory` or `Not a directory` |
+| `permission_denied`, `unauthenticated`, `read_only` | `Permission denied` |
+| `unsupported` | `Operation not supported` |
+| `busy` | `Device or resource busy` |
+| `unavailable` and every kind beneath it: the store or its backend failed, a body failed its check, a commit did not answer | `Input/output error` |
+| any other kind | `Invalid argument` |
+
+A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.
 
 The interpreter runs inside a WebAssembly module, in a runtime linked into vfs. The runtime is the wall around the line. It counts every instruction the line executes, holds the module's memory under a hard limit, and ends the line when its deadline passes or its call is cancelled. A fault inside the interpreter ends that line with an error; the process goes on. Each line runs in a fresh instance, one slice at a time on vfs's worker pool, so the event loop keeps serving other calls while a line computes.
 
@@ -53,17 +71,39 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
-| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
+| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
-`str(result)` prints the line's standard output, then its standard error, then its facts. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact.
+`str(result)` prints the line's standard output, then its standard error, then its facts, then, under a line that did not parse, the place and a caret. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact, then the caret's two lines.
+
+A line that does not parse fails with one `vfs.invalid.syntax` fact, exit status 2 and no statuses, and its standard error is the line bash prints. The fact's `data` says where and what:
+
+| Key | What it holds |
+|---|---|
+| `line`, `column`, `offset` | The place: the line from 1, the byte within the line from 1, the byte within the whole text from 0. |
+| `expected` | What the parser wanted there, a list: a token as bash spells it (`fi`, `do`, `)`, `'`, ...), or a class in angle brackets: `<command>`, `<compound command>`, `<word>`, `<name>`, `<pattern>`, `<end of command>`. |
+| `incomplete` | `true` when the text ran out with a construct still open, where bash would read more: an unclosed quote, `ls \|`, an `if` with no `fi`. |
+| `text`, `caret` | The source line around the place, at most 80 characters, and the place's index in it. |
+
+```text
+>>> print(fs.cli("echo )", authority=alice))
+bash: line 1: syntax error near unexpected token `)'
+
+ERROR: Does not parse: syntax error near unexpected token `)' — Fix the line where the caret points; the parser names what it expected there. (retry: never)
+echo )
+     ^
+```
+
+A control character in the shown text is written as its `\xNN` escape. A refused word fails as `vfs.unsupported` with the place, and `data["construct"]` and `data["reason"]` name the word and why. A budget spent before the line starts fails as `vfs.budget_exhausted` with no place, and prints `bash: source budget of 1048576 exceeded`.
+
+A budget that ends a running line prints one line on standard error, `bash: the line stopped at its verb_calls budget of 100`, and its fact's `data` holds the budget's name and size, `{"budget": "verb_calls", "limit": 100}`, so a caller can raise it by the right amount. What the line wrote before it stopped stays written.
 
 `cli` is no mount's operation. It is not in `capabilities()`, and a mount's `deny_ops` refuses to name it. Each verb inside the line is judged and masked as its own operation, so a mount's mask holds inside a line as it holds outside one.
 
 ## The Language
 
-The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
+The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, the function substitutions `${ list; }` and `${| list; }`, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
 
 These words are refused, because they have no meaning inside one call:
 
@@ -86,7 +126,7 @@ Every command word this page lists is a builtin of the shell. A builtin is a com
 
 These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`. `rg` prints what ripgrep prints when its output is not a terminal.
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone.
+Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone.
 
 `ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
 
@@ -115,6 +155,8 @@ A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one c
 `chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
 
 `test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
+
+`-nt` and `-ot` compare the time each file last changed, its `updated_at` from a `stat` as the caller, to the microsecond. Equal times are neither newer nor older. A file that exists is newer than one that does not, as in bash, and two files that do not exist are neither.
 
 ### `grep -r` and `find`
 
@@ -152,6 +194,10 @@ vfs runs these builtins itself. Each is one call of its verb, as the caller. Eac
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+A warning the verb returned is printed on standard error once, as `name: warning: reason`, and kept on the result: that binaries in scope are still pending a rendering, for one. It does not change the exit status, since the rows printed are the verb's answer.
+
+`trav` is a short name for `traverse`: it runs `traverse`, as the caller, and names no verb of its own. A function named `trav` runs in its place.
 
 ### Steps
 
@@ -217,7 +263,15 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | Name | What happens |
 |---|---|
 | `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl`, and any other name | Exit 127, `command not found`. For the first five, a hint follows at what does the work here. |
+| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
+| `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
+| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
+| `scrub` | Exit 127: storage maintenance is not done inside a shell line. |
+| any other name | Exit 127, `command not found`. |
+
+Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
 
 ## Exit Statuses
 
@@ -232,9 +286,11 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | 130 | The line was cancelled. |
 | 137 | A budget ended the line. |
 
+The deadline bounds the whole call, not only the interpreter's own work: the wait for a turn among the router's running lines, the wait for a worker, each slice, and each verb the line calls. A line whose deadline has passed before it starts runs nothing. Once it passes, no further request is sent, and a verb still running is cancelled. The verb's storage settles that cancel before the call returns, so a database's cleanup can make the call return a little after the deadline. A write that committed before the stop stays committed, and the line still ends with status 124. A budget, a cancel or a fault that ends one job of the line ends the whole line, a job started with `&` included: nothing the line would do after it is asked of storage.
+
 ## Budgets
 
-A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
+A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. One budget is the host's alone: `lines`, how many lines its router runs at once. A line past it waits for its turn, first come first served, holding no worker and no memory and sending nothing; the wait counts against its deadline, never its instructions or its verb calls, and a line whose deadline passes while it waits ends with status 124 having done nothing. A `cli` call that names `lines` is `invalid`, and a host that sets it below 1 is refused with `ValueError`. The lines of every router in a process run on one pool of their own, as wide as the machine has cores, so a line never delays a verb but only other lines. A line that a router's verb or a program runs from inside a line runs on the turn of the line it is in. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
 
 | Budget | Default |
 |---|---|
@@ -251,6 +307,7 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Seconds from the line's start to its end, its verbs included | 30 |
+| Lines one router runs at once (`lines`, set by its host only) | four a core of the machine |
 
 Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.
 
@@ -258,4 +315,4 @@ The instruction count is a function of the line and its replies, and the result 
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,369 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,249 of the 3,369 pass; the other 120 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,446 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,407 of the 3,446 pass; the other 39 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.

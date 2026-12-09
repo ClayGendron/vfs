@@ -21,6 +21,7 @@ struct FileFacts {
     kind: Option<EntryKind>,
     size: u64,
     executable: bool,
+    modified: Option<i64>,
 }
 
 /// What a file test knows about a path where nothing stands.
@@ -28,6 +29,7 @@ const ABSENT: FileFacts = FileFacts {
     kind: None,
     size: 0,
     executable: false,
+    modified: None,
 };
 
 async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
@@ -59,13 +61,27 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
             kind,
             size,
             executable,
+            modified,
         } => FileFacts {
             kind: Some(kind),
             size,
             executable,
+            modified,
         },
         _ => ABSENT,
     })
+}
+
+/// Whether `left` is newer than `right`, as `-nt` reads it: a later time, or a file where the other
+/// is absent. Equal times, or a time the host does not keep, are neither newer nor older.
+fn newer(left: FileFacts, right: FileFacts) -> bool {
+    match (left.kind, right.kind) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(_), Some(_)) => {
+            matches!((left.modified, right.modified), (Some(l), Some(r)) if l > r)
+        }
+    }
 }
 
 async fn unary(sh: &mut Shell, op: &str, operand: &str) -> Result<bool, Flow> {
@@ -213,12 +229,11 @@ pub fn eval_cond<'b>(
                     }
                     "-nt" | "-ot" => {
                         let b = expand_single(ctx, sh, right, Mode::Single).await?;
-                        let left_exists = stat(sh, &a).await?.kind.is_some();
-                        let right_exists = stat(sh, &b).await?.kind.is_some();
+                        let (left, right) = (stat(sh, &a).await?, stat(sh, &b).await?);
                         let ok = if op == "-nt" {
-                            left_exists && !right_exists
+                            newer(left, right)
                         } else {
-                            right_exists && !left_exists
+                            newer(right, left)
                         };
                         i32::from(!ok)
                     }
@@ -439,11 +454,10 @@ impl Test<'_> {
                 stat(self.sh, a).await?.kind.is_some()
                     && absolute(self.sh, a) == absolute(self.sh, b)
             }
-            "-nt" => {
-                stat(self.sh, a).await?.kind.is_some() && stat(self.sh, b).await?.kind.is_none()
-            }
+            "-nt" => newer(stat(self.sh, a).await?, stat(self.sh, b).await?),
             "-ot" => {
-                stat(self.sh, b).await?.kind.is_some() && stat(self.sh, a).await?.kind.is_none()
+                let left = stat(self.sh, a).await?;
+                newer(stat(self.sh, b).await?, left)
             }
             _ => {
                 let Some(x) = self.integer(a) else {

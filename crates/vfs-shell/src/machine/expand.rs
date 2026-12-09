@@ -121,7 +121,9 @@ pub async fn expand_single(
     mode: Mode,
 ) -> Result<String, Flow> {
     let saved = std::mem::replace(&mut sh.single_word, true);
-    let fields = expand_parts(ctx, sh, &word.parts, false, mode != Mode::Fields).await;
+    // An assignment's tildes are found after expansion, at its start and after each colon.
+    let tilde = mode != Mode::Fields && mode != Mode::Assignment;
+    let fields = expand_parts(ctx, sh, &word.parts, false, tilde).await;
     sh.single_word = saved;
     let mut fields = fields?;
     if mode == Mode::Assignment {
@@ -198,7 +200,9 @@ fn brace_expand<'w>(sh: &Shell, word: &'w Word) -> Result<Vec<Cow<'w, [WordPart]
     }
     let mut words = Vec::new();
     expand_braces(&tokens, &mut words, 0)?;
-    if words.len() == 1 {
+    if let [only] = words.as_slice()
+        && same_tokens(only, &tokens)
+    {
         return Ok(vec![Cow::Borrowed(word.parts.as_slice())]);
     }
     Ok(words
@@ -305,6 +309,16 @@ fn expand_braces<'a>(
     }
     out.push(tokens.to_vec());
     Ok(())
+}
+
+/// Whether brace expansion left a word as it was: `{5..5}` makes one word, but a new one.
+fn same_tokens(a: &[Token<'_>], b: &[Token<'_>]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (Token::Char(x), Token::Char(y)) => x == y,
+            (Token::Part(x), Token::Part(y)) => std::ptr::eq(*x, *y),
+            _ => false,
+        })
 }
 
 fn is_dollar_brace(tokens: &[Token<'_>], index: usize) -> bool {
@@ -562,6 +576,10 @@ where
                     let path = super::exec::process_sub(ctx, sh, *input, list).await?;
                     out.push(path, if quoted { Kind::Quoted } else { Kind::Expanded });
                 }
+                WordPart::FunctionSub(value, list, _) => {
+                    let text = super::exec::function_sub(ctx, sh, *value, list).await?;
+                    out.push(text, if quoted { Kind::Quoted } else { Kind::Expanded });
+                }
             }
         }
         Ok(out.fields)
@@ -632,12 +650,9 @@ fn tilde_prefix(sh: &Shell, text: &str, next: Option<&WordPart>) -> (Option<Stri
             body.get(at..).unwrap_or_default(),
         ),
         None => {
-            // `~` followed by a quoted or expanded part is not a tilde prefix.
-            if next.is_some() && !body.is_empty() {
+            // A quoted or expanded part before the first slash leaves the tilde as it is.
+            if next.is_some() {
                 return (None, text.to_owned());
-            }
-            if next.is_some_and(|part| !matches!(part, WordPart::Literal(_))) && body.is_empty() {
-                // `~"x"`: the prefix ends at the quote, so it is the bare tilde.
             }
             (body, "")
         }
@@ -657,6 +672,7 @@ fn tilde_prefix(sh: &Shell, text: &str, next: Option<&WordPart>) -> (Option<Stri
 fn assignment_tildes(sh: &Shell, fields: &mut [Field]) {
     for field in fields {
         let mut out = Vec::new();
+        let count = field.pieces.len();
         for (index, piece) in field.pieces.iter().enumerate() {
             if piece.kind != Kind::Literal {
                 out.push(piece.clone());
@@ -664,12 +680,16 @@ fn assignment_tildes(sh: &Shell, fields: &mut [Field]) {
             }
             let mut text = String::new();
             let segments: Vec<&str> = piece.text.split(':').collect();
+            let last = segments.len().saturating_sub(1);
             for (n, segment) in segments.iter().enumerate() {
                 if n > 0 {
                     text.push(':');
                 }
                 let first_of_value = index == 0 && n == 0;
-                if (n > 0 || first_of_value) && segment.starts_with('~') {
+                // A prefix running on into a quoted or expanded piece is no tilde prefix.
+                let runs_on =
+                    n == last && index.saturating_add(1) < count && !segment.contains('/');
+                if (n > 0 || first_of_value) && segment.starts_with('~') && !runs_on {
                     let (expanded, rest) = tilde_prefix(sh, segment, None);
                     match expanded {
                         Some(home) => {
@@ -708,7 +728,8 @@ fn split_fields(sh: &Shell, fields: Vec<Field>) -> Vec<Vec<PatChar>> {
             let quoted = piece.kind == Kind::Quoted;
             if piece.kind != Kind::Expanded || ifs.is_empty() {
                 current.extend(piece.text.chars().map(|c| (c, quoted)));
-                nonempty = true;
+                // An empty unquoted expansion makes no field, even where nothing splits.
+                nonempty = nonempty || quoted || !piece.text.is_empty();
                 after_space = false;
                 continue;
             }
@@ -741,8 +762,9 @@ fn split_fields(sh: &Shell, fields: Vec<Field>) -> Vec<Vec<PatChar>> {
     out
 }
 
+/// IFS whitespace: bash counts every character `isspace` does, vertical tab and form feed too.
 fn is_ifs_space(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\n')
+    matches!(ch, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
 /// Split `text` as `read` does: into at most `max` fields, the last taking the rest.
@@ -759,7 +781,8 @@ pub fn split_read(text: &str, ifs: &str, max: usize) -> Vec<String> {
     while index < len {
         if max > 0 && fields.len().saturating_add(1) == max {
             let mut rest: String = chars.get(index..).unwrap_or_default().iter().collect();
-            // Trailing IFS whitespace goes; one trailing non-space delimiter goes too.
+            // Trailing IFS whitespace goes; a trailing non-space delimiter goes too
+            // when it ends the only field left.
             let trimmed: String = rest.trim_end_matches(|c: char| is_space(c)).to_owned();
             rest = trimmed;
             let mut tail: Vec<char> = rest.chars().collect();
@@ -767,12 +790,13 @@ pub fn split_read(text: &str, ifs: &str, max: usize) -> Vec<String> {
                 && is_ifs(last)
                 && !is_space(last)
             {
-                let before = tail.len().checked_sub(2).and_then(|i| tail.get(i)).copied();
-                if before.is_none_or(|b| !is_ifs(b) || is_space(b)) {
-                    tail.pop();
-                    while tail.last().is_some_and(|c| is_space(*c)) {
-                        tail.pop();
-                    }
+                let mut body = tail.clone();
+                body.pop();
+                while body.last().is_some_and(|c| is_space(*c)) {
+                    body.pop();
+                }
+                if !body.iter().any(|c| is_ifs(*c)) {
+                    tail = body;
                 }
             }
             fields.push(tail.into_iter().collect());
@@ -1094,12 +1118,21 @@ where
                     None => Vec::new(),
                 };
                 let ampersand = sh.options.shopt("patsub_replacement");
+                let nocase = sh.options.shopt("nocasematch");
                 let empty_pattern = pattern.parts.is_empty();
                 Ok(map_got(sh, got, quoted, |text| {
                     if empty_pattern && matches!(which, ReplaceKind::First | ReplaceKind::All) {
                         return text.to_owned();
                     }
-                    replace(text, &compiled, *which, &replacement, ampersand, &mut 0)
+                    replace(
+                        text,
+                        &compiled,
+                        *which,
+                        &replacement,
+                        ampersand,
+                        nocase,
+                        &mut 0,
+                    )
                 }))
             }
             ParamOp::Case {
@@ -1236,7 +1269,10 @@ async fn lookup_owned(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Go
             }
             element_by_text(ctx, sh, &name, &text).await
         }
-        other => lookup_simple(sh, other),
+        other => match named_element(ctx, sh, other).await? {
+            Some(got) => Ok(got),
+            None => lookup_simple(sh, other),
+        },
     }
 }
 
@@ -1253,10 +1289,49 @@ async fn lookup(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Got, Flo
                 return Ok(Got::List(array_values(sh, &name), text == "@"));
             }
             let index = super::exec::subscript(ctx, sh, &name, sub).await?;
+            if let super::exec::Index::Number(n) = index
+                && before_first(sh, &name, n)
+            {
+                let text = format!("bash: line {}: {name}: bad array subscript\n", sh.lineno);
+                sh.error_text(&text).await?;
+                return Ok(Got::Unset);
+            }
             Ok(element(sh, &name, &index))
         }
-        other => lookup_simple(sh, other),
+        other => match named_element(ctx, sh, other).await? {
+            Some(got) => Ok(got),
+            None => lookup_simple(sh, other),
+        },
     }
+}
+
+/// Whether a negative index counts back past the start: any negative index of a scalar does.
+fn before_first(sh: &Shell, name: &str, n: i64) -> bool {
+    if n >= 0 {
+        return false;
+    }
+    let end = match sh.vars.get(name).and_then(|var| var.value.as_ref()) {
+        Some(Value::Indexed(map)) => map
+            .keys()
+            .next_back()
+            .map_or(0, |last| last.saturating_add(1)),
+        Some(Value::Scalar(_)) => 0,
+        Some(Value::Assoc(_)) | None => return false,
+    };
+    end.saturating_add(n) < 0
+}
+
+/// A name whose nameref points at one element, `declare -n r='a[1]'`, looked up as that element.
+async fn named_element(ctx: &Ctx<'_>, sh: &mut Shell, param: &Param) -> Result<Option<Got>, Flow> {
+    let Param::Named(name) = param else {
+        return Ok(None);
+    };
+    let resolved = super::exec::resolve_nameref(sh, name);
+    let Some((base, sub)) = super::exec::split_element(&resolved) else {
+        return Ok(None);
+    };
+    let (base, sub) = (base.to_owned(), sub.to_owned());
+    element_by_text(ctx, sh, &base, &sub).await.map(Some)
 }
 
 async fn element_by_text(
@@ -1356,12 +1431,6 @@ fn special_var(sh: &Shell, name: &str) -> Option<String> {
     match name {
         "LINENO" => Some(sh.lineno.to_string()),
         "BASHPID" => Some(sh.bash_pid.to_string()),
-        "FUNCNAME" => {
-            if sh.frames.is_empty() {
-                return None;
-            }
-            sh.frames.last().map(|(name, _)| name.clone())
-        }
         "BASH_SUBSHELL" => Some(sh.subshell.to_string()),
         "SHELLOPTS" => Some(shellopts(sh)),
         "BASHOPTS" => Some(bashopts(sh)),
@@ -1417,11 +1486,15 @@ fn replace(
     which: ReplaceKind,
     replacement: &[PatChar],
     ampersand: bool,
+    nocase: bool,
     steps: &mut u64,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
-    let options = MatchOptions::default();
+    let options = MatchOptions {
+        nocase,
+        ..MatchOptions::default()
+    };
     let render = |matched: &[char]| -> String {
         let mut out = String::new();
         let mut index = 0;
@@ -1445,7 +1518,7 @@ fn replace(
         out
     };
     match which {
-        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, false, steps) {
+        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, nocase, steps) {
             Some(cut) => {
                 let mut out = render(chars.get(..cut).unwrap_or_default());
                 out.extend(chars.get(cut..).unwrap_or_default());
@@ -1453,7 +1526,7 @@ fn replace(
             }
             None => text.to_owned(),
         },
-        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, false, steps) {
+        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, nocase, steps) {
             Some(cut) => {
                 let from = len.saturating_sub(cut);
                 let mut out: String = chars.get(..from).unwrap_or_default().iter().collect();
@@ -1471,7 +1544,7 @@ fn replace(
             let mut out = String::new();
             let mut start = 0;
             while start <= len {
-                let Some((from, end)) = pattern.find(&chars, start, false, steps) else {
+                let Some((from, end)) = pattern.find(&chars, start, nocase, steps) else {
                     break;
                 };
                 out.extend(chars.get(start..from).unwrap_or_default());
@@ -1843,7 +1916,8 @@ async fn glob(
             if is_last {
                 let mut kept = Vec::new();
                 for (shown, abs) in candidates {
-                    if is_dir(sh, &abs).await? {
+                    // `**/` matches the directories below, not the one it starts in.
+                    if !shown.is_empty() && is_dir(sh, &abs).await? {
                         kept.push((format!("{shown}/"), abs));
                     }
                 }
@@ -1879,6 +1953,9 @@ async fn glob(
                 let mut stack = vec![(shown.clone(), abs.clone())];
                 if !is_last {
                     next.push((shown.clone(), abs.clone()));
+                } else if !shown.is_empty() && shown != "/" && is_dir(sh, &abs).await? {
+                    // A last `**` under a directory names that directory too, as `dir/`.
+                    next.push((format!("{shown}/"), abs.clone()));
                 }
                 while let Some((dir_shown, dir_abs)) = stack.pop() {
                     let entries = list_dir(sh, &dir_abs).await?;
@@ -1996,7 +2073,11 @@ fn join_display(base: &str, name: &str) -> String {
     }
 }
 
+/// `name` under `base`, with `.` and `..` resolved, since the host names no path through them.
 pub fn join_abs(base: &str, name: &str) -> String {
+    if name == "." || name == ".." {
+        return super::exec::normalize(&format!("{base}/{name}"));
+    }
     if base.ends_with('/') {
         format!("{base}{name}")
     } else {
@@ -2006,20 +2087,7 @@ pub fn join_abs(base: &str, name: &str) -> String {
 
 async fn list_dir(sh: &mut Shell, path: &str) -> Result<Vec<Entry>, Flow> {
     // A file a redirection opened exists from that moment, as in bash, so it is written first.
-    super::exec::sync_path(sh, path).await?;
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key,
-        Request::List {
-            path: path.to_owned(),
-        },
-    )
-    .await?;
-    Ok(match reply {
-        Reply::Entries(entries) => entries,
-        _ => Vec::new(),
-    })
+    Ok(super::files::list_all(sh, path).await?.unwrap_or_default())
 }
 
 async fn is_dir(sh: &mut Shell, path: &str) -> Result<bool, Flow> {
@@ -2121,7 +2189,10 @@ mod tests {
         for (name, source, which) in forms {
             let pattern = compiled(source);
             let counts = doubled(a_run, |text, steps| {
-                assert_eq!(replace(text, &pattern, which, &dash, false, steps), text);
+                assert_eq!(
+                    replace(text, &pattern, which, &dash, false, false, steps),
+                    text
+                );
             });
             assert_linear(name, counts);
         }
@@ -2134,7 +2205,7 @@ mod tests {
         let counts = doubled(
             |n| "ab".repeat(n),
             |text, steps| {
-                let out = replace(text, &pattern, ReplaceKind::All, &dash, false, steps);
+                let out = replace(text, &pattern, ReplaceKind::All, &dash, false, false, steps);
                 assert_eq!(out, text.replace('b', "-"));
             },
         );
