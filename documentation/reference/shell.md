@@ -200,7 +200,7 @@ A served `grep -r` differs from GNU grep in four cases. No verb can tell the fir
 |---|---|---|
 | A file the caller may list but not read | prints `Permission denied` and exits 2 | leaves the file out, and `-c` counts it 0 |
 | A body stored as bytes, not as text | matches its raw bytes and prints `Binary file ... matches` | never matches it |
-| `-i` over text that holds the Kelvin sign `K` or the dotless `ı` | folds `ı` with `i`, and not `K` with `k` | folds `K` with `k`, and not `ı` with `i`, as the shell's own `grep` does |
+| `-i` over text that holds the Kelvin sign `K` or the dotless `ı` | folds `ı` with `i`, and not `K` with `k` | folds `K` with `k`, and not `ı` with `i` |
 | `-w` with a combining mark or a digit such as `²` beside the match | the mark and `²` end a word | a combining mark is part of a word and `²` ends one, as Unicode's `\w` has it; the shell's own `grep` has it the other way round |
 
 A file the shell writes is stored as text when it is UTF-8. So the second case meets only bodies a caller wrote as bytes.

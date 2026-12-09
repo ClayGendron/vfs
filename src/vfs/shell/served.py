@@ -157,6 +157,9 @@ _GREP_LIBRARY_LONG: Final = (
 )  # fmt: skip
 """The long options the library's ``grep`` reads, so a unique prefix of one is read as that one."""
 
+_GREP_LONG_SAME: Final[dict[str, str]] = {"fixed-regexp": "fixed-strings", "colour": "color"}
+"""The long names of ``grep`` that stand for the option another name stands for, by that name."""
+
 _GREP_LONG_VALUED: Final[dict[str, str]] = {
     "max-count": "m",
     "after-context": "A",
@@ -580,11 +583,13 @@ def _word_edged(literal: str | None) -> bool:
 
 
 def _grep_long_name(name: str) -> str:
-    """A long option as the library's getopt reads it: the one name it is, or a unique prefix of."""
+    """A long option as the library's getopt reads it: the one name it is, or a prefix of one name
+    or of names that all stand for one option, as ``--fixed`` and ``--colo`` are."""
     if name in _GREP_LIBRARY_LONG:
         return name
     found = [known for known in _GREP_LIBRARY_LONG if known.startswith(name)]
-    return found[0] if len(found) == 1 else name
+    stands_for = {_GREP_LONG_SAME.get(known, known) for known in found}
+    return found[0] if len(stands_for) == 1 else name
 
 
 def _grep_counts(counts: list[tuple[str, int]]) -> tuple[int, int, int | None]:

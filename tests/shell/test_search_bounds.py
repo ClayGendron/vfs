@@ -378,6 +378,10 @@ async def test_a_walk_of_input_beside_a_directory_or_a_pattern_file_is_gated(
         ("grep -r --regexp token /t", "grep -r --regexp=token /t"),
         ("grep -r --fixed-regexp token /t", "grep -rF token /t"),
         ("grep --recur token /t", "grep -r token /t"),
+        ("grep -r --fixed token /t", "grep -rF token /t"),
+        ("grep -r --fixe token /t", "grep -rF token /t"),
+        ("grep -r --colo token /t", "grep -r token /t"),
+        ("grep -r --col=never token /t", "grep -r token /t"),
         ("grep -r --max-count 1 token /t", "grep -r --max-count=1 token /t"),
         ("grep -r --context 1 token /t", "grep -r --context=1 token /t"),
         ("grep -r --after-context 1 token /t", "grep -r -A1 token /t"),
@@ -395,12 +399,46 @@ async def test_a_long_option_with_its_value_as_the_next_word_or_a_prefix_is_serv
 
 
 @pytest.mark.parametrize(
-    "line", ["grep -r --include '*.txt' token /t", "grep -r --co token /t", "grep -r --regexp", "grep -r --nope=1 x /t"]
+    ("line", "what"),
+    [("grep -ro --col token /t", "-o"), ("grep -r --fixed -o token /t", "-o"), ("grep -r --fixe -b token /t", "-b")],
 )
-async def test_a_long_option_the_library_refuses_is_never_counted(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+async def test_a_prefix_of_names_that_stand_for_one_option_is_read_and_its_walk_counted(
+    monkeypatch: pytest.MonkeyPatch, line: str, what: str
+) -> None:
+    result, calls = await _ran(monkeypatch, line, walk=5)
+    assert calls == ["glob"]
+    assert result.exit_code == 2
+    assert result.stderr.startswith(f"grep: {what} is not served from the index, and /t holds more than 5 entries")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "grep -r --include '*.txt' token /t",
+        "grep -r --co token /t",
+        "grep -r --f token /t",
+        "grep -r --regexp",
+        "grep -r --nope=1 x /t",
+        "grep -r --count=3 token /t",
+        "grep -r --exclude-dir=d token /t",
+        "grep -r --perl-regexp token /t",
+        "grep -rP token /t",
+        "grep -rz token /t",
+        "grep -r --files-from /t/a.txt token",
+        "find /t -nosuch",
+        "find /t -name",
+        "find /t -perm 644",
+        "find /t -regex x",
+        "find -L /t",
+    ],
+)
+async def test_a_line_handed_to_the_library_unread_is_one_it_refuses_before_any_walk(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
     result, calls = await _ran(monkeypatch, line, walk=0)
     assert calls == []
-    assert result.exit_code == 2
+    assert result.exit_code == (1 if line.startswith("find") else 2)
+    assert result.stdout == ""
 
 
 # ---------------------------------------------------------------------------
@@ -495,8 +533,7 @@ async def test_a_refusal_keeps_the_lines_written_before_it(monkeypatch: pytest.M
 async def test_i_beside_a_dotless_i_or_a_kelvin_sign_is_the_documented_difference() -> None:
     """The verb folds ``k`` with the Kelvin sign and not ``i`` with the dotless i, where GNU grep 3.11
     in ``C.UTF-8`` folds the dotless i and not the Kelvin sign: ``grep -ril k`` lists ``plain.txt``
-    alone there, and ``grep -ril i`` lists ``dotless.txt`` and ``plain.txt``. The library folds as
-    the verb does; a bracket range under ``-i`` folds the Kelvin sign in the verb and not in the library."""
+    alone there, and ``grep -ril i`` lists ``dotless.txt`` and ``plain.txt``. Elsewhere the verb folds as GNU does."""
     fs = AsyncVirtualFileSystem()
     for name, body in (("kelvin", "\u212a"), ("dotless", "\u0131"), ("plain", "Kit")):
         ok(await fs.write(path=f"/u/{name}.txt", content=f"{body}\n", parents=True, authority=SYSTEM))

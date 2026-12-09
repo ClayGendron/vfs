@@ -4,7 +4,7 @@ A fresh review by one reviewer that did not write the change, of `git diff 24eaa
 
 ## Disposition
 
-High, the bounded count reads the whole tree: fixed. The count and the listing behind `-c` and `-L` pass `limit`, one past the bound and the roots, in place of `max_count`; `limit` pages the rows in the statement, so the fetch stops past the bound. `test_a_count_fetches_the_same_rows_whatever_the_tree_holds` counts the rows `merged_statements` returns inside `glob` over 40 and 400 files with the bounds at 5: 40 and 400 before, the same few at both sizes after, for `-v`, `-o`, `-c` and `-L`. With the listing's cap removed the `-c` and `-L` cases fail. No verb or storage was changed.
+High, the bounded count reads the whole tree: fixed. The count and the listing behind `-c` and `-L` pass `limit`, one past the bound and the roots, in place of `max_count`; `limit` pages the rows in the statement, so the fetch stops past the bound. `test_a_count_fetches_the_same_rows_whatever_the_tree_holds` counts the rows `judge_rows` is handed inside `glob` over 40 and 400 files with the bounds at 5: 40 and 400 before, the same few at both sizes after, for `-v`, `-o`, `-c` and `-L`. With the listing's cap removed the `-c` and `-L` cases fail. No verb or storage was changed.
 
 A count that carries an error: fixed. A counting `glob` that fails or carries an error other than a missing root refuses the line with the verb's words, `grep: could not count the files beneath ROOT: <words>; name a smaller directory` (`entries` for a walk), and keeps the fact; a missing root is left for the program to report.
 
