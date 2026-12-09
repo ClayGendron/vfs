@@ -305,71 +305,6 @@ async def run_line(
         turns.release()
 
 
-async def _driven(
-    fs: Router,
-    line: str,
-    authority: Authority,
-    start: Callable[..., Any],
-    limits: Mapping[str, int],
-    deadline: Deadline,
-) -> Run:
-    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
-    try:
-        machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
-    except _DeadlinePassedError:
-        return _timed_out()
-    except ValueError as error:
-        kind, message, fields = error.args
-        if kind == "timeout":
-            return _timed_out()
-        data = _with_caret(line, dict(fields))
-        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
-        where = f"line {data['line']}: " if "line" in data else ""
-        printed = f"{SHELL_NAME}: {where}{message}\n"
-        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
-    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-    host = _Host(fs, authority, verb_calls, deadline)
-    stdout = bytearray()
-    stderr = bytearray()
-    statuses: list[tuple[int, ...]] = []
-    replies: list[tuple[str, str, object]] = []
-    try:
-        while True:
-            stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
-            output, requests, (state, status, reason), ended = await _within(deadline, stepped)
-            statuses.extend(tuple(pipeline) for pipeline in ended)
-            for stream, chunk in output:
-                (stdout if stream == 1 else stderr).extend(chunk)
-            replies = [
-                (key, *await _within(deadline, partial(host.answer, op, {**args, "key": key})))
-                for key, op, args in requests
-            ]
-            if state != "running":
-                break
-    except asyncio.CancelledError:
-        machine.cancel()
-        raise
-    except _BudgetSpentError:
-        machine.cancel()
-        state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
-    except _DeadlinePassedError:
-        machine.cancel()
-        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
-    errors = list(host.evidence)
-    if state == "ended":
-        errors.append(_ended(reason or ""))
-        stderr.extend(budget_sentence(reason or "").encode())
-    return Run(
-        ops=LINE_OPS,
-        errors=errors,
-        stdout=stdout.decode(errors="replace"),
-        stderr=stderr.decode(errors="replace"),
-        exit_code=status,
-        statuses=tuple(statuses),
-        fuel_used=machine.fuel_used,
-    )
-
-
 # ---------------------------------------------------------------------------
 # A host's budgets, and a call that lowers them
 # ---------------------------------------------------------------------------
@@ -472,6 +407,71 @@ _BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
 def _timed_out() -> Run:
     """The answer of a line its deadline stopped before the machine was made."""
     return Run(ops=LINE_OPS, errors=[_ended("Deadline")], exit_code=DEADLINE_STATUS)
+
+
+async def _driven(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    start: Callable[..., Any],
+    limits: Mapping[str, int],
+    deadline: Deadline,
+) -> Run:
+    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
+    try:
+        machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
+    except _DeadlinePassedError:
+        return _timed_out()
+    except ValueError as error:
+        kind, message, fields = error.args
+        if kind == "timeout":
+            return _timed_out()
+        data = _with_caret(line, dict(fields))
+        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
+        where = f"line {data['line']}: " if "line" in data else ""
+        printed = f"{SHELL_NAME}: {where}{message}\n"
+        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
+    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
+    host = _Host(fs, authority, verb_calls, deadline)
+    stdout = bytearray()
+    stderr = bytearray()
+    statuses: list[tuple[int, ...]] = []
+    replies: list[tuple[str, str, object]] = []
+    try:
+        while True:
+            stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
+            output, requests, (state, status, reason), ended = await _within(deadline, stepped)
+            statuses.extend(tuple(pipeline) for pipeline in ended)
+            for stream, chunk in output:
+                (stdout if stream == 1 else stderr).extend(chunk)
+            replies = [
+                (key, *await _within(deadline, partial(host.answer, op, {**args, "key": key})))
+                for key, op, args in requests
+            ]
+            if state != "running":
+                break
+    except asyncio.CancelledError:
+        machine.cancel()
+        raise
+    except _BudgetSpentError:
+        machine.cancel()
+        state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
+    except _DeadlinePassedError:
+        machine.cancel()
+        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
+    errors = list(host.evidence)
+    if state == "ended":
+        errors.append(_ended(reason or ""))
+        stderr.extend(budget_sentence(reason or "").encode())
+    return Run(
+        ops=LINE_OPS,
+        errors=errors,
+        stdout=stdout.decode(errors="replace"),
+        stderr=stderr.decode(errors="replace"),
+        exit_code=status,
+        statuses=tuple(statuses),
+        fuel_used=machine.fuel_used,
+    )
 
 
 def _started(start: Callable[..., T], deadline: Deadline) -> T:

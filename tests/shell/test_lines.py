@@ -151,8 +151,28 @@ async def test_waiting_lines_take_their_turns_in_arrival_order_and_spend_nothing
 # ---------------------------------------------------------------------------
 
 
-async def _ends_and_hands_on(first: Callable[[asyncio.Semaphore], Awaitable[Any]]) -> Run:
-    """Start ``first`` on the only turn, queue a line behind it, and return that line's answer."""
+# Loop turns a woken line needs to reach its machine's hop: no await lies between the two but the wake.
+HANDED_ON_TICKS = 100
+
+
+async def _ticked(predicate: Callable[[], bool]) -> bool:
+    """Whether ``predicate`` holds within ``HANDED_ON_TICKS`` turns of the loop, no clock read."""
+    for _ in range(HANDED_ON_TICKS):
+        if predicate():
+            return True
+        await asyncio.sleep(0)
+    return predicate()
+
+
+async def _ends_and_hands_on(
+    monkeypatch: pytest.MonkeyPatch, first: Callable[[asyncio.Semaphore], Awaitable[Any]]
+) -> Run:
+    """Start ``first`` on the only turn, queue a line behind it, and return that line's answer.
+
+    The line behind must make its machine within a counted number of loop turns of ``first`` ending,
+    so a turn that is never given back fails here and does not wait out the line's deadline.
+    """
+    hops = _Hops(monkeypatch)
     turns = asyncio.Semaphore(1)
     holder = asyncio.ensure_future(first(turns))
     await asyncio.sleep(0)
@@ -160,30 +180,34 @@ async def _ends_and_hands_on(first: Callable[[asyncio.Semaphore], Awaitable[Any]
     await asyncio.sleep(0)
     assert turns.locked(), "the first line holds the only turn"
     await asyncio.gather(holder, return_exceptions=True)
+    # The first line made one machine, or tried to; the line behind makes the second.
+    if not await _ticked(lambda: len(hops.made) == 2):
+        behind.cancel()
+        pytest.fail("the line behind never took the turn the first line ended with")
     return await behind
 
 
-async def test_the_turn_comes_back_after_a_line_that_ran() -> None:
+async def test_the_turn_comes_back_after_a_line_that_ran(monkeypatch: pytest.MonkeyPatch) -> None:
     async def ran(turns: asyncio.Semaphore) -> None:
         assert (await run_line(AsyncVirtualFileSystem(), "echo one", ADA, turns=turns)).stdout == "one\n"
 
-    assert (await _ends_and_hands_on(ran)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, ran)).stdout == "after\n"
 
 
-async def test_the_turn_comes_back_after_a_line_refused_at_its_start() -> None:
+async def test_the_turn_comes_back_after_a_line_refused_at_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refused(turns: asyncio.Semaphore) -> None:
         result = await run_line(AsyncVirtualFileSystem(), "echo (", ADA, turns=turns)
         assert result.errors[-1].kind == ErrorKind.syntax
 
-    assert (await _ends_and_hands_on(refused)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, refused)).stdout == "after\n"
 
 
-async def test_the_turn_comes_back_after_a_line_a_budget_ended() -> None:
+async def test_the_turn_comes_back_after_a_line_a_budget_ended(monkeypatch: pytest.MonkeyPatch) -> None:
     async def spent(turns: asyncio.Semaphore) -> None:
         result = await run_line(AsyncVirtualFileSystem(), "cat /x", ADA, limits={"verb_calls": 0}, turns=turns)
         assert result.exit_code == 137
 
-    assert (await _ends_and_hands_on(spent)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, spent)).stdout == "after\n"
 
 
 async def test_the_turn_comes_back_after_a_line_its_deadline_ended(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,7 +217,7 @@ async def test_the_turn_comes_back_after_a_line_its_deadline_ended(monkeypatch: 
         # The gate is never opened, so only the deadline ends this line.
         timed_out(await run_line(AsyncVirtualFileSystem(), "cat /x", ADA, deadline=Deadline.after(0.05), turns=turns))
 
-    assert (await _ends_and_hands_on(stopped)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, stopped)).stdout == "after\n"
 
 
 async def test_the_turn_comes_back_after_a_line_its_caller_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,7 +230,7 @@ async def test_the_turn_comes_back_after_a_line_its_caller_cancelled(monkeypatch
         with pytest.raises(asyncio.CancelledError):
             await line
 
-    assert (await _ends_and_hands_on(cancelled)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, cancelled)).stdout == "after\n"
 
 
 async def test_the_turn_comes_back_after_a_verb_raised(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -217,7 +241,7 @@ async def test_the_turn_comes_back_after_a_verb_raised(monkeypatch: pytest.Monke
         with pytest.raises(RuntimeError, match="the storage broke"):
             await run_line(AsyncVirtualFileSystem(), "cat /x", ADA, turns=turns)
 
-    assert (await _ends_and_hands_on(raised)).stdout == "after\n"
+    assert (await _ends_and_hands_on(monkeypatch, raised)).stdout == "after\n"
 
 
 # ---------------------------------------------------------------------------
@@ -265,11 +289,18 @@ async def test_a_line_nested_in_a_line_runs_on_its_callers_turn(monkeypatch: pyt
     ok = await fs.write(path="/x", content="x", authority=SYSTEM)
     assert ok.success
     assert (await fs.grant("/", "ada", "read_write", authority=SYSTEM)).success
+    hops = _Hops(monkeypatch)
     nested: list[Run] = []
     stat = fs.stat
 
     async def nesting(*args: Any, **kwargs: Any) -> Any:
-        nested.append(await fs.cli("echo inner", authority=ADA))
+        made = len(hops.made)
+        inner = asyncio.ensure_future(fs.cli("echo inner", authority=ADA))
+        # A nested line that waited for its caller's turn would make no machine here, ever.
+        if not await _ticked(lambda: len(hops.made) > made):
+            inner.cancel()
+            pytest.fail("the nested line waited for the turn its own caller holds")
+        nested.append(await inner)
         return await stat(*args, **kwargs)
 
     monkeypatch.setattr(fs, "stat", nesting)
@@ -277,6 +308,21 @@ async def test_a_line_nested_in_a_line_runs_on_its_callers_turn(monkeypatch: pyt
     assert (outer.exit_code, outer.stdout) == (0, "outer\n")
     assert [run.stdout for run in nested] == ["inner\n"]
     assert (await fs.cli("echo after", authority=ADA)).stdout == "after\n", "the outer turn came back once"
+
+
+async def test_a_line_leaves_no_turn_held_in_its_callers_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    hops = _Hops(monkeypatch)
+    fs = AsyncVirtualFileSystem(shell_budgets={"lines": 1})
+    turns = fs._line_turns
+    assert (await fs.cli("echo one", authority=ADA)).stdout == "one\n"
+    assert host_module._HELD.get() == (), "the line's turn ended with the line"
+    await turns.acquire()
+    made = len(hops.made)
+    # The only turn is held by hand, so a second line of this task must wait, and only its deadline ends it.
+    result = await run_line(fs, "echo two", ADA, deadline=Deadline.after(0.05), turns=turns)
+    timed_out(result)
+    assert (len(hops.made), result.stdout) == (made, ""), "the second line made no machine"
+    turns.release()
 
 
 # ---------------------------------------------------------------------------
