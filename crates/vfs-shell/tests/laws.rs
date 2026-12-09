@@ -561,7 +561,17 @@ fn random_reply(rng: &mut Rng, host: &mut MemoryHost, request: &Request) -> Repl
             eof: rng.below(2) == 0,
         },
         2 => match request {
-            Request::List { .. } => Reply::Entries(Vec::new()),
+            Request::List { .. } => Reply::Entries {
+                entries: Vec::new(),
+                next: match rng.below(3) {
+                    0 => None,
+                    _ => Some(
+                        (0..rng.below(4))
+                            .map(|_| (b'a' + rng.below(3) as u8) as char)
+                            .collect(),
+                    ),
+                },
+            },
             _ => Reply::Done,
         },
         _ => host.answer(request),

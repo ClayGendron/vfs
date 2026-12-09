@@ -1,6 +1,6 @@
 # A piped `while read` consumes each listing page through a bounded byte pipe
 
-A draft, written on 2026-11-25 and checked against `dev` at `27f3d24d`. It is not reviewed, and the counted tests are unbuilt. This is the remaining part of [roadmap story F7, gate b](../../context/standards/roadmap.md), criterion 1, converted from [the shell pipeline core](../../context/specifications/archive/167-the-shell-pipeline-core/spec.md) and [its runner task](../../context/specifications/archive/167-the-shell-pipeline-core/tasks.md). It rests on the built shell and listing cursor and on unit 167-5's paged `ls`.
+A draft, written on 2026-11-25 and checked against `dev` at `27f3d24d`; built on 2026-12-09 on the branch `wt/listings` from `dev` at `0f5a92e2`, with the paged `ls` of unit 167-5 it rests on. Built: decisions 1 to 3 and both counted tests. The Rust test is `crates/vfs-shell/src/machine/mod.rs::tests::while_read_drains_a_full_pipe_across_listing_pages`, over the test-only `pipe_peak` and `pipe_blocked` of the hub in `crates/vfs-shell/src/machine/io.rs`. The host test is `tests/shell/test_listing_pages.py::test_ten_thousand_names_are_ten_pages`, marked `slow`, beside `test_a_while_read_loop_gets_every_name_once_in_order` over 2,500 names; they live in a file of their own rather than in `tests/shell/test_host.py`, which other work edits at the same time. `crates/vfs-shell/tests/listing_pages.rs` holds the same loop over 10,000 names on the memory host, counting ten `List` requests. This is the remaining part of [roadmap story F7, gate b](../../context/standards/roadmap.md), criterion 1, converted from [the shell pipeline core](../../context/specifications/archive/167-the-shell-pipeline-core/spec.md) and [its runner task](../../context/specifications/archive/167-the-shell-pipeline-core/tasks.md).
 
 ## The outcome wanted
 
@@ -44,9 +44,10 @@ In scope are the two named tests and test-only observations in `crates/vfs-shell
 
 The paged shell and its test-only peak counter are unbuilt, so their combined trace was not run. An independent bounded-buffer prototype fed the three real cursor pages from each engine through a 65,536-byte buffer. It reached capacity twice and reproduced every record. Separately the dev WebAssembly machine, driven with one synthetic 509-name listing, emitted zero output while the reader's stat reply was held and reproduced all names after release. This exercised the pause without measuring the machine's private occupancy. The full suite was not run for this specification.
 
-## Choices to confirm
+## Decided
 
-1. **Where the byte peak is visible.** Take test-only observation in the Rust crate (decision 2). Exporting per-pipe statistics to every host would make measurement a runtime interface. The private counter can be removed or exposed later without changing a caller's result.
+1. **Where the byte peak is visible.** Decided 2026-12-09: test-only observation in the Rust crate (decision 2), as the draft took. Exporting per-pipe statistics to every host would make measurement a runtime interface; the private counters can be removed or exposed later without changing a caller's result.
+2. **What the producer waits for.** Decided 2026-12-09: `ls` asks its next page once the pipe has taken every byte it wrote, not merely once a write of the page returned, so the pipe holds at most one page's tail and a reader that leaves stops the listing before another page is asked. The decision belongs to unit 167-5's decision 7 as amended; the Rust test above pins it by requiring exactly one page asked while the reader is held.
 
 ## One line
 

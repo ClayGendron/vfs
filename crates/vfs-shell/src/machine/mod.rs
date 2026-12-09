@@ -191,8 +191,11 @@ pub enum Request {
     Stat {
         path: String,
     },
+    /// One page of a directory's children: those after the key `after`, the `next` of the page
+    /// before, or the first page when it is `None`. The key is the host's, handed back as given.
     List {
         path: String,
+        after: Option<String>,
     },
     Mkdir {
         path: String,
@@ -293,8 +296,16 @@ pub enum Reply {
         size: u64,
         /// Whether the file carries the executable bit; false for a directory and for a bare row.
         executable: bool,
+        /// When it last changed, in microseconds since the epoch, UTC; `None` where the host keeps
+        /// no time, and `-nt` and `-ot` then compare existence alone.
+        modified: Option<i64>,
     },
-    Entries(Vec<Entry>),
+    /// To a `List`: one page of children in byte order of name, and the key of the next page
+    /// while more may follow. Every key a host gives is greater, bytewise, than the one asked with.
+    Entries {
+        entries: Vec<Entry>,
+        next: Option<String>,
+    },
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
@@ -507,5 +518,116 @@ impl Machine {
                 return Status::Running;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::io::PIPE_CAPACITY;
+    use super::{Machine, Reply, Request, RequestKey, Status, Stream};
+    use crate::host::MemoryHost;
+
+    /// Bytes of each record a name prints: a numeric prefix, a space, a backslash, and a newline.
+    const RECORD: usize = 129;
+
+    #[test]
+    fn while_read_drains_a_full_pipe_across_listing_pages() {
+        let page = PIPE_CAPACITY / RECORD + 1;
+        let names: Vec<String> = (0..2 * page + 1)
+            .map(|n| format!("{n:06} a\\{}", "x".repeat(RECORD - 10)))
+            .collect();
+        assert_eq!(names[0].len() + 1, RECORD);
+        let mut host = MemoryHost::new();
+        host.add_dir("/work/d");
+        for name in &names {
+            host.add_file(&format!("/work/d/{name}"), b"");
+        }
+        host.list_page = Some(page);
+        let mut config = host.config();
+        config.cwd = "/work".to_owned();
+        let line = "ls d | { test -f /release; while IFS= read -r line; do printf '%s\\n' \"$line\"; done; }";
+        let mut machine = Machine::new(line, config).unwrap();
+        let mut held: Option<RequestKey> = None;
+        let mut released = false;
+        let mut replies = Vec::new();
+        let mut pages = Vec::new();
+        let (mut stdout, mut stderr, mut statuses) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..100_000 {
+            let step = machine.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                match stream {
+                    Stream::Stdout => stdout.extend_from_slice(&bytes),
+                    Stream::Stderr => stderr.extend_from_slice(&bytes),
+                }
+            }
+            statuses.extend(step.statuses);
+            let asked = !step.requests.is_empty();
+            for (key, request) in step.requests {
+                if matches!(&request, Request::Stat { path } if path == "/release") {
+                    held = Some(key);
+                    continue;
+                }
+                let reply = host.answer_keyed(&key, &request);
+                if let Reply::Entries { entries, .. } = &reply {
+                    pages.push(entries.len());
+                }
+                replies.push((key, reply));
+            }
+            let status = step.status;
+            if !released {
+                assert!(
+                    matches!(status, Status::Running),
+                    "stopped before the pipe filled"
+                );
+                let hub = machine.hub.borrow();
+                if hub.pipe_blocked {
+                    assert_eq!(hub.pipe_peak, PIPE_CAPACITY);
+                    assert_eq!(pages, vec![page], "a page asked before the reader read");
+                    drop(hub);
+                    let key = held.take().expect("the reader's stat is held");
+                    let reply = host.answer_keyed(
+                        &key,
+                        &Request::Stat {
+                            path: "/release".to_owned(),
+                        },
+                    );
+                    replies.push((key, reply));
+                    released = true;
+                } else {
+                    let yielded = machine.hub.borrow().yielded;
+                    assert!(
+                        asked || !replies.is_empty() || yielded,
+                        "the line waits on the held reply alone"
+                    );
+                }
+                continue;
+            }
+            match status {
+                Status::Running => {}
+                Status::Done(code) => {
+                    assert_eq!(code, 0);
+                    assert_eq!(pages, vec![page, page, 1]);
+                    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+                    let want: Vec<u8> = names
+                        .iter()
+                        .flat_map(|n| format!("{n}\n").into_bytes())
+                        .collect();
+                    assert_eq!(stdout, want);
+                    assert_eq!(statuses, vec![vec![0, 0]]);
+                    assert_eq!(machine.hub.borrow().pipe_peak, PIPE_CAPACITY);
+                    return;
+                }
+                Status::Ended(fatal, code) => panic!("ended with {code}: {fatal:?}"),
+            }
+        }
+        panic!("the line did not end");
     }
 }

@@ -37,6 +37,11 @@ fn every_request_reads_back_as_itself() {
         },
         Request::List {
             path: "/".to_owned(),
+            after: None,
+        },
+        Request::List {
+            path: "/d".to_owned(),
+            after: Some("/d/a \"b\"".to_owned()),
         },
         Request::Mkdir {
             path: "/m".to_owned(),
@@ -113,22 +118,33 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::Directory,
                 size: 7,
                 executable: false,
+                modified: None,
             },
         ),
         (
             key(3),
-            Reply::Entries(vec![
-                Entry {
-                    name: "a".to_owned(),
-                    kind: EntryKind::File,
-                    executable: false,
-                },
-                Entry {
-                    name: "s.sh".to_owned(),
-                    kind: EntryKind::File,
-                    executable: true,
-                },
-            ]),
+            Reply::Entries {
+                entries: vec![
+                    Entry {
+                        name: "a".to_owned(),
+                        kind: EntryKind::File,
+                        executable: false,
+                    },
+                    Entry {
+                        name: "s.sh".to_owned(),
+                        kind: EntryKind::File,
+                        executable: true,
+                    },
+                ],
+                next: Some("/d/s.sh".to_owned()),
+            },
+        ),
+        (
+            key(12),
+            Reply::Entries {
+                entries: Vec::new(),
+                next: None,
+            },
         ),
         (
             key(11),
@@ -136,6 +152,7 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::File,
                 size: 3,
                 executable: true,
+                modified: Some(1_765_000_000_123_456),
             },
         ),
         (key(4), Reply::Text("t".to_owned())),
@@ -172,7 +189,7 @@ fn every_reply_reads_back_as_itself() {
 }
 
 #[test]
-fn a_reply_without_the_bit_reads_as_a_file_without_it() {
+fn a_reply_without_the_bit_or_a_key_reads_as_a_file_without_it_and_a_last_page() {
     let text = concat!(
         r#"[{"key":"0.2#0","reply":"stat","kind":"file","size":3},"#,
         r#"{"key":"0.2#1","reply":"entries","entries":[{"name":"a","kind":"file"}]}]"#
@@ -186,15 +203,19 @@ fn a_reply_without_the_bit_reads_as_a_file_without_it() {
                     kind: EntryKind::File,
                     size: 3,
                     executable: false,
+                    modified: None,
                 },
             ),
             (
                 key(1),
-                Reply::Entries(vec![Entry {
-                    name: "a".to_owned(),
-                    kind: EntryKind::File,
-                    executable: false,
-                }]),
+                Reply::Entries {
+                    entries: vec![Entry {
+                        name: "a".to_owned(),
+                        kind: EntryKind::File,
+                        executable: false,
+                    }],
+                    next: None,
+                },
             ),
         ]
     );

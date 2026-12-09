@@ -39,9 +39,21 @@ _HINTS: Final[dict[str, str]] = {
     "base64": NOT_A_PROGRAM,
     "man": "manuals arrive with help",
     "less": "use head or tail",
-    "destroy": "permanent removal is unavailable inside a shell line",
     "scrub": "storage maintenance is unavailable inside a shell line",
 }
+
+DEVELOPER_VERBS: Final = (
+    "destroy",
+    "set_posture",
+    "add_member",
+    "remove_member",
+    "add_mount",
+    "remove_mount",
+    "update_mount",
+    "install_extensions",
+)
+"""Verbs with no command spelling, kept from the tools a line is given: a command word is a
+spelling of a verb an agent is given, or a builtin, and these are neither."""
 
 UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
     name: f"command not found; {hint}"
@@ -74,6 +86,7 @@ UNAVAILABLE_PROGRAMS: Final[dict[str, str]] = {
             _SYSTEM,
         ),
         **_HINTS,
+        **{verb: f"{verb} is a developer's verb, left off the tools a line is given" for verb in DEVELOPER_VERBS},
     }.items()
 }
 """Each name vfs does not run and what the line prints after it; the command exits 127 and the line keeps

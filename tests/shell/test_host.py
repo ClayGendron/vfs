@@ -966,14 +966,28 @@ async def test_stat_and_list_replies_carry_the_bit() -> None:
     ok(await fs.write(path="/d/s.sh", content="echo hi\n", executable=True, parents=True, authority=SYSTEM))
     ok(await fs.write(path="/d/p.txt", content="x", authority=SYSTEM))
     host = host_module._Host(fs, SYSTEM, 10)
-    assert await host.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 8, True))
-    assert await host.answer("stat", {"path": "/d/p.txt"}) == ("stat", ("file", 1, False))
-    assert await host.answer("stat", {"path": "/d"}) == ("stat", ("directory", 0, False))
-    assert await host.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", True)])
+    assert (await _stat_reply(host, "/d/s.sh"))[:3] == ("file", 8, True)
+    assert (await _stat_reply(host, "/d/p.txt"))[:3] == ("file", 1, False)
+    assert (await _stat_reply(host, "/d"))[:3] == ("directory", 0, False)
+    assert await host.answer("list", {"path": "/d"}) == (
+        "entries",
+        ([("p.txt", "file", False), ("s.sh", "file", True)], None),
+    )
     ok(await fs.set_posture("/", "list", authority=SYSTEM))
     bare = host_module._Host(fs, ADA, 10)
-    assert await bare.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 0, False))
-    assert await bare.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", False)])
+    assert (await _stat_reply(bare, "/d/s.sh"))[:3] == ("file", 0, False)
+    assert await bare.answer("list", {"path": "/d"}) == (
+        "entries",
+        ([("p.txt", "file", False), ("s.sh", "file", False)], None),
+    )
+
+
+async def _stat_reply(host: Any, path: str) -> tuple[Any, ...]:
+    """The fields of a ``stat`` reply; the last is the time, which no test fixes."""
+    kind, reply = await host.answer("stat", {"path": path})
+    assert kind == "stat"
+    assert isinstance(reply, tuple)
+    return reply
 
 
 @pytest.mark.parametrize(

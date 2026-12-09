@@ -669,17 +669,29 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            // A two-field reply, from a host that keeps no bit, reads as a file without it.
-            let (kind, size, executable): (String, u64, bool) = value
+            // A two-field reply, from a host that keeps no bit, reads as a file without it, and a
+            // reply without a fourth field as one whose time the host does not keep.
+            let (kind, size, executable, modified): (String, u64, bool, Option<i64>) = value
                 .extract()
-                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false)))?;
+                .or_else(|_| {
+                    value
+                        .extract()
+                        .map(|(kind, size, executable)| (kind, size, executable, None))
+                })
+                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false, None)))?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,
                 executable,
+                modified,
             }
         }
         "entries" => {
+            // A page is `(entries, next)`; a bare list of entries is the whole listing.
+            let (value, next) = match value.extract::<(Bound<'_, PyAny>, Option<String>)>() {
+                Ok((entries, next)) => (entries, next),
+                Err(_) => (value.clone(), None),
+            };
             let mut entries = Vec::new();
             for item in value.try_iter()? {
                 let item = item?;
@@ -692,7 +704,7 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
                     executable,
                 });
             }
-            Reply::Entries(entries)
+            Reply::Entries { entries, next }
         }
         "text" => Reply::Text(value.extract()?),
         "error" => Reply::Error(error_of(&value.extract::<String>()?)),
@@ -755,8 +767,9 @@ fn encode_request<'py>(
             args.set_item("path", path)?;
             "stat"
         }
-        Request::List { path } => {
+        Request::List { path, after } => {
             args.set_item("path", path)?;
+            args.set_item("after", after)?;
             "list"
         }
         Request::Mkdir { path, parents } => {

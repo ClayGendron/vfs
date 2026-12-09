@@ -59,7 +59,8 @@ class ErrorKind(StrEnum):
     in ``_KIND_ALIASES`` (``vfs.backend_unavailable`` is the first).
 
     **Producer exclusivity:** only capability gates emit ``unsupported``;
-    only dispatch emits ``unrecognized``.
+    ``unrecognized`` is emitted by dispatch for a verb name, and by the
+    shell's host for a command name it knows and never runs.
 
     ``unavailable.in_doubt`` answers a change whose commit did not report
     an outcome: it is wholly present or wholly absent, and the caller

@@ -30,6 +30,8 @@ A redirection is opened as bash opens it, before its command runs, so a command 
 
 Each open of a file is one `read` of its whole body, judged under the caller's rights at that moment. So `cat f; cat f` reads twice, and the second `cat` sees an edit or a revoke made in between. Every chunk one open reads comes from the version that open saw. When bodies held for open files pass 128 MiB, the one read least recently gives way; its open reads it again, and is refused, with a `vfs.conflict` warning, if the file has changed since.
 
+A directory is listed a page at a time: each page is one `ls` of 1,000 names, judged under the caller's rights at that moment, after the last name of the page before. A plain `ls` prints each page as it comes, in the byte order of its names, as GNU `ls` prints under `LC_ALL=C.UTF-8`, and asks for the next page only once its reader has taken the last. So `ls d | wc -l` over 10,000 names is ten `ls` calls, and `ls d | head -3` is one: once `head` has gone, `ls` asks no more and exits 141, as a writer ended by `SIGPIPE` does. A caller who loses the right to list between two pages sees only the names of the pages judged before, and `ls` prints `reading directory` and exits 2. `ls -r` prints its last name first, so it reads the whole directory before it prints; so do pathname expansion (`*`), `find`, `grep -r`, `rm -r` and `cp -r`. `ls -R` prints each directory as it comes and keeps the names of its subdirectories until the directory is done.
+
 A write vfs refuses ends its writer: nothing more is sent to that file, and the command fails with status 1. A refusal found only as the line ends, as through `{fd}>`, is printed and fails the line with status 1.
 
 A refused verb reads as the error a Unix tool would see:
@@ -69,7 +71,7 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
-| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
+| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
@@ -135,6 +137,8 @@ A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one c
 `chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
 
 `test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
+
+`-nt` and `-ot` compare the time each file last changed, its `updated_at` from a `stat` as the caller, to the microsecond. Equal times are neither newer nor older. A file that exists is newer than one that does not, as in bash, and two files that do not exist are neither.
 
 ### `grep -r` and `find`
 
@@ -245,7 +249,8 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
 | `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
 | Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
-| `destroy`, `scrub` | Exit 127: permanent removal and storage maintenance are not done inside a shell line. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
+| `scrub` | Exit 127: storage maintenance is not done inside a shell line. |
 | any other name | Exit 127, `command not found`. |
 
 Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
