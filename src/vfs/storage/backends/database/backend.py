@@ -727,9 +727,7 @@ class DatabaseStorage:
             self._query_vectors, provider, query, wall_seconds=self._search_wall_seconds, limit=QUERY_VECTOR_CACHE
         )
 
-    # -------------------------------------------------------------------
-    # Mutation core — write / edit / mkdir and the topology verbs
-    # -------------------------------------------------------------------
+    # --- Mutation core — write / edit / mkdir and the topology verbs ---
 
     async def write(
         self,
@@ -742,7 +740,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        host = self._host
+        host, check = self._host, BodyCheck(offload_pool())
         unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
         if unkeyed is not None:
             return unkeyed
@@ -788,6 +786,7 @@ class DatabaseStorage:
                     executor=offload_pool(),
                     primary=needs.primary,
                     mint=host.mint,
+                    check=check,
                 )
             return await write_rows(
                 session,
@@ -847,7 +846,7 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
-        host = self._host
+        host, check = self._host, BodyCheck(offload_pool())
         call = {"targets": targets, "edits": edits, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("edit", request_key, authority, call, Rows[Change]), Rows):
             return keyed
@@ -870,6 +869,7 @@ class DatabaseStorage:
                 executor=offload_pool(),
                 if_vids=if_vids,
                 mint=host.mint,
+                check=check,
             )
 
         return await self._execute_file_write("edit", run, keyed, Rows[Change])

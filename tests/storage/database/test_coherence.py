@@ -38,6 +38,7 @@ from vfs.storage.backends.database.dialects import (
     profile_for,
     statement_budget,
 )
+from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import claim
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan
@@ -196,6 +197,7 @@ class TestWriteVsTopologyCoherence:
                     authority=None,
                     executor=offload_pool(),
                     mint=host.mint,
+                    check=BodyCheck(offload_pool()),
                 )
             await session.rollback()
         assert result.success is False

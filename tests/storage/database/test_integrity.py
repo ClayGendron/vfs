@@ -8,10 +8,11 @@ unit behaviour on plain mappings, and the counted batch.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
@@ -31,12 +32,16 @@ from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
+from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import integrity as integrity_module
+from vfs.storage.backends.database import versions as versions_module
+from vfs.storage.backends.database import write_checks as write_checks_module
 from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, StaleSnapshot
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.reads import _entry_projection
+from vfs.storage.replace import EditOperation
 from vfs.vid import VidMint
 
 if TYPE_CHECKING:
@@ -318,6 +323,111 @@ async def test_salvage_read_discloses_nothing_without_read_permission(
     assert hidden.rows == () and hidden.errors[0].kind == ErrorKind.not_found
     assert listed.rows == () and listed.errors[0].kind == ErrorKind.permission_denied
     assert hashes == []
+
+
+async def test_sqlite_copy_edit_append_and_overwrite_handle_invalid_utf8_cleanly(storage: DatabaseStorage) -> None:
+    """SQLite copy preserves raw invalid UTF-8; edit/append refuse restamped invalid UTF-8; overwrite archives it."""
+    assert (await storage.write(entries=[Entry(path=Path("/bad.txt"), content="good")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/restamp.txt"), content="good")])).success is True
+    await _plant_text_bytes(storage, "/bad.txt", NOT_UTF8)
+    await _plant_text_bytes(storage, "/restamp.txt", NOT_UTF8)
+    await plant_hash(storage, "/restamp.txt", hashlib.sha256(NOT_UTF8).hexdigest())
+
+    # Local copy preserves raw octets verbatim and copied file fails verified read as mismatch.
+    copied = await storage.copy(operations=[ResolvedPair(Path("/bad.txt"), Path("/bad-copy.txt"))])
+    assert copied.success is True
+    async with storage._host.session_factory() as session:
+        raw_copied = (
+            await session.execute(
+                text(
+                    "SELECT CAST(c.content AS BLOB) FROM vfs_content c "
+                    "JOIN vfs_entries e ON e.entry_id = c.entry_id WHERE e.path = '/bad-copy.txt'"
+                )
+            )
+        ).scalar_one()
+    assert raw_copied == NOT_UTF8
+    assert (await storage.read(path=Path("/bad-copy.txt"))).errors[0].kind == ErrorKind.integrity
+
+    # Edit and append refuse restamped invalid UTF-8 as non-retryable unavailable ("not UTF-8").
+    e_res = await storage.edit(path=Path("/restamp.txt"), edits=[EditOperation(old="a", new="b")])
+    assert e_res.success is False and (e_res.errors[0].kind, e_res.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        False,
+    )
+    assert "not UTF-8" in e_res.errors[0].message
+    a_res = await storage.write(entries=[Entry(path=Path("/restamp.txt"), content="!")], append=True)
+    assert a_res.success is False and (a_res.errors[0].kind, a_res.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        False,
+    )
+
+    # Overwrite over mismatched invalid UTF-8 archives exact raw bytes in vfs_versions and heals live head.
+    over = await storage.write(entries=[Entry(path=Path("/bad.txt"), content="healed")])
+    assert over.success is True and over.one().version == 2
+    assert (over.errors[0].kind, over.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
+    async with storage._host.session_factory() as session:
+        archived_raw = (
+            await session.execute(
+                text(
+                    "SELECT CAST(v.content AS BLOB) FROM vfs_versions v "
+                    "JOIN vfs_entries e ON e.entry_id = v.entry_id "
+                    "WHERE e.path = '/bad.txt' AND v.version_number = 1"
+                )
+            )
+        ).scalar_one()
+    assert archived_raw == NOT_UTF8
+    salvaged_v1 = await storage.read(path=Path("/bad.txt"), version=1, verify=False)
+    assert salvaged_v1.success is True and salvaged_v1.one().content == "caf\ufffd"
+
+
+async def test_non_content_bytes_profile_fallback_archival_and_bounded_edit_hashes(
+    storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover non-content_bytes paths, fallback archival, identical-body metadata change, and edit hash bounds."""
+    # 1. Empty text overwrite, identical-bytes no-op, and identical-body executable flip (skips new version cleanly).
+    assert (await storage.write(entries=[Entry(path=Path("/e.txt"), content="")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/e.txt"), content="now full")])).success is True
+    assert (
+        await storage.write(entries=[Entry(path=Path("/e.txt"), content="now full", executable=True)])
+    ).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/ib.bin"), data=b"\x00same")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/ib.bin"), data=b"\x00same")])).one().status == "unchanged"
+
+    # 2. Fallback archival (when vfs_versions live row is absent) on content_bytes=True for text and bytes.
+    assert (await storage.write(entries=[Entry(path=Path("/ft.txt"), content="old-t")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/fb.bin"), data=b"\x00old-b")])).success is True
+    tables = storage._host.tables
+    async with storage._host.session_factory() as session:
+        await session.execute(delete(tables.versions))
+        await session.commit()
+    assert (await storage.write(entries=[Entry(path=Path("/ft.txt"), content="new-t")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/fb.bin"), data=b"\x00new-b")])).success is True
+
+    # 3. Repeated edit hashes one base + one final per distinct target and zero in versions mint.
+    assert (await storage.write(entries=[Entry(path=Path("/rep.txt"), content="a1")])).success is True
+    edit_hashes: list[int] = []
+    mint_hashes: list[int] = []
+    real_wc_digest = write_checks_module.content_digest
+    real_ver_digest = versions_module.content_digest
+    monkeypatch.setattr(write_checks_module, "content_digest", lambda b: (edit_hashes.append(1), real_wc_digest(b))[1])
+    monkeypatch.setattr(versions_module, "content_digest", lambda b: (mint_hashes.append(1), real_ver_digest(b))[1])
+    rep = await storage.edit(
+        paths=[Path("/rep.txt"), Path("/rep.txt")],
+        edits=[EditOperation(old="1", new="1!")],
+    )
+    assert rep.success is True and len(edit_hashes) == 1 and mint_hashes == []
+    assert (await storage.read(path=Path("/rep.txt"))).one().content == "a1!!"
+
+    # 4. Non-content_bytes profile (Postgres code paths): write/no-op, edit, copy, and fallback archival.
+    monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, content_bytes=False))
+    assert (await storage.write(entries=[Entry(path=Path("/pg.txt"), content="hello")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/pg.txt"), content="hello")])).one().status == "unchanged"
+    assert (await storage.edit(path=Path("/pg.txt"), edits=[EditOperation(old="hello", new="world")])).success is True
+    assert (await storage.copy(operations=[ResolvedPair(Path("/pg.txt"), Path("/pg-copy.txt"))])).success is True
+    async with storage._host.session_factory() as session:
+        await session.execute(delete(tables.versions))
+        await session.commit()
+    assert (await storage.write(entries=[Entry(path=Path("/pg.txt"), content="after-fb")])).success is True
 
 
 # ---------------------------------------------------------------------------

@@ -57,9 +57,8 @@ from vfs.paths import ROOT, Path
 from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.labels import hold_postures, label_of, posture_beneath
-from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.revision import principal_revision, read_revision
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied, unauthenticated_at
+from vfs.storage.backends.database.rights import denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.grants import LEVEL_RANK, RangeSet, normalise, pieces, posture_regions, subtract, union
 
@@ -77,7 +76,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
     from vfs.storage.backends.database.rights import RightsCache, WriteGate
-    from vfs.storage.backends.database.staging import StagedEntry, WritePlan
+    from vfs.storage.backends.database.staging import WritePlan
     from vfs.storage.grants import PostureRows, Rights
 
 ATTEMPT_KEY: Final = "vfs_attempt"
@@ -321,30 +320,6 @@ def admit_staged(session: AsyncSession, op: str, plan: WritePlan, primary: Rung 
     """
     changed = [plan.committed[str(entry.path)] for entry in plan.staged.values() if entry.persistence == "update"]
     admit(judging(session, primary or VERB_RUNGS[cast("Op", op)].primary), changed)
-
-
-async def admit_landed(
-    session: AsyncSession,
-    entry: Table,
-    profile: DialectProfile,
-    membership_budget: int,
-    creates: Sequence[StagedEntry],
-    minted: frozenset[str],
-) -> None:
-    """Judge every row a create landed on — an absorb or a clobber — at the primary rung, the owner floor riding.
-
-    Read after the statement that changed them, so the attempt holds
-    their row locks and sees its own change at any isolation; a batch
-    where no create landed issues no statement.
-    """
-    rights = judging(session, VERB_RUNGS["write"].primary)
-    landed = [s.entry_id for s in creates if s.entry_id not in minted and s.persistence != "adopt"]
-    if rights is None or not landed:
-        return
-    columns = [entry.c.path, *(entry.c[name] for name in sorted(RIGHTS_FIELDS))]
-    for chunk in chunked(landed, membership_budget):
-        found = await session.execute(select(*columns).where(membership(entry.c.entry_id, chunk, profile)))
-        admit(rights, found.mappings())
 
 
 async def live_beneath(

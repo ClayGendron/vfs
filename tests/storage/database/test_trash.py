@@ -685,7 +685,7 @@ async def _apply_stale(storage: DatabaseStorage, plan: WritePlan) -> bool:
     async with host.session_factory() as session:
         await begin_as_writer(session)
         try:
-            errors = await _apply(
+            errors, _ = await _apply(
                 session, host.tables, host.profile, host.parameter_budget, host.membership_budget, plan, overwrite=True
             )
         except StaleSnapshot:
@@ -1256,7 +1256,7 @@ class TestScale:
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row left beneath its old path.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (18, 10, 18, 10, 11, 14, 19)
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 10, 17, 10, 11, 14, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:

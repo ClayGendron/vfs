@@ -503,16 +503,15 @@ class TestCost:
         await drop_world(drop)
         await label_world(labels)
         statements = _statements(drop, _statements(storage))
-        landed = _while(monkeypatch, writes_module, "admit_landed", statements)
         staged = _while(monkeypatch, writes_module, "admit_staged", statements)
         assert (await storage.write(entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)).success
-        assert (landed, staged) == ([0], [0])
+        assert staged == [0]
         sessions = attempts(monkeypatch, drop)
         tables = drop._host.tables
         rival = clearing("write:before-apply", lambda: land(sessions[-1], tables, "/drop/x.txt", "alice", "add"))
         with installed("write:before-apply", rival):
             assert (await drop.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob")], authority=BOB)).success
-        assert (landed[1], staged[1]) == (1, 0)
+        assert len(sessions) == 2 and staged[1] == 0
         # Each count holds one seek more: the cascade's, for a live row left beneath its stamp.
         for store, who, path, expected in ((labels, EVE, "/p/d", 3), (storage, BOB, "/g/d", 1)):
             recorded = _statements(store)

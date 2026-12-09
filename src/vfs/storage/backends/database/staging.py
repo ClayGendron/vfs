@@ -75,6 +75,10 @@ class StagedEntry:
     owner_id: str | None = None  # the payload's declared owner; only the system actor honours it
     base_version: int | None = None  # the version the guarded arm compares against
     base_size_bytes: int | None = None  # the replaced body's size at snapshot; the mint pages its reads by it
+    base_source: Source | None = None  # the replaced row's source discriminator at snapshot
+    base_content_hash: str | None = None  # the replaced row's recorded hash (None if unhashed)
+    base_lines: int | None = None  # verified pre-image line count when base_verified is True
+    base_verified: bool = False  # True when edit/append already verified the pre-image against base_content_hash
     base_content: str | None = None  # the replaced text body, when the snapshot joined it; the mint keeps it unread
     base_data: bytes | None = None  # the replaced bytes body, when the snapshot joined it; its text rides base_content
     version: int = 1  # "insert" mints 1; "update" stages base + 1; "absorb"/bumped "adopt" learn post-execution
@@ -455,28 +459,39 @@ class WritePlan:
             owner_id=owner_id,
             base_version=row["version"],
             base_size_bytes=row["size_bytes"],
+            base_source=row["source"],
+            base_content_hash=row["content_hash"],
             # A text row's body is its text. A bytes row's is its bytes, with the rendering beside them.
-            base_content=row["content"] if "content" in row and (row["source"] == "text" or "data" in row) else None,
+            base_content=(
+                row["content"]
+                if isinstance(row.get("content"), str) and (row["source"] == "text" or "data" in row)
+                else None
+            ),
             base_data=row.get("data"),
             version=row["version"] + 1,
         )
 
-    def settle(self) -> None:
+    def settle(self, *, proven: frozenset[Path] | None = None) -> None:
         """Drop each staged update that would leave its row as it is, then refuse each stale required vid.
 
         It runs once, after every entry is staged, so a path written twice
         is judged on its last body. A create has no row to equal. A dropped
         row reports ``unchanged`` and writes nothing: its version, its
-        stamps and its index marks stay as they were.
+        stamps and its index marks stay as they were. When *proven* is given,
+        only candidates whose actual stored bytes matched are dropped.
 
         The drop comes first, so a call sent twice meets its own body and
         hears ``unchanged``, whatever vid it required. Every row left
         whose required vid is not the committed row's is a ``conflict``.
         """
-        same = frozenset(
-            path
-            for path, staged in self.staged.items()
-            if staged.persistence == "update" and _same_material(staged, self.committed[str(path)])
+        same = (
+            proven
+            if proven is not None
+            else frozenset(
+                path
+                for path, staged in self.staged.items()
+                if staged.persistence == "update" and _same_material(staged, self.committed[str(path)])
+            )
         )
         for path in same:
             del self.staged[path]

@@ -1,6 +1,6 @@
 # Non-laundering writes: edits and appends refuse damaged bases, overwrites heal and preserve evidence
 
-Drafted on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe` at `5c680ba4`. This is the second small spec of piece 2 in [this work directory](overview.md), completing landing 2 of [the non-laundering writes spec](../2026-11-25-every-written-row-reports-its-hash-and-no-verb-launders-a-damaged-body/spec.md) (`175-2`, roadmap story K3, kernel ruling 9 and D8), adapted to the piece-1 body-start version layout (`01-body-start-attribution-and-diff-stats.md`) and the ruling that `vfs_versions.content_hash` stays `NOT NULL`.
+Built on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe`. This is the second small spec of piece 2 in [this work directory](overview.md), completing landing 2 of [the non-laundering writes spec](../2026-11-25-every-written-row-reports-its-hash-and-no-verb-launders-a-damaged-body/spec.md) (`175-2`, roadmap story K3, kernel ruling 9 and D8), adapted to the piece-1 body-start version layout (`01-body-start-attribution-and-diff-stats.md`) and the ruling that `vfs_versions.content_hash` stays `NOT NULL`.
 
 ## The outcome wanted
 

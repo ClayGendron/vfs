@@ -16,15 +16,36 @@ from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
-from vfs.models import CONTENT_KINDS, Entry
+from vfs.models import CONTENT_KINDS, MEASURED_BODY, Entry
 from vfs.results import ErrorKind, ResultError, classified, validation_message
 from vfs.storage.replace import apply_edits
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from vfs.models import BodyMetrics
     from vfs.paths import ObjectKind, Path
     from vfs.storage.replace import EditOperation
+
+
+def applied_text(target: Path, *, kind: str, content: str | None, edits: Sequence[EditOperation]) -> str | ResultError:
+    """Apply *edits* to one target's text without constructing or hashing the final ``Entry``."""
+    if kind not in CONTENT_KINDS or content is None:
+        return classified(ErrorKind.wrong_kind, target, detail="no editable content", data={"kind": kind})
+    outcome = apply_edits(content, edits)
+    if not outcome.success or outcome.content is None:
+        return classified(ErrorKind.invalid, target, detail=outcome.error or "the edit did not apply")
+    return outcome.content
+
+
+def validated_edit(target: Path, *, kind: str, content: str, metrics: BodyMetrics | None = None) -> Entry | ResultError:
+    """Validate an edited *content* through ``Entry``, reusing pre-measured *metrics* when provided."""
+    fields = {"path": target, "kind": cast("ObjectKind", kind), "content": content}
+    context = {MEASURED_BODY: metrics} if metrics is not None else None
+    try:
+        return Entry.model_validate(fields, context=context)
+    except ValidationError as exc:
+        return classified(ErrorKind.invalid, target, detail=validation_message(exc))
 
 
 def edited_entry(
@@ -36,16 +57,10 @@ def edited_entry(
     replacement is ``invalid``; and the edited content is ``invalid``
     when ``Entry`` — owner of every content invariant — rejects it.
     """
-    if kind not in CONTENT_KINDS or content is None:
-        return classified(ErrorKind.wrong_kind, target, detail="no editable content", data={"kind": kind})
-    outcome = apply_edits(content, edits)
-    if not outcome.success or outcome.content is None:
-        return classified(ErrorKind.invalid, target, detail=outcome.error or "the edit did not apply")
-    try:
-        # Stored kinds wider than ObjectKind (chunk, version) are Entry's to refuse.
-        return Entry(path=target, kind=cast("ObjectKind", kind), content=outcome.content)
-    except ValidationError as exc:
-        return classified(ErrorKind.invalid, target, detail=validation_message(exc))
+    text = applied_text(target, kind=kind, content=content, edits=edits)
+    if isinstance(text, ResultError):
+        return text
+    return validated_edit(target, kind=kind, content=text)
 
 
 def appended(stored: str | bytes, tail: str | bytes) -> str | bytes:

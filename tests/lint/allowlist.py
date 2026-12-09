@@ -32,7 +32,7 @@ MODULE_LINE_BASELINE: dict[str, int] = {
     "src/vfs/storage/backends/database/backend.py": 1676,
     "src/vfs/storage/backends/database/rights.py": 1536,
     "src/vfs/storage/backends/database/reads.py": 1047,
-    "src/vfs/storage/backends/database/writes.py": 1431,
+    "src/vfs/storage/backends/database/writes.py": 1361,
     "src/vfs/results/render.py": 1119,
 }
 
@@ -47,7 +47,6 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "version_reads.py": {"_fetch_all_side_entries": ("both",)},
     "writes.py": {
         "append_rows": ("live",),
-        "_upsert_layer": ("live",),
         "_occupant_query": ("live",),
         "_update_materials": ("live",),
         "_values_update_stmt": ("live",),

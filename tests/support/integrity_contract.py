@@ -361,6 +361,249 @@ class IntegrityContract:
             healed = await storage.read(path=Path(path))
             assert ([row.content for row in healed.rows], healed.errors) == (["healed"], [])
 
+    # -- non-laundering writes (Spec 05) ------------------------------------
+
+    async def test_transfer_preserves_a_fault(self, storage: DatabaseStorage, counts: dict[str, int]) -> None:
+        h_m = await _seeded(storage, "/m.txt", "orig-m")
+        h_miss = await _seeded(storage, "/miss.txt", "orig-miss")
+        await _seeded(storage, "/u.txt", "orig-u")
+        await plant_rewrite(storage, "/m.txt", PLANTED)
+        await plant_delete(storage, "/miss.txt", "content")
+        await plant_null_hash(storage, "/u.txt")
+
+        # Mismatched and missing copies take zero digests and read back with the same fault.
+        counts["hashes"] = 0
+        copied = await storage.copy(
+            operations=[
+                ResolvedPair(Path("/m.txt"), Path("/m-copy.txt")),
+                ResolvedPair(Path("/miss.txt"), Path("/miss-copy.txt")),
+            ]
+        )
+        assert copied.success is True and counts["hashes"] == 0
+        (m_err,) = (await storage.read(path=Path("/m-copy.txt"))).errors
+        (miss_err,) = (await storage.read(path=Path("/miss-copy.txt"))).errors
+        assert (_data(m_err)["reason"], _data(m_err)["expected_hash"]) == ("mismatch", h_m)
+        assert (_data(miss_err)["reason"], _data(miss_err)["expected_hash"]) == ("missing", h_miss)
+
+        # Unhashed copy keeps content_hash=None on vfs_entries so reading the copy still reports unhashed.
+        u_copy = await storage.copy(operations=[ResolvedPair(Path("/u.txt"), Path("/u-copy.txt"))])
+        assert u_copy.success is True and u_copy.one().content_hash is None
+        (u_err,) = (await storage.read(path=Path("/u-copy.txt"))).errors
+        assert _data(u_err)["reason"] == "unhashed"
+
+    async def test_edit_or_append_refuses_the_damaged_base(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        h_m = await _seeded(storage, "/m.txt", "alpha beta")
+        await _seeded(storage, "/miss.txt", "alpha beta")
+        await _seeded(storage, "/u.txt", "alpha beta")
+        await _seeded(storage, "/empty.txt", "")
+        await _seeded(storage, "/sib.txt", "alpha sibling")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00good")])).success is True
+        await plant_rendering(storage, "/b.bin", "rendered")
+
+        await plant_rewrite(storage, "/m.txt", "alpha tampered")
+        await plant_delete(storage, "/miss.txt", "content")
+        await plant_null_hash(storage, "/u.txt")
+        await plant_delete(storage, "/b.bin", "blobs")
+
+        # Edit refuses each fault atomically without mutating a healthy sibling in the same batch.
+        for path, reason in (("/m.txt", "mismatch"), ("/miss.txt", "missing"), ("/u.txt", "unhashed")):
+            res = await storage.edit(
+                paths=[Path("/sib.txt"), Path(path), Path(path)],
+                edits=[EditOperation(old="alpha", new="omega")],
+            )
+            assert res.success is False and res.rows == ()
+            (err,) = res.errors
+            assert (err.kind, err.retryable, str(err.path), _data(err)["reason"]) == (
+                ErrorKind.integrity,
+                False,
+                path,
+                reason,
+            )
+            assert "tampered" not in err.message
+            assert (await storage.read(path=Path("/sib.txt"))).one().content == "alpha sibling"
+
+        # Empty text file passes integrity (edit fails on non-matching old_string, never integrity; append succeeds).
+        empty_edit = await storage.edit(path=Path("/empty.txt"), edits=[EditOperation(old="absent", new="filled")])
+        assert empty_edit.success is False and empty_edit.errors[0].kind == ErrorKind.invalid
+        assert (await storage.write(entries=[Entry(path=Path("/empty.txt"), content="filled")], append=True)).success
+        bin_edit = await storage.edit(path=Path("/b.bin"), edits=[EditOperation(old="a", new="b")])
+        assert bin_edit.success is False and bin_edit.errors[0].kind == ErrorKind.wrong_kind
+
+        # Append refuses mismatch, missing text, unhashed, and missing blob beside rendering (even on empty tail).
+        for path, tail, reason in (
+            ("/m.txt", "!", "mismatch"),
+            ("/m.txt", "", "mismatch"),
+            ("/miss.txt", "!", "missing"),
+            ("/u.txt", "!", "unhashed"),
+            ("/b.bin", b"\x01", "missing"),
+        ):
+            entry = (
+                Entry(path=Path(path), data=tail) if isinstance(tail, bytes) else Entry(path=Path(path), content=tail)
+            )
+            app = await storage.write(entries=[entry], append=True)
+            assert app.success is False and app.rows == ()
+            (err,) = app.errors
+            assert (err.kind, err.retryable, _data(err)["reason"]) == (ErrorKind.integrity, False, reason)
+
+        # Transient damage repaired between confirmation attempts succeeds cleanly.
+        real_retry = storage._host.with_retry
+        repaired = False
+        attempt_no = 0
+
+        async def retry_with_repair(fn: Any) -> Any:
+            nonlocal attempt_no, repaired
+
+            async def wrapped() -> Any:
+                nonlocal attempt_no, repaired
+                attempt_no += 1
+                if attempt_no == 2 and not repaired:
+                    repaired = True
+                    await plant_rewrite(storage, "/m.txt", "alpha beta")
+                return await fn()
+
+            return await real_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_repair)
+        healed_edit = await storage.edit(path=Path("/m.txt"), edits=[EditOperation(old="alpha", new="gamma")])
+        assert healed_edit.success is True and healed_edit.one().content_hash == _sha("gamma beta")
+        assert attempt_no == 2 and h_m == _sha("alpha beta")
+
+    async def test_overwrite_reports_and_archives_the_displaced_version(self, storage: DatabaseStorage) -> None:
+        orig_h = await _seeded(storage, "/same.txt", "trusted")
+        diff_h = await _seeded(storage, "/diff.txt", "trusted")
+        asfound_h = await _seeded(storage, "/asfound.txt", "trusted")
+        miss_h = await _seeded(storage, "/miss.txt", "trusted")
+        await _seeded(storage, "/unh.txt", "trusted")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00good")])).success is True
+        await plant_rendering(storage, "/b.bin", "stale rendering")
+
+        await plant_rewrite(storage, "/same.txt", PLANTED)
+        await plant_rewrite(storage, "/diff.txt", PLANTED)
+        await plant_rewrite(storage, "/asfound.txt", PLANTED)
+        await plant_delete(storage, "/miss.txt", "content")
+        await plant_null_hash(storage, "/unh.txt")
+        await plant_delete(storage, "/b.bin", "blobs")
+
+        # 1. Rewriting the original trusted bytes over mismatch heals (proves no-op check catches corruption!).
+        w_same = await storage.write(entries=[Entry(path=Path("/same.txt"), content="trusted")])
+        assert w_same.success is True and w_same.one().status == "updated" and w_same.one().version == 2
+        (warn,) = w_same.errors
+        assert (
+            warn.kind,
+            warn.severity,
+            _data(warn)["reason"],
+            _data(warn)["expected_hash"],
+            _data(warn)["version"],
+        ) == (
+            ErrorKind.integrity,
+            Severity.warning,
+            "mismatch",
+            orig_h,
+            1,
+        )
+        assert (await storage.read(path=Path("/same.txt"))).one().content == "trusted"
+        # Archived v1 keeps the old recorded hash and corrupted bytes: verified read refuses, salvage reads it!
+        assert (await storage.read(path=Path("/same.txt"), version=1)).errors[0].kind == ErrorKind.integrity
+        v1_salvaged = await storage.read(path=Path("/same.txt"), version=1, verify=False)
+        assert v1_salvaged.success is True and v1_salvaged.one().content == PLANTED
+        # Resending the now-healthy body is a true no-op with zero warnings and no new version.
+        repeat = await storage.write(entries=[Entry(path=Path("/same.txt"), content="trusted")])
+        assert repeat.success is True and repeat.one().status == "unchanged" and repeat.one().version == 2
+        assert repeat.errors == []
+
+        # 2. Overwriting with different bytes and with as-found corrupted bytes both advance and warn.
+        w_diff = await storage.write(entries=[Entry(path=Path("/diff.txt"), content="brand new")])
+        assert w_diff.success is True and w_diff.one().version == 2 and w_diff.errors[0].severity == Severity.warning
+        assert _data(w_diff.errors[0])["expected_hash"] == diff_h
+
+        w_asfound = await storage.write(entries=[Entry(path=Path("/asfound.txt"), content=PLANTED)])
+        assert w_asfound.success is True and w_asfound.one().version == 2
+        assert (
+            w_asfound.errors[0].severity == Severity.warning
+            and _data(w_asfound.errors[0])["expected_hash"] == asfound_h
+        )
+        assert (await storage.read(path=Path("/asfound.txt"))).one().content == PLANTED
+
+        # 3. Missing text, unhashed text, and missing blob beside rendering all heal and warn.
+        w_miss = await storage.write(entries=[Entry(path=Path("/miss.txt"), content="trusted")])
+        assert w_miss.success is True and w_miss.one().version == 2
+        assert (_data(w_miss.errors[0])["reason"], _data(w_miss.errors[0])["expected_hash"]) == ("missing", miss_h)
+
+        w_unh = await storage.write(entries=[Entry(path=Path("/unh.txt"), content="trusted")])
+        assert w_unh.success is True and w_unh.one().version == 2
+        assert (_data(w_unh.errors[0])["reason"], _data(w_unh.errors[0])["expected_hash"]) == ("unhashed", None)
+
+        w_bin = await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00healed")])
+        assert w_bin.success is True and w_bin.one().version == 2
+        assert (_data(w_bin.errors[0])["reason"], _data(w_bin.errors[0])["body"]) == ("missing", "data")
+        assert (
+            await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "data"}))
+        ).one().data == b"\x00healed"
+
+    async def test_a_failed_guard_discloses_no_body_fault(self, storage: DatabaseStorage) -> None:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="orig")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/ok.txt"), content="ok")], authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/f.txt"), principal="lister", level="list", authority=SYSTEM)).success
+        stat_f = (await storage.stat(path=Path("/f.txt"), authority=SYSTEM)).one()
+        stat_ok = (await storage.stat(path=Path("/ok.txt"), authority=SYSTEM)).one()
+        assert stat_f.vid is not None and stat_ok.vid is not None
+        stale = stat_ok.vid  # wrong vid for /f.txt
+        await plant_rewrite(storage, "/f.txt", PLANTED)
+
+        # Denied authority discloses nothing on write, edit, or append.
+        for call in (
+            storage.write(entries=[Entry(path=Path("/f.txt"), content="orig")], authority=LISTER),
+            storage.edit(path=Path("/f.txt"), edits=[EditOperation(old="orig", new="x")], authority=LISTER),
+            storage.write(entries=[Entry(path=Path("/f.txt"), content="!")], append=True, authority=LISTER),
+        ):
+            res = await call
+            assert res.success is False and _integrity(res) == [] and res.errors[0].kind == ErrorKind.permission_denied
+
+        # Stale if_vid on trusted write, edit, and appends refuses conflict with no integrity leak.
+        for call in (
+            storage.write(
+                entries=[Entry(path=Path("/f.txt"), content="orig")], if_vids={Path("/f.txt"): stale}, authority=SYSTEM
+            ),
+            storage.edit(
+                path=Path("/f.txt"),
+                edits=[EditOperation(old="orig", new="x")],
+                if_vids={Path("/f.txt"): stale},
+                authority=SYSTEM,
+            ),
+            storage.write(
+                entries=[Entry(path=Path("/f.txt"), content="!")],
+                append=True,
+                if_vids={Path("/f.txt"): stale},
+                authority=SYSTEM,
+            ),
+            storage.write(
+                entries=[Entry(path=Path("/f.txt"), content="")],
+                append=True,
+                if_vids={Path("/f.txt"): stale},
+                authority=SYSTEM,
+            ),
+        ):
+            res = await call
+            assert res.success is False and _integrity(res) == [] and res.errors[0].kind == ErrorKind.conflict
+
+        # Create-only collision discloses no body fault.
+        excl = await storage.write(
+            entries=[Entry(path=Path("/f.txt"), content="new")], if_absent=True, authority=SYSTEM
+        )
+        assert excl.success is False and _integrity(excl) == [] and excl.errors[0].kind == ErrorKind.exists
+
+        # Healthy empty append with stale vid stays a no-op.
+        ok_noop = await storage.write(
+            entries=[Entry(path=Path("/ok.txt"), content="")],
+            append=True,
+            if_vids={Path("/ok.txt"): stat_f.vid},
+            authority=SYSTEM,
+        )
+        assert ok_noop.success is True and ok_noop.one().status == "unchanged" and ok_noop.errors == []
+
     async def test_grep_serves_a_hit_from_a_body_it_does_not_hash(
         self, storage: DatabaseStorage, counts: dict[str, int]
     ) -> None:

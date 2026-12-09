@@ -31,7 +31,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from sqlalchemy import bindparam, select, update
+from sqlalchemy import LargeBinary, Text, bindparam, insert, select, update
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -595,6 +596,9 @@ async def _copy_bodies(
     bearing = [row for row in subtree if row["kind"] != "directory"]
     observed = {row["entry_id"]: (row["version"], row["content_hash"]) for row in bearing}
     joined = tables.bodies_joined(content=True, data=True)
+    content_col = (
+        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
+    )
     text_lines: dict[str, int] = {}
     body_hashes: dict[str, str] = {}
     for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
@@ -602,7 +606,7 @@ async def _copy_bodies(
         binaries: list[dict[str, object]] = []
         for ids in chunked([row["entry_id"] for row in cut], membership_budget):
             stmt = (
-                select(entry.c.entry_id, entry.c.version, entry.c.content_hash, content.c.content, blobs.c.data)
+                select(entry.c.entry_id, entry.c.version, entry.c.content_hash, content_col, blobs.c.data)
                 .select_from(joined)
                 .where(membership(entry.c.entry_id, ids, profile))
             )
@@ -613,13 +617,28 @@ async def _copy_bodies(
                 if row.content is not None:
                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
                     if row.data is None:
-                        text_lines[dest_id] = diff_line_count(row.content)
+                        if isinstance(row.content, bytes):
+                            raw_bytes = row.content
+                            text_lines[dest_id] = (
+                                0 if not raw_bytes else raw_bytes.count(b"\n") + (0 if raw_bytes.endswith(b"\n") else 1)
+                            )
+                        else:
+                            text_lines[dest_id] = diff_line_count(row.content)
                         if row.content_hash is None:
                             body_hashes[dest_id] = content_digest(row.content)
                 if row.data is not None:
                     binaries.append({"entry_id": dest_id, "created_at": now, "data": row.data})
                     if row.content_hash is None:
                         body_hashes[dest_id] = content_digest(row.data)
-        await bulk_insert(session, content, texts)
+        if texts and profile.content_bytes:
+            raw_insert = insert(content).values(
+                entry_id=bindparam("entry_id"),
+                created_at=bindparam("created_at"),
+                content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+            )
+            for chunk in chunked(texts, membership_budget):
+                await session.execute(raw_insert, list(chunk))
+        else:
+            await bulk_insert(session, content, texts)
         await bulk_insert(session, blobs, binaries)
     return text_lines, body_hashes

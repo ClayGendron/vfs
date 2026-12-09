@@ -31,19 +31,23 @@ live-body row at its original body-start label.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from sqlalchemy import bindparam, select, update
+from sqlalchemy import LargeBinary, Text, bindparam, insert, select, update
+from sqlalchemy import cast as sql_cast
 
 from vfs.authority import Authority
 from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
-from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, measure_bytes, measure_text
+from vfs.models.rows import vid_at
+from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest
 from vfs.models.versioning import diff_line_count, line_diff_stats_batch
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import call_offloaded, offload_pool, offloaded_per_call
+from vfs.results import ResultError, Severity
 from vfs.storage.backends.database.authorized import ATTEMPT_KEY
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
+from vfs.storage.backends.database.integrity import Finding, _refusal
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.revision import read_revision
 
@@ -56,9 +60,16 @@ if TYPE_CHECKING:
 
     from vfs.models.media import Source
     from vfs.models.rows import VFSTables
-    from vfs.models.version import BodyMetrics
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.staging import StagedEntry
+    from vfs.vid import VidMint
+
+
+class _RawMetrics(NamedTuple):
+    digest: str
+    size_bytes: int
+    lines: int
+    decoded: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -76,21 +87,24 @@ async def mint_versions(
     fresh_ids: frozenset[str],
     authority: Authority | None,
     now: datetime,
-) -> int:
-    """Record body-start version rows for every file created or replaced in *ordered*; the count minted."""
+    mint: VidMint,
+) -> tuple[int, list[ResultError]]:
+    """Record body-start version rows for created/replaced files; returns ``(count, integrity_warnings)``."""
     files = [s for s in ordered if s.kind in CONTENT_KINDS]
     if not files:
-        return 0
+        return 0, []
     who = Authority.system() if authority is None else authority
     revision = await _grant_revision(session, tables)
     created = [s for s in files if s.entry_id in fresh_ids]
     replaced = [s for s in files if s.entry_id not in fresh_ids]
     minted = await _mint_created(session, tables, created, who=who, revision=revision, now=now)
+    warnings: list[ResultError] = []
     if replaced:
-        minted += await _mint_replaced(
-            session, tables, profile, membership_budget, replaced, who=who, revision=revision, now=now
+        added, warnings = await _mint_replaced(
+            session, tables, profile, membership_budget, replaced, who=who, revision=revision, now=now, mint=mint
         )
-    return minted
+        minted += added
+    return minted, warnings
 
 
 async def mint_copied_versions(
@@ -193,7 +207,8 @@ async def _mint_replaced(
     who: Authority,
     revision: int,
     now: datetime,
-) -> int:
+    mint: VidMint,
+) -> tuple[int, list[ResultError]]:
     """Complete prior live-body rows in place and open new live-body rows for *replaced*."""
     by_id = {staged.entry_id: staged for staged in replaced}
     ordered = [by_id[entry_id] for entry_id in sorted(by_id)]
@@ -202,20 +217,47 @@ async def _mint_replaced(
     )
     in_hand = [s for s in ordered if s.base_content is not None or s.base_data is not None]
     minted = 0
+    warnings: list[ResultError] = []
     for page in byte_chunked(in_hand, _pre_image_size, BLOB_PAGE_BYTES):
         for slice_entries in chunked(page, membership_budget):
-            held = [(s.entry_id, s.base_content, s.base_data) for s in slice_entries]
-            minted += await _mint_replaced_page(
-                session, tables, membership_budget, held, by_id, live_versions, who=who, revision=revision, now=now
+            held: list[tuple[str, str | bytes | None, bytes | None]] = [
+                (s.entry_id, s.base_content, s.base_data) for s in slice_entries
+            ]
+            added, page_warnings = await _mint_replaced_page(
+                session,
+                tables,
+                profile,
+                membership_budget,
+                held,
+                by_id,
+                live_versions,
+                who=who,
+                revision=revision,
+                now=now,
+                mint=mint,
             )
+            minted += added
+            warnings.extend(page_warnings)
     unread = [s for s in ordered if s.base_content is None and s.base_data is None]
     for page in byte_chunked(unread, _pre_image_size, BLOB_PAGE_BYTES):
         for ids in chunked([staged.entry_id for staged in page], membership_budget):
             bodies = await _read_pre_images(session, tables, profile, ids)
-            minted += await _mint_replaced_page(
-                session, tables, membership_budget, bodies, by_id, live_versions, who=who, revision=revision, now=now
+            added, page_warnings = await _mint_replaced_page(
+                session,
+                tables,
+                profile,
+                membership_budget,
+                bodies,
+                by_id,
+                live_versions,
+                who=who,
+                revision=revision,
+                now=now,
+                mint=mint,
             )
-    return minted
+            minted += added
+            warnings.extend(page_warnings)
+    return minted, warnings
 
 
 async def _live_version_numbers(
@@ -243,11 +285,14 @@ async def _read_pre_images(
     tables: VFSTables,
     profile: DialectProfile,
     ids: Sequence[str],
-) -> list[tuple[str, str | None, bytes | None]]:
-    """Read one page of pre-image bodies from the live body tables."""
+) -> list[tuple[str, str | bytes | None, bytes | None]]:
+    """Read one page of pre-image bodies from the live body tables (raw bytes for SQLite text)."""
     entry, content, blobs = tables.entry, tables.content, tables.blobs
+    content_col = (
+        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
+    )
     stmt = (
-        select(entry.c.entry_id, content.c.content, blobs.c.data)
+        select(entry.c.entry_id, content_col, blobs.c.data)
         .select_from(tables.bodies_joined(content=True, data=True))
         .where(membership(entry.c.entry_id, ids, profile))
     )
@@ -257,58 +302,140 @@ async def _read_pre_images(
 async def _mint_replaced_page(
     session: AsyncSession,
     tables: VFSTables,
+    profile: DialectProfile,
     membership_budget: int,
-    bodies: Sequence[tuple[str, str | None, bytes | None]],
+    bodies: Sequence[tuple[str, str | bytes | None, bytes | None]],
     by_id: Mapping[str, StagedEntry],
     live_versions: Mapping[str, int],
     *,
     who: Authority,
     revision: int,
     now: datetime,
-) -> int:
+    mint: VidMint,
+) -> tuple[int, list[ResultError]]:
     """Complete replaced live-body rows and insert new live-body rows for one page of *bodies*."""
-    clear_only: list[dict[str, object]] = []
     text_completions: list[dict[str, object]] = []
     binary_completions: list[dict[str, object]] = []
     fallback_texts: list[dict[str, object]] = []
     fallback_binaries: list[dict[str, object]] = []
     new_live_entries: list[StagedEntry] = []
     diff_candidates: list[tuple[str, str, str, int]] = []
+    warnings: list[ResultError] = []
 
-    for entry_id, text, data in bodies:
+    to_measure: list[tuple[str, str | bytes, bool]] = []
+    for entry_id, text_val, data_val in bodies:
+        staged = by_id[entry_id]
+        old_source: Source = staged.base_source or ("bytes" if data_val is not None else "text")
+        raw_body: str | bytes | None = data_val if old_source == "bytes" else text_val
+        if raw_body is not None and not staged.base_verified:
+            to_measure.append((entry_id, raw_body, old_source == "text"))
+
+    measured_by_id: dict[str, _RawMetrics] = {}
+    if to_measure:
+        work = [(raw_body, is_text) for _, raw_body, is_text in to_measure]
+        outcomes = await offloaded_per_call(offload_pool(), work, _measure_raw, size=_raw_size)
+        measured_by_id = {entry_id: outcome for (entry_id, _, _), outcome in zip(to_measure, outcomes, strict=True)}
+
+    for entry_id, text_val, data_val in bodies:
         staged = by_id[entry_id]
         live_num = live_versions.get(entry_id)
-        if text is None and data is None:
-            # Missing body row out of band: clear prior live flag and open the new live row.
-            if live_num is not None:
-                clear_only.append({"b_entry_id": entry_id, "b_version_number": live_num})
+        old_version = staged.base_version if staged.base_version is not None else staged.version - 1
+        old_vid = vid_at(mint, entry_id, old_version)
+        old_source = staged.base_source or ("bytes" if data_val is not None else "text")
+        body_field = "content" if old_source == "text" else "data"
+        raw_body = data_val if old_source == "bytes" else text_val
+        recorded_hash = staged.base_content_hash
+
+        if raw_body is None:
+            warnings.append(
+                _refusal(
+                    Finding(str(staged.path), old_vid, old_version, recorded_hash, "missing", None, body_field),
+                    severity=Severity.warning,
+                )
+            )
+            archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
+            _queue_archived(
+                live_num,
+                entry_id,
+                old_version,
+                old_source,
+                archived_hash,
+                size_bytes=0,
+                lines=0,
+                stored_content=None,
+                stored_data=None,
+                who=who,
+                revision=revision,
+                now=now,
+                text_completions=text_completions,
+                binary_completions=binary_completions,
+                fallback_texts=fallback_texts,
+                fallback_binaries=fallback_binaries,
+            )
             new_live_entries.append(staged)
             continue
 
-        old_source: Source = "bytes" if data is not None else "text"
-        metrics = measure_bytes(data, text) if data is not None else measure_text(text or "")
-        if old_source == staged.source and metrics.content_hash == staged.content_hash:
-            continue
-
-        if live_num is not None:
-            completion: dict[str, object] = {
-                "b_entry_id": entry_id,
-                "b_version_number": live_num,
-                "u_content_hash": metrics.content_hash,
-                "u_lines": metrics.lines,
-                "u_size_bytes": metrics.size_bytes,
-                "u_content": None if data is not None else text,
-                "u_data": data,
-            }
-            (binary_completions if data is not None else text_completions).append(completion)
-        else:
-            fallback = _completed_fallback_row(
-                entry_id, staged.version - 1, old_source, text, data, metrics, who, revision, now
+        if staged.base_verified and recorded_hash is not None:
+            m = _RawMetrics(
+                recorded_hash,
+                staged.base_size_bytes or 0,
+                staged.base_lines or 0,
+                text_val if isinstance(text_val, str) else None,
             )
-            (fallback_binaries if data is not None else fallback_texts).append(fallback)
+        else:
+            m = measured_by_id[entry_id]
 
-        if old_source == "text" and staged.source == "text" and text is not None and staged.content is not None:
-            diff_candidates.append((entry_id, text, staged.content, metrics.size_bytes + staged.size_bytes))
+        if recorded_hash is None:
+            warnings.append(
+                _refusal(
+                    Finding(str(staged.path), old_vid, old_version, None, "unhashed", None, body_field),
+                    severity=Severity.warning,
+                )
+            )
+            archived_hash = m.digest
+        elif m.digest != recorded_hash:
+            warnings.append(
+                _refusal(
+                    Finding(str(staged.path), old_vid, old_version, recorded_hash, "mismatch", m.digest, body_field),
+                    severity=Severity.warning,
+                )
+            )
+            archived_hash = recorded_hash
+        else:
+            if old_source == staged.source and m.digest == staged.content_hash:
+                continue
+            archived_hash = recorded_hash
+
+        stored_content: str | bytes | None = None
+        stored_data: bytes | None = None
+        if old_source == "bytes":
+            assert isinstance(raw_body, bytes)
+            stored_data = raw_body
+        elif profile.content_bytes:
+            stored_content = raw_body.encode() if isinstance(raw_body, str) else raw_body
+        else:
+            stored_content = m.decoded
+
+        _queue_archived(
+            live_num,
+            entry_id,
+            old_version,
+            old_source,
+            archived_hash,
+            size_bytes=m.size_bytes,
+            lines=m.lines,
+            stored_content=stored_content,
+            stored_data=stored_data,
+            who=who,
+            revision=revision,
+            now=now,
+            text_completions=text_completions,
+            binary_completions=binary_completions,
+            fallback_texts=fallback_texts,
+            fallback_binaries=fallback_binaries,
+        )
+        if old_source == "text" and staged.source == "text" and m.decoded is not None and staged.content is not None:
+            diff_candidates.append((entry_id, m.decoded, staged.content, m.size_bytes + staged.size_bytes))
         new_live_entries.append(staged)
 
     diff_stats = await _compute_diff_stats(diff_candidates)
@@ -334,38 +461,77 @@ async def _mint_replaced_page(
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
 
-    await _apply_completions(session, tables, membership_budget, clear_only, text_completions, binary_completions)
-    await bulk_insert(session, tables.versions, fallback_texts)
+    await _apply_completions(session, tables, profile, membership_budget, text_completions, binary_completions)
+    await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
     for page in byte_chunked(fallback_binaries, _blob_size, BLOB_PAGE_BYTES):
         await bulk_insert(session, tables.versions, page)
     await bulk_insert(session, tables.versions, new_live_rows)
     await bulk_insert(session, tables.version_subjects, subjects)
-    return len(new_live_rows)
+    return len(new_live_rows), warnings
+
+
+def _queue_archived(
+    live_num: int | None,
+    entry_id: str,
+    old_version: int,
+    old_source: Source,
+    content_hash: str,
+    *,
+    size_bytes: int,
+    lines: int,
+    stored_content: str | bytes | None,
+    stored_data: bytes | None,
+    who: Authority,
+    revision: int,
+    now: datetime,
+    text_completions: list[dict[str, object]],
+    binary_completions: list[dict[str, object]],
+    fallback_texts: list[dict[str, object]],
+    fallback_binaries: list[dict[str, object]],
+) -> None:
+    if live_num is not None:
+        completion: dict[str, object] = {
+            "b_entry_id": entry_id,
+            "b_version_number": live_num,
+            "u_content_hash": content_hash,
+            "u_lines": lines,
+            "u_size_bytes": size_bytes,
+            "u_content": stored_content,
+            "u_data": stored_data,
+        }
+        (binary_completions if old_source == "bytes" else text_completions).append(completion)
+    else:
+        fallback = _completed_fallback_row(
+            entry_id,
+            old_version,
+            old_source,
+            stored_content,
+            stored_data,
+            content_hash,
+            size_bytes,
+            lines,
+            who,
+            revision,
+            now,
+        )
+        (fallback_binaries if old_source == "bytes" else fallback_texts).append(fallback)
 
 
 async def _apply_completions(
     session: AsyncSession,
     tables: VFSTables,
+    profile: DialectProfile,
     membership_budget: int,
-    clear_only: Sequence[dict[str, object]],
     text_completions: Sequence[dict[str, object]],
     binary_completions: Sequence[dict[str, object]],
 ) -> None:
     """Update completed live-body rows in place in bounded batches."""
-    versions = tables.versions
-    if clear_only:
-        clear_stmt = (
-            update(versions)
-            .where(
-                versions.c.entry_id == bindparam("b_entry_id"),
-                versions.c.version_number == bindparam("b_version_number"),
-            )
-            .values(body_is_live=False)
-        )
-        for chunk in chunked(clear_only, membership_budget):
-            await session.execute(clear_stmt, list(chunk))
     if not text_completions and not binary_completions:
         return
+    versions = tables.versions
+    content_expr = (
+        sql_cast(bindparam("u_content", type_=LargeBinary()), Text) if profile.content_bytes else bindparam("u_content")
+    )
     fill_stmt = (
         update(versions)
         .where(
@@ -377,7 +543,7 @@ async def _apply_completions(
             content_hash=bindparam("u_content_hash"),
             lines=bindparam("u_lines"),
             size_bytes=bindparam("u_size_bytes"),
-            content=bindparam("u_content"),
+            content=content_expr,
             data=bindparam("u_data"),
         )
     )
@@ -387,6 +553,44 @@ async def _apply_completions(
     for page in byte_chunked(binary_completions, _completion_blob_size, BLOB_PAGE_BYTES):
         for chunk in chunked(page, membership_budget):
             await session.execute(fill_stmt, list(chunk))
+
+
+async def _insert_fallback_texts(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    fallback_texts: Sequence[dict[str, object]],
+) -> None:
+    if not fallback_texts:
+        return
+    if not profile.content_bytes:
+        await bulk_insert(session, tables.versions, list(fallback_texts))
+        return
+    versions = tables.versions
+    stmt = insert(versions).values(
+        entry_id=bindparam("entry_id"),
+        version_number=bindparam("version_number"),
+        is_snapshot=bindparam("is_snapshot"),
+        content_hash=bindparam("content_hash"),
+        lines=bindparam("lines"),
+        size_bytes=bindparam("size_bytes"),
+        actor=bindparam("actor"),
+        provenance=bindparam("provenance"),
+        source_identity=bindparam("source_identity"),
+        grant_revision=bindparam("grant_revision"),
+        created_at=bindparam("created_at"),
+        source=bindparam("source"),
+        body_is_live=bindparam("body_is_live"),
+        lines_added=bindparam("lines_added"),
+        lines_removed=bindparam("lines_removed"),
+        content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+        version_diff=bindparam("version_diff"),
+        data=bindparam("data"),
+    )
+    for page in byte_chunked(fallback_texts, _fallback_text_size, BLOB_PAGE_BYTES):
+        for chunk in chunked(page, membership_budget):
+            await session.execute(stmt, list(chunk))
 
 
 async def _compute_diff_stats(
@@ -448,9 +652,11 @@ def _completed_fallback_row(
     entry_id: str,
     number: int,
     source: Source,
-    text: str | None,
+    text: str | bytes | None,
     data: bytes | None,
-    metrics: BodyMetrics,
+    content_hash: str,
+    size_bytes: int,
+    lines: int,
     who: Authority,
     revision: int,
     now: datetime,
@@ -460,9 +666,9 @@ def _completed_fallback_row(
         "entry_id": entry_id,
         "version_number": number,
         "is_snapshot": True,
-        "content_hash": metrics.content_hash,
-        "lines": metrics.lines,
-        "size_bytes": metrics.size_bytes,
+        "content_hash": content_hash,
+        "lines": lines,
+        "size_bytes": size_bytes,
         "actor": who.actor.sub,
         "provenance": who.provenance,
         "source_identity": who.source_identity,
@@ -472,10 +678,40 @@ def _completed_fallback_row(
         "body_is_live": False,
         "lines_added": None,
         "lines_removed": None,
-        "content": None if data is not None else text,
+        "content": None if source == "bytes" else text,
         "version_diff": None,
-        "data": data,
+        "data": data if source == "bytes" else None,
     }
+
+
+def _measure_raw(item: tuple[str | bytes, bool]) -> _RawMetrics:
+    raw, is_text = item
+    digest = content_digest(raw)
+    if not is_text:
+        assert isinstance(raw, bytes)
+        return _RawMetrics(digest, len(raw), 0, None)
+    if isinstance(raw, bytes):
+        try:
+            decoded: str | None = raw.decode()
+        except UnicodeDecodeError:
+            decoded = None
+        return _RawMetrics(digest, len(raw), _byte_line_count(raw), decoded)
+    return _RawMetrics(digest, len(raw.encode()), diff_line_count(raw), raw)
+
+
+def _raw_size(item: tuple[str | bytes, bool]) -> int:
+    return len(item[0])
+
+
+def _byte_line_count(raw: bytes) -> int:
+    if not raw:
+        return 0
+    return raw.count(b"\n") + (0 if raw.endswith(b"\n") else 1)
+
+
+def _fallback_text_size(row: Mapping[str, object]) -> int:
+    value = row.get("content")
+    return len(value) if isinstance(value, bytes) else 0
 
 
 def _subject_rows(entry_id: str, number: int, who: Authority) -> list[dict[str, object]]:
@@ -492,14 +728,12 @@ def _pre_image_size(staged: StagedEntry) -> int:
 
 def _blob_size(row: Mapping[str, object]) -> int:
     data = row["data"]
-    assert isinstance(data, bytes)
-    return len(data)
+    return len(data) if isinstance(data, bytes) else 0
 
 
 def _completion_blob_size(row: Mapping[str, object]) -> int:
     data = row["u_data"]
-    assert isinstance(data, bytes)
-    return len(data)
+    return len(data) if isinstance(data, bytes) else 0
 
 
 def _completion_text_size(row: Mapping[str, object]) -> int:
