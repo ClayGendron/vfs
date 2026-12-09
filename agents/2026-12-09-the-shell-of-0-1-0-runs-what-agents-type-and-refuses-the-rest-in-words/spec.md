@@ -1,6 +1,6 @@
 # The shell of 0.1.0 runs what agents type, is safe to serve, and refuses the rest in words
 
-A scope spec, written on 2026-12-09 and not reviewed. It was checked against `dev` at `c6a16bb4`. It writes out spec 8 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "The shell is bash, finished", and serves roadmap stories F3 to F8. It decides which of the 38 work directories folded into that spec are part of 0.1.0 and in what order they land; each directory's own spec still holds the decisions of its build. The eight landings of decision 6 are built on the branch that adds this spec, and each has a code review with a disposition under [reviews/](reviews/). Two landings were added during the build: [the options of bash's builtins](../2026-12-09-a-bash-builtin-refuses-an-option-it-does-not-know-and-reads-its-flags-as-bash-does/spec.md), and a pass over the programs' options that refuses `find -exec` and `-delete` in words and serves a file's modified time. What the build found and did not do is in the draft specs dated 2026-12-09 beside this directory.
+A scope spec, written on 2026-12-09 and not reviewed. It was checked against `dev` at `c6a16bb4`. It writes out spec 8 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "The shell is bash, finished", and serves roadmap stories F3 to F8. It decides which of the 38 work directories folded into that spec are part of 0.1.0 and in what order they land; each directory's own spec still holds the decisions of its build. The eight landings of decision 6 are built on the branch that adds this spec, and each has a code review with a disposition under [reviews/](reviews/). Two landings were added during the build: [the options of bash's builtins](../2026-12-09-a-bash-builtin-refuses-an-option-it-does-not-know-and-reads-its-flags-as-bash-does/spec.md), and a pass over the programs' options that refuses `find -exec` and `-delete` in words and serves a file's modified time. What the build found and did not do is in the draft specs dated 2026-12-09 beside this directory. `rg` was built in landing 5 and removed before the pull request, by decision 8: it answers 127 with a hint to `grep -r`.
 
 ## The outcome wanted
 
@@ -30,7 +30,7 @@ The programs that answer 127 today, with the catalogue's count of each:
 
 | Program | Measured segments | Specified |
 |---|---|---|
-| `rg` | 393 | yes, [the rest of the program table](../2026-12-04-the-shell-runs-the-rest-of-the-program-table/spec.md) |
+| `rg` | 393 | built in landing 5 and removed before the pull request; answers 127 with a hint to `grep -r`, by decision 8 |
 | `awk` | 331 | no |
 | `sleep`, `timeout` | 250 | yes, the program table |
 | `diff`, `cmp` | 27 | placed after 0.1.0 by the ten specs |
@@ -117,6 +117,12 @@ The sum is about 12 agent-weeks done in series, at a day for S, three days for M
 | [regex empty iterations answer as bash](../2026-12-04-regex-empty-iterations-answer-as-bash/spec.md) | 35,178 small cases change, for a form no measure counts |
 | [two chmod and cp forms are recorded against GNU](../2026-12-06-two-chmod-and-cp-forms-are-recorded-against-gnu/spec.md) | it records two cases and changes no answer |
 
+### 8. `rg` is not a program of the shell; it answers 127 with a hint to `grep -r`
+
+Decided 2026-12-09, after the program table landed. `rg` was built in landing 5, from [the rest of the program table](../2026-12-04-the-shell-runs-the-rest-of-the-program-table/spec.md), and removed before the pull request. It answers 127, as it did before landing 5, and prints `command not found; use grep -r, which searches a tree through the index`. Its 393 measured segments are answered by that hint.
+
+Reason: the `rg` landing 5 built was a library program that listed every directory beneath its root and read every file, so its cost followed the size of the tree, not what matched; it did not read the gram index. At the reference deployment a read costs in proportion to what it returns. `grep -r` is served from the `grep` verb and the index, so a line that searches a tree types `grep -r`. A shell that ran `rg` the slow way would teach callers the slow way. Serving `rg` from the index is not part of 0.1.0.
+
 ## Left as it is
 
 - Each directory's own decisions. This spec moves no decision of a build; where a directory has choices open, they are ruled when its landing is written out.
@@ -142,6 +148,7 @@ Out: the 12 directories of decision 7; `awk` and every program of decision 3, wh
 
 ## Earlier decisions this reverses
 
+- The decision of [the rest of the program table](../2026-12-04-the-shell-runs-the-rest-of-the-program-table/spec.md) to serve `rg` as a library program, reversed by decision 8.
 - The ruling of 2026-11-22 that `eval`, `source`, `trap`, `exec` and the job-control words act as bash, recorded in roadmap story F8 item 6 and in the first paragraph of the directory decision 2 names. It is put off, not struck: the directory stays.
 - Roadmap story F5 criterion 1 and F7 criterion 5, which ask for the Oils spec-suite rate beside the corpus rate.
 - Roadmap story F8's line that all six follow-up specs land before the surface is frozen: the binary boundary and the words the shell refused now follow the release.

@@ -9,7 +9,7 @@ A draft, written on 2026-12-09. It is not reviewed, and nothing is built. It was
 ## Builds on
 
 - [grep stops reading at its answer](../2026-12-09-grep-stops-reading-at-its-answer/spec.md), built: `read_to_answer` for `-q` and `-m`.
-- [The rest of the program table](../2026-12-04-the-shell-runs-the-rest-of-the-program-table/spec.md), built: `xargs`, `timeout`, `env`, `date`, `stat`, `rg`.
+- [The rest of the program table](../2026-12-04-the-shell-runs-the-rest-of-the-program-table/spec.md), built: `xargs`, `timeout`, `env`, `date`, `stat`. Its `rg` was removed on 2026-12-09, so this spec holds no item about `rg`.
 - [Shell file operations](../2026-11-22-shell-file-operations/spec.md), built in part; its status line names `cp -u` by time and GNU's words inside a recursive copy as left.
 
 ## What the code does today
@@ -18,7 +18,6 @@ A draft, written on 2026-12-09. It is not reviewed, and nothing is built. It was
 |---|---|
 | `xargs` reads its whole input with `stdin_all` before the first command runs. | READ, `crates/vfs-shell/src/programs/run.rs:202`. |
 | `xargs -P N` is accepted and runs one command at a time; `-L -s -E -e -a -p -x -i -l` print "option '-X' is not supported" with status 1. | READ, `run.rs:8-22` (the module's doc), `:188-192`. |
-| `rg` reads no `.gitignore` or `.ignore`. | READ, `crates/vfs-shell/src/programs/rg.rs:26`. |
 | `timeout` bounds its command's waits on the host's clock; its verb calls are bounded by the line's deadline only. | READ, `run.rs:23-31`. |
 | The host sends a file's modified time on every `stat` reply, in microseconds, on both wires. | READ, `crates/vfs-shell/src/machine/mod.rs:303-311`; `crates/vfs-shell-wasm/src/wire.rs:202`, `:529-533`; `crates/vfs-core/src/shell_binding.rs:734-750`; `src/vfs/shell/host.py:759`, `:893`; the memory host keeps one, `crates/vfs-shell/src/host/memory.rs:84`, `:145`, `:464`. |
 | `Prog::stat` drops it: it returns kind, size and the executable bit. | READ, `crates/vfs-shell/src/programs/mod.rs:187-204`. |
@@ -43,11 +42,10 @@ A draft, written on 2026-12-09. It is not reviewed, and nothing is built. It was
 5. **One `strftime`, the one in `programs/clock.rs`, serves both.** `printf %(...)T` maps its error to its own words. Reason: the duplicate calendar code is the smell; the `clock.rs` one is the stricter.
 6. **`grep -l` and `-L` alone stop at their answer on standard input; `/dev/stdin` and `/dev/fd/0` read as `-`.** Reason: GNU's answers recorded in the grep spec's decision 10.
 7. **Under `-q`, `search` returns at the first selected line.** Reason: the answer is known; GNU stops.
-8. **`rg` reads `.gitignore` and `.ignore` as it walks, unless `--no-ignore` or `-u`.** Reason: ripgrep's default; a caller types `rg` expecting it.
 
 ## Cost
 
-Decision 1 holds one batch of at most `ARGV_BYTE_BUDGET`, 128 KiB, beside one chunk; today it holds the whole input. Decision 8 adds one read per directory that holds an ignore file: per verb call, bounded by the directories `rg` already lists.
+Decision 1 holds one batch of at most `ARGV_BYTE_BUDGET`, 128 KiB, beside one chunk; today it holds the whole input.
 
 ## Tests
 
@@ -57,7 +55,7 @@ Decision 1 holds one batch of at most `ARGV_BYTE_BUDGET`, 128 KiB, beside one ch
 
 ## Scope
 
-In: `crates/vfs-shell/src/programs/{run,grep,rg,inspect,clock,files,mod}.rs`, `crates/vfs-shell/src/machine/printf.rs`. Out: `-P` in parallel and `find -exec`, the runner spec; GNU option differences of single programs.
+In: `crates/vfs-shell/src/programs/{run,grep,inspect,clock,files,mod}.rs`, `crates/vfs-shell/src/machine/printf.rs`. Out: `-P` in parallel and `find -exec`, the runner spec; GNU option differences of single programs.
 
 ## Not checked
 
@@ -68,7 +66,6 @@ In: `crates/vfs-shell/src/programs/{run,grep,rg,inspect,clock,files,mod}.rs`, `c
 ## Choices to confirm
 
 1. **Inside a recursive copy, GNU's per-entry words.** Side taken: not built here; the host's `Copy` refuses the whole tree before it writes, which leaves nothing half-copied. Per-entry words need the copy walked in the machine.
-2. **`rg`'s ignore files.** Side taken: read them, as ripgrep does. The other side is to keep the documented difference.
 
 ## One line
 
