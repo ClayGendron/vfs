@@ -115,6 +115,8 @@ These words are refused, because they have no meaning inside one call:
 | `jobs`, `fg`, `bg`, `disown`, `suspend`, `coproc` | Job control does not reach past the call. |
 | `alias`, `unalias` | Aliases are not expanded in a non-interactive shell. |
 
+A builtin of bash prints its manual with `help NAME`, and with `NAME --help`, which exits 2 as bash's builtins do. `:`, `true`, `false`, `echo`, `test` and `[` read no option, so `echo --help` prints `--help`. A keyword that opens a construct, such as `if` or `[[`, has a manual that `help NAME` prints. A refused word has a manual too: `help eval` says that the shell refuses `eval`, why, and what to write instead.
+
 ## The Builtins
 
 Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself, at no path. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`. None is a file. So the shell answers for `grep` as bash answers for `cd`:
@@ -124,11 +126,13 @@ Every command word this page lists is a builtin of the shell. A builtin is a com
 - `which grep` prints nothing and exits 1, since no file holds `grep`.
 - `builtin grep` runs `grep`, even past a function named `grep`.
 
-These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`. `rg` prints what ripgrep prints when its output is not a terminal.
+These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `man`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`. `rg` prints what ripgrep prints when its output is not a terminal.
 
-Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone.
+Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone. `touch` refuses `-d`, `-r` and `-t` with `option '-X' is not supported` and status 1, creating nothing; each took the option or its value as a file before.
 
-`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+Every builtin prints its own manual. `NAME --help`, `help NAME` and `man NAME` print one text and exit 0. A manual gives the synopsis and purpose, then the options the line serves; then, under `Not served`, the forms the shell knows and does not serve; and any option it does not list is refused. `help` alone lists every name that has a manual, in four groups: the commands, bash's builtins, the keywords and the refused words; `help -d` adds each name's purpose. `man 1 NAME` reads the section and ignores it, and a name with no manual exits 16. `NAME --version` prints `NAME (vfs shell)` and the shell's version; where the builtin serves a subset of a GNU program's options, a second line says so. No GNU banner, copyright or version number is printed. `--help` and `--version` are read as options, before any operand, by any unique prefix; read as an option's value, as in `grep -e --help`, they are that value.
+
+`ls -l` prints each entry's mode in GNU's ten characters, then its kind, `file` or `directory`, in a column of nine characters, then its name: `-rw-rw-rw- file      notes.md`. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry; with `-a` it asks one `stat` more per directory listed, of its parent, for the mode of `..`. It prints no size, owner or time yet. The mode is described under *Modes* below. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
 
 ### `rg`
 
@@ -146,7 +150,7 @@ Each of these programs reads its options as GNU's getopt does. Flags may be clus
 
 `xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command names a file or a directory, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command.
 
-`stat -c` serves `%n`, `%N`, `%s`, `%F` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. A time, an owner or a mode is not carried, so `%y` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`.
+`stat -c` serves `%n`, `%N`, `%s`, `%F`, `%A`, `%a` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. `%A` is the mode `ls -l` prints, and `%a` its octal digits, such as `644` for a file the caller may read and write. A time or an owner is not carried, so `%y` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`.
 
 ### `chmod` and `test -x`
 
@@ -155,6 +159,20 @@ A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one c
 `chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
 
 `test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
+
+### Modes
+
+A mode is shown from what the caller may do at the moment of asking, never from stored bits. vfs stores no read or write bits: grants decide who may read and write. So the three triplets of a mode are always the same, as on a mount with no permission bits, and two callers may see different modes for one file.
+
+| Letter | On a file | On a directory |
+|---|---|---|
+| `r` | a `read` of it by the caller would pass | always: the caller may list it |
+| `w` | an overwrite by the caller would pass: `contribute`, or the caller owns it | a fresh name directly beneath it may be created: `add` there, never by owning the directory |
+| `x` | the file carries the executable bit | always: who may list a directory may enter it |
+
+`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under `/.vfs`, the trash included. An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
+
+`test -r`, `test -w`, `[ -r ]`, `[ -w ]`, `[[ -r ]]` and `[[ -w ]]` answer the same `r` and `w` from one `stat`. `-O` and `-G` are true for anything that exists, for now.
 
 `-nt` and `-ot` compare the time each file last changed, its `updated_at` from a `stat` as the caller, to the microsecond. Equal times are neither newer nor older. A file that exists is newer than one that does not, as in bash, and two files that do not exist are neither.
 
@@ -166,9 +184,9 @@ vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large t
 - `grep` with `--files-from=FILE` reads more paths from a list, by the rules under [Steps](#steps). The option implies `-r`, for the listed paths and for the paths typed beside them. It is read only in the served forms, and only written with `=`.
 - `find` is one `stat` and one call of `glob` for each place it starts from. It is served with `-name`, `-iname`, `-path`, `-ipath`, `-wholename`, `-type f`, `-type d`, `-maxdepth`, `-mindepth`, `-true` and `-print`, joined by `-a`.
 
-Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. `grep --help` prints one manual, the library's, and says in one paragraph which forms of `--include`, `--exclude` and `--files-from` only vfs serves; `grep --help` and `find -help` are answered by the shell's own program, which calls no verb. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `option '--include=GLOB' is not supported`, as when a `--include` follows an `--exclude`.
 
-The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `unrecognized option`.
+The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `is not supported`.
 
 A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
 
@@ -181,7 +199,7 @@ A file the shell writes is stored as text when it is UTF-8. So the second case m
 
 ### The verbs with no Unix name
 
-vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
+vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do, prints its manual with `--help` and the shell's version with `--version`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
 
 | Builtin | What it prints |
 |---|---|
@@ -269,7 +287,7 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
 | `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
 | `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
-| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
 | Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
 | `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
 | `scrub` | Exit 127: storage maintenance is not done inside a shell line. |

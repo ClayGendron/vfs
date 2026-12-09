@@ -11,6 +11,7 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.models import GrepHit
+from vfs.native import extension
 from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
@@ -503,14 +504,68 @@ async def test_a_program_misused_says_why_as_gnu_tools_do(line: str, stderr: str
     assert result.exit_code == status
 
 
-@pytest.mark.parametrize(
-    "name", ["glob", "search", "traverse", "grant", "revoke", "grants", "edit", "mkedge", "rmedge"]
-)
-async def test_each_program_prints_its_help_and_exits_zero(name: str) -> None:
-    result = await AsyncVirtualFileSystem().cli(f"{name} --help", authority=ADA)
-    assert result.exit_code == 0
-    assert result.stdout.startswith(programs_module.USAGE[name])
-    assert result.stderr == ""
+async def test_every_host_builtin_prints_one_manual_three_ways() -> None:
+    fs = await _steps()
+    for name in [*programs_module.PROGRAMS, "sort"]:
+        ways = [await _ran(fs, f"{name} --help"), await _ran(fs, f"help {name}"), await _ran(fs, f"man {name}")]
+        manual = extension().shell_manual(name)
+        assert manual
+        assert ways == [(manual, "", 0)] * 3, name
+        if name in programs_module.USAGE:
+            assert manual.splitlines(keepends=True)[0] == programs_module.USAGE[name]
+    await fs.close()
+
+
+async def test_grep_on_vfs_serves_the_forms_its_manual_marks() -> None:
+    fs = await _steps()
+    for line in ("grep -r --include='*.md' refund /d", "grep -r --exclude='*.txt' refund /e"):
+        out, err, status = await _ran(fs, line)
+        assert (bool(out), err, status) == (True, "", 0), line
+    for line in (
+        "grep -rc --include='*.md' refund /d",
+        "grep -r --include '*.md' refund /d",
+        "grep -r --exclude='*.txt' --include='*.md' refund /d",
+        "grep -r --include='*.md' refund /d/a.md",
+        "grep -rv --include='*.md' zzz /d",
+        "grep -rw --include='*.md' refund /d",
+        "grep -r --include='a{b,c}' refund /d",
+    ):
+        _, err, status = await _ran(fs, line)
+        assert "is not supported" in err and status == 2, line
+    await fs.close()
+
+
+VERBS = ("read", "write", "edit", "ls", "glob", "grep", "search", "traverse", "stat", "grants", "mkedge")
+
+
+async def test_a_manual_on_the_vfs_host_calls_no_verb(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _steps()
+    calls = _spy(monkeypatch, fs, VERBS)
+    started: list[str] = []
+    for name, program in list(programs_module.PROGRAMS.items()):
+
+        async def counted(caller: Any, asked: Any, _name: str = name, _program: Any = program) -> Any:
+            started.append(_name)
+            return await _program(caller, asked)
+
+        monkeypatch.setitem(programs_module.PROGRAMS, name, counted)
+    for line in ("help search", "man grep", "help", "sort --version"):
+        result = await run_line(fs, line, AGENT, cwd="/", env=ENVIRONMENT)
+        assert result.exit_code == 0 and result.stdout, line
+    assert (calls, started) == ([], [])
+    result = await run_line(fs, "search --help", AGENT, cwd="/", env=ENVIRONMENT)
+    assert result.stdout == extension().shell_manual("search")
+    assert (calls, started) == ([], ["search"])
+    await fs.close()
+
+
+async def test_version_on_the_vfs_host() -> None:
+    fs = await _steps()
+    out, err, status = await _ran(fs, "search --version")
+    assert (out, err, status) == (extension().shell_version("search"), "", 0)
+    assert out.startswith("search (vfs shell) ") and out.count("\n") == 1
+    assert (await _ran(fs, "sed --version"))[0] == extension().shell_version("sed")
+    await fs.close()
 
 
 async def test_a_read_after_a_program_that_changes_a_body_sees_the_change() -> None:
@@ -1262,4 +1317,5 @@ async def test_usage_and_help_name_the_option(name: str) -> None:
     assert "[--files-from=FILE]" in out.splitlines()[0]
     assert "[--files-from=FILE]" in err
     operand = "START" if name == "traverse" else "PATH"
-    assert f"      --files-from=FILE  read more {operand}s from FILE, one a line; - is standard input\n" in out
+    assert "      --files-from=FILE  " in out
+    assert f"  read more {operand}s from FILE, one a line; - is\n" in out

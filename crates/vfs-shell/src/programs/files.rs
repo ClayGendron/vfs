@@ -2,10 +2,10 @@
 //! written against the machine's own requests, so any host that answers
 //! them serves these programs unchanged.
 
-use super::modes::effect;
+use super::modes::{Mode, effect};
 use super::{
-    ARGUMENT_STATUS, Forms, Prog, argument, describe, getopt, long, misuse, optional, unserved,
-    usage,
+    ARGUMENT_STATUS, Forms, Misuse, Prog, answer, argument, describe, getopt, long, misuse,
+    optional, unserved, usage,
 };
 use crate::machine::exec::sync_path;
 use crate::machine::files::{list_all, list_page};
@@ -69,7 +69,7 @@ const WHEN: &[&[&str]] = &[
 
 /// `-1`, `-C`, `-x`, `-h`, `-N`, `-U`, `-f` and `--color` change nothing a pipe shows, so
 /// they are taken and change nothing here.
-const LS: Forms = Forms {
+pub(super) const LS: Forms = Forms {
     flags: "aARdrFpl1CxhNUf",
     valued: "",
     long: &[
@@ -115,10 +115,8 @@ const LS: Forms = Forms {
         unserved("block-size"),
         unserved("context"),
         unserved("author"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "St",
     numbers: false,
     stops: false,
     attached: "",
@@ -164,7 +162,7 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for operand in &operands {
-        match prog.stat(operand).await? {
+        match prog.stat_mode(operand).await? {
             None => {
                 prog.err(&format!(
                     "cannot access '{}': {}",
@@ -174,18 +172,21 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 .await?;
                 status = 2;
             }
-            Some((EntryKind::Directory, _, _)) if !directory => dirs.push(operand.clone()),
-            Some((kind, _, executable)) => files.push((operand.clone(), kind, executable)),
+            Some((mode, _)) if mode.kind == EntryKind::Directory && !directory => {
+                dirs.push((operand.clone(), mode));
+            }
+            Some((mode, _)) => files.push((operand.clone(), mode)),
         }
     }
-    let decorate = |name: &str, kind: EntryKind, executable: bool| -> String {
-        let shown = match kind {
+    let decorate = |name: &str, mode: Mode| -> String {
+        let shown = match mode.kind {
             EntryKind::Directory if classify || slash => format!("{name}/"),
-            EntryKind::File if classify && executable => format!("{name}*"),
+            EntryKind::File if classify && mode.executable => format!("{name}*"),
             _ => name.to_owned(),
         };
         if long {
-            format!("{:<width$} {shown}", kind_word(kind), width = KIND_WIDTH)
+            let (letters, kind) = (mode.letters(), kind_word(mode.kind));
+            format!("{letters} {kind:<width$} {shown}", width = KIND_WIDTH)
         } else {
             shown
         }
@@ -195,24 +196,31 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     if reverse {
         files.reverse();
     }
-    for (name, kind, executable) in &files {
-        out.push_str(&decorate(name, *kind, *executable));
+    for (name, mode) in &files {
+        out.push_str(&decorate(name, *mode));
         out.push('\n');
     }
-    dirs.sort();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
     if reverse {
         dirs.reverse();
     }
     let headers = recursive || operands.len() > 1;
     let mut first = files.is_empty();
     let mut wrote = !out.is_empty();
-    let mut queue: Vec<String> = dirs;
+    let mut queue: Vec<(String, Mode)> = dirs;
     while !queue.is_empty() {
-        let dir = queue.remove(0);
+        let (dir, here) = queue.remove(0);
         let absolute = prog.abs(&dir);
         crate::machine::exec::sync_path(prog.sh, &absolute).await?;
         // `.` and `..` are printed at their byte place among the names, which may come before them.
-        let mut dots: Vec<&str> = if all { vec![".", ".."] } else { Vec::new() };
+        let mut dots: Vec<(&str, Mode)> = if all {
+            vec![
+                (".", here),
+                ("..", parent_mode(prog, &absolute, here, long).await?),
+            ]
+        } else {
+            Vec::new()
+        };
         let mut held = Vec::new();
         let mut subdirs = Vec::new();
         let mut after = None;
@@ -252,19 +260,22 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 if !(all || almost || !entry.name.starts_with('.')) {
                     continue;
                 }
+                let mode = Mode::of_entry(&entry);
                 if recursive && entry.kind == EntryKind::Directory {
-                    subdirs.push(join(&dir, &entry.name));
+                    subdirs.push((join(&dir, &entry.name), mode));
                 }
                 if reverse {
-                    held.push((entry.name, entry.kind, entry.executable));
+                    held.push((entry.name, mode));
                     continue;
                 }
-                while let Some(dot) = dots.first().filter(|dot| **dot < entry.name.as_str()) {
-                    out.push_str(&decorate(dot, EntryKind::Directory, false));
+                while let Some((dot, dot_mode)) =
+                    dots.first().filter(|(dot, _)| *dot < entry.name.as_str())
+                {
+                    out.push_str(&decorate(dot, *dot_mode));
                     out.push('\n');
                     dots.remove(0);
                 }
-                out.push_str(&decorate(&entry.name, entry.kind, entry.executable));
+                out.push_str(&decorate(&entry.name, mode));
                 out.push('\n');
             }
             wrote = wrote || !out.is_empty();
@@ -277,16 +288,13 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         // A reversed listing begins with its last name, so it holds the whole directory first.
-        held.extend(
-            dots.drain(..)
-                .map(|dot| (dot.to_owned(), EntryKind::Directory, false)),
-        );
+        held.extend(dots.drain(..).map(|(dot, mode)| (dot.to_owned(), mode)));
         held.sort_by(|a, b| a.0.cmp(&b.0));
         if reverse {
             held.reverse();
         }
-        for (name, kind, executable) in &held {
-            out.push_str(&decorate(name, *kind, *executable));
+        for (name, mode) in &held {
+            out.push_str(&decorate(name, *mode));
             out.push('\n');
         }
         wrote = wrote || !out.is_empty();
@@ -299,6 +307,35 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
+}
+
+/// The mode `ls` shows for `..` of the directory at `absolute`, whose own mode is `here`. Only a
+/// long listing shows it, so only a long listing asks for the parent; the root is its own parent.
+async fn parent_mode(
+    prog: &mut Prog<'_>,
+    absolute: &str,
+    here: Mode,
+    long: bool,
+) -> Result<Mode, Flow> {
+    let unshown = Mode {
+        kind: EntryKind::Directory,
+        executable: false,
+        readable: false,
+        writable: false,
+    };
+    if !long {
+        return Ok(unshown);
+    }
+    let parent = match absolute.rsplit_once('/') {
+        None => return Ok(here),
+        Some(("", "")) => return Ok(here),
+        Some(("", _)) => "/",
+        Some((parent, _)) => parent,
+    };
+    Ok(prog
+        .stat_mode(parent)
+        .await?
+        .map_or(unshown, |(mode, _)| mode))
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.
@@ -334,6 +371,8 @@ struct FindParser<'a> {
     tokens: &'a [String],
     pos: usize,
     has_action: bool,
+    /// `-help` or `-version` met as a primary: answered before any file is read.
+    asked: Option<Misuse>,
 }
 
 impl FindParser<'_> {
@@ -396,6 +435,11 @@ impl FindParser<'_> {
                     return Err("invalid expression; I was expecting to find a ')' somewhere but did not see one.".to_owned());
                 }
                 inner
+            }
+            "-help" | "--help" | "-version" | "--version" => {
+                let help = token.ends_with("help");
+                self.asked = Some(if help { Misuse::Help } else { Misuse::Version });
+                return Err(String::new());
             }
             "-name" => Expr::Name(value("-name")?, false),
             "-iname" => Expr::Name(value("-iname")?, true),
@@ -530,6 +574,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         tokens: &tokens,
         pos: 0,
         has_action: false,
+        asked: None,
     };
     let expr = if tokens.is_empty() {
         Expr::True
@@ -543,6 +588,10 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 ))
                 .await?;
                 return Ok(1);
+            }
+            Err(_) if parser.asked.is_some() => {
+                let asked = parser.asked.take().unwrap_or(Misuse::Help);
+                return answer(prog, &asked).await;
             }
             Err(message) => {
                 prog.err(&message).await?;
@@ -624,7 +673,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
 
 /// `-f`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
-const CP: Forms = Forms {
+pub(super) const CP: Forms = Forms {
     flags: "rRanvfipPLdu",
     valued: "t",
     long: &[
@@ -656,10 +705,8 @@ const CP: Forms = Forms {
         optional("update", 'u'),
         long("verbose", 'v', false),
         unserved("context"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "Tl",
     numbers: false,
     stops: false,
     attached: "",
@@ -667,7 +714,7 @@ const CP: Forms = Forms {
 };
 
 /// `-u` is taken and changes nothing here.
-const MV: Forms = Forms {
+pub(super) const MV: Forms = Forms {
     flags: "fnuvi",
     valued: "t",
     long: &[
@@ -685,10 +732,8 @@ const MV: Forms = Forms {
         long("target-directory", 't', true),
         optional("update", 'u'),
         long("verbose", 'v', false),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "T",
     numbers: false,
     stops: false,
     attached: "",
@@ -1103,7 +1148,7 @@ enum Walked {
 }
 
 /// `--interactive[=WHEN]` stands for no short letter, so it reads as `W`.
-const RM: Forms = Forms {
+pub(super) const RM: Forms = Forms {
     flags: "dfirvIR",
     valued: "",
     long: &[
@@ -1115,8 +1160,6 @@ const RM: Forms = Forms {
         unserved("preserve-root"),
         long("recursive", 'r', false),
         long("verbose", 'v', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1372,7 +1415,7 @@ fn walk<'a, 's: 'a>(
 }
 
 /// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
-const MKDIR: Forms = Forms {
+pub(super) const MKDIR: Forms = Forms {
     flags: "pv",
     valued: "m",
     long: &[
@@ -1380,8 +1423,6 @@ const MKDIR: Forms = Forms {
         long("parents", 'p', false),
         long("verbose", 'v', false),
         unserved("context"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1459,7 +1500,7 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
-const TOUCH: Forms = Forms {
+pub(super) const TOUCH: Forms = Forms {
     flags: "acfhm",
     valued: "",
     long: &[
@@ -1468,10 +1509,8 @@ const TOUCH: Forms = Forms {
         unserved("date"),
         unserved("reference"),
         long("no-dereference", 'h', false),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "drt",
     numbers: false,
     stops: false,
     attached: "",

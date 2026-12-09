@@ -195,8 +195,6 @@ fn each_unserved_option_is_refused_by_its_spelling() {
         "--reference=run",
         "--preserve-root",
         "--no-preserve-root",
-        "--help",
-        "--version",
     ] {
         let mut host = host();
         let outcome = run_on(&mut host, &format!("chmod {option} +x plain"));
@@ -269,7 +267,7 @@ fn ls_classify_marks_an_executable_and_ls_p_does_not() {
     assert_eq!(out("ls -F").0, "d/\nplain\nrun*\n");
     assert_eq!(out("ls --classify run plain").0, "plain\nrun*\n");
     assert_eq!(out("ls -p").0, "d/\nplain\nrun\n");
-    assert_eq!(out("ls -lF run").0, "file      run*\n");
+    assert_eq!(out("ls -lF run").0, "-rwxrwxrwx file      run*\n");
     assert_eq!(out("ls").0, "d\nplain\nrun\n");
 }
 

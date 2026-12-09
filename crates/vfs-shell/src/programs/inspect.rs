@@ -4,10 +4,11 @@
 //!
 //! `stat [-c FORMAT|--format=FORMAT|--printf=FORMAT] [-L] FILE...` serves the
 //! sequences `%n` (the name), `%N` (the name, quoted where a shell needs it), `%s` (the size),
-//! `%F` (`regular file`, `regular empty file` or `directory`) and `%%`; with
-//! no format it prints the name, the size and the kind. A time, an owner or a
-//! mode is not carried by the host's `Stat`, and `%y %Y %x %X %z %Z %a %A %U
-//! %G %u %g %i %h %b` are refused as not supported, as are `-f` and `-t`. A
+//! `%F` (`regular file`, `regular empty file` or `directory`), `%A` (the mode
+//! `ls -l` prints), `%a` (its octal digits) and `%%`; with no format it prints
+//! the name, the size and the kind. A time or an owner is not carried by the
+//! host's `Stat`, and `%y %Y %x %X %z %Z %U %G %u %g %i %h %b` are refused as
+//! not supported, as are `-f` and `-t`. A
 //! directory's size is what the host gives, not GNU's block of 4096.
 //!
 //! `file [-b] [--mime-type] FILE...` names `directory`, `empty`, `ASCII
@@ -25,6 +26,7 @@
 //! files that match.
 
 use super::Prog;
+use super::modes::Mode;
 use super::{Forms, getopt, long, misuse, unserved, usage};
 use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
@@ -36,9 +38,9 @@ const USAGE: i32 = 1;
 // stat
 // ---------------------------------------------------------------------------
 
-const STAT: Forms = Forms {
+pub(super) const STAT: Forms = Forms {
     flags: "L",
-    valued: "c\u{1}",
+    valued: "c",
     long: &[
         long("format", 'c', true),
         long("printf", '\u{1}', true),
@@ -46,8 +48,6 @@ const STAT: Forms = Forms {
         unserved("file-system"),
         unserved("terse"),
         unserved("cached"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "ft",
     numbers: false,
@@ -76,14 +76,14 @@ pub async fn stat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         && let Some(unserved) = unserved_sequence(spelled)
     {
         prog.err(&format!(
-            "the format sequence %{unserved} is not supported: the host's stat carries no times, owners or modes"
+            "the format sequence %{unserved} is not supported: the host's stat carries no times or owners"
         ))
         .await?;
         return Ok(USAGE);
     }
     let mut status = 0;
     for operand in operands {
-        let Some((kind, size, _)) = prog.stat(&operand).await? else {
+        let Some((mode, size)) = prog.stat_mode(&operand).await? else {
             prog.err(&format!(
                 "cannot statx '{operand}': No such file or directory"
             ))
@@ -91,13 +91,13 @@ pub async fn stat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             status = 1;
             continue;
         };
-        let kind_name = match kind {
+        let kind_name = match mode.kind {
             EntryKind::Directory => "directory",
             EntryKind::File if size == 0 => "regular empty file",
             EntryKind::File => "regular file",
         };
         let text = match &format {
-            Some(spelled) => render_stat(spelled, &operand, size, kind_name),
+            Some(spelled) => render_stat(spelled, &operand, size, kind_name, mode),
             None => format!("  File: {operand}\n  Size: {size:<10}\t{kind_name}\n"),
         };
         prog.out(text.as_bytes()).await?;
@@ -111,7 +111,7 @@ fn unserved_sequence(format: &str) -> Option<char> {
     while let Some(ch) = chars.next() {
         if ch == '%' {
             match chars.next() {
-                Some('n' | 'N' | 's' | 'F' | '%') | None => {}
+                Some('n' | 'N' | 's' | 'F' | 'A' | 'a' | '%') | None => {}
                 Some(other) => return Some(other),
             }
         }
@@ -119,7 +119,7 @@ fn unserved_sequence(format: &str) -> Option<char> {
     None
 }
 
-fn render_stat(format: &str, name: &str, size: u64, kind: &str) -> String {
+fn render_stat(format: &str, name: &str, size: u64, kind: &str, mode: Mode) -> String {
     let mut out = String::new();
     let mut chars = format.chars();
     while let Some(ch) = chars.next() {
@@ -132,6 +132,8 @@ fn render_stat(format: &str, name: &str, size: u64, kind: &str) -> String {
             Some('N') => out.push_str(&shell_escaped(name)),
             Some('s') => out.push_str(&size.to_string()),
             Some('F') => out.push_str(kind),
+            Some('A') => out.push_str(&mode.letters()),
+            Some('a') => out.push_str(&format!("{:o}", mode.octal())),
             Some('%') => out.push('%'),
             Some(other) => {
                 out.push('%');
@@ -172,8 +174,8 @@ fn unescape(text: &str) -> String {
 
 const MIME_TYPE: char = '\u{1}';
 
-const FILE: Forms = Forms {
-    flags: "b\u{1}",
+pub(super) const FILE: Forms = Forms {
+    flags: "b",
     valued: "",
     long: &[
         long("brief", 'b', false),
@@ -182,8 +184,6 @@ const FILE: Forms = Forms {
         unserved("mime-encoding"),
         unserved("files-from"),
         unserved("separator"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "ifFzZLhkr0NnpsCcmeEdlPS",
     numbers: false,
@@ -272,16 +272,14 @@ fn describe_bytes(bytes: &[u8], mime: bool) -> String {
 
 const NO_REPORT: char = '\u{1}';
 
-const TREE: Forms = Forms {
-    flags: "ad\u{1}",
+pub(super) const TREE: Forms = Forms {
+    flags: "ad",
     valued: "LIP",
     long: &[
         long("noreport", NO_REPORT, false),
         unserved("dirsfirst"),
         unserved("filelimit"),
         unserved("du"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "lfxRiqNQpugshDFvtcUrSnCAXJHTo",
     numbers: false,

@@ -37,7 +37,6 @@ _HINTS: Final[dict[str, str]] = {
     "md5sum": NOT_A_PROGRAM,
     "sha256sum": NOT_A_PROGRAM,
     "base64": NOT_A_PROGRAM,
-    "man": "manuals arrive with help",
     "less": "use head or tail",
     "scrub": "storage maintenance is unavailable inside a shell line",
 }

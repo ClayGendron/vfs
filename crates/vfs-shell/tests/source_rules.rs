@@ -31,9 +31,14 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+/// The manuals describe the shell as the first host serves it, and name it in their prose.
 #[test]
 fn no_identifier_names_the_first_host() {
+    let manuals = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manuals");
     for (path, text) in sources() {
+        if path.starts_with(&manuals) {
+            continue;
+        }
         assert!(
             !text.to_lowercase().contains("vfs"),
             "{} names the first host",
