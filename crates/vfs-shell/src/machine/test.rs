@@ -78,7 +78,9 @@ fn newer(left: FileFacts, right: FileFacts) -> bool {
     match (left.kind, right.kind) {
         (None, _) => false,
         (Some(_), None) => true,
-        (Some(_), Some(_)) => matches!((left.modified, right.modified), (Some(l), Some(r)) if l > r),
+        (Some(_), Some(_)) => {
+            matches!((left.modified, right.modified), (Some(l), Some(r)) if l > r)
+        }
     }
 }
 

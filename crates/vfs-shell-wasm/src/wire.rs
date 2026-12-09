@@ -197,7 +197,10 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
                 // Microseconds since the epoch are exact in a JSON number until the year 2255.
-                modified: item.get("modified").and_then(Json::number).map(|n| n as i64),
+                modified: item
+                    .get("modified")
+                    .and_then(Json::number)
+                    .map(|n| n as i64),
             },
             "entries" => Reply::Entries {
                 entries: item

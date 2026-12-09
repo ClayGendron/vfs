@@ -153,8 +153,23 @@ UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
     "python3": "command not found; vfs runs no interpreter inside a line",
     "python": "command not found; vfs runs no interpreter inside a line",
     "perl": "command not found; sed -i edits a file in place",
+    **{
+        verb: f"command not found; {verb} is a developer's verb, left off the tools a line is given"
+        for verb in (
+            "destroy",
+            "set_posture",
+            "add_member",
+            "remove_member",
+            "add_mount",
+            "remove_mount",
+            "update_mount",
+            "install_extensions",
+        )
+    },
 }
-"""Names vfs never runs, each with a hint at what does the work here; the command exits 127."""
+"""Names vfs never runs, each with a hint at what does the work here; the command exits 127, and the
+line keeps one ``vfs.unrecognized`` warning naming it. The developer's verbs are here: a command word
+is a spelling of a verb an agent is given, or a builtin, and these are neither."""
 
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
@@ -557,6 +572,7 @@ class _Host:
             self.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
             return "refused", (126, REFUSED_PROGRAMS[name])
         if name in UNKNOWN_PROGRAMS:
+            self.keep(classified(ErrorKind.unrecognized, detail=f"{name}: {UNKNOWN_PROGRAMS[name]}"))
             return "refused", (127, UNKNOWN_PROGRAMS[name])
         program = PROGRAMS.get(name)
         if program is None:

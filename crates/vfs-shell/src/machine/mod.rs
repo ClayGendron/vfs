@@ -577,19 +577,30 @@ mod tests {
             }
             let status = step.status;
             if !released {
-                assert!(matches!(status, Status::Running), "stopped before the pipe filled");
+                assert!(
+                    matches!(status, Status::Running),
+                    "stopped before the pipe filled"
+                );
                 let hub = machine.hub.borrow();
                 if hub.pipe_blocked {
                     assert_eq!(hub.pipe_peak, PIPE_CAPACITY);
                     assert_eq!(pages, vec![page], "a page asked before the reader read");
                     drop(hub);
                     let key = held.take().expect("the reader's stat is held");
-                    let reply = host.answer_keyed(&key, &Request::Stat { path: "/release".to_owned() });
+                    let reply = host.answer_keyed(
+                        &key,
+                        &Request::Stat {
+                            path: "/release".to_owned(),
+                        },
+                    );
                     replies.push((key, reply));
                     released = true;
                 } else {
                     let yielded = machine.hub.borrow().yielded;
-                    assert!(asked || !replies.is_empty() || yielded, "the line waits on the held reply alone");
+                    assert!(
+                        asked || !replies.is_empty() || yielded,
+                        "the line waits on the held reply alone"
+                    );
                 }
                 continue;
             }
@@ -599,7 +610,10 @@ mod tests {
                     assert_eq!(code, 0);
                     assert_eq!(pages, vec![page, page, 1]);
                     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
-                    let want: Vec<u8> = names.iter().flat_map(|n| format!("{n}\n").into_bytes()).collect();
+                    let want: Vec<u8> = names
+                        .iter()
+                        .flat_map(|n| format!("{n}\n").into_bytes())
+                        .collect();
                     assert_eq!(stdout, want);
                     assert_eq!(statuses, vec![vec![0, 0]]);
                     assert_eq!(machine.hub.borrow().pipe_peak, PIPE_CAPACITY);

@@ -55,7 +55,7 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
-| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
+| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
@@ -204,6 +204,9 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 |---|---|
 | `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
 | `git`, `sudo`, `python3`, `python`, `perl`, and any other name | Exit 127, `command not found`. For the first five, a hint follows at what does the work here. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
+
+Each name of the table that answers with a hint is kept on the result as one `vfs.unrecognized` warning that names it, as `curl` and `wget` are kept as `vfs.unsupported`. A name with no hint keeps nothing, as bash knows nothing more of it.
 
 ## Exit Statuses
 

@@ -2,8 +2,8 @@
 //! or, with `-r`, directory trees walked through the machine's requests.
 
 use super::{Prog, describe};
-use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::files::list_all;
+use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow};
 
 #[derive(Default)]

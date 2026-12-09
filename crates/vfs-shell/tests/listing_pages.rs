@@ -47,7 +47,10 @@ fn list_requests(outcome: &Outcome) -> Vec<String> {
 }
 
 fn lines(names: &[String]) -> Vec<u8> {
-    names.iter().flat_map(|n| format!("{n}\n").into_bytes()).collect()
+    names
+        .iter()
+        .flat_map(|n| format!("{n}\n").into_bytes())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +106,10 @@ fn every_name_is_printed_whatever_the_pages_and_a_directory_is_listed_once_per_p
         let mut host = world(&all, Some(page));
         let outcome = run(&mut host, "ls d");
         assert_eq!(outcome.stdout, lines(&all), "page {page}");
-        assert_eq!(list_requests(&outcome).len(), all.len().div_ceil(page).max(1));
+        assert_eq!(
+            list_requests(&outcome).len(),
+            all.len().div_ceil(page).max(1)
+        );
     }
 }
 

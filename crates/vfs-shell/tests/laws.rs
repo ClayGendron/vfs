@@ -543,7 +543,11 @@ fn random_reply(rng: &mut Rng, host: &mut MemoryHost, request: &Request) -> Repl
                 entries: Vec::new(),
                 next: match rng.below(3) {
                     0 => None,
-                    _ => Some((0..rng.below(4)).map(|_| (b'a' + rng.below(3) as u8) as char).collect()),
+                    _ => Some(
+                        (0..rng.below(4))
+                            .map(|_| (b'a' + rng.below(3) as u8) as char)
+                            .collect(),
+                    ),
                 },
             },
             _ => Reply::Done,

@@ -146,8 +146,13 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             let (entries, next) = match list_page(prog.sh, &absolute, after.take()).await? {
                 Ok(page) => page,
                 Err(error) => {
-                    let what = if opened { "reading directory" } else { "cannot open directory" };
-                    prog.err(&format!("{what} '{dir}': {}", describe(error))).await?;
+                    let what = if opened {
+                        "reading directory"
+                    } else {
+                        "cannot open directory"
+                    };
+                    prog.err(&format!("{what} '{dir}': {}", describe(error)))
+                        .await?;
                     status = 2;
                     break;
                 }
@@ -191,7 +196,10 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             continue;
         }
         // A reversed listing begins with its last name, so it holds the whole directory first.
-        held.extend(dots.drain(..).map(|dot| (dot.to_owned(), EntryKind::Directory, false)));
+        held.extend(
+            dots.drain(..)
+                .map(|dot| (dot.to_owned(), EntryKind::Directory, false)),
+        );
         held.sort_by(|a, b| a.0.cmp(&b.0));
         if reverse {
             held.reverse();
