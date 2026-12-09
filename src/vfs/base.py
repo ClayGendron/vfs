@@ -135,7 +135,7 @@ from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
-from vfs.shell.host import host_budgets, run_cli
+from vfs.shell.host import router_lines, run_cli
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -264,16 +264,12 @@ class AsyncVirtualFileSystem(Kernel):
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check, so the kernel logs one warning on ``vfs.authority``.
-    ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here
-    (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
-    It also sets ``lines``, how many lines run here at once, four a core by default: a line past it waits for
-    its turn, in arrival order, under its own deadline, and no ``cli`` call may name it.
-    A router serves the event loop that first waits on it; a router used from a second loop, even after the first
-    has closed, may raise ``RuntimeError`` while its lines wait for a turn.
+    ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here, and
+    ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may only lower a budget.
 
     A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, or
-    ``lines`` of 0, raises ``ValueError``.
+    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
+    ``ValueError``. A router serves one event loop: from a second, a line that waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -321,8 +317,7 @@ class AsyncVirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
-        self._shell_budgets = host_budgets(shell_budgets)
-        self._line_turns = asyncio.Semaphore(self._shell_budgets["lines"])
+        self._lines = router_lines(shell_budgets)
         if storage is None:
             storage = InMemoryStorage()
         require_storage(storage)
@@ -1933,9 +1928,7 @@ class AsyncVirtualFileSystem(Kernel):
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(
-            self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin, turns=self._line_turns
-        )
+        return await run_cli(self, line, who, *self._lines, limits=limits, cwd=cwd, stdin=stdin)
 
     async def exec(
         self,

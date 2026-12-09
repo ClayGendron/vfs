@@ -121,6 +121,8 @@ SAMPLE: int = 10
 def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
     known = _known_failures()
     chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
+    # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
+    chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
     return chosen[::SAMPLE]
 
 

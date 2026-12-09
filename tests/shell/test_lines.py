@@ -313,7 +313,7 @@ async def test_a_line_nested_in_a_line_runs_on_its_callers_turn(monkeypatch: pyt
 async def test_a_line_leaves_no_turn_held_in_its_callers_context(monkeypatch: pytest.MonkeyPatch) -> None:
     hops = _Hops(monkeypatch)
     fs = AsyncVirtualFileSystem(shell_budgets={"lines": 1})
-    turns = fs._line_turns
+    turns = fs._lines.turns
     assert (await fs.cli("echo one", authority=ADA)).stdout == "one\n"
     assert host_module._HELD.get() == (), "the line's turn ended with the line"
     await turns.acquire()

@@ -325,16 +325,29 @@ def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
     return {**dict(extension().SHELL_BUDGETS), "lines": RUNNING_LINES, **given}
 
 
+class RouterLines(NamedTuple):
+    """A router's shell side: every budget by name, and the turns of the lines it runs at once."""
+
+    budgets: dict[str, int]
+    turns: asyncio.Semaphore
+
+
+def router_lines(given: Mapping[str, int] | None = None) -> RouterLines:
+    """The budgets :func:`host_budgets` gives for ``given``, and a turn for each of its ``lines``."""
+    budgets = host_budgets(given)
+    return RouterLines(budgets, asyncio.Semaphore(budgets["lines"]))
+
+
 async def run_cli(
     fs: Router,
     line: str,
     authority: Authority,
     budgets: Mapping[str, int],
+    turns: asyncio.Semaphore | None = None,
     *,
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
     stdin: bytes = b"",
-    turns: asyncio.Semaphore | None = None,
 ) -> Run:
     """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
 
